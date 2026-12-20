@@ -1,0 +1,2185 @@
+// Arte pixel NEO-RETRO 16-bit dibujado por código en canvas, siguiendo
+// la referencia aprobada (designs/media-generation-redesign-*.webp):
+// sombras de cueva índigo/pizarra profundas en vez de negro plano,
+// estratos de roca violeta, ladrillo tallado, vigas, tuberías y cadenas,
+// halos cálidos ámbar de forja y antorchas, cristales azules brillantes,
+// hongos magenta bioluminiscentes y orcos verde esmeralda con contorno
+// oscuro y accesorio por oficio. Todo se rasteriza una vez y se cachea;
+// en pantalla se escala con image-rendering: pixelated, sin blur.
+
+import type { RoomType } from "./engine";
+
+type Ctx = CanvasRenderingContext2D;
+
+const cache = new Map<string, string>();
+const canvasCache = new Map<string, HTMLCanvasElement>();
+
+/** Canvas rasterizado una sola vez y reutilizado (capa estática). */
+function cachedCanvas(
+  key: string,
+  w: number,
+  h: number,
+  draw: (c: Ctx) => void,
+): HTMLCanvasElement {
+  const hit = canvasCache.get(key);
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (ctx) draw(ctx);
+  canvasCache.set(key, canvas);
+  return canvas;
+}
+
+function cached(
+  key: string,
+  w: number,
+  h: number,
+  draw: (c: Ctx) => void,
+): string {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const url = cachedCanvas(key, w, h, draw).toDataURL("image/png");
+  cache.set(key, url);
+  return url;
+}
+
+// ------------------------------------------------------------ primitivas
+
+function R(c: Ctx, x: number, y: number, w: number, h: number, col: string) {
+  c.fillStyle = col;
+  c.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+
+function ell(c: Ctx, cx: number, cy: number, rx: number, ry: number, col: string) {
+  c.fillStyle = col;
+  for (let y = -ry; y <= ry; y++) {
+    const t = 1 - (y * y) / (ry * ry);
+    if (t < 0) continue;
+    const w = Math.floor(rx * Math.sqrt(t));
+    c.fillRect(Math.round(cx - w), Math.round(cy + y), w * 2 + 1, 1);
+  }
+}
+
+/** Línea gruesa pixelada entre dos puntos. */
+function limb(c: Ctx, x0: number, y0: number, x1: number, y1: number, thick: number, col: string) {
+  const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+  for (let i = 0; i <= steps; i++) {
+    const x = x0 + ((x1 - x0) * i) / steps;
+    const y = y0 + ((y1 - y0) * i) / steps;
+    R(c, x - thick / 2, y - thick / 2, thick, thick, col);
+  }
+}
+
+/** Triángulo pixelado (estalactitas, orejas, colmillos, llamas). */
+function tri(c: Ctx, x: number, y: number, w: number, h: number, col: string, down = true) {
+  c.fillStyle = col;
+  for (let i = 0; i < h; i++) {
+    const t = down ? 1 - i / h : i / h;
+    const ww = Math.max(1, Math.round(w * t));
+    c.fillRect(Math.round(x + (w - ww) / 2), Math.round(y + i), ww, 1);
+  }
+}
+
+function mulberry(seed: number) {
+  let a = seed >>> 0 || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Paleta cálida de la referencia
+const WOOD_D = "#3a1e0c";
+const WOOD = "#7a4a20";
+const WOOD_L = "#9a6530";
+const WOOD_XL = "#c08a44";
+const DIRT_D = "#241a3d";
+const GOLD = "#f2b83b";
+const GOLD_L = "#ffd75e";
+const GOLD_D = "#b97e1e";
+const BONE = "#efe3c8";
+const TURQ = "#2fb9ff";
+const TURQ_L = "#a8ecff";
+
+// ---------------------------------------------------------------- iconos
+// Iconos 16x16 hard-pixel: mapas de píxeles con contorno oscuro de
+// 1px generado por silueta. Sin suavizado, sin brillo diagonal tipo
+// emoji: cada píxel es un cuadrado duro que escala con pixelated.
+
+interface IconDef {
+  pal: Record<string, string>;
+  rows: string[];
+}
+
+const ICON_DEFS: Record<string, IconDef> = {
+  comida: {
+    pal: { m: "#b6542a", M: "#8a3b1e", h: "#f2a65e", B: "#efe3c8", b: "#c9b896" },
+    rows: [
+      ".....mmmmmm.....",
+      "...mmmmmmmmmm...",
+      "..mmhhmmmmmmmm..",
+      "..mhmmmmmmmmmm..",
+      ".mmmmmmmmmmmmM..",
+      ".mmmmmmmmmmmMM..",
+      "..mmmmmmmmmM....",
+      "...mmmmmmm......",
+      "....mmmmm.......",
+      "...BBmmm........",
+      "..BBBB..........",
+      ".BBBbb..........",
+      ".BBBb...........",
+      "..BB............",
+      "................",
+      "................",
+    ],
+  },
+  agua: {
+    pal: { d: "#2b7fd4", D: "#1668b5", l: "#41a6f6", h: "#bdeaff" },
+    rows: [
+      ".......dd.......",
+      "......dddd......",
+      "......dddd......",
+      ".....dddddd.....",
+      ".....dddddd.....",
+      "....dddddddd....",
+      "....ddhhdddd....",
+      "...ddhhdddddd...",
+      "...dhhhdddddd...",
+      "...dhhhdddddd...",
+      "...ddhhdddddd...",
+      "....dddddddd....",
+      "....dddddddd....",
+      ".....dddddd.....",
+      "................",
+      "................",
+    ],
+  },
+  energia: {
+    pal: { y: "#ffcd3b", Y: "#e8a00c", h: "#ffe98a" },
+    rows: [
+      ".......yyyy.....",
+      "......yhyyy.....",
+      ".....yhyy.......",
+      "....yhyy........",
+      "...yyyyyyyyyy...",
+      "..yyyyyyyyy.....",
+      ".....yyyy.......",
+      "....yyyy........",
+      "...yyyy.........",
+      "...yyy..........",
+      "..yyy...........",
+      "..yy............",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  oro: {
+    pal: { g: "#f2b83b", G: "#b97e1e", l: "#ffd75e", h: "#fff3b0" },
+    rows: [
+      ".....gggggg.....",
+      "...ggllllgggg...",
+      "..glgggggggggg..",
+      "..ggggGGGGgggg..",
+      "..gggGGGGGGggg..",
+      "..ggGGggggGGgg..",
+      ".gggGGggggGGggg.",
+      ".gggGGggggGGggg.",
+      "..ggGGggggGGgg..",
+      "..gggGGGGGGggg..",
+      "..ggggGGGGgggg..",
+      "...gggggggggg...",
+      ".....gggggg.....",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  corazon: {
+    pal: { r: "#c22e3e", R: "#9e2233", h: "#ffb3ba", p: "#e04a5a" },
+    rows: [
+      "..rrr.....rrr...",
+      ".rrrrr...rrrrr..",
+      "rrhhrrrrrrrrrr..",
+      "rhhprrrrrrrrrr..",
+      "rrrrrrrrrrrrrR..",
+      ".rrrrrrrrrrrR...",
+      "..rrrrrrrrrR....",
+      "...rrrrrrrR.....",
+      "....rrrrrR......",
+      ".....rrrR.......",
+      "......rr........",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  poblacion: {
+    pal: { g: "#5da832", G: "#3f7d22", l: "#8fd94f", k: "#201408", e: "#e03a2e", B: "#efe3c8" },
+    rows: [
+      ".kk...kkkk...kk.",
+      ".kkk.kkkkkk.kkk.",
+      "..gggggggggggg..",
+      ".GggggggggggggG.",
+      ".GgllgggggggggG.",
+      "..gllgggggggg...",
+      "..ggkkkggkkkg...",
+      "..ggkekggeekg...",
+      "...gggggggggg...",
+      "...gggkkkkggg...",
+      "...ggBggggBgg...",
+      "....gBggggBg....",
+      ".....gggggg.....",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  pico: {
+    pal: { s: "#9fb4c4", S: "#6b7f8f", h: "#d7e6f2", w: "#9a6530", W: "#7a4a20" },
+    rows: [
+      "..ss........ss..",
+      ".shss......sshs.",
+      "..ssssssssssss..",
+      "...ssssssssss...",
+      ".....ssww.......",
+      "......ww........",
+      ".....wW.........",
+      "....wW..........",
+      "...wW...........",
+      "..wW............",
+      ".wW.............",
+      "ww..............",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  martillo: {
+    pal: { s: "#9fb4c4", S: "#6b7f8f", h: "#d7e6f2", w: "#9a6530", W: "#7a4a20" },
+    rows: [
+      "....sssssssss...",
+      "...shhhhhhhhS...",
+      "...ssssssssSS...",
+      "...ssssss.......",
+      "......ww........",
+      ".....wW.........",
+      "....wW..........",
+      "...wW...........",
+      "..wW............",
+      ".wW.............",
+      "ww..............",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  espadas: {
+    pal: { s: "#c9d9e6", S: "#9fb4c4", g: "#b97e1e", G: "#f2b83b" },
+    rows: [
+      ".ss..........ss.",
+      ".sss........sss.",
+      "..sss......sss..",
+      "...sss....sss...",
+      "....sss..sss....",
+      ".....ssssss.....",
+      "......ssss......",
+      ".....ssssss.....",
+      "....gg....gg....",
+      "...ggg....ggg...",
+      "..gg........gg..",
+      ".GG..........GG.",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  pergamino: {
+    pal: { p: "#e8d5a8", P: "#c9ae74", w: "#8a6a3a", r: "#c22e3e" },
+    rows: [
+      "...ppppppppp....",
+      "..pPPPPPPPPPp...",
+      "..pppppppppp....",
+      "..ppwwwwwwpp....",
+      "..pppppppppp....",
+      "..ppwwwwwwpp....",
+      "..pppppppppp....",
+      "..ppwwwwwppp....",
+      "..ppppppppprr...",
+      "..pPPPPPPPPrrr..",
+      "...ppppppppp....",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  cofre: {
+    pal: { w: "#7a4a20", W: "#3a1e0c", l: "#c08a44", g: "#f2b83b", G: "#b97e1e" },
+    rows: [
+      "...wwwwwwwwww...",
+      "..wllllllllllw..",
+      "..wwwwwwwwwwww..",
+      "..gggggggggggg..",
+      "..wwwwwggwwwww..",
+      "..wwwwwggwwwww..",
+      "..wwwwwwwwwwww..",
+      "..wWWwwwwwwWWw..",
+      "..wwwwwwwwwwww..",
+      "...wwwwwwwwww...",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  hoguera: {
+    pal: { f: "#e05a1e", o: "#f28c28", y: "#ffcd3b", w: "#7a4a20", W: "#3a1e0c", s: "#6b7f8f" },
+    rows: [
+      ".......ff.......",
+      "......ffff......",
+      ".....ffooof.....",
+      "....fooooof.....",
+      "....foyyoof.....",
+      "...foyyyyof.....",
+      "...foyyyyof.....",
+      "....foyyof......",
+      "..wwffffffww....",
+      ".wwwwwwwwwwww...",
+      "ss..wwwwww..ss..",
+      ".ssss....ssss...",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  llama: {
+    pal: { f: "#c22e1e", o: "#e05a1e", y: "#ffcd3b", h: "#fff3b0" },
+    rows: [
+      ".......ff.......",
+      "......ffff......",
+      ".....ffooof.....",
+      "....fooooof.....",
+      "....fooooof.....",
+      "...fooyyoof.....",
+      "...foyyyyof.....",
+      "...foyhh yof....".replace(" ", "y"),
+      "....foyyof......",
+      "....foooof......",
+      ".....ffff.......",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  pocion: {
+    pal: { r: "#c22e3e", p: "#e04a5a", h: "#ffb3ba", g: "#bdeaff", c: "#c9ae74" },
+    rows: [
+      "......cccc......",
+      "......cccc......",
+      "......gggg......",
+      ".....gggggg.....",
+      "....rrrrrrrr....",
+      "...rrhhrrrrrr...",
+      "..rrhhrrrrrrrr..",
+      "..rhhrrrrrrrrr..",
+      "..rrrrrrrrrrrr..",
+      "...rrrrrrrrrr...",
+      "....rrrrrrrr....",
+      ".....rrrrrr.....",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  hacha: {
+    pal: { s: "#9fb4c4", S: "#6b7f8f", h: "#d7e6f2", w: "#9a6530", W: "#7a4a20" },
+    rows: [
+      "..ssssss........",
+      ".shhhhss........",
+      "sshssssssww.....",
+      ".sssssss.ww.....",
+      "..sssss..wW.....",
+      ".........wW.....",
+      "........wW......",
+      ".......wW.......",
+      "......wW........",
+      ".....wW.........",
+      "....wW..........",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  amuleto: {
+    pal: { g: "#b97e1e", x: "#6b2d8f", l: "#b57ed4", h: "#ffffff" },
+    rows: [
+      ".gg..........gg.",
+      "..gg........gg..",
+      "...gg......gg...",
+      "....gg....gg....",
+      ".....xxxxxx.....",
+      "....xllxxxx.....",
+      "....xlhxxxxx....",
+      ".....xxxxxx.....",
+      "......xxxx......",
+      ".......xx.......",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  collar: {
+    pal: { g: "#b97e1e", x: "#c22e3e", l: "#ff8a94", h: "#ffffff" },
+    rows: [
+      ".gg..........gg.",
+      "..gg........gg..",
+      "...gg......gg...",
+      "....gg....gg....",
+      ".....xxxxxx.....",
+      "....xllxxxx.....",
+      "....xlhxxxxx....",
+      ".....xxxxxx.....",
+      "......xxxx......",
+      ".......xx.......",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  botas: {
+    pal: { b: "#7a3018", B: "#5a2210", l: "#b6542a", W: "#3a1e0c" },
+    rows: [
+      "..bbbb....bbbb..",
+      "..bllb....bllb..",
+      "..bbbb....bbbb..",
+      "..bbbb....bbbb..",
+      "..bbbb....bbbb..",
+      "..bbbb....bbbb..",
+      "..bbbb....bbbb..",
+      "..bbbbbb..bbbbbb",
+      "..BBBBBB..BBBBBB",
+      ".WWWWWWW..WWWWWW",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  sorpresa: {
+    pal: { p: "#6b2d8f", P: "#53216e", g: "#f2b83b", l: "#ffd75e" },
+    rows: [
+      "...gg......gg...",
+      "..gggg....gggg..",
+      "...pppppppppp...",
+      "..pPPPPPPPPPPp..",
+      "..ppppggpppppp..",
+      "..ppppggpppppp..",
+      "..ppppggpppppp..",
+      "..ppppggpppppp..",
+      "...pppppppppp...",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  arana: {
+    pal: { k: "#2a1538", p: "#53216e", e: "#e03a2e" },
+    rows: [
+      ".kk..........kk.",
+      "..kk........kk..",
+      "...kk..pp..kk...",
+      "....kppppppk....",
+      ".kk.ppepp epk.kk".replace(" ", "p"),
+      "..k.pppppppp.k..",
+      "...kppppppppk...",
+      "..kk.pppppp.kk..",
+      ".kk...pppp...kk.",
+      "kk.....pp.....kk",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  invasor: {
+    pal: { s: "#6b7f8f", S: "#48596a", k: "#10181f", e: "#e03a2e", B: "#efe3c8", r: "#c22e3e" },
+    rows: [
+      ".......rr.......",
+      "......rrrr......",
+      "....ssssssss....",
+      "...ssssssssss...",
+      "...sSSSSSSSSs...",
+      "...sskksskkss...",
+      "...sskessekss...",
+      "....ssssssss....",
+      "....sskkkkss....",
+      "....sBssssBs....",
+      ".....ssssss.....",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  ajustes: {
+    pal: { s: "#c9d9e6", S: "#33424f" },
+    rows: [
+      "....ss..ss..ss..",
+      "...ssssssssss...",
+      "..ssssssssssss..",
+      "..ssssSSSSssss..",
+      ".ss...SSSS...ss.",
+      ".ss...SSSS...ss.",
+      "..ssssSSSSssss..",
+      "..ssssssssssss..",
+      "...ssssssssss...",
+      "....ss..ss..ss..",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  pausa: {
+    pal: { w: "#ffffff", h: "#bdeaff" },
+    rows: [
+      "................",
+      "....hhh...hhh...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "....www...www...",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  play: {
+    pal: { y: "#fff3b0", Y: "#f2b83b" },
+    rows: [
+      "................",
+      "....yy..........",
+      "....yyyy........",
+      "....yyyyyy......",
+      "....yyyyyyyy....",
+      "....yyyyyyyyyy..",
+      "....yyyyyyyy....",
+      "....yyyyyy......",
+      "....yyyy........",
+      "....yy..........",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+};
+ICON_DEFS.orco = ICON_DEFS.poblacion!;
+ICON_DEFS.caja = ICON_DEFS.cofre!;
+
+function drawIcon(c: Ctx, name: string) {
+  const def = ICON_DEFS[name];
+  if (!def) return;
+  // Silueta desplazada 1px en 4 direcciones: contorno oscuro duro.
+  const tmp = document.createElement("canvas");
+  tmp.width = 16;
+  tmp.height = 16;
+  const tc = tmp.getContext("2d");
+  if (!tc) return;
+  def.rows.forEach((row, y) => {
+    for (let x = 0; x < row.length && x < 16; x++) {
+      const col = def.pal[row[x] ?? ""];
+      if (col) R(tc, x, y, 1, 1, col);
+    }
+  });
+  c.filter = "brightness(0)";
+  c.globalAlpha = 0.92;
+  for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    c.drawImage(tmp, ox, oy);
+  }
+  c.filter = "none";
+  c.globalAlpha = 1;
+  c.drawImage(tmp, 0, 0);
+}
+
+export function iconSprite(name: string): string {
+  if (!ICON_DEFS[name]) return "";
+  return cached(`icon4-${name}`, 16, 16, (c) => drawIcon(c, name));
+}
+
+/** Icono como canvas cacheado para dibujarlo en el lienzo del refugio. */
+export function iconCanvas(name: string): HTMLCanvasElement {
+  return cachedCanvas(`icon4-${name}`, 16, 16, (c) => drawIcon(c, name));
+}
+
+// ------------------------------------------------------------------ orco
+// Orco grande y detallado (48x56): musculoso, colmillos, sombreado por
+// capas, chaleco del color de su sala y herramienta según el oficio.
+// 4 frames de trabajo: el brazo de la herramienta describe un arco.
+
+const SKINS: [string, string, string, string][] = [
+  ["#b8f06e", "#6fca3a", "#3f8a26", "#256b1e"],
+  ["#d4f57a", "#8fd94f", "#548c2e", "#35631f"],
+  ["#7ae8a8", "#2ecc71", "#1e8a4d", "#145c33"],
+];
+const HAIRS = ["#201408", "#c23b2e", "#6b2d8f", "#e8c04a"];
+
+function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: number) {
+  switch (tool) {
+    case "forja":
+    case "taller":
+      limb(c, hx, hy, hx + 5, hy - 7, 3, WOOD_L);
+      R(c, hx + 1, hy - 12, 10, 5, "#6b7f8f");
+      R(c, hx + 1, hy - 12, 10, 2, "#c9d9e6");
+      if (frame === 2) R(c, hx + 8, hy - 6, 2, 2, "#ffcd3b");
+      break;
+    case "entrenamiento":
+      limb(c, hx, hy, hx + 8, hy - 11, 3, "#c9d9e6");
+      R(c, hx + 7, hy - 13, 3, 3, "#eef6fc");
+      limb(c, hx - 2, hy + 1, hx + 3, hy - 3, 2, GOLD_D);
+      break;
+    case "cocina":
+      limb(c, hx, hy, hx + 4, hy - 8, 2, WOOD_XL);
+      ell(c, hx + 5, hy - 10, 3, 3, "#9fb4c4");
+      ell(c, hx + 5, hy - 10, 2, 2, "#d97c3f");
+      break;
+    case "destileria":
+      R(c, hx + 1, hy - 11, 5, 9, "#2b7fd4");
+      R(c, hx + 2, hy - 14, 3, 4, "#41a6f6");
+      R(c, hx + 2, hy - 9, 2, 5, "#bdeaff");
+      break;
+    case "generador":
+      limb(c, hx, hy, hx + 6, hy - 6, 3, "#9fb4c4");
+      ell(c, hx + 8, hy - 8, 3, 3, "#c9d9e6");
+      ell(c, hx + 8, hy - 8, 1, 1, "#33424f");
+      if (frame % 2 === 0) R(c, hx + 10, hy - 13, 2, 4, "#ffcd3b");
+      break;
+    case "granja":
+      R(c, hx, hy - 6, 8, 7, "#6b7f8f");
+      R(c, hx, hy - 6, 8, 2, "#9fb4c4");
+      limb(c, hx + 8, hy - 4, hx + 13, hy - 8, 2, "#48596a");
+      if (frame % 2 === 1) {
+        R(c, hx + 13, hy - 4, 1, 3, "#41a6f6");
+        R(c, hx + 15, hy - 1, 1, 3, "#41a6f6");
+      }
+      break;
+    case "biblioteca":
+      R(c, hx - 2, hy - 10, 11, 9, "#7a1e2e");
+      R(c, hx - 1, hy - 9, 9, 7, "#efe3c8");
+      R(c, hx + 3, hy - 9, 1, 7, "#c9ae74");
+      break;
+    case "enfermeria":
+      ell(c, hx + 4, hy - 6, 4, 4, "#c22e3e");
+      R(c, hx + 3, hy - 13, 3, 4, "#bdeaff");
+      R(c, hx + 2, hy - 8, 2, 2, "#ffb3ba");
+      break;
+    case "radio":
+      limb(c, hx, hy, hx + 7, hy - 12, 2, "#9fb4c4");
+      ell(c, hx + 8, hy - 13, 2, 2, "#e03a2e");
+      if (frame % 2 === 0) {
+        R(c, hx + 11, hy - 15, 2, 2, TURQ);
+        R(c, hx + 13, hy - 12, 2, 2, TURQ_L);
+      }
+      break;
+    case "almacen":
+      R(c, hx - 3, hy - 9, 11, 9, WOOD);
+      R(c, hx - 3, hy - 9, 11, 2, WOOD_L);
+      R(c, hx + 1, hy - 9, 2, 9, WOOD_D);
+      break;
+    case "dormitorio":
+      break;
+    default:
+      limb(c, hx, hy, hx + 5, hy - 6, 3, WOOD_L);
+      for (let i = 0; i <= 6; i++) {
+        R(c, hx + i * 1.6, hy - 11 + Math.abs(i - 3) * 0.8, 3, 3, "#9fb4c4");
+      }
+      break;
+  }
+}
+
+export type OrcPose = "work" | "walk";
+
+const HAND_PATHS: Record<string, [number, number][]> = {
+  forja: [[36, 9], [42, 15], [40, 28], [34, 17]],
+  taller: [[36, 10], [41, 16], [39, 27], [34, 18]],
+  entrenamiento: [[33, 7], [43, 13], [41, 27], [32, 15]],
+  cocina: [[38, 19], [42, 23], [38, 28], [34, 23]],
+  granja: [[36, 17], [40, 21], [41, 26], [37, 22]],
+  biblioteca: [[35, 25], [36, 26], [35, 25], [34, 26]],
+  radio: [[38, 11], [40, 14], [38, 11], [36, 14]],
+  enfermeria: [[37, 19], [40, 23], [37, 27], [34, 22]],
+  generador: [[38, 15], [43, 21], [38, 28], [33, 21]],
+  destileria: [[37, 15], [40, 18], [37, 22], [34, 18]],
+  almacen: [[35, 26], [36, 27], [35, 26], [34, 27]],
+  dormitorio: [[40, 38], [40, 38], [40, 38], [40, 38]],
+  none: [[37, 14], [40, 20], [38, 28], [35, 21]],
+};
+
+function drawOrc(
+  c: Ctx,
+  skin: number,
+  hair: number,
+  shirt: string,
+  frame: number,
+  tool: RoomType | null,
+  variant: number,
+  pose: OrcPose,
+) {
+  const f = ((frame % 4) + 4) % 4;
+  const [light, base, dark, shadow] = SKINS[skin % SKINS.length] ?? SKINS[0]!;
+  const hairCol = HAIRS[hair % HAIRS.length] ?? HAIRS[0]!;
+  const sleeping = tool === "dormitorio" && pose === "work";
+  const walking = pose === "walk";
+  const dy = sleeping ? 1 : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0;
+  const lean = walking ? 1 : 0;
+
+  // Piernas: zancada con balanceo al caminar, firmes al trabajar.
+  if (walking) {
+    const swing = [7, 2, -7, -2][f] ?? 0;
+    const liftA = f === 1 ? 3 : 0;
+    const liftB = f === 3 ? 3 : 0;
+    limb(c, 20, 40 + dy, 19 + swing, 50 - liftA, 8, "#3d2a12");
+    limb(c, 29, 40 + dy, 29 - swing, 50 - liftB, 8, "#2c1e0c");
+    limb(c, 20, 40 + dy, 19 + swing, 49 - liftA, 3, "#5f4522");
+    R(c, 14 + swing, 49 - liftA, 11, 5, "#241407");
+    R(c, 24 - swing, 49 - liftB, 11, 5, "#1a0e04");
+    R(c, 14 + swing, 49 - liftA, 11, 2, "#4a3418");
+    R(c, 24 - swing, 49 - liftB, 11, 2, "#3d2a12");
+  } else {
+    R(c, 16, 40, 7, 10, "#4a3418");
+    R(c, 26, 40, 7, 10, "#3d2a12");
+    R(c, 16, 40, 7, 2, "#5f4522");
+    R(c, 17, 43, 2, 6, "#5f4522");
+    R(c, 14, 49, 10, 5, "#241407");
+    R(c, 25, 49, 10, 5, "#1a0e04");
+    R(c, 14, 49, 10, 2, "#4a3418");
+    R(c, 25, 49, 10, 2, "#3d2a12");
+  }
+
+  // Torso musculoso con sombreado en 3 tonos + chaleco de la sala.
+  R(c, 15 + lean, 24 + dy, 19, 15, base);
+  R(c, 15 + lean, 24 + dy, 9, 15, light);
+  R(c, 29 + lean, 24 + dy, 5, 15, dark);
+  ell(c, 20 + lean, 29 + dy, 4, 3, light);
+  ell(c, 29 + lean, 29 + dy, 4, 3, base);
+  R(c, 24 + lean, 27 + dy, 1, 9, dark);
+  R(c, 20 + lean, 33 + dy, 9, 1, dark);
+  R(c, 20 + lean, 36 + dy, 9, 1, dark);
+  R(c, 21 + lean, 30 + dy, 7, 1, shadow);
+  R(c, 12 + lean, 23 + dy, 6, 16, shirt);
+  R(c, 31 + lean, 23 + dy, 6, 16, shirt);
+  R(c, 12 + lean, 23 + dy, 6, 3, "#00000055");
+  R(c, 31 + lean, 23 + dy, 6, 3, "#00000055");
+  R(c, 13 + lean, 26 + dy, 1, 12, "#ffffff33");
+  R(c, 17 + lean, 23 + dy, 1, 16, GOLD_D);
+  R(c, 31 + lean, 23 + dy, 1, 16, GOLD_D);
+
+  // Ropa propia de cada oficio.
+  if (tool === "cocina") {
+    R(c, 18 + lean, 27 + dy, 13, 12, "#e8dcc0");
+    R(c, 18 + lean, 27 + dy, 13, 2, "#fff6e0");
+    R(c, 21 + lean, 32 + dy, 3, 3, "#b6542a");
+    R(c, 26 + lean, 35 + dy, 2, 2, "#37955f");
+  } else if (tool === "forja") {
+    R(c, 17 + lean, 26 + dy, 15, 13, "#4a2a16");
+    R(c, 17 + lean, 26 + dy, 15, 2, "#6b3f1d");
+    R(c, 22 + lean, 31 + dy, 5, 4, "#2c1a08");
+  } else if (tool === "biblioteca" || tool === "radio") {
+    limb(c, 18 + lean, 24 + dy, 24 + lean, 32 + dy, 2, GOLD);
+    limb(c, 31 + lean, 24 + dy, 25 + lean, 32 + dy, 2, GOLD);
+    ell(c, 24 + lean, 34 + dy, 2, 2, tool === "radio" ? TURQ : "#6b2d8f");
+  } else if (tool === "enfermeria") {
+    limb(c, 16 + lean, 25 + dy, 33 + lean, 37 + dy, 5, "#e8e0cc");
+    R(c, 23 + lean, 29 + dy, 3, 7, "#c22e3e");
+    R(c, 21 + lean, 31 + dy, 7, 3, "#c22e3e");
+  } else if (tool === "destileria") {
+    R(c, 17 + lean, 23 + dy, 15, 4, "#2b7fd4");
+    R(c, 28 + lean, 27 + dy, 4, 7, "#1e5a9e");
+  } else if (tool === "taller" || tool === "almacen") {
+    R(c, 15 + lean, 34 + dy, 5, 5, "#6b3f1d");
+    R(c, 29 + lean, 34 + dy, 5, 5, "#6b3f1d");
+    R(c, 16 + lean, 35 + dy, 3, 2, "#9fb4c4");
+  }
+
+  // Cinturón con hebilla.
+  R(c, 14 + lean, 38 + dy, 21, 4, WOOD_D);
+  R(c, 22 + lean, 38 + dy, 5, 4, GOLD);
+  R(c, 23 + lean, 39 + dy, 3, 2, GOLD_D);
+
+  // Brazo izquierdo: balanceo contrario al caminar.
+  const leftHand: [number, number] = walking
+    ? [10 + ([-6, -2, 6, 2][f] ?? 0), 37]
+    : [9, 37];
+  limb(c, 14 + lean, 27 + dy, leftHand[0], leftHand[1] + dy, 9, shadow);
+  limb(c, 14 + lean, 27 + dy, leftHand[0], leftHand[1] + dy, 7, base);
+  limb(c, 13 + lean, 27 + dy, leftHand[0], leftHand[1] + dy - 1, 3, light);
+  ell(c, leftHand[0], leftHand[1] + dy + 2, 4, 4, base);
+  ell(c, leftHand[0] - 1, leftHand[1] + dy + 1, 2, 2, light);
+  if (variant % 4 === 2) {
+    // Hombrera de hierro + brazalete.
+    ell(c, 13 + lean, 25 + dy, 6, 5, "#6b7f8f");
+    ell(c, 12 + lean, 24 + dy, 4, 3, "#c9d9e6");
+    R(c, 8, 32 + dy, 6, 3, GOLD_D);
+  }
+  if (tool === "entrenamiento") R(c, 7, 34 + dy, 6, 3, "#c22e3e");
+
+  // Brazo derecho: arco de trabajo por oficio o balanceo al caminar.
+  const path = HAND_PATHS[tool ?? "none"] ?? HAND_PATHS.none!;
+  const [hx, hy] = walking
+    ? [38 + ([6, 2, -6, -2][f] ?? 0), 36]
+    : path[f] ?? path[0]!;
+  limb(c, 34 + lean, 27 + dy, hx, hy + dy, 9, shadow);
+  limb(c, 34 + lean, 27 + dy, hx, hy + dy, 7, base);
+  limb(c, 34 + lean, 26 + dy, hx, hy + dy - 1, 3, light);
+  ell(c, 35 + lean, 26 + dy, 5, 4, base);
+  ell(c, hx, hy + dy, 4, 4, base);
+  ell(c, hx - 1, hy + dy - 1, 2, 2, light);
+  if (tool === "generador") R(c, hx - 3, hy + dy - 3, 6, 3, "#e8c04a");
+  if (!walking) drawTool(c, tool, hx, hy + dy, f);
+  else if (tool === "almacen" || tool === "biblioteca") drawTool(c, tool, hx, hy + dy, 0);
+
+  // Cabeza grande: orejas, ceño, colmillos, sombreado por capas.
+  tri(c, 3 + lean, 9 + dy, 9, 9, dark);
+  tri(c, 5 + lean, 11 + dy, 5, 6, "#8a4a3a");
+  tri(c, 36 + lean, 9 + dy, 9, 9, dark);
+  tri(c, 38 + lean, 11 + dy, 5, 6, "#8a4a3a");
+  R(c, 19 + lean, 20 + dy, 11, 5, dark);
+  ell(c, 24 + lean, 13 + dy, 12, 11, dark);
+  ell(c, 23 + lean, 12 + dy, 11, 10, base);
+  ell(c, 19 + lean, 10 + dy, 6, 6, light);
+  R(c, 13 + lean, 17 + dy, 22, 6, base);
+  R(c, 13 + lean, 17 + dy, 10, 6, light);
+  R(c, 29 + lean, 17 + dy, 6, 6, dark);
+  R(c, 16 + lean, 22 + dy, 16, 2, dark);
+  limb(c, 14 + lean, 11 + dy, 21 + lean, 13 + dy, 3, shadow);
+  limb(c, 34 + lean, 11 + dy, 27 + lean, 13 + dy, 3, shadow);
+  if (sleeping) {
+    R(c, 16 + lean, 14 + dy, 5, 1, shadow);
+    R(c, 27 + lean, 14 + dy, 5, 1, shadow);
+  } else {
+    R(c, 16 + lean, 13 + dy, 4, 3, "#1a0e04");
+    R(c, 28 + lean, 13 + dy, 4, 3, "#1a0e04");
+    R(c, 17 + lean, 14 + dy, 2, 2, "#e03a2e");
+    R(c, 29 + lean, 14 + dy, 2, 2, "#e03a2e");
+    R(c, 17 + lean, 14 + dy, 1, 1, "#fff");
+    R(c, 29 + lean, 14 + dy, 1, 1, "#fff");
+  }
+  R(c, 22 + lean, 15 + dy, 4, 3, dark);
+  R(c, 22 + lean, 17 + dy, 1, 1, shadow);
+  R(c, 25 + lean, 17 + dy, 1, 1, shadow);
+  R(c, 17 + lean, 20 + dy, 14, 3, "#2c1a08");
+  R(c, 20 + lean, 20 + dy, 3, 1, BONE);
+  R(c, 26 + lean, 20 + dy, 3, 1, BONE);
+  tri(c, 16 + lean, 15 + dy, 4, 7, BONE, false);
+  tri(c, 28 + lean, 15 + dy, 4, 7, BONE, false);
+
+  // Variación entre orcos: cicatriz, collar de colmillos, anillo nasal.
+  if (variant % 4 === 0) {
+    limb(c, 30 + lean, 9 + dy, 33 + lean, 15 + dy, 1, "#d8e8b0");
+    R(c, 10 + lean, 17 + dy, 2, 3, GOLD);
+  } else if (variant % 4 === 1) {
+    for (let i = 0; i < 4; i++) tri(c, 19 + lean + i * 3, 24 + dy, 3, 5, BONE);
+  } else if (variant % 4 === 3) {
+    R(c, 23 + lean, 18 + dy, 3, 2, GOLD);
+    R(c, 15 + lean, 10 + dy, 2, 2, "#c9d9e6");
+  }
+
+  // Pelo según variante.
+  const style = hair % 4;
+  if (style === 0) {
+    for (let i = 0; i < 5; i++) tri(c, 19 + lean + i * 2, -1 + dy + (i % 2), 4, 7, hairCol, false);
+    R(c, 20 + lean, 3 + dy, 9, 3, hairCol);
+  } else if (style === 1) {
+    ell(c, 24 + lean, 4 + dy, 11, 4, hairCol);
+    R(c, 13 + lean, 4 + dy, 22, 3, hairCol);
+  } else if (style === 2) {
+    R(c, 12 + lean, 6 + dy, 4, 8, hairCol);
+    R(c, 32 + lean, 6 + dy, 4, 8, hairCol);
+    R(c, 14 + lean, 3 + dy, 20, 3, "#c22e3e");
+    R(c, 32 + lean, 4 + dy, 4, 6, "#9e2233");
+  } else {
+    R(c, 11 + lean, 4 + dy, 5, 14, hairCol);
+    R(c, 32 + lean, 4 + dy, 5, 14, hairCol);
+    ell(c, 24 + lean, 4 + dy, 11, 4, hairCol);
+  }
+
+  // Sombrero / gorro / auriculares por oficio.
+  if (tool === "granja" && !sleeping) {
+    ell(c, 24 + lean, 5 + dy, 14, 3, "#c9a84a");
+    ell(c, 24 + lean, 3 + dy, 8, 4, "#e8c04a");
+    R(c, 17 + lean, 4 + dy, 14, 2, "#8a6a2a");
+  } else if (tool === "dormitorio") {
+    tri(c, 15 + lean, -2 + dy, 16, 9, "#6b2d8f", false);
+    R(c, 14 + lean, 5 + dy, 20, 3, "#53216e");
+    ell(c, 31 + lean, 0 + dy, 3, 3, "#e8dcc0");
+  } else if (tool === "radio") {
+    limb(c, 13 + lean, 12 + dy, 16 + lean, 3 + dy, 3, "#33424f");
+    limb(c, 35 + lean, 12 + dy, 32 + lean, 3 + dy, 3, "#33424f");
+    R(c, 10 + lean, 10 + dy, 5, 7, "#48596a");
+    R(c, 33 + lean, 10 + dy, 5, 7, "#48596a");
+    limb(c, 35 + lean, 17 + dy, 30 + lean, 20 + dy, 2, "#33424f");
+    R(c, 28 + lean, 19 + dy, 3, 3, "#e03a2e");
+  }
+}
+
+export function orcSpriteCanvas(
+  skin: number,
+  hair: number,
+  shirt: string,
+  frame: number,
+  tool: RoomType | null = null,
+  variant = 0,
+  pose: OrcPose = "work",
+): HTMLCanvasElement {
+  const f = ((frame % 4) + 4) % 4;
+  return cachedCanvas(
+    `orc4-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
+    48,
+    56,
+    (c) => {
+      // Contorno oscuro chunky: silueta limpia neo-retro sobre la cueva.
+      const tmp = document.createElement("canvas");
+      tmp.width = 48;
+      tmp.height = 56;
+      const tc = tmp.getContext("2d");
+      if (!tc) {
+        drawOrc(c, skin, hair, shirt, f, tool, variant, pose);
+        return;
+      }
+      drawOrc(tc, skin, hair, shirt, f, tool, variant, pose);
+      c.filter = "brightness(0)";
+      c.globalAlpha = 0.88;
+      for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]] as const) {
+        c.drawImage(tmp, ox, oy);
+      }
+      c.filter = "none";
+      c.globalAlpha = 1;
+      c.drawImage(tmp, 0, 0);
+    },
+  );
+}
+
+export function orcSprite(
+  skin: number,
+  hair: number,
+  shirt: string,
+  frame: number,
+  tool: RoomType | null = null,
+  variant = 0,
+  pose: OrcPose = "work",
+): string {
+  const f = ((frame % 4) + 4) % 4;
+  const key = `orc4-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const url = orcSpriteCanvas(skin, hair, shirt, f, tool, variant, pose).toDataURL("image/png");
+  cache.set(key, url);
+  return url;
+}
+
+/** Retrato circular del jefe para el HUD. */
+export function orcPortrait(skin: number, hair: number): string {
+  return cached(`portrait-${skin}-${hair}`, 56, 56, (c) => {
+    const [light, base, dark, shadow] = SKINS[skin % SKINS.length] ?? SKINS[0]!;
+    const hairCol = HAIRS[hair % HAIRS.length] ?? HAIRS[0]!;
+    ell(c, 28, 30, 27, 27, "#0b0820");
+    ell(c, 28, 30, 25, 25, "#8a5a1e");
+    ell(c, 28, 30, 23, 23, "#241a4d");
+    // hombros con chaleco
+    R(c, 12, 46, 32, 9, "#7a1e2e");
+    R(c, 12, 46, 32, 3, "#9e2233");
+    ell(c, 28, 48, 9, 6, base);
+    // orejas y cabeza
+    tri(c, 2, 20, 12, 12, dark);
+    tri(c, 42, 20, 12, 12, dark);
+    tri(c, 5, 23, 7, 8, "#8a4a3a");
+    tri(c, 44, 23, 7, 8, "#8a4a3a");
+    ell(c, 28, 28, 17, 16, dark);
+    ell(c, 27, 27, 16, 15, base);
+    ell(c, 21, 22, 8, 7, light);
+    R(c, 13, 34, 30, 9, base);
+    R(c, 13, 34, 14, 9, light);
+    R(c, 36, 34, 7, 9, dark);
+    R(c, 18, 42, 20, 3, dark);
+    // cinta roja y pelo
+    R(c, 12, 13, 32, 6, "#c22e3e");
+    R(c, 12, 13, 32, 2, "#e04a5a");
+    R(c, 40, 15, 6, 10, "#9e2233");
+    for (let i = 0; i < 6; i++) tri(c, 17 + i * 4, 4 + (i % 2) * 2, 6, 10, hairCol, false);
+    ell(c, 28, 14, 3, 3, GOLD);
+    // ceño, ojos rojos, nariz, colmillos
+    limb(c, 15, 24, 25, 27, 4, shadow);
+    limb(c, 41, 24, 31, 27, 4, shadow);
+    R(c, 17, 27, 6, 4, "#1a0e04");
+    R(c, 33, 27, 6, 4, "#1a0e04");
+    R(c, 19, 28, 3, 3, "#e03a2e");
+    R(c, 35, 28, 3, 3, "#e03a2e");
+    R(c, 19, 28, 1, 1, "#fff");
+    R(c, 35, 28, 1, 1, "#fff");
+    R(c, 25, 30, 6, 5, dark);
+    R(c, 25, 34, 2, 2, shadow);
+    R(c, 29, 34, 2, 2, shadow);
+    R(c, 19, 39, 18, 4, "#2c1a08");
+    tri(c, 17, 33, 5, 9, BONE, false);
+    tri(c, 34, 33, 5, 9, BONE, false);
+    R(c, 24, 39, 3, 2, BONE);
+    R(c, 30, 39, 3, 2, BONE);
+    R(c, 11, 36, 3, 4, GOLD);
+    R(c, 42, 36, 3, 4, GOLD);
+  });
+}
+
+// ---------------------------------------------------------- escenas/salas
+// Cada sala es una escena 128x96 de cueva cálida decorada como en la
+// referencia: roca texturizada, estalactitas, cristales, antorchas con
+// llama animada, vigas, plataforma de tablones y tierra debajo.
+
+const SW = 128;
+const SH = 96;
+const FLOOR_Y = 82;
+
+function torch(c: Ctx, x: number, y: number, frame: number) {
+  c.globalAlpha = 0.13;
+  ell(c, x, y - 4, 24, 20, "#f28c28");
+  c.globalAlpha = 0.18;
+  ell(c, x, y - 4, 15, 13, "#f28c28");
+  c.globalAlpha = 0.16;
+  ell(c, x, y - 4, 8, 7, "#ffcd3b");
+  c.globalAlpha = 1;
+  R(c, x - 1, y, 3, 8, WOOD_D);
+  R(c, x - 2, y - 2, 5, 3, "#33424f");
+  const sway = frame % 2 === 0 ? 0 : 1;
+  tri(c, x - 4 + sway, y - 13, 9, 12, "#e05a1e");
+  tri(c, x - 3 + sway, y - 10, 7, 9, "#f28c28");
+  tri(c, x - 1, y - 7, 4, 6, "#ffcd3b");
+  R(c, x, y - 4, 2, 3, "#fff3b0");
+}
+
+function crystals(c: Ctx, x: number, y: number, s: number) {
+  c.globalAlpha = 0.13;
+  ell(c, x + 3 * s, y + 6 * s, 11 * s, 8 * s, "#2fb9ff");
+  c.globalAlpha = 0.12;
+  ell(c, x + 3 * s, y + 6 * s, 6 * s, 5 * s, "#5ce1ff");
+  c.globalAlpha = 1;
+  tri(c, x, y, 6 * s, 12 * s, "#1668b5", false);
+  tri(c, x + 1, y + 2 * s, 3 * s, 9 * s, TURQ, false);
+  tri(c, x + 6 * s, y + 4 * s, 5 * s, 8 * s, "#1668b5", false);
+  tri(c, x + 7 * s, y + 5 * s, 3 * s, 6 * s, TURQ_L, false);
+  tri(c, x - 5 * s, y + 5 * s, 4 * s, 7 * s, TURQ, false);
+  R(c, x + 2, y + 3 * s, 1, 3, "#ffffff");
+  R(c, x + 8 * s, y + 6 * s, 1, 2, "#ffffff");
+}
+
+/** Sombra de contacto bajo muebles y orcos. */
+function contactShadow(c: Ctx, x: number, y: number, rx: number) {
+  c.globalAlpha = 0.4;
+  ell(c, x, y, rx, Math.max(2, rx * 0.22), "#000000");
+  c.globalAlpha = 1;
+}
+
+function cave(c: Ctx, seed: number, tint: string, frame: number, level: number) {
+  const rnd = mulberry(seed * 7919 + 13);
+  // Pared neo-retro: sombras índigo/pizarra en los bordes y centro
+  // cálido iluminado por antorchas y hornos (nada de negro plano).
+  const bands = ["#141033", "#241a4d", tint, tint, "#33204d"];
+  bands.forEach((col, i) => R(c, 0, i * 16, SW, 16, col));
+  // Ladrillo/piedra tallada con variación en la pared trasera.
+  for (let y = 14; y < FLOOR_Y; y += 8) {
+    const off = ((y / 8) % 2) * 10;
+    for (let x = -10 + off; x < SW; x += 20) {
+      c.globalAlpha = 0.14 + rnd() * 0.14;
+      R(c, x + 1, y + 1, 18, 6, rnd() > 0.5 ? "#a8b8e8" : "#0b0820");
+      c.globalAlpha = 0.16;
+      R(c, x + 1, y + 1, 18, 1, "#cdbcf5");
+      c.globalAlpha = 1;
+    }
+    R(c, 0, y, SW, 1, "rgba(11,8,32,0.35)");
+  }
+  // Luz cálida radial desde el centro de la sala (antorchas/hornos).
+  const glow = c.createRadialGradient(64, 50, 4, 64, 50, 82);
+  glow.addColorStop(0, "rgba(255,180,70,0.58)");
+  glow.addColorStop(0.45, "rgba(242,120,40,0.34)");
+  glow.addColorStop(0.8, "rgba(74,45,143,0.12)");
+  glow.addColorStop(1, "rgba(11,8,32,0.34)");
+  c.fillStyle = glow;
+  c.fillRect(0, 0, SW, FLOOR_Y);
+  // Estratos de roca: líneas onduladas de tonos alternos.
+  for (let i = 0; i < 7; i++) {
+    const y0 = 14 + i * 9 + rnd() * 4;
+    c.globalAlpha = 0.20;
+    for (let x = 0; x < SW; x += 4) {
+      R(c, x, y0 + Math.sin(x * 0.09 + seed + i) * 2, 4, 2, i % 2 ? "#2a1e5e" : "#ffcd75");
+    }
+    c.globalAlpha = 1;
+  }
+  // Vetas de mineral: turquesa y oro incrustados en la pared.
+  for (let i = 0; i < 16; i++) {
+    const x = rnd() * SW;
+    const y = 16 + rnd() * 56;
+    R(c, x, y, 2, 2, rnd() > 0.45 ? TURQ : rnd() > 0.5 ? GOLD_L : "#e879f9");
+    if (rnd() > 0.6) R(c, x + 2, y + 1, 1, 1, "#ffffff");
+  }
+  // textura de roca: manchas, piedras y grietas
+  for (let i = 0; i < 130; i++) {
+    const x = rnd() * SW;
+    const y = rnd() * FLOOR_Y;
+    const s = 1 + rnd() * 3;
+    R(c, x, y, s, s * 0.7, rnd() > 0.5 ? "#00000044" : "#ffffff14");
+  }
+  for (let i = 0; i < 14; i++) {
+    const x = rnd() * SW;
+    const y = 12 + rnd() * 58;
+    ell(c, x, y, 3 + rnd() * 5, 2 + rnd() * 3, "#00000033");
+    ell(c, x - 1, y - 1, 2 + rnd() * 3, 1 + rnd() * 2, "#ffffff10");
+  }
+  for (let i = 0; i < 6; i++) {
+    let x = rnd() * SW;
+    let y = rnd() * 30;
+    for (let j = 0; j < 7; j++) {
+      R(c, x, y, 1, 3, "#120a04");
+      x += rnd() * 4 - 2;
+      y += 3;
+    }
+  }
+  // estalactitas colgando del techo, con punta iluminada por las antorchas
+  for (let x = -4; x < SW; x += 7 + rnd() * 9) {
+    const len = 8 + rnd() * 15;
+    const w = 6 + rnd() * 7;
+    tri(c, x, 0, w, len, "#1a1438");
+    tri(c, x + 1, 0, w * 0.55, len * 0.8, "#33265e");
+    tri(c, x + w * 0.32, 0, w * 0.3, len * 0.62, "#57488f");
+    R(c, x + w / 2, len - 3, 2, 3, "#8a7ac9");
+    R(c, x + w / 2, len - 1, 1, 1, "#cdbcf5");
+    if (rnd() > 0.72) {
+      // musgo colgando
+      limb(c, x + w / 2, len - 2, x + w / 2 + rnd() * 4 - 2, len + 5 + rnd() * 5, 2, "#2d5a1e");
+      ell(c, x + w / 2, len + 4, 3, 2, "#37955f");
+    }
+  }
+  // Viñeta: esquinas en sombra para dar profundidad.
+  const vig = c.createRadialGradient(64, 44, 30, 64, 44, 94);
+  vig.addColorStop(0, "rgba(11,8,32,0)");
+  vig.addColorStop(0.75, "rgba(20,16,51,0.18)");
+  vig.addColorStop(1, "rgba(11,8,32,0.55)");
+  c.fillStyle = vig;
+  c.fillRect(0, 0, SW, FLOOR_Y);
+  // cristales turquesa brillantes
+  if (seed % 2 === 0 || level >= 3) crystals(c, 18 + (seed % 5) * 20, 16, 1);
+  if (level >= 4) crystals(c, 96, 20, 1);
+  // vigas de madera laterales con refuerzo diagonal
+  for (const x of [1, SW - 7]) {
+    R(c, x, 10, 6, FLOOR_Y - 10, WOOD_D);
+    R(c, x + 1, 10, 2, FLOOR_Y - 10, WOOD);
+    for (let y = 16; y < FLOOR_Y; y += 14) R(c, x, y, 6, 1, "#241407");
+  }
+  limb(c, 7, 26, 22, 12, 4, WOOD_D);
+  limb(c, SW - 7, 26, SW - 22, 12, 4, WOOD_D);
+  R(c, 0, 9, SW, 5, WOOD_D);
+  R(c, 0, 9, SW, 2, WOOD_XL);
+  // Tubería de cobre y cadenas colgantes (props con historia).
+  if (seed % 2 === 1) {
+    R(c, 0, 15, SW, 3, "#6b4a2a");
+    R(c, 0, 15, SW, 1, "#d98a4a");
+    for (let x = 12; x < SW; x += 28) R(c, x, 14, 4, 5, "#48596a");
+  }
+  for (const cx of [30 + (seed % 4) * 18, 92 - (seed % 3) * 14]) {
+    const links = 3 + (seed % 3);
+    for (let i = 0; i < links; i++) {
+      ell(c, cx, 16 + i * 5, 2, 3, i % 2 ? "#6b7f8f" : "#9fb4c4");
+      ell(c, cx, 16 + i * 5, 1, 1, "#241a4d");
+    }
+    R(c, cx - 1, 16 + links * 5, 3, 4, "#48596a");
+  }
+  // Columnas de roca índigo en los laterales: la sala está excavada
+  // en la cueva, como en la referencia.
+  for (const x of [0, SW - 7]) {
+    R(c, x, 0, 7, FLOOR_Y, "#241a4d");
+    for (let y = 4; y < FLOOR_Y; y += 9) {
+      R(c, x + (x === 0 ? 4 : 1), y, 3, 5, "#57488f");
+      R(c, x + 2, y + 4, 2, 2, "#141033");
+      R(c, x + (x === 0 ? 6 : 0), y + 2, 1, 3, "#8a7ac9");
+    }
+  }
+  // Franja de roca índigo en el techo de la sala.
+  R(c, 0, 0, SW, 5, "#141033");
+  R(c, 0, 5, SW, 1, "#57488f");
+  // Telarañas en las esquinas superiores.
+  for (const flip of [0, 1]) {
+    const cx = flip ? SW - 8 : 8;
+    const dir = flip ? -1 : 1;
+    c.globalAlpha = 0.5;
+    for (let i = 0; i < 4; i++) {
+      limb(c, cx, 12, cx + dir * (6 + i * 5), 12 + 16 - i * 4, 1, "#d8e6f2");
+    }
+    for (let r = 6; r <= 18; r += 6) {
+      for (let a = 0; a <= Math.PI / 2; a += 0.3) {
+        R(c, cx + dir * Math.cos(a) * r, 12 + Math.sin(a) * r, 1, 1, "#d8e6f2");
+      }
+    }
+    c.globalAlpha = 1;
+  }
+  // Herramientas y restos tirados por el suelo (historia del lugar).
+  const toolKind = seed % 3;
+  if (toolKind === 0) {
+    limb(c, 34, FLOOR_Y - 3, 44, FLOOR_Y - 6, 2, WOOD_L);
+    R(c, 43, FLOOR_Y - 9, 7, 4, "#6b7f8f");
+  } else if (toolKind === 1) {
+    limb(c, 88, FLOOR_Y - 3, 97, FLOOR_Y - 5, 2, BONE);
+    ell(c, 88, FLOOR_Y - 3, 2, 2, BONE);
+    ell(c, 97, FLOOR_Y - 5, 2, 2, BONE);
+  } else {
+    ell(c, 40, FLOOR_Y - 4, 6, 4, "#48596a");
+    R(c, 37, FLOOR_Y - 8, 6, 3, "#6b7f8f");
+  }
+  for (let i = 0; i < 8; i++) {
+    R(c, 10 + rnd() * (SW - 20), FLOOR_Y - 2 - rnd() * 3, 2, 1, "#8a7ac9aa");
+  }
+  // antorchas en las paredes
+  torch(c, 14, 34, frame);
+  if (level >= 2 || seed % 3 === 0) torch(c, SW - 14, 34, frame + 1);
+  // Primer plano: estalactitas oscuras y una cadena gruesa colgando
+  // por delante de la sala (capa de profundidad, como la referencia).
+  for (let x = -6; x < SW; x += 26 + rnd() * 18) {
+    const len = 8 + rnd() * 9;
+    const w = 10 + rnd() * 8;
+    tri(c, x, 0, w, len, "#0d0a24");
+    tri(c, x + w * 0.3, 0, w * 0.35, len * 0.7, "#241a4d");
+  }
+  const chainX = seed % 2 === 0 ? SW - 20 : 20;
+  for (let i = 0; i < 5; i++) {
+    ell(c, chainX, 4 + i * 6, 3, 4, i % 2 ? "#48596a" : "#6b7f8f");
+    ell(c, chainX, 4 + i * 6, 1, 2, "#120e2e");
+  }
+  limb(c, chainX, 34, chainX + 3, 40, 2, "#48596a");
+}
+
+function platform(c: Ctx, seed: number) {
+  const rnd = mulberry(seed * 31 + 7);
+  // Tablones de madera sobre losa gruesa de piedra tallada: la sala
+  // se apoya en una plataforma maciza, no en una franja fina.
+  R(c, 0, FLOOR_Y, SW, 5, WOOD);
+  R(c, 0, FLOOR_Y, SW, 2, WOOD_XL);
+  for (let x = 0; x < SW; x += 16) {
+    R(c, x, FLOOR_Y, 1, 5, WOOD_D);
+    R(c, x + 3, FLOOR_Y + 3, 9, 1, "#57402a");
+    R(c, x + 2, FLOOR_Y + 1, 1, 1, "#241407");
+    R(c, x + 13, FLOOR_Y + 1, 1, 1, "#241407");
+  }
+  c.globalAlpha = 0.16;
+  ell(c, 64, FLOOR_Y + 2, 54, 3, "#f28c28");
+  c.globalAlpha = 1;
+  // Losa de piedra tallada con bloques, remaches y filo iluminado.
+  R(c, 0, FLOOR_Y + 5, SW, SH - FLOOR_Y - 5, "#241a4d");
+  R(c, 0, FLOOR_Y + 5, SW, 2, "#57488f");
+  R(c, 0, FLOOR_Y + 7, SW, 1, "#141033");
+  for (let x = 0; x < SW; x += 21) {
+    R(c, x, FLOOR_Y + 5, 2, SH - FLOOR_Y - 5, "#141033");
+    R(c, x + 2, FLOOR_Y + 8, 17, 3, "#33265e");
+    R(c, x + 4, FLOOR_Y + 9, 2, 2, "#8a7ac9");
+    R(c, x + 15, FLOOR_Y + 9, 2, 2, "#57488f");
+    if (rnd() > 0.55) R(c, x + 8, FLOOR_Y + 11, 3, 2, rnd() > 0.5 ? TURQ : GOLD_L);
+  }
+  // Vigas de apoyo diagonales bajo la losa.
+  for (const x of [8, 58, 108]) {
+    R(c, x, FLOOR_Y + 5, 6, SH - FLOOR_Y - 5, WOOD_D);
+    R(c, x + 1, FLOOR_Y + 5, 2, SH - FLOOR_Y - 5, WOOD);
+    limb(c, x + 6, SH - 1, x + 16, FLOOR_Y + 6, 3, WOOD_D);
+  }
+  // Huesos y gemas incrustados en la piedra.
+  for (let i = 0; i < 3; i++) {
+    const x = 14 + rnd() * (SW - 28);
+    if (rnd() > 0.5) {
+      limb(c, x, SH - 4, x + 6, SH - 5, 2, BONE);
+      ell(c, x, SH - 4, 2, 2, BONE);
+    } else {
+      R(c, x, SH - 5, 2, 2, TURQ);
+    }
+  }
+}
+
+function ladder(c: Ctx, x: number, y0: number, y1: number) {
+  R(c, x, y0, 3, y1 - y0, WOOD);
+  R(c, x + 9, y0, 3, y1 - y0, WOOD);
+  for (let y = y0 + 3; y < y1; y += 7) R(c, x, y, 12, 2, WOOD_L);
+}
+
+function barrel(c: Ctx, x: number, y: number) {
+  ell(c, x + 7, y + 8, 8, 9, "#4a2a12");
+  ell(c, x + 7, y + 8, 7, 8, WOOD);
+  R(c, x, y + 3, 15, 2, "#33424f");
+  R(c, x, y + 11, 15, 2, "#33424f");
+  R(c, x + 4, y, 2, 16, WOOD_L);
+  ell(c, x + 7, y, 6, 2, WOOD_XL);
+}
+
+function crate(c: Ctx, x: number, y: number, s = 16) {
+  R(c, x, y, s, s, WOOD);
+  R(c, x, y, s, 3, WOOD_L);
+  R(c, x, y + s - 3, s, 3, WOOD_D);
+  R(c, x, y, 3, s, WOOD_D);
+  R(c, x + s - 3, y, 3, s, WOOD_D);
+  limb(c, x + 2, y + 2, x + s - 3, y + s - 3, 2, "#57402a");
+}
+
+function shelf(c: Ctx, x: number, y: number, w: number, rnd: () => number) {
+  R(c, x, y, w, 3, WOOD);
+  R(c, x, y, w, 1, WOOD_XL);
+  const cols = ["#c22e3e", "#37955f", "#2b7fd4", "#e8c04a", "#6b2d8f", "#d97c3f"];
+  let cx = x + 2;
+  while (cx < x + w - 5) {
+    const col = cols[Math.floor(rnd() * cols.length)] ?? cols[0]!;
+    const h = 7 + rnd() * 5;
+    R(c, cx, y - h, 5, h, col);
+    R(c, cx + 1, y - h + 1, 2, 3, "#ffffff88");
+    R(c, cx + 1, y - h - 2, 3, 2, WOOD_D);
+    cx += 7;
+  }
+}
+
+function table(c: Ctx, x: number, y: number, w: number) {
+  R(c, x, y, w, 4, WOOD_L);
+  R(c, x, y, w, 1, WOOD_XL);
+  R(c, x + 2, y + 4, 4, FLOOR_Y - y - 4, WOOD_D);
+  R(c, x + w - 6, y + 4, 4, FLOOR_Y - y - 4, WOOD_D);
+}
+
+function fire(c: Ctx, x: number, y: number, frame: number, s = 1) {
+  c.globalAlpha = 0.14;
+  ell(c, x, y - 6 * s, 27 * s, 18 * s, "#f28c28");
+  c.globalAlpha = 0.22;
+  ell(c, x, y - 6 * s, 17 * s, 12 * s, "#ff9a3b");
+  c.globalAlpha = 1;
+  const sway = frame % 2 === 0 ? 0 : 1;
+  tri(c, x - 8 * s + sway, y - 16 * s, 16 * s, 16 * s, "#c22e1e");
+  tri(c, x - 6 * s, y - 12 * s, 12 * s, 12 * s, "#e05a1e");
+  tri(c, x - 4 * s + sway, y - 9 * s, 8 * s, 9 * s, "#f28c28");
+  tri(c, x - 2 * s, y - 6 * s, 5 * s, 6 * s, "#ffcd3b");
+  R(c, x - 9 * s, y - 2, 18 * s, 3, WOOD_D);
+}
+
+function banner(c: Ctx, x: number, y: number, col: string) {
+  R(c, x - 2, y, 20, 2, WOOD_D);
+  R(c, x, y + 2, 16, 20, col);
+  tri(c, x, y + 22, 16, 6, col);
+  R(c, x, y + 2, 16, 2, "#ffffff33");
+  ell(c, x + 8, y + 11, 5, 5, BONE);
+  R(c, x + 5, y + 10, 2, 3, "#241407");
+  R(c, x + 10, y + 10, 2, 3, "#241407");
+  R(c, x + 6, y + 15, 5, 2, BONE);
+}
+
+function shield(c: Ctx, x: number, y: number) {
+  ell(c, x + 8, y + 8, 8, 8, "#6b7f8f");
+  ell(c, x + 8, y + 8, 6, 6, WOOD);
+  ell(c, x + 8, y + 8, 3, 3, "#9fb4c4");
+  R(c, x + 7, y + 2, 2, 12, "#c22e3e");
+}
+
+function spearRack(c: Ctx, x: number, y: number) {
+  for (let i = 0; i < 3; i++) {
+    const sx = x + i * 7;
+    R(c, sx, y, 2, FLOOR_Y - y, WOOD_L);
+    tri(c, sx - 2, y - 9, 6, 10, "#c9d9e6", false);
+  }
+  R(c, x - 3, FLOOR_Y - 8, 24, 3, WOOD_D);
+}
+
+function mushroom(c: Ctx, x: number, y: number, s: number, col: string, light: string) {
+  c.globalAlpha = 0.20;
+  ell(c, x, y - 13 * s, 17 * s, 12 * s, col);
+  c.globalAlpha = 0.16;
+  ell(c, x, y - 13 * s, 11 * s, 8 * s, light);
+  c.globalAlpha = 1;
+  R(c, x - 3 * s, y - 12 * s, 6 * s, 12 * s, "#f2e4c8");
+  R(c, x + 1 * s, y - 12 * s, 2 * s, 12 * s, "#c9b896");
+  ell(c, x, y - 13 * s, 11 * s, 7 * s, col);
+  ell(c, x - 2 * s, y - 15 * s, 7 * s, 4 * s, light);
+  ell(c, x - 5 * s, y - 16 * s, 2 * s, 1 * s, "#f2e8ff");
+  ell(c, x + 4 * s, y - 14 * s, 2 * s, 1 * s, "#f2e8ff");
+  ell(c, x, y - 18 * s, 2 * s, 1 * s, "#f2e8ff");
+}
+
+const TINTS: Record<RoomType, string> = {
+  cocina: "#66290f",
+  destileria: "#14423d",
+  generador: "#4d3712",
+  granja: "#2c3d1c",
+  forja: "#571f10",
+  taller: "#38264d",
+  dormitorio: "#47244d",
+  entrenamiento: "#572c10",
+  biblioteca: "#2a3860",
+  enfermeria: "#3f4022",
+  radio: "#14423d",
+  almacen: "#4d3712",
+};
+
+function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
+  const rnd = mulberry(seed * 104729 + 3);
+  switch (type) {
+    case "cocina": {
+      // caldero sobre fogata con carne asándose, estantería y verduras
+      limb(c, 52, 22, 84, 22, 3, WOOD_D);
+      R(c, 66, 22, 2, 8, "#33424f");
+      ell(c, 68, 36, 11, 7, "#8a3b1e");
+      ell(c, 68, 34, 9, 5, "#b6542a");
+      ell(c, 64, 32, 4, 2, "#f2a65e");
+      fire(c, 68, FLOOR_Y, frame);
+      ell(c, 68, 58, 17, 13, "#1c1c22");
+      ell(c, 68, 56, 16, 11, "#2e2e38");
+      ell(c, 68, 48, 15, 4, "#48596a");
+      ell(c, 68, 48, 12, 3, "#d97c3f");
+      R(c, 60, 52, 3, 8, "#5a6a7a");
+      shelf(c, 92, 38, 30, rnd);
+      shelf(c, 92, 56, 30, rnd);
+      crate(c, 96, FLOOR_Y - 15, 24);
+      ell(c, 103, FLOOR_Y - 16, 6, 4, "#37955f");
+      ell(c, 112, FLOOR_Y - 16, 6, 4, "#c22e3e");
+      ell(c, 108, FLOOR_Y - 19, 6, 4, "#7cc24a");
+      barrel(c, 30, FLOOR_Y - 17);
+      table(c, 8, 62, 26);
+      ell(c, 21, 60, 7, 3, BONE);
+      ell(c, 21, 59, 5, 2, "#b6542a");
+      break;
+    }
+    case "destileria": {
+      // alambique de cobre con tuberías, barriles y botellas
+      ell(c, 70, 56, 20, 18, "#7a3b16");
+      ell(c, 68, 54, 18, 16, "#b6542a");
+      ell(c, 61, 46, 8, 7, "#d97c3f");
+      tri(c, 58, 22, 24, 18, "#8a4a20", false);
+      R(c, 66, 16, 8, 8, "#6b7f8f");
+      limb(c, 74, 18, 102, 18, 4, "#9fb4c4");
+      limb(c, 102, 18, 102, 44, 4, "#9fb4c4");
+      R(c, 96, 44, 12, 16, "#2b7fd4");
+      R(c, 98, 46, 3, 12, "#bdeaff");
+      fire(c, 70, FLOOR_Y + 2, frame, 0.8);
+      barrel(c, 24, FLOOR_Y - 17);
+      barrel(c, 106, FLOOR_Y - 17);
+      shelf(c, 8, 40, 34, rnd);
+      ell(c, 70, 62, 6, 4, "#41a6f6");
+      break;
+    }
+    case "generador": {
+      // generador con núcleo brillante, engranajes y cables
+      R(c, 48, 34, 44, 44, "#33424f");
+      R(c, 48, 34, 44, 5, "#48596a");
+      R(c, 52, 44, 36, 28, "#1c2833");
+      c.globalAlpha = 0.35;
+      ell(c, 70, 58, 20, 16, "#ffcd3b");
+      c.globalAlpha = 1;
+      ell(c, 70, 58, 12, 12, "#b97e1e");
+      ell(c, 70, 58, 9, 9, "#ffcd3b");
+      ell(c, 70, 58, 5, 5, "#fff3b0");
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + (frame % 2) * 0.4;
+        R(c, 70 + Math.cos(a) * 13 - 2, 58 + Math.sin(a) * 13 - 2, 4, 4, "#6b7f8f");
+      }
+      limb(c, 56, 34, 56, 18, 4, "#6b7f8f");
+      limb(c, 84, 34, 84, 18, 4, "#6b7f8f");
+      if (frame % 2 === 0) {
+        limb(c, 58, 20, 68, 26, 2, "#73eff7");
+        limb(c, 68, 26, 80, 19, 2, "#73eff7");
+      }
+      crate(c, 10, FLOOR_Y - 16, 16);
+      barrel(c, 104, FLOOR_Y - 17);
+      R(c, 14, 40, 18, 12, "#241407");
+      R(c, 16, 42, 14, 3, "#37955f");
+      R(c, 16, 47, 9, 3, "#e8c04a");
+      break;
+    }
+    case "granja": {
+      // hongos morados grandes en cajas de madera, como la referencia
+      crate(c, 36, FLOOR_Y - 14, 30);
+      crate(c, 72, FLOOR_Y - 14, 30);
+      crate(c, 8, FLOOR_Y - 12, 24);
+      mushroom(c, 48, FLOOR_Y - 13, 1.5, "#a21caf", "#e879f9");
+      mushroom(c, 63, FLOOR_Y - 13, 1.1, "#db2777", "#f472b6");
+      mushroom(c, 84, FLOOR_Y - 13, 1.4, "#7c3aed", "#c084fc");
+      mushroom(c, 97, FLOOR_Y - 13, 0.9, "#0891b2", "#22d3ee");
+      mushroom(c, 20, FLOOR_Y - 11, 1.1, "#c026d3", "#f0abfc");
+      // enredaderas colgando
+      for (let i = 0; i < 6; i++) {
+        const x = 14 + i * 19 + rnd() * 6;
+        limb(c, x, 14, x + rnd() * 6 - 3, 30 + rnd() * 12, 2, "#2d5a1e");
+        ell(c, x, 26 + rnd() * 10, 3, 2, "#37955f");
+      }
+      R(c, 108, FLOOR_Y - 10, 9, 10, "#6b7f8f");
+      limb(c, 117, FLOOR_Y - 8, 123, FLOOR_Y - 13, 2, "#48596a");
+      torch(c, 116, 52, frame);
+      break;
+    }
+    case "forja": {
+      // horno de ladrillo con fuego, yunque, barril y escudo
+      R(c, 8, 30, 40, FLOOR_Y - 30, "#4a2a22");
+      for (let y = 34; y < FLOOR_Y; y += 7) {
+        R(c, 8, y, 40, 1, "#2c1810");
+        for (let x = 14 + ((y / 7) % 2) * 8; x < 46; x += 16) R(c, x, y - 6, 1, 6, "#2c1810");
+      }
+      ell(c, 28, 58, 15, 17, "#170d04");
+      fire(c, 28, FLOOR_Y - 2, frame, 1.15);
+      R(c, 20, 18, 16, 14, "#3d221a");
+      R(c, 18, 16, 20, 4, "#57402a");
+      // yunque con espada al rojo
+      R(c, 62, FLOOR_Y - 8, 26, 6, "#33424f");
+      R(c, 68, FLOOR_Y - 16, 14, 9, "#48596a");
+      R(c, 58, FLOOR_Y - 15, 34, 5, "#6b7f8f");
+      R(c, 58, FLOOR_Y - 15, 34, 2, "#c9d9e6");
+      limb(c, 66, FLOOR_Y - 17, 88, FLOOR_Y - 24, 3, frame % 2 ? "#ff8a3b" : "#ffcd3b");
+      if (frame % 2 === 0) {
+        R(c, 74, FLOOR_Y - 26, 2, 2, "#fff3b0");
+        R(c, 82, FLOOR_Y - 20, 2, 2, "#ffcd3b");
+      }
+      barrel(c, 98, FLOOR_Y - 17);
+      shield(c, 104, 34);
+      spearRack(c, 52, 44);
+      break;
+    }
+    case "taller": {
+      table(c, 44, 58, 52);
+      // engranaje grande en la pared
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + (frame % 2) * 0.39;
+        R(c, 70 + Math.cos(a) * 15 - 3, 36 + Math.sin(a) * 15 - 3, 6, 6, "#8a6a2a");
+      }
+      ell(c, 70, 36, 15, 15, "#b98a3b");
+      ell(c, 70, 36, 11, 11, "#8a6a2a");
+      ell(c, 70, 36, 5, 5, "#241407");
+      R(c, 52, 48, 12, 10, "#48596a");
+      R(c, 78, 46, 10, 12, "#6b2d8f");
+      ell(c, 83, 44, 4, 4, TURQ);
+      shelf(c, 8, 42, 30, rnd);
+      crate(c, 8, FLOOR_Y - 16, 16);
+      crate(c, 104, FLOOR_Y - 16, 16);
+      crate(c, 108, FLOOR_Y - 30, 13);
+      torch(c, 112, 40, frame);
+      break;
+    }
+    case "dormitorio": {
+      // literas con mantas de colores, cofre, lanzas y escudo
+      for (const bx of [14, 62]) {
+        R(c, bx, 24, 6, FLOOR_Y - 24, WOOD_D);
+        R(c, bx + 1, 24, 2, FLOOR_Y - 24, WOOD_L);
+        R(c, bx + 36, 24, 6, FLOOR_Y - 24, WOOD_D);
+        R(c, bx + 37, 24, 2, FLOOR_Y - 24, WOOD_L);
+        R(c, bx, 24, 42, 4, WOOD);
+        for (const by of [40, 64]) {
+          R(c, bx, by, 42, 5, WOOD);
+          R(c, bx + 2, by - 6, 38, 6, bx === 14 ? "#2b7fd4" : "#c22e3e");
+          R(c, bx + 2, by - 6, 12, 6, "#efe3c8");
+          R(c, bx + 16, by - 6, 24, 2, "#ffffff44");
+        }
+      }
+      crate(c, 106, FLOOR_Y - 15, 17);
+      R(c, 106, FLOOR_Y - 15, 17, 4, GOLD_D);
+      R(c, 112, FLOOR_Y - 12, 4, 5, GOLD);
+      spearRack(c, 108, 40);
+      shield(c, 46, 16);
+      ell(c, 70, FLOOR_Y - 2, 20, 3, "#7a1e2e");
+      ell(c, 70, FLOOR_Y - 2, 14, 2, "#9e2233");
+      // calavera en la pared
+      ell(c, 24, 20, 5, 5, BONE);
+      R(c, 21, 19, 2, 3, "#241407");
+      R(c, 26, 19, 2, 3, "#241407");
+      break;
+    }
+    case "entrenamiento": {
+      // muñeco de práctica, diana, estandarte con calavera y troncos
+      banner(c, 84, 16, "#9e2233");
+      R(c, 58, 36, 7, FLOOR_Y - 36, WOOD_D);
+      R(c, 50, 44, 24, 6, WOOD);
+      ell(c, 61, 32, 8, 8, "#c9ae74");
+      ell(c, 61, 32, 6, 6, "#e8d5a8");
+      for (let i = 0; i < 5; i++) tri(c, 52 + i * 4, 38, 3, 6, "#9fb4c4", false);
+      R(c, 54, 52, 16, 12, "#7a4a20");
+      R(c, 54, 52, 16, 3, "#9a6530");
+      if (frame % 2 === 0) {
+        R(c, 48, 40, 2, 2, "#fff3b0");
+        R(c, 74, 46, 2, 2, "#ffcd3b");
+      }
+      // diana
+      limb(c, 104, 58, 98, FLOOR_Y, 3, WOOD_D);
+      limb(c, 104, 58, 112, FLOOR_Y, 3, WOOD_D);
+      ell(c, 104, 48, 13, 13, "#c9ae74");
+      ell(c, 104, 48, 10, 10, "#e8d5a8");
+      ell(c, 104, 48, 7, 7, "#c22e3e");
+      ell(c, 104, 48, 4, 4, "#e8d5a8");
+      ell(c, 104, 48, 2, 2, "#c22e3e");
+      spearRack(c, 14, 42);
+      limb(c, 24, FLOOR_Y - 4, 44, FLOOR_Y - 8, 5, WOOD_D);
+      limb(c, 28, FLOOR_Y - 10, 46, FLOOR_Y - 5, 5, WOOD);
+      ell(c, 25, FLOOR_Y - 5, 3, 3, "#c9ae74");
+      break;
+    }
+    case "biblioteca": {
+      for (const bx of [10, 46, 82]) {
+        R(c, bx, 20, 34, FLOOR_Y - 20, WOOD_D);
+        for (const sy of [38, 56, FLOOR_Y - 2]) {
+          R(c, bx, sy, 34, 3, WOOD);
+          let cx = bx + 3;
+          while (cx < bx + 28) {
+            const cols = ["#c22e3e", "#2b7fd4", "#37955f", "#6b2d8f", "#e8c04a", "#b6542a"];
+            const col = cols[Math.floor(rnd() * cols.length)] ?? cols[0]!;
+            const h = 11 + rnd() * 4;
+            R(c, cx, sy - h, 4, h, col);
+            R(c, cx, sy - h, 4, 2, "#ffffff55");
+            cx += 5;
+          }
+        }
+      }
+      table(c, 52, 64, 30);
+      R(c, 60, 58, 14, 6, "#efe3c8");
+      R(c, 66, 58, 1, 6, "#c9ae74");
+      torch(c, 118, 36, frame);
+      crystals(c, 24, 14, 1);
+      break;
+    }
+    case "enfermeria": {
+      banner(c, 56, 14, "#e8e0cc");
+      R(c, 60, 22, 8, 16, "#c22e3e");
+      R(c, 56, 26, 16, 8, "#c22e3e");
+      // camilla
+      R(c, 16, 62, 48, 6, WOOD);
+      R(c, 18, 56, 44, 7, "#e8e0cc");
+      R(c, 18, 56, 14, 7, "#fff");
+      R(c, 34, 56, 28, 7, "#7cc2a8");
+      R(c, 20, 68, 4, 10, WOOD_D);
+      R(c, 56, 68, 4, 10, WOOD_D);
+      shelf(c, 84, 42, 36, rnd);
+      shelf(c, 84, 60, 36, rnd);
+      barrel(c, 100, FLOOR_Y - 17);
+      ell(c, 76, FLOOR_Y - 6, 9, 6, "#6b7f8f");
+      ell(c, 76, FLOOR_Y - 8, 8, 3, "#41a6f6");
+      break;
+    }
+    case "radio": {
+      // consola con diales, altavoz y antena con ondas
+      R(c, 40, 48, 52, 30, "#33424f");
+      R(c, 40, 48, 52, 5, "#48596a");
+      R(c, 45, 57, 24, 12, "#173a36");
+      ell(c, 57, 63, 5, 5, TURQ);
+      R(c, 57, 63, 6, 1, "#eafffb");
+      for (let i = 0; i < 4; i++) {
+        ell(c, 76 + (i % 2) * 9, 60 + Math.floor(i / 2) * 9, 3, 3, i === frame % 4 ? "#ffcd3b" : "#6b7f8f");
+      }
+      limb(c, 84, 48, 108, 14, 3, "#9fb4c4");
+      ell(c, 109, 13, 3, 3, "#e03a2e");
+      if (frame % 2 === 0) {
+        R(c, 114, 8, 3, 3, TURQ);
+        R(c, 118, 14, 3, 3, TURQ_L);
+        R(c, 112, 20, 2, 2, TURQ);
+      }
+      ell(c, 22, 44, 12, 12, "#48596a");
+      ell(c, 22, 44, 9, 9, "#6b7f8f");
+      ell(c, 22, 44, 4, 4, "#241407");
+      crate(c, 104, FLOOR_Y - 16, 16);
+      barrel(c, 12, FLOOR_Y - 17);
+      break;
+    }
+    case "almacen": {
+      crate(c, 14, FLOOR_Y - 22, 22);
+      crate(c, 18, FLOOR_Y - 42, 18);
+      crate(c, 44, FLOOR_Y - 18, 18);
+      crate(c, 88, FLOOR_Y - 22, 22);
+      barrel(c, 66, FLOOR_Y - 17);
+      barrel(c, 112, FLOOR_Y - 17);
+      // sacos
+      ell(c, 52, FLOOR_Y - 8, 9, 8, "#a8845a");
+      ell(c, 52, FLOOR_Y - 15, 4, 3, "#8a6a42");
+      ell(c, 82, FLOOR_Y - 7, 8, 7, "#96754c");
+      // cofre con oro
+      R(c, 24, 30, 26, 14, WOOD);
+      ell(c, 37, 30, 13, 6, WOOD_L);
+      R(c, 24, 29, 26, 3, GOLD_D);
+      R(c, 34, 30, 6, 7, GOLD);
+      ell(c, 30, 24, 4, 3, GOLD_L);
+      ell(c, 42, 23, 4, 3, GOLD);
+      shelf(c, 84, 40, 36, rnd);
+      break;
+    }
+  }
+}
+
+/** Detalle extra por sala: sombras de contacto y decoración propia. */
+function roomPropsExtra(c: Ctx, type: RoomType, frame: number, seed: number) {
+  const rnd = mulberry(seed * 31 + type.length * 977);
+  // Sombras de contacto genéricas bajo la zona de muebles.
+  contactShadow(c, 26, FLOOR_Y - 1, 20);
+  contactShadow(c, 68, FLOOR_Y - 1, 24);
+  contactShadow(c, 106, FLOOR_Y - 1, 18);
+  switch (type) {
+    case "cocina": {
+      // Jamones colgando, frascos de especias y gato de cueva dormido.
+      for (const x of [22, 34]) {
+        R(c, x + 3, 14, 1, 6, "#9fb4c4");
+        ell(c, x + 4, 25, 5, 6, "#8a3b1e");
+        ell(c, x + 3, 23, 3, 4, "#b6542a");
+      }
+      for (let i = 0; i < 4; i++) {
+        R(c, 94 + i * 7, 30, 5, 7, ["#c22e3e", "#37955f", "#e8c04a", "#6b2d8f"][i] ?? "#c22e3e");
+        R(c, 95 + i * 7, 28, 3, 2, WOOD_D);
+      }
+      ell(c, 112, FLOOR_Y - 4, 8, 4, "#3a3a44");
+      ell(c, 106, FLOOR_Y - 6, 4, 3, "#4a4a55");
+      tri(c, 103, FLOOR_Y - 11, 3, 4, "#3a3a44", false);
+      tri(c, 108, FLOOR_Y - 11, 3, 4, "#3a3a44", false);
+      break;
+    }
+    case "destileria": {
+      // Botellas azules en fila, goteo y barriles de agua con reflejo.
+      for (let i = 0; i < 5; i++) {
+        const x = 12 + i * 7;
+        R(c, x, 28, 5, 9, "#1e5a9e");
+        R(c, x + 1, 25, 3, 3, "#41a6f6");
+        R(c, x + 1, 30, 1, 5, "#bdeaff");
+      }
+      ell(c, 31, FLOOR_Y - 18, 7, 2, "#41a6f6");
+      ell(c, 113, FLOOR_Y - 18, 7, 2, "#41a6f6");
+      R(c, 101, 50 + (frame % 2) * 4, 2, 4, "#73eff7");
+      // Charco con reflejo bajo el alambique.
+      c.globalAlpha = 0.35;
+      ell(c, 70, FLOOR_Y - 2, 22, 3, "#2b7fd4");
+      c.globalAlpha = 1;
+      break;
+    }
+    case "generador": {
+      // Rueda dentada lateral, cables por el suelo y panel de palancas.
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        R(c, 24 + Math.cos(a) * 11 - 2, 52 + Math.sin(a) * 11 - 2, 5, 5, "#8a6a2a");
+      }
+      ell(c, 24, 52, 11, 11, "#b98a3b");
+      ell(c, 24, 52, 7, 7, "#6b4a1a");
+      ell(c, 24, 52, 3, 3, "#241407");
+      limb(c, 34, 62, 52, FLOOR_Y - 3, 3, "#1c1c22");
+      limb(c, 88, 70, 108, FLOOR_Y - 3, 3, "#1c1c22");
+      R(c, 104, 34, 18, 22, "#33424f");
+      for (let i = 0; i < 3; i++) {
+        limb(c, 108 + i * 6, 50, 106 + i * 6 + (i === frame % 3 ? 3 : 0), 40, 2, "#9fb4c4");
+        ell(c, 106 + i * 6 + (i === frame % 3 ? 3 : 0), 39, 2, 2, "#c22e3e");
+      }
+      break;
+    }
+    case "granja": {
+      // Luciérnagas entre hongos, carretilla y regadera de repuesto.
+      for (let i = 0; i < 7; i++) {
+        const x = 12 + rnd() * 104;
+        const y = 30 + rnd() * 34;
+        c.globalAlpha = 0.5;
+        ell(c, x, y, 3, 3, "#a7f070");
+        c.globalAlpha = 1;
+        R(c, x, y, 1, 1, "#eaffd0");
+      }
+      R(c, 100, FLOOR_Y - 12, 18, 8, "#37955f");
+      R(c, 102, FLOOR_Y - 14, 14, 4, "#4a3418");
+      ell(c, 104, FLOOR_Y - 2, 3, 3, "#241407");
+      limb(c, 116, FLOOR_Y - 8, 124, FLOOR_Y - 14, 2, WOOD_L);
+      break;
+    }
+    case "forja": {
+      // Espadas en la pared, cubo de temple con vapor y pila de carbón.
+      for (const x of [98, 108]) {
+        limb(c, x, 20, x + 3, 38, 3, "#c9d9e6");
+        limb(c, x - 2, 36, x + 6, 36, 2, GOLD_D);
+      }
+      R(c, 50, FLOOR_Y - 12, 13, 12, "#48596a");
+      ell(c, 56, FLOOR_Y - 12, 6, 2, "#41a6f6");
+      ell(c, 40, FLOOR_Y - 4, 12, 5, "#1c1c22");
+      ell(c, 36, FLOOR_Y - 7, 6, 4, "#2e2e38");
+      ell(c, 45, FLOOR_Y - 6, 5, 3, "#101014");
+      R(c, 38, FLOOR_Y - 9, 2, 2, "#e05a1e");
+      break;
+    }
+    case "taller": {
+      // Herramientas colgadas: sierra, llave, martillo y planos.
+      R(c, 12, 18, 26, 20, "#57402a");
+      R(c, 14, 20, 22, 16, "#6b4a2a");
+      for (let i = 0; i < 6; i++) tri(c, 15 + i * 3, 30, 3, 4, "#c9d9e6");
+      R(c, 15, 25, 18, 5, "#9fb4c4");
+      limb(c, 96, 20, 102, 32, 3, "#9fb4c4");
+      ell(c, 95, 19, 3, 3, "#c9d9e6");
+      limb(c, 108, 22, 104, 34, 3, WOOD_L);
+      R(c, 102, 17, 10, 6, "#6b7f8f");
+      R(c, 44, 22, 20, 15, "#e8d5a8");
+      R(c, 47, 25, 14, 1, "#2b7fd4");
+      R(c, 47, 29, 10, 1, "#2b7fd4");
+      ell(c, 58, 33, 3, 3, "#2b7fd4");
+      break;
+    }
+    case "dormitorio": {
+      // Alfombra, vela, juguete de hueso y cartel de "no molestar".
+      ell(c, 64, FLOOR_Y - 2, 30, 4, "#53216e");
+      ell(c, 64, FLOOR_Y - 2, 22, 3, "#6b2d8f");
+      R(c, 116, FLOOR_Y - 10, 4, 8, "#e8dcc0");
+      tri(c, 115, FLOOR_Y - 16, 6, 7, "#f28c28");
+      R(c, 117, FLOOR_Y - 13, 2, 3, "#fff3b0");
+      limb(c, 20, FLOOR_Y - 3, 28, FLOOR_Y - 5, 2, BONE);
+      ell(c, 20, FLOOR_Y - 3, 2, 2, BONE);
+      ell(c, 28, FLOOR_Y - 5, 2, 2, BONE);
+      R(c, 52, 16, 24, 10, WOOD);
+      R(c, 55, 19, 18, 2, "#ffcd75");
+      R(c, 58, 22, 12, 2, "#d8b98a");
+      break;
+    }
+    case "entrenamiento": {
+      // Pesas de piedra, cuerda de saltar y trofeo de colmillos.
+      ell(c, 22, FLOOR_Y - 7, 8, 7, "#48596a");
+      ell(c, 22, FLOOR_Y - 7, 5, 4, "#6b7f8f");
+      R(c, 30, FLOOR_Y - 9, 12, 4, WOOD_D);
+      ell(c, 46, FLOOR_Y - 7, 8, 7, "#48596a");
+      limb(c, 86, 24, 96, 34, 2, "#c9ae74");
+      limb(c, 96, 34, 106, 24, 2, "#c9ae74");
+      for (let i = 0; i < 3; i++) tri(c, 88 + i * 6, 16, 4, 8, BONE);
+      R(c, 86, 14, 20, 3, GOLD_D);
+      break;
+    }
+    case "biblioteca": {
+      // Escalera de biblioteca, vela, globo y pila de libros.
+      limb(c, 104, 22, 112, FLOOR_Y, 3, WOOD_L);
+      limb(c, 114, 22, 120, FLOOR_Y, 3, WOOD_L);
+      for (let i = 0; i < 5; i++) R(c, 105 + i, 32 + i * 10, 12, 2, WOOD);
+      ell(c, 30, 30, 9, 9, "#2b7fd4");
+      ell(c, 27, 27, 5, 4, "#37955f");
+      ell(c, 34, 34, 4, 3, "#7cc24a");
+      R(c, 28, 39, 4, 6, WOOD_D);
+      for (let i = 0; i < 3; i++) {
+        R(c, 8, FLOOR_Y - 6 - i * 5, 16 - i * 2, 5, ["#c22e3e", "#2b7fd4", "#37955f"][i] ?? "#c22e3e");
+      }
+      break;
+    }
+    case "enfermeria": {
+      // Frascos de pociones, segunda camilla y planta medicinal.
+      for (let i = 0; i < 4; i++) {
+        const x = 86 + i * 9;
+        ell(c, x + 3, 36, 4, 4, ["#c22e3e", "#37955f", "#6b2d8f", "#41a6f6"][i] ?? "#c22e3e");
+        R(c, x + 2, 30, 2, 3, "#bdeaff");
+      }
+      R(c, 14, 40, 40, 5, WOOD);
+      R(c, 16, 35, 36, 6, "#e8e0cc");
+      R(c, 16, 35, 12, 6, "#fff");
+      R(c, 30, 35, 22, 6, "#e8a8b8");
+      R(c, 108, FLOOR_Y - 10, 10, 10, "#b6542a");
+      for (let i = 0; i < 5; i++) {
+        limb(c, 113, FLOOR_Y - 10, 106 + i * 4, FLOOR_Y - 20 - rnd() * 5, 2, "#37955f");
+      }
+      break;
+    }
+    case "radio": {
+      // Mapa de la cueva, auriculares colgados y antena interior.
+      R(c, 8, 16, 30, 22, "#e8d5a8");
+      R(c, 11, 19, 24, 16, "#c9ae74");
+      limb(c, 13, 32, 22, 24, 2, "#c22e3e");
+      limb(c, 22, 24, 31, 29, 2, "#c22e3e");
+      R(c, 30, 27, 3, 3, "#c22e3e");
+      limb(c, 100, 30, 106, 22, 3, "#33424f");
+      limb(c, 112, 30, 106, 22, 3, "#33424f");
+      R(c, 98, 29, 5, 8, "#48596a");
+      R(c, 110, 29, 5, 8, "#48596a");
+      break;
+    }
+    case "almacen": {
+      // Pila de oro, sacos etiquetados y barril de provisiones.
+      ell(c, 58, FLOOR_Y - 3, 16, 5, GOLD_D);
+      ell(c, 58, FLOOR_Y - 5, 12, 4, GOLD);
+      ell(c, 54, FLOOR_Y - 7, 5, 3, GOLD_L);
+      R(c, 48, FLOOR_Y - 16, 8, 6, "#e8d5a8");
+      R(c, 50, FLOOR_Y - 14, 4, 2, "#8a6a3a");
+      for (let i = 0; i < 5; i++) {
+        R(c, 20 + rnd() * 80, FLOOR_Y - 4 - rnd() * 3, 3, 2, GOLD_L);
+      }
+      break;
+    }
+  }
+}
+
+/** Decoración de nivel: alfombra, estandarte y remates dorados. */
+function levelDecor(c: Ctx, level: number, seed: number) {
+  if (level >= 3) {
+    ell(c, 64, FLOOR_Y + 3, 34, 4, "#7a1e2e");
+    ell(c, 64, FLOOR_Y + 3, 26, 3, "#9e2233");
+    banner(c, 8 + (seed % 3) * 4, 14, "#53216e");
+  }
+  if (level >= 5) {
+    R(c, 0, FLOOR_Y, SW, 2, GOLD_D);
+    for (let x = 8; x < SW; x += 24) {
+      ell(c, x, FLOOR_Y + 1, 2, 2, GOLD_L);
+    }
+    crystals(c, 104, 12, 1);
+    torch(c, 64, 30, seed);
+  }
+}
+
+export function roomSceneCanvas(
+  type: RoomType,
+  level: number,
+  frame: number,
+  seed: number,
+): HTMLCanvasElement {
+  const f = ((frame % 2) + 2) % 2;
+  return cachedCanvas(`room6-${type}-${level}-${f}-${seed}`, SW, SH, (c) => {
+    cave(c, seed, TINTS[type], f, level);
+    platform(c, seed);
+    // Mobiliario grande a altura completa de la celda: los props se
+    // escalan anclados al suelo (horno, caldero, literas y cajas de
+    // hongos ocupan la sala de arriba abajo, como la referencia).
+    c.save();
+    c.translate(64, FLOOR_Y);
+    c.scale(1.14, 1.17);
+    c.translate(-64, -FLOOR_Y);
+    roomProps(c, type, f, seed);
+    roomPropsExtra(c, type, f, seed);
+    c.restore();
+    levelDecor(c, level, seed);
+    if (seed % 3 === 1) ladder(c, SW - 15, FLOOR_Y + 2, SH);
+  });
+}
+
+export function roomScene(
+  type: RoomType,
+  level: number,
+  frame: number,
+  seed: number,
+): string {
+  const f = ((frame % 2) + 2) % 2;
+  const key = `room6-${type}-${level}-${f}-${seed}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const url = roomSceneCanvas(type, level, f, seed).toDataURL("image/png");
+  cache.set(key, url);
+  return url;
+}
+
+/** Miniatura de sala para paneles: la misma escena decorada. */
+export function roomIcon(type: RoomType): string {
+  return roomScene(type, 2, 0, 5);
+}
+
+/** Fósil incrustado en la roca: amonite en espiral, costillas o helecho. */
+function fossil(c: Ctx, x: number, y: number, kind: number) {
+  c.globalAlpha = 0.85;
+  if (kind === 0) {
+    // Amonite: espiral de hueso sobre sombra de la cavidad.
+    ell(c, x, y, 9, 8, "#0b0820aa");
+    for (let a = 0; a < Math.PI * 5; a += 0.35) {
+      const r = 1 + a * 1.15;
+      R(c, x + Math.cos(a) * r, y + Math.sin(a) * r * 0.85, 2, 2, "#d8c9a3");
+    }
+    ell(c, x, y, 2, 2, "#efe3c8");
+  } else if (kind === 1) {
+    // Costillas de una bestia antigua.
+    limb(c, x - 12, y, x + 12, y - 2, 2, "#d8c9a3");
+    for (let i = 0; i < 5; i++) {
+      const rx = x - 9 + i * 5;
+      limb(c, rx, y - 1, rx - 3, y + 9, 2, "#c9b896");
+      limb(c, rx, y - 1, rx - 2, y - 8, 1, "#c9b89688");
+    }
+  } else {
+    // Helecho fosilizado.
+    limb(c, x, y + 10, x + 2, y - 10, 2, "#b8a888");
+    for (let i = 0; i < 6; i++) {
+      const fy = y + 7 - i * 3;
+      limb(c, x + 1, fy, x - 7 + i, fy - 4, 1, "#c9b896");
+      limb(c, x + 1, fy, x + 9 - i, fy - 4, 1, "#c9b896");
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+/** Veta de cristal azul ramificada que recorre la pared. */
+function crystalVein(c: Ctx, rnd: () => number, x0: number, y0: number) {
+  let x = x0;
+  let y = y0;
+  const dir = rnd() > 0.5 ? 1 : -1;
+  c.globalAlpha = 0.08;
+  ell(c, x0 + dir * 14, y0 + 12, 20, 12, "#2fb9ff");
+  c.globalAlpha = 1;
+  for (let i = 0; i < 16; i++) {
+    R(c, x, y, 3, 2, "#1668b5");
+    R(c, x + 1, y, 2, 1, TURQ_L);
+    if (i % 4 === 2) {
+      // Rama lateral con cristalito.
+      let bx = x;
+      let by = y;
+      for (let j = 0; j < 5; j++) {
+        R(c, bx, by, 2, 1, TURQ);
+        bx += dir * 2;
+        by -= 2;
+      }
+      tri(c, bx - 2, by - 5, 4, 6, TURQ, false);
+      R(c, bx, by - 4, 1, 2, "#ffffff");
+    }
+    x += dir * (2 + rnd() * 3);
+    y += 2 + rnd() * 2.5;
+    if (x < 4 || x > SW - 6 || y > SH - 8) break;
+  }
+}
+
+/**
+ * Roca sin excavar: pared continua de estratos ondulados (pizarra
+ * oscura, índigo y marrón) con grietas, fósiles incrustados, vetas de
+ * cristal azul brillante y un pico grabado tenue que marca la celda
+ * como excavable. Cada celda varía con su semilla: nada de botones.
+ */
+export function rockSceneCanvas(seed: number): HTMLCanvasElement {
+  return cachedCanvas(`rock5-${seed}`, SW, SH, (c) => {
+    const rnd = mulberry(seed * 6151 + 29);
+    // Estratos ondulados: bandas con borde irregular, no rectángulos.
+    const strata = [
+      "#2e2440", "#4a3428", "#241a4d", "#3a2c50", "#57402e",
+      "#1e2a4a", "#33265e", "#463226", "#241a4d", "#171233",
+    ];
+    const phase = rnd() * 10;
+    strata.forEach((col, i) => {
+      const y0 = i * 10 - 4;
+      c.fillStyle = col;
+      c.beginPath();
+      c.moveTo(0, SH);
+      for (let x = 0; x <= SW; x += 8) {
+        c.lineTo(x, y0 + Math.sin(x * 0.055 + phase + i * 1.7) * 3.5);
+      }
+      c.lineTo(SW, SH);
+      c.closePath();
+      c.fill();
+      // Filo claro del estrato (luz rasante de la cueva).
+      c.globalAlpha = 0.20;
+      for (let x = 0; x < SW; x += 4) {
+        R(c, x, y0 + Math.sin(x * 0.055 + phase + i * 1.7) * 3.5, 4, 1, "#cdbcf5");
+      }
+      c.globalAlpha = 1;
+    });
+    // Grano de roca: manchas, guijarros y huecos.
+    for (let i = 0; i < 200; i++) {
+      const s = 1 + rnd() * 4;
+      R(c, rnd() * SW, rnd() * SH, s, s * 0.7, rnd() > 0.5 ? "#00000055" : "#ffffff12");
+    }
+    for (let i = 0; i < 16; i++) {
+      const x = rnd() * SW;
+      const y = rnd() * SH;
+      ell(c, x, y, 4 + rnd() * 8, 3 + rnd() * 5, "#00000044");
+      ell(c, x - 2, y - 2, 3 + rnd() * 4, 2 + rnd() * 2, "#8a7ac966");
+    }
+    // Grietas ramificadas.
+    for (let i = 0; i < 6; i++) {
+      let x = rnd() * SW;
+      let y = rnd() * 36;
+      for (let j = 0; j < 10; j++) {
+        R(c, x, y, 2, 4, "#0b0820");
+        R(c, x + 2, y + 1, 1, 3, "#57488f88");
+        if (j === 5 && rnd() > 0.4) limb(c, x, y, x + (rnd() * 16 - 8), y + 8, 1, "#0b0820");
+        x += rnd() * 5 - 2.5;
+        y += 4;
+      }
+    }
+    // Fósiles y vetas de cristal: la pared cuenta su historia.
+    fossil(c, 24 + (seed % 4) * 26, 30 + (seed % 3) * 18, seed % 3);
+    if (seed % 2 === 0) fossil(c, 96 - (seed % 3) * 18, 66, (seed + 1) % 3);
+    crystalVein(c, rnd, 14 + (seed % 5) * 20, 16 + (seed % 3) * 10);
+    if (seed % 3 !== 1) crystalVein(c, rnd, 104 - (seed % 4) * 16, 44);
+    // Cristales azules brillantes incrustados.
+    crystals(c, 44 + (seed % 4) * 12, 52 + (seed % 2) * 10, 1.5);
+    if (seed % 2 === 0) crystals(c, 14 + (seed % 4) * 26, 74, 0.9);
+    if (seed % 3 === 1) crystals(c, 100, 22, 0.9);
+    // Pepitas de oro y marcas de pico antiguas.
+    for (let i = 0; i < 12; i++) {
+      R(c, rnd() * SW, 18 + rnd() * 64, 2, 2, rnd() > 0.5 ? GOLD_L : TURQ);
+    }
+    for (let i = 0; i < 9; i++) {
+      const x = rnd() * SW;
+      const y = 22 + rnd() * 54;
+      limb(c, x, y, x + 5, y + 3, 1, "#00000077");
+      limb(c, x + 1, y + 4, x + 6, y + 7, 1, "#00000077");
+      limb(c, x, y - 1, x + 5, y + 2, 1, "#ffffff22");
+    }
+    // Pico grabado tenue en el centro: señal de «aquí se excava».
+    c.globalAlpha = 0.30;
+    limb(c, 56, 62, 70, 44, 3, "#0b0820");
+    limb(c, 55, 61, 69, 43, 1, "#a8ecff");
+    for (let i = 0; i <= 10; i++) {
+      const px = 52 + i * 2.4;
+      const py = 40 + Math.abs(i - 5) * 1.3;
+      R(c, px, py, 3, 3, "#0b0820");
+      R(c, px, py - 1, 3, 1, "#a8ecff");
+    }
+    c.globalAlpha = 1;
+    // Estalactitas de primer plano y suelo de escombros.
+    for (let x = -4; x < SW; x += 8 + rnd() * 10) {
+      const len = 10 + rnd() * 20;
+      const w = 7 + rnd() * 8;
+      tri(c, x, 0, w, len, "#120e2e");
+      tri(c, x + 1, 0, w * 0.55, len * 0.8, "#33265e");
+      R(c, x + w / 2, len - 2, 1, 2, "#8a7ac9");
+    }
+    R(c, 0, SH - 7, SW, 7, "#141033");
+    for (let i = 0; i < 30; i++) {
+      R(c, rnd() * SW, SH - 7 + rnd() * 5, 3, 2, rnd() > 0.5 ? "#4a3a8f" : "#57402e");
+    }
+    if (seed % 4 === 2) {
+      ell(c, 96, SH - 13, 6, 5, BONE);
+      R(c, 93, SH - 14, 2, 3, "#241407");
+      R(c, 98, SH - 14, 2, 3, "#241407");
+      limb(c, 84, SH - 9, 92, SH - 11, 2, BONE);
+    }
+    const vig = c.createRadialGradient(64, 48, 26, 64, 48, 94);
+    vig.addColorStop(0, "rgba(11,8,32,0)");
+    vig.addColorStop(1, "rgba(11,8,32,0.5)");
+    c.fillStyle = vig;
+    c.fillRect(0, 0, SW, SH);
+  });
+}
+
+export function rockScene(seed: number): string {
+  const key = `rock5-${seed}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const url = rockSceneCanvas(seed).toDataURL("image/png");
+  cache.set(key, url);
+  return url;
+}

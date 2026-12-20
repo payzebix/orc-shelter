@@ -1,0 +1,1114 @@
+// Refugio en un solo lienzo (canvas) con capas:
+//  - Capa estática cacheada: cueva + decoración de las 24 celdas se
+//    dibuja una vez en un canvas fuera de pantalla y se reutiliza;
+//    solo se reconstruye si cambia el tamaño o una sala/nivel.
+//  - Capa dinámica por frame: orcos trabajando/caminando, llamas,
+//    humo, cristales, luciérnagas, bocadillos y polvo. Solo se
+//    redibuja la franja visible en pantalla.
+// Optimización: DPR limitado a 2 (y a ~4 Mpx de lienzo), bucle
+// pausado con la pestaña oculta o el juego en pausa, y calidad
+// adaptativa: si el FPS cae se reducen partículas y resolución.
+
+import { memo, useEffect, useRef, useState } from "react";
+import {
+  MAX_WORKERS, ROOMS, roomProduction, roomWorkers,
+  type GameState, type Orc, type RoomType,
+} from "./engine";
+import {
+  iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
+} from "./sprites";
+
+export interface Walker {
+  id: number; // id del orco
+  fromCell: number | null;
+  toCell: number | null;
+  fromIndex: number;
+  toIndex: number;
+  skin: number;
+  hair: number;
+  shirt: string;
+}
+
+export interface Burst {
+  id: number;
+  cell: number;
+  kind: "build" | "upgrade";
+}
+
+export interface PerfInfo {
+  fps: number;
+  canvasW: number;
+  canvasH: number;
+  dpr: number;
+  quality: string;
+}
+
+interface Props {
+  game: GameState;
+  powered: Set<number>;
+  assigning: number | null;
+  paused: boolean;
+  walkers: Walker[];
+  bursts: Burst[];
+  onCellTap: (cell: number) => void;
+  onOrcTap: (orc: Orc) => void;
+  onWalkDone: (orcId: number) => void;
+  onPerf: (perf: PerfInfo) => void;
+}
+
+const TOTAL_CELLS = 24;
+
+function colsForWidth(w: number): number {
+  if (w >= 1024) return 4;
+  if (w >= 640) return 3;
+  return 2;
+}
+
+/**
+ * Columnas según el aspecto disponible para que el refugio completo
+ * (24 celdas 4:3) quepa sin scroll: aspecto total = cols²/18.
+ * En horizontal 16:9 salen 7-8 columnas, como la referencia.
+ */
+function colsForAspect(w: number, h: number): number {
+  if (!w) return 2;
+  if (!h) return colsForWidth(w);
+  const target = Math.sqrt(18 * (w / h));
+  return Math.max(2, Math.min(8, Math.round(target)));
+}
+
+/** Posición del puesto de un orco dentro de su celda (fracciones). */
+function postFrac(index: number): { x: number; feet: number } {
+  return { x: 0.155 + index * 0.23, feet: 0.875 };
+}
+
+export function Shelter({
+  game, powered, assigning, paused, walkers, bursts,
+  onCellTap, onOrcTap, onWalkDone, onPerf,
+}: Props) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [avail, setAvail] = useState({ w: 0, h: 0 });
+  const cols = colsForAspect(avail.w, avail.h);
+  const rows = TOTAL_CELLS / cols;
+  // Tamaño del refugio ajustado al hueco disponible (sin scroll).
+  const innerW = avail.w
+    ? Math.min(avail.w, avail.h ? avail.h * ((cols * cols) / 18) : avail.w)
+    : 0;
+  const size = { w: innerW, h: innerW ? (innerW * 18) / (cols * cols) : 0 };
+
+  // Referencias vivas para el bucle (sin reiniciarlo en cada render).
+  const stateRef = useRef({ game, powered, assigning, paused, walkers, bursts });
+  stateRef.current = { game, powered, assigning, paused, walkers, bursts };
+  const callbacksRef = useRef({ onWalkDone, onPerf });
+  callbacksRef.current = { onWalkDone, onPerf };
+  const sizeRef = useRef({ w: 0, h: 0, cols: 2 });
+  sizeRef.current = { w: size.w, h: size.h, cols };
+
+  const animTimeRef = useRef(0);
+  const qualityRef = useRef(2); // 2 alta, 1 media, 0 baja
+  const [quality, setQuality] = useState(2);
+  const staticRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
+  const burstSeenRef = useRef<Set<number>>(new Set());
+  const burstFxRef = useRef<{ cell: number; kind: string; start: number; seed: number }[]>([]);
+  const walkerStartRef = useRef<Map<number, number>>(new Map());
+  const walkerDoneRef = useRef<Set<number>>(new Set());
+
+  const reducedMotion = useRef(
+    typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  ).current;
+
+  // Medir el contenedor (las columnas dependen del ancho real).
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setAvail((prev) =>
+        Math.abs(prev.w - rect.width) > 1 || Math.abs(prev.h - rect.height) > 1
+          ? { w: rect.width, h: rect.height }
+          : prev,
+      );
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const cellsSig = game.cells.map((r) => (r ? `${r.type}:${r.level}` : "rock")).join("|");
+
+  // Bucle de animación.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || size.w < 10) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const { w: W, h: H } = size;
+    const area = Math.max(1, W * H);
+    const qualityCap = quality === 2 ? 2 : quality === 1 ? 1.5 : 1.25;
+    const dpr = Math.max(
+      1,
+      Math.min(qualityCap, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / area)),
+    );
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+
+    let raf = 0;
+    const gradCache = new Map<string, CanvasGradient>();
+    let running = true;
+    let lastTs = performance.now();
+    let frames = 0;
+    let fpsWindowStart = performance.now();
+    let slowFrames = 0;
+
+    const buildStatic = (): HTMLCanvasElement => {
+      const key = `${Math.round(W)}x${Math.round(H)}@${dpr.toFixed(2)}:${cellsSig}`;
+      if (staticRef.current?.key === key) return staticRef.current.canvas;
+      const off = document.createElement("canvas");
+      off.width = Math.round(W * dpr);
+      off.height = Math.round(H * dpr);
+      const c = off.getContext("2d");
+      if (c) {
+        c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        c.imageSmoothingEnabled = false;
+        const cellW = W / cols;
+        const cellH = cellW * 0.75;
+        const { game: g } = stateRef.current;
+        g.cells.forEach((room, cell) => {
+          const x = (cell % cols) * cellW;
+          const y = Math.floor(cell / cols) * cellH;
+          const img = room
+            ? roomSceneCanvas(room.type, room.level, 0, cell)
+            : rockSceneCanvas(cell);
+          c.drawImage(img, x, y, cellW, cellH);
+        });
+        // Costuras de roca oscuras entre celdas (nada de bordes cian):
+        // la pared se lee continua, con sombra y un filo tenue.
+        c.fillStyle = "rgba(11,8,32,0.55)";
+        for (let i = 1; i < cols; i++) c.fillRect(i * cellW - 1, 0, 2, H);
+        for (let i = 1; i < TOTAL_CELLS / cols; i++) c.fillRect(0, i * cellH - 1, W, 2);
+        c.fillStyle = "rgba(168,184,232,0.10)";
+        for (let i = 1; i < cols; i++) c.fillRect(i * cellW + 1, 0, 1, H);
+        for (let i = 1; i < TOTAL_CELLS / cols; i++) c.fillRect(0, i * cellH + 1, W, 1);
+        // Escaleras verticales de madera uniendo las filas, sobre las
+        // costuras entre columnas (como la referencia).
+        const ladderCols = [...new Set([Math.round(cols / 3), Math.round((2 * cols) / 3)])]
+          .filter((i) => i > 0 && i < cols);
+        for (const i of ladderCols) {
+          const lx = i * cellW - 8;
+          c.fillStyle = "rgba(11,8,32,0.45)";
+          c.fillRect(lx - 2, 0, 20, H);
+          c.fillStyle = "#3a1e0c";
+          c.fillRect(lx, 0, 4, H);
+          c.fillRect(lx + 12, 0, 4, H);
+          c.fillStyle = "#9a6530";
+          c.fillRect(lx + 1, 0, 2, H);
+          c.fillRect(lx + 13, 0, 2, H);
+          c.fillStyle = "#c08a44";
+          for (let y = 8; y < H; y += 16) c.fillRect(lx, y, 16, 4);
+          c.fillStyle = "#7a4a20";
+          for (let y = 11; y < H; y += 16) c.fillRect(lx, y, 16, 1);
+        }
+        // Pozo de escalera a la derecha: por ahí suben y bajan los orcos.
+        const shaftX = W - 15;
+        c.globalAlpha = 0.85;
+        c.fillStyle = "#141033";
+        c.fillRect(shaftX - 3, 0, 18, H);
+        c.globalAlpha = 1;
+        c.fillStyle = "#7a4a20";
+        c.fillRect(shaftX, 0, 3, H);
+        c.fillRect(shaftX + 9, 0, 3, H);
+        c.fillStyle = "#c08a44";
+        for (let y = 6; y < H; y += 14) c.fillRect(shaftX, y, 12, 3);
+      }
+      staticRef.current = { key, canvas: off };
+      return off;
+    };
+
+    const draw = (t: number) => {
+      const { game: g, assigning: assigningId, walkers: walkerList, bursts: burstList } =
+        stateRef.current;
+      const cellW = W / cols;
+      const cellH = cellW * 0.75;
+      const q = qualityRef.current;
+
+      // Franja visible (con margen): el resto no se redibuja.
+      const rect = canvas.getBoundingClientRect();
+      const visTop = Math.max(0, -rect.top - 180);
+      const visBot = Math.min(H, window.innerHeight - rect.top + 180);
+      if (visBot <= visTop) return;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, visTop, W, visBot - visTop);
+      ctx.clip();
+      const staticLayer = buildStatic();
+      ctx.drawImage(
+        staticLayer,
+        0, visTop * dpr, W * dpr, (visBot - visTop) * dpr,
+        0, visTop, W, visBot - visTop,
+      );
+
+      const cellXY = (cell: number) => ({
+        x: (cell % cols) * cellW,
+        y: Math.floor(cell / cols) * cellH,
+      });
+      const inView = (y: number) => y > visTop - cellH && y < visBot + cellH;
+      const sx = (cell: number, sceneX: number) => cellXY(cell).x + (sceneX / 128) * cellW;
+      const sy = (cell: number, sceneY: number) => cellXY(cell).y + (sceneY / 96) * cellH;
+
+      // --- Ambiente por sala: llamas, humo, cristales, efectos de oficio
+      g.cells.forEach((room, cell) => {
+        const { y: cellY } = cellXY(cell);
+        if (!inView(cellY)) return;
+        const workers = roomWorkers(g, cell);
+        const working = workers.length > 0;
+        const phase = cell * 1.37;
+
+        // Luz dinámica 2D con identidad por sala: naranja de forja y
+        // cocina, morado bioluminiscente de granja, cian de destilería
+        // y radio, amarillo del generador, violeta tenue del dormitorio.
+        if (room) {
+          const LIGHT: Record<string, [string, number]> = {
+            forja: ["255,130,40", 0.34], cocina: ["255,150,50", 0.30],
+            granja: ["217,70,239", 0.22], destileria: ["65,200,246", 0.20],
+            generador: ["255,205,59", 0.26], biblioteca: ["120,130,255", 0.18],
+            enfermeria: ["140,230,160", 0.16], radio: ["92,225,255", 0.20],
+            dormitorio: ["150,110,230", 0.14], entrenamiento: ["255,170,70", 0.20],
+            almacen: ["255,200,90", 0.18], taller: ["115,239,247", 0.18],
+          };
+          const [rgb, strength] = LIGHT[room.type] ?? ["255,170,60", 0.18];
+          const flicker = 0.85 + 0.15 * Math.sin(t * 0.01 + phase * 3);
+          const hx = sx(cell, room.type === "forja" ? 34 : 64);
+          const hy = sy(cell, 52);
+          const gKey = `halo-${cell}-${room.type}`;
+          let halo = gradCache.get(gKey);
+          if (!halo) {
+            halo = ctx.createRadialGradient(hx, hy, 2, hx, hy, cellW * 0.95);
+            halo.addColorStop(0, `rgba(${rgb},${strength})`);
+            halo.addColorStop(0.45, `rgba(${rgb},${strength * 0.45})`);
+            halo.addColorStop(0.75, `rgba(${rgb},${strength * 0.18})`);
+            halo.addColorStop(1, `rgba(${rgb},0)`);
+            gradCache.set(gKey, halo);
+          }
+          ctx.globalAlpha = flicker;
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(hx, hy, cellW * 0.95, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        // Cristales azules pulsando (en roca, la columna central).
+        if (!room || cell % 2 === 0 || room.level >= 3) {
+          const cx = room ? sx(cell, 24 + (cell % 5) * 20) : sx(cell, 58 + (cell % 3) * 10);
+          const cy = room ? sy(cell, 22) : sy(cell, 54);
+          const pulse = 0.08 + 0.08 * (0.5 + 0.5 * Math.sin(t * 0.0022 + phase));
+          ctx.globalAlpha = pulse;
+          ctx.fillStyle = "#2fb9ff";
+          ctx.beginPath();
+          ctx.arc(cx, cy, cellW * 0.085, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        if (!room) return;
+
+        // Llamas de antorcha parpadeando con resplandor.
+        const torchXs = room.level >= 2 || cell % 3 === 0 ? [14, 114] : [14];
+        for (const tx of torchXs) {
+          const fx = sx(cell, tx);
+          const fy = sy(cell, 24);
+          const flick = Math.sin(t * 0.021 + phase + tx) + Math.sin(t * 0.047 + tx * 2);
+          const r = cellW * (0.075 + flick * 0.008);
+          const grad = ctx.createRadialGradient(fx, fy, 1, fx, fy, r * 2.4);
+          grad.addColorStop(0, "rgba(255,205,59,0.5)");
+          grad.addColorStop(0.5, "rgba(242,140,40,0.22)");
+          grad.addColorStop(1, "rgba(242,140,40,0)");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(fx, fy, r * 2.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#f28c28";
+          const fh = cellH * (0.085 + flick * 0.008);
+          ctx.beginPath();
+          ctx.moveTo(fx - r * 0.42, fy + fh * 0.5);
+          ctx.lineTo(fx + flick * 1.2, fy - fh * 0.7);
+          ctx.lineTo(fx + r * 0.42, fy + fh * 0.5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "#ffcd3b";
+          ctx.fillRect(fx - 2, fy - fh * 0.25, 4, fh * 0.6);
+        }
+
+        // Humo / vapor subiendo (cocina, forja, destilería).
+        const smokeAt: Record<string, [number, number]> = {
+          cocina: [68, 44], forja: [28, 16], destileria: [70, 14],
+        };
+        const smokePos = smokeAt[room.type];
+        if (smokePos && (working || room.type === "forja")) {
+          const puffs = q === 2 ? 7 : q === 1 ? 5 : 3;
+          for (let i = 0; i < puffs; i++) {
+            const cyc = ((t * 0.00016 + i / puffs + phase * 0.1) % 1 + 1) % 1;
+            const px = sx(cell, smokePos[0]) + Math.sin(cyc * 6 + phase) * cellW * 0.03 * cyc;
+            const py = sy(cell, smokePos[1]) - cyc * cellH * 0.34;
+            const pr = cellW * (0.02 + cyc * 0.055);
+            ctx.globalAlpha = 0.34 * (1 - cyc) * Math.min(1, cyc * 5);
+            ctx.fillStyle = room.type === "cocina" ? "#e8e0cc" : "#9fb4c4";
+            ctx.beginPath();
+            ctx.arc(px, py, pr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        if (room.type === "granja") {
+          // Resplandor bioluminiscente magenta de los hongos.
+          const gx = sx(cell, 62);
+          const gy = sy(cell, 52);
+          const gp = 0.13 + 0.06 * Math.sin(t * 0.003 + phase);
+          const ggrad = ctx.createRadialGradient(gx, gy, 2, gx, gy, cellW * 0.42);
+          ggrad.addColorStop(0, `rgba(217,70,239,${gp})`);
+          ggrad.addColorStop(1, "rgba(217,70,239,0)");
+          ctx.fillStyle = ggrad;
+          ctx.beginPath();
+          ctx.arc(gx, gy, cellW * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (!working) return;
+        const workFrame = Math.floor(t / 280 + cell) % 4;
+
+        // Efectos de trabajo por oficio.
+        if ((room.type === "forja" || room.type === "taller") && workFrame === 2) {
+          // Chispas del martillazo.
+          const ox = sx(cell, room.type === "forja" ? 75 : 62);
+          const oy = sy(cell, 62);
+          for (let i = 0; i < (q === 0 ? 4 : 9); i++) {
+            const a = (i / 9) * Math.PI - Math.PI;
+            const dist = ((t * 0.09 + i * 37) % 26) * (cellW / 190);
+            ctx.fillStyle = i % 2 ? "#ffcd3b" : "#fff3b0";
+            ctx.fillRect(ox + Math.cos(a) * dist, oy + Math.sin(a) * dist * 0.7 - dist * 0.4, 3, 3);
+          }
+        } else if (room.type === "granja") {
+          // Gotas de riego sobre los hongos.
+          for (let i = 0; i < (q === 0 ? 6 : 14); i++) {
+            const cyc = ((t * 0.0011 + i * 0.173) % 1 + 1) % 1;
+            const px = sx(cell, 40 + ((i * 53) % 58));
+            const py = sy(cell, 46) + cyc * cellH * 0.3;
+            ctx.globalAlpha = 0.85 * (1 - cyc * 0.4);
+            ctx.fillStyle = "#41a6f6";
+            ctx.fillRect(px, py, 2.5, 5);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "entrenamiento" && workFrame === 2) {
+          // Impacto contra el muñeco.
+          const ox = sx(cell, 61);
+          const oy = sy(cell, 48);
+          ctx.fillStyle = "#fff3b0";
+          for (let i = 0; i < 6; i++) {
+            const a = (i / 6) * Math.PI * 2;
+            const dist = cellW * 0.055;
+            ctx.fillRect(ox + Math.cos(a) * dist - 2, oy + Math.sin(a) * dist - 2, 4, 4);
+          }
+        } else if (room.type === "generador") {
+          // Arcos eléctricos entre las bobinas + núcleo pulsante.
+          const pulse = 0.25 + 0.2 * Math.sin(t * 0.008 + phase);
+          ctx.globalAlpha = pulse;
+          ctx.fillStyle = "#ffcd3b";
+          ctx.beginPath();
+          ctx.arc(sx(cell, 70), sy(cell, 58), cellW * 0.11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          if (Math.floor(t / 240 + cell) % 3 !== 0) {
+            ctx.strokeStyle = "#73eff7";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            let px = sx(cell, 56);
+            let py = sy(cell, 18);
+            ctx.moveTo(px, py);
+            for (let i = 1; i <= 4; i++) {
+              px = sx(cell, 56 + i * 7);
+              py = sy(cell, 18) + Math.sin(t * 0.05 + i * 2.4) * cellH * 0.035;
+              ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+          }
+        } else if (room.type === "radio") {
+          // Ondas saliendo de la antena.
+          const ax = sx(cell, 109);
+          const ay = sy(cell, 13);
+          for (let i = 0; i < 3; i++) {
+            const cyc = ((t * 0.00045 + i / 3) % 1 + 1) % 1;
+            ctx.globalAlpha = 0.65 * (1 - cyc);
+            ctx.strokeStyle = "#2fb9ff";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(ax, ay, 4 + cyc * cellW * 0.16, -0.9, 0.9);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "enfermeria") {
+          // Cruces de curación flotando.
+          for (let i = 0; i < 3; i++) {
+            const cyc = ((t * 0.0004 + i / 3 + phase * 0.07) % 1 + 1) % 1;
+            const px = sx(cell, 34 + i * 22);
+            const py = sy(cell, 58) - cyc * cellH * 0.3;
+            ctx.globalAlpha = 0.9 * (1 - cyc);
+            ctx.fillStyle = "#a7f070";
+            ctx.fillRect(px - 1.5, py - 5, 3, 10);
+            ctx.fillRect(px - 5, py - 1.5, 10, 3);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "biblioteca") {
+          // Brillos de estudio sobre la mesa.
+          for (let i = 0; i < 4; i++) {
+            const cyc = ((t * 0.0006 + i * 0.29) % 1 + 1) % 1;
+            const px = sx(cell, 52 + i * 9);
+            const py = sy(cell, 58) - cyc * cellH * 0.22;
+            ctx.globalAlpha = 0.9 * Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#ffcd75";
+            ctx.fillRect(px - 2, py, 4, 2);
+            ctx.fillRect(px - 1, py - 2, 2, 6);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "destileria") {
+          // Goteo del alambique al barril.
+          const cyc = ((t * 0.0009 + phase * 0.1) % 1 + 1) % 1;
+          ctx.fillStyle = "#5ce1ff";
+          ctx.fillRect(sx(cell, 101), sy(cell, 46) + cyc * cellH * 0.2, 3, 5);
+        } else if (room.type === "cocina") {
+          // Caldero burbujeante: burbujas que suben y estallan.
+          for (let i = 0; i < (q === 0 ? 4 : 8); i++) {
+            const cyc = ((t * 0.0016 + i * 0.31 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 58 + ((i * 37) % 20));
+            const py = sy(cell, 50) - cyc * cellH * 0.09;
+            ctx.globalAlpha = 0.9 * (1 - cyc * 0.5);
+            ctx.fillStyle = i % 2 ? "#f2a65e" : "#ffe0b0";
+            ctx.beginPath();
+            ctx.arc(px, py, 1.5 + cyc * 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "forja") {
+          // Brasas subiendo del horno entre martillazos.
+          for (let i = 0; i < (q === 0 ? 5 : 11); i++) {
+            const cyc = ((t * 0.0009 + i * 0.23 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 28) + Math.sin(cyc * 7 + i * 2) * cellW * 0.035;
+            const py = sy(cell, 66) - cyc * cellH * 0.42;
+            ctx.globalAlpha = 0.95 * (1 - cyc);
+            ctx.fillStyle = i % 3 === 0 ? "#fff3b0" : i % 3 === 1 ? "#ffcd3b" : "#f28c28";
+            ctx.fillRect(px, py, 2.5, 2.5);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "entrenamiento") {
+          // Polvo levantado alrededor del muñeco de práctica.
+          for (let i = 0; i < (q === 0 ? 4 : 8); i++) {
+            const cyc = ((t * 0.0007 + i * 0.29 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 44 + ((i * 41) % 36)) + Math.sin(cyc * 5 + i) * 4;
+            const py = sy(cell, 76) - cyc * cellH * 0.16;
+            ctx.globalAlpha = 0.30 * (1 - cyc);
+            ctx.fillStyle = "#c9ae74";
+            ctx.beginPath();
+            ctx.arc(px, py, 2 + cyc * 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "almacen") {
+          // Destellos en la pila de oro.
+          for (let i = 0; i < 3; i++) {
+            const cyc = ((t * 0.0008 + i * 0.37) % 1 + 1) % 1;
+            ctx.globalAlpha = Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#fff3b0";
+            const px = sx(cell, 46 + i * 13);
+            const py = sy(cell, 70);
+            ctx.fillRect(px - 3, py, 6, 2);
+            ctx.fillRect(px - 1, py - 2, 2, 6);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        // Bocadillo de producción que aparece y sube.
+        const def = ROOMS[room.type];
+        if (def.prod) {
+          const cyc = ((t * 0.00022 + cell * 0.618) % 1 + 1) % 1;
+          if (cyc < 0.55) {
+            const k = cyc / 0.55;
+            const bx = sx(cell, 52);
+            const by = sy(cell, 34) - k * cellH * 0.13;
+            const bw = cellW * 0.17;
+            const bh = bw * 0.82;
+            ctx.globalAlpha = Math.min(1, k * 6) * (1 - Math.max(0, k - 0.75) * 4);
+            ctx.fillStyle = "#fff8e8";
+            ctx.strokeStyle = "#171233";
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.rect(bx - bw / 2, by - bh / 2, bw, bh);
+            ctx.fill();
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(bx - bw * 0.18, by + bh / 2);
+            ctx.lineTo(bx - bw * 0.05, by + bh / 2 + bh * 0.32);
+            ctx.lineTo(bx + bw * 0.14, by + bh / 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.drawImage(iconCanvas(def.prod), bx - bw * 0.32, by - bw * 0.32, bw * 0.64, bw * 0.64);
+            ctx.globalAlpha = 1;
+          }
+        }
+      });
+
+      // --- Luciérnagas / polvo flotando por la cueva
+      const motes = q === 2 ? 26 : q === 1 ? 14 : 6;
+      for (let i = 0; i < motes; i++) {
+        const seedX = ((i * 137.5) % 100) / 100;
+        const seedY = ((i * 89.3) % 100) / 100;
+        const px = seedX * W + Math.sin(t * 0.0004 + i * 1.7) * 16;
+        const py = seedY * H + Math.cos(t * 0.00031 + i * 2.3) * 12;
+        if (py < visTop || py > visBot) continue;
+        ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 0.003 + i * 2.1));
+        ctx.fillStyle = i % 3 === 0 ? "#a7f070" : i % 3 === 1 ? "#ffcd75" : "#5ce1ff";
+        ctx.fillRect(px, py, 2.5, 2.5);
+      }
+      ctx.globalAlpha = 1;
+
+      // --- Orcos en su puesto
+      const walkingIds = new Set(walkerList.map((wk) => wk.id));
+      const drawOrcAt = (
+        skin: number, hair: number, shirt: string, frame: number,
+        tool: RoomType | null,
+        variant: number, pose: "work" | "walk",
+        cx: number, feetY: number, flip: boolean,
+      ) => {
+        const orcW = cellW * 0.225;
+        const orcH = (orcW * 56) / 48;
+        // Sombra de contacto.
+        ctx.globalAlpha = 0.42;
+        ctx.fillStyle = "#000000";
+        ctx.beginPath();
+        ctx.ellipse(cx, feetY + 2, orcW * 0.34, orcH * 0.055, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        const img = orcSpriteCanvas(skin, hair, shirt, frame, tool, variant, pose);
+        ctx.save();
+        if (flip) {
+          ctx.translate(cx, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(img, -orcW / 2, feetY - orcH, orcW, orcH);
+        } else {
+          ctx.drawImage(img, cx - orcW / 2, feetY - orcH, orcW, orcH);
+        }
+        ctx.restore();
+        return orcH;
+      };
+
+      g.orcs.forEach((orc) => {
+        if (orc.room === null || walkingIds.has(orc.id)) return;
+        const room = g.cells[orc.room];
+        if (!room) return;
+        const workers = roomWorkers(g, orc.room);
+        const idx = workers.findIndex((o) => o.id === orc.id);
+        const { x: cellX, y: cellY } = cellXY(orc.room);
+        if (!inView(cellY)) return;
+        const post = postFrac(Math.max(0, idx));
+        // Idle vivo: balanceo y respiración; cada oficio a su ritmo
+        // (martillazo rápido, remover el caldero lento, guardia en
+        // entrenamiento apoyado que se mece entre golpes).
+        const sway = room.type === "dormitorio" ? 0 : Math.sin(t * 0.0016 + orc.id * 2.1) * 1.6;
+        const bob = room.type === "dormitorio"
+          ? Math.sin(t * 0.0011 + orc.id) * 0.8
+          : Math.abs(Math.sin(t * 0.0028 + orc.id * 1.7)) * 1.8;
+        const cx = cellX + post.x * cellW + sway;
+        const feetY = cellY + post.feet * cellH - bob;
+        const incidentHere = g.incident?.cell === orc.room;
+        const FRAME_MS: Record<string, number> = {
+          forja: 230, taller: 250, entrenamiento: 320, cocina: 380,
+          granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
+        };
+        const frame = incidentHere
+          ? Math.floor(t / 150 + orc.id) % 4
+          : Math.floor(t / (FRAME_MS[room.type] ?? 300) + orc.id) % 4;
+        const jitter = incidentHere ? Math.sin(t * 0.06 + orc.id) * 2.5 : 0;
+        const orcH = drawOrcAt(
+          orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
+          orc.id, "work", cx + jitter, feetY, false,
+        );
+        // Z flotantes al dormir.
+        if (room.type === "dormitorio") {
+          for (let i = 0; i < 3; i++) {
+            const cyc = ((t * 0.00035 + i / 3 + orc.id * 0.21) % 1 + 1) % 1;
+            ctx.globalAlpha = 0.95 * (1 - cyc);
+            ctx.fillStyle = "#ffffff";
+            ctx.font = `${Math.round(cellW * (0.055 + cyc * 0.05))}px "Press Start 2P", monospace`;
+            ctx.fillText(
+              "Z",
+              cx + cellW * 0.08 + cyc * cellW * 0.07,
+              feetY - orcH * 0.92 - cyc * cellH * 0.22,
+            );
+          }
+          ctx.globalAlpha = 1;
+        }
+        // Barra de salud si está herido.
+        if (orc.health < orc.maxHealth * 0.6) {
+          const bw = cellW * 0.2;
+          const bx = cx - bw / 2;
+          const by = feetY - orcH - 7;
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(bx - 1, by - 1, bw + 2, 7);
+          ctx.fillStyle = "#c22e2e";
+          ctx.fillRect(bx, by, (bw * orc.health) / orc.maxHealth, 5);
+        }
+        // Marco pulsante del orco en modo asignación.
+        if (assigningId === orc.id) {
+          ctx.strokeStyle = "#ffcd75";
+          ctx.lineWidth = 3;
+          const pad = 3 + Math.sin(t * 0.008) * 2;
+          ctx.strokeRect(cx - cellW * 0.12 - pad, feetY - orcH - pad, cellW * 0.24 + pad * 2, orcH + pad * 2);
+        }
+      });
+
+      // --- Orcos caminando: puesto -> escalera -> puesto
+      const shaftX = W - 9;
+      for (const wk of walkerList) {
+        if (!walkerStartRef.current.has(wk.id)) {
+          walkerStartRef.current.set(wk.id, t);
+          walkerDoneRef.current.delete(wk.id);
+        }
+        const start = walkerStartRef.current.get(wk.id) ?? t;
+        const from = wk.fromCell !== null
+          ? {
+              x: cellXY(wk.fromCell).x + postFrac(wk.fromIndex).x * cellW,
+              y: cellXY(wk.fromCell).y + postFrac(wk.fromIndex).feet * cellH,
+            }
+          : null;
+        const to = wk.toCell !== null
+          ? {
+              x: cellXY(wk.toCell).x + postFrac(wk.toIndex).x * cellW,
+              y: cellXY(wk.toCell).y + postFrac(wk.toIndex).feet * cellH,
+            }
+          : null;
+        const entry = { x: 14, y: (to ?? from)?.y ?? 0 };
+        const a = from ?? entry;
+        const b = to ?? entry;
+        const sameRow = Math.abs(a.y - b.y) < 4;
+        const points = sameRow
+          ? [a, b]
+          : [a, { x: shaftX, y: a.y }, { x: shaftX, y: b.y }, b];
+        // Longitudes y velocidad constante (sin deslizamiento).
+        const speedH = cellW * 0.95;
+        const speedV = cellH * 1.25;
+        const segs: { p0: typeof a; p1: typeof a; len: number; dur: number; vertical: boolean }[] = [];
+        let totalDur = 0;
+        for (let i = 0; i < points.length - 1; i++) {
+          const p0 = points[i]!;
+          const p1 = points[i + 1]!;
+          const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          const vertical = Math.abs(p1.y - p0.y) > Math.abs(p1.x - p0.x);
+          const dur = (len / (vertical ? speedV : speedH)) * 1000;
+          segs.push({ p0, p1, len, dur, vertical });
+          totalDur += dur;
+        }
+        const elapsed = reducedMotion ? totalDur : t - start;
+        if (elapsed >= totalDur) {
+          if (!walkerDoneRef.current.has(wk.id)) {
+            walkerDoneRef.current.add(wk.id);
+            walkerStartRef.current.delete(wk.id);
+            callbacksRef.current.onWalkDone(wk.id);
+          }
+          continue;
+        }
+        let remain = elapsed;
+        let pos = a;
+        let flip = false;
+        let climbing = false;
+        let travelled = 0;
+        for (const seg of segs) {
+          if (remain <= seg.dur) {
+            const k = seg.dur > 0 ? remain / seg.dur : 1;
+            pos = {
+              x: seg.p0.x + (seg.p1.x - seg.p0.x) * k,
+              y: seg.p0.y + (seg.p1.y - seg.p0.y) * k,
+            };
+            flip = seg.p1.x < seg.p0.x - 1;
+            climbing = seg.vertical;
+            travelled += seg.len * k;
+            break;
+          }
+          remain -= seg.dur;
+          travelled += seg.len;
+          pos = seg.p1;
+        }
+        if (!inView(pos.y - cellH)) continue;
+        const toRoom = wk.toCell !== null ? g.cells[wk.toCell] : null;
+        const walkFrame = Math.floor(travelled / (cellW * 0.09)) % 4;
+        drawOrcAt(
+          wk.skin, wk.hair, wk.shirt, walkFrame,
+          toRoom?.type ?? null, wk.id, "walk",
+          pos.x, pos.y + (climbing ? Math.sin(t * 0.02) * 1.5 : 0), flip,
+        );
+      }
+
+      // --- Polvo al construir / mejorar
+      for (const burst of burstList) {
+        if (!burstSeenRef.current.has(burst.id)) {
+          burstSeenRef.current.add(burst.id);
+          burstFxRef.current.push({ cell: burst.cell, kind: burst.kind, start: t, seed: burst.id });
+        }
+      }
+      burstFxRef.current = burstFxRef.current.filter((fx) => t - fx.start < 1100);
+      for (const fx of burstFxRef.current) {
+        const k = (t - fx.start) / 1100;
+        const { x: cellX, y: cellY } = cellXY(fx.cell);
+        const count = q === 0 ? 14 : 30;
+        for (let i = 0; i < count; i++) {
+          const rnd = Math.sin(fx.seed * 91.7 + i * 47.3) * 0.5 + 0.5;
+          const rnd2 = Math.sin(fx.seed * 57.1 + i * 89.9) * 0.5 + 0.5;
+          const px = cellX + (0.08 + rnd * 0.84) * cellW + (rnd2 - 0.5) * k * cellW * 0.2;
+          const py = cellY + cellH * (0.86 - k * (0.25 + rnd2 * 0.45));
+          const pr = cellW * (0.015 + k * 0.045) * (0.6 + rnd);
+          ctx.globalAlpha = 0.5 * (1 - k);
+          ctx.fillStyle = fx.kind === "upgrade" ? "#ffcd75" : "#c9ae74";
+          ctx.beginPath();
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Destello de aparición.
+        ctx.globalAlpha = 0.35 * (1 - k);
+        ctx.fillStyle = "#fff3b0";
+        ctx.fillRect(cellX, cellY, cellW, cellH);
+        ctx.globalAlpha = 1;
+      }
+
+      // --- Primer plano (profundidad): estalactitas oscuras y cadenas
+      // colgando por delante de cada fila, con balanceo lento.
+      const rowCount = Math.ceil(TOTAL_CELLS / cols);
+      for (let row = 0; row < rowCount; row++) {
+        const topY = row * cellH;
+        if (!inView(topY)) continue;
+        ctx.globalAlpha = 0.6;
+        ctx.fillStyle = "#0d0a24";
+        for (let i = 0; i < cols * 3; i++) {
+          const seedX = ((i * 197.3 + row * 89.7) % 100) / 100;
+          const px = seedX * W;
+          const len = cellH * (0.10 + ((i * 37 + row * 13) % 10) / 10 * 0.16);
+          const wdt = cellW * 0.09;
+          ctx.beginPath();
+          ctx.moveTo(px - wdt / 2, topY);
+          ctx.lineTo(px + wdt / 2, topY);
+          ctx.lineTo(px, topY + len);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        // Cadena con gancho balanceándose.
+        const chainX = (((row * 0.37 + 0.18) % 1) * W) + Math.sin(t * 0.0011 + row * 2) * 3;
+        ctx.strokeStyle = "#48596a";
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < 4; i++) {
+          ctx.beginPath();
+          ctx.ellipse(chainX, topY + 5 + i * 7, 2.6, 3.8, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(chainX + 2, topY + 36, 4, Math.PI * 0.2, Math.PI * 1.5);
+        ctx.stroke();
+      }
+      // Viñeta de cueva profunda sobre los bordes.
+      let vig = gradCache.get("vig");
+      if (!vig) {
+        vig = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.42, W / 2, H / 2, Math.max(W, H) * 0.72);
+        vig.addColorStop(0, "rgba(11,8,32,0)");
+        vig.addColorStop(1, "rgba(11,8,32,0.42)");
+        gradCache.set("vig", vig);
+      }
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, visTop, W, visBot - visTop);
+
+      ctx.restore();
+    };
+
+    const loop = (ts: number) => {
+      if (!running) return;
+      const dt = Math.min(100, ts - lastTs);
+      lastTs = ts;
+      const { paused: isPaused } = stateRef.current;
+      if (!isPaused && !document.hidden) {
+        animTimeRef.current += dt;
+        draw(animTimeRef.current);
+        frames++;
+        if (dt > 26) slowFrames++;
+        // Informe de FPS ~1 vez por segundo + calidad adaptativa.
+        if (ts - fpsWindowStart >= 1000) {
+          const fps = Math.round((frames * 1000) / (ts - fpsWindowStart));
+          callbacksRef.current.onPerf({
+            fps,
+            canvasW: canvas.width,
+            canvasH: canvas.height,
+            dpr: Math.round(dpr * 100) / 100,
+            quality: qualityRef.current === 2 ? "alta" : qualityRef.current === 1 ? "media" : "baja",
+          });
+          if ((fps < 45 || slowFrames > frames * 0.4) && qualityRef.current > 0 && frames > 20) {
+            qualityRef.current -= 1;
+            setQuality(qualityRef.current);
+          }
+          frames = 0;
+          slowFrames = 0;
+          fpsWindowStart = ts;
+        }
+      } else {
+        // En pausa o con la pestaña oculta: un último frame y a dormir.
+        draw(animTimeRef.current);
+        return;
+      }
+      raf = requestAnimationFrame(loop);
+    };
+
+    if (reducedMotion) {
+      draw(0);
+      callbacksRef.current.onPerf({
+        fps: 0, canvasW: canvas.width, canvasH: canvas.height,
+        dpr: Math.round(dpr * 100) / 100, quality: "sin movimiento",
+      });
+      return () => undefined;
+    }
+
+    raf = requestAnimationFrame(loop);
+    const onVis = () => {
+      // Al volver se reanuda sin salto de reloj.
+      lastTs = performance.now();
+      if (!document.hidden && running && !stateRef.current.paused) {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(loop);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      running = false;
+      cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+    // cellsSig entra vía buildStatic; el bucle lee el estado por refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size.w, size.h, cols, quality, cellsSig, reducedMotion, paused]);
+
+  return (
+    <div ref={wrapRef} className="flex min-h-0 w-full flex-1 items-center justify-center">
+    <div
+      className="relative bg-[#141033]"
+      style={{
+        width: innerW ? `${innerW}px` : "100%",
+        boxShadow: "inset 0 0 60px rgba(11,8,32,0.65), 0 0 0 3px #0b0820, 0 0 24px rgba(47,185,255,0.12)",
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        className="pixelated pointer-events-none absolute inset-0 h-full w-full"
+        aria-hidden
+      />
+      <div
+        className="relative z-10 grid gap-0"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+        role="group"
+        aria-label="Refugio de orcos"
+      >
+        {game.cells.map((room, cell) => (
+          <CellOverlay
+            key={cell}
+            cell={cell}
+            cols={cols}
+            roomType={room?.type ?? null}
+            level={room?.level ?? 0}
+            workers={room ? roomWorkers(game, cell).length : 0}
+            prod={room ? Math.round(roomProduction(game, cell) * 10) / 10 : 0}
+            powered={powered.has(cell)}
+            incidentType={game.incident?.cell === cell ? game.incident.type : null}
+            incidentFrac={
+              game.incident?.cell === cell
+                ? Math.round((game.incident.hp / game.incident.maxHp) * 20) / 20
+                : 0
+            }
+            adjacent={
+              !room &&
+              [cell - 1, cell + 1, cell - cols, cell + cols].some(
+                (n) =>
+                  n >= 0 && n < TOTAL_CELLS &&
+                  Math.abs((n % cols) - (cell % cols)) <= 1 &&
+                  game.cells[n],
+              )
+            }
+            onTap={onCellTap}
+          />
+        ))}
+      </div>
+      {/* Botones táctiles de los orcos sobre el lienzo */}
+      {game.orcs
+        .filter((orc) => orc.room !== null)
+        .map((orc) => {
+          const cell = orc.room as number;
+          const workers = roomWorkers(game, cell);
+          const idx = Math.max(0, workers.findIndex((o) => o.id === orc.id));
+          const col = cell % cols;
+          const row = Math.floor(cell / cols);
+          const post = postFrac(idx);
+          const orcHfrac = (0.225 * 56) / 48 / 0.75; // en celdas
+          return (
+            <button
+              key={orc.id}
+              type="button"
+              onClick={() => onOrcTap(orc)}
+              aria-label={`Orco ${orc.name}, nivel ${orc.level}, en ${game.cells[cell] ? ROOMS[game.cells[cell]!.type].name : "una sala"}`}
+              className="absolute z-20"
+              style={{
+                left: `${((col + post.x - 0.1125) / cols) * 100}%`,
+                width: `${(0.225 / cols) * 100}%`,
+                top: `${((row + post.feet - orcHfrac) / rows) * 100}%`,
+                height: `${(orcHfrac / rows) * 100}%`,
+              }}
+            />
+          );
+        })}
+    </div>
+    </div>
+  );
+}
+
+const SHORT_NAMES: Record<string, string> = {
+  cocina: "COCINA", destileria: "ALQUIMIA", generador: "GENERADOR",
+  granja: "GRANJA", forja: "FORJA", taller: "TALLER",
+  dormitorio: "DORMITORIO", entrenamiento: "ENTRENA",
+  biblioteca: "BIBLIOTECA", enfermeria: "ENFERM.",
+  radio: "RADIO", almacen: "ALMACÉN",
+};
+
+const CellOverlay = memo(function CellOverlay({
+  cell, cols, roomType, level, workers, prod, powered,
+  incidentType, incidentFrac, adjacent, onTap,
+}: {
+  cell: number;
+  cols: number;
+  roomType: string | null;
+  level: number;
+  workers: number;
+  prod: number;
+  powered: boolean;
+  incidentType: string | null;
+  incidentFrac: number;
+  adjacent: boolean;
+  onTap: (cell: number) => void;
+}) {
+  const row = Math.floor(cell / 4) + 1;
+  const col = (cell % 4) + 1;
+  void cols;
+
+  if (!roomType) {
+    // Sin botón sólido: la pared de roca se ve entera (estratos,
+    // fósiles, vetas de cristal y pico grabado en el lienzo). La
+    // celda solo insinúa un contorno pulsante y un velo semitrans-
+    // parente al pasar el dedo/ratón por encima.
+    return (
+      <div className="relative aspect-[4/3]">
+        <button
+          type="button"
+          onClick={() => onTap(cell)}
+          aria-label={`Excavar sala en fila ${row}, columna ${col}`}
+          className={`${adjacent ? "px-dig" : ""} group absolute inset-0 flex items-center justify-center`}
+          style={{ animationDelay: `${(cell % 6) * 0.43}s` }}
+        >
+          {adjacent && (
+            <img
+              src={iconSprite("pico")}
+              alt=""
+              width={32}
+              height={32}
+              className="pixelated px-pick-pulse opacity-0 transition-opacity duration-150 group-hover:opacity-90 group-focus-visible:opacity-90"
+              style={{ filter: "drop-shadow(0 0 5px rgba(255,205,117,0.8))" }}
+              draggable={false}
+            />
+          )}
+        </button>
+      </div>
+    );
+  }
+
+  const def = ROOMS[roomType as keyof typeof ROOMS];
+  const noPower = !powered && def.energy > 0;
+
+  return (
+    <div className="relative aspect-[4/3]">
+      <button
+        type="button"
+        onClick={() => onTap(cell)}
+        aria-label={`${def.name} nivel ${level}, ${workers} de ${MAX_WORKERS} orcos${noPower ? ", sin energía" : ""}${incidentType ? ", incidente en curso" : ""}`}
+        className="absolute inset-0"
+      />
+      <div
+        className="room-plaque pointer-events-none absolute left-1/2 top-0 flex -translate-x-1/2 items-center gap-1.5 px-2.5 py-1"
+        title={def.name}
+      >
+        <span className="font-pixel whitespace-nowrap text-[7px] leading-3 text-[#ffe9b8] sm:text-[8px]" style={{ textShadow: "1px 1px 0 #241407" }}>
+          {SHORT_NAMES[roomType] ?? def.name.toUpperCase()}
+        </span>
+        <span className="flex shrink-0 gap-0.5" aria-hidden>
+          {Array.from({ length: level }).map((_, i) => (
+            <span key={i} className="block h-1.5 w-1.5 bg-[#f2b83b]" />
+          ))}
+        </span>
+      </div>
+      {def.prod && (
+        <div className="iron-badge pointer-events-none absolute bottom-[16%] right-1 flex items-center gap-1 px-1.5 py-0.5">
+          <img
+            src={iconSprite(def.prod)}
+            alt=""
+            width={16}
+            height={16}
+            className="pixelated"
+            draggable={false}
+          />
+          <span className={`font-pixel text-[8px] ${noPower ? "text-[#e04a5a]" : "text-[#a7f070]"}`}>
+            {noPower ? "0" : `+${prod.toFixed(1)}`}
+          </span>
+        </div>
+      )}
+      {workers === 0 && roomType !== "almacen" && (
+        <span className="iron-badge font-pixel pointer-events-none absolute bottom-[16%] left-1 px-1.5 py-0.5 text-[7px] text-[#ffcd75]">
+          SIN ORCOS
+        </span>
+      )}
+      {noPower && (
+        <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
+          <img
+            src={iconSprite("energia")}
+            alt=""
+            width={16}
+            height={16}
+            className="pixelated px-blink"
+            draggable={false}
+          />
+          <span className="font-pixel text-[7px] text-[#ffcd75]">SIN ENERGÍA</span>
+        </span>
+      )}
+      {incidentType && (
+        <div className="pointer-events-none absolute inset-0 z-30" aria-hidden>
+          <div className="px-blink absolute inset-0 border-4 border-[#c22e2e]" />
+          <img
+            src={iconSprite(
+              incidentType === "incendio" ? "llama" : incidentType === "aranas" ? "arana" : "invasor",
+            )}
+            alt=""
+            width={56}
+            height={56}
+            className="pixelated px-shake absolute left-1/2 top-5 -translate-x-1/2"
+            draggable={false}
+          />
+          <div className="absolute inset-x-3 top-1.5 h-3 border-2 border-black bg-[#141033]">
+            <div
+              className="h-full bg-[#c22e2e]"
+              style={{ width: `${Math.max(0, Math.min(100, incidentFrac * 100))}%` }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});

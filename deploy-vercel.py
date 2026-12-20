@@ -1,0 +1,40 @@
+import sys, json, urllib.request, urllib.error, time, os
+sys.path.insert(0, '/opt/muse/skills/custom-connector-setup/bin')
+from dynamic_credentials import add_surrogate_to_request, read_json_response
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args): raise RuntimeError('redirect refused')
+def api(method, path, body=None):
+    req = urllib.request.Request('https://api.vercel.com' + path,
+        data=json.dumps(body).encode() if body is not None else None, method=method)
+    req.add_header('Content-Type', 'application/json')
+    add_surrogate_to_request(req, 'custom.vercel-payzery', allowed_hosts=['api.vercel.com'])
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=120) as r:
+            return r.status, read_json_response(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode() or '{}')
+
+s, proj = api('GET', '/v9/projects/orc-shelter')
+if s != 200:
+    s, proj = api('POST', '/v10/projects', {'name': 'orc-shelter', 'framework': None})
+    print('create project', s, proj.get('id'), proj.get('name'))
+else:
+    print('project exists', proj.get('id'))
+pid = proj['id']
+
+html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
+s, out = api('POST', '/v13/deployments', {
+    'name': 'orc-shelter', 'project': pid, 'target': 'production',
+    'files': [{'file': 'index.html', 'data': html}],
+    'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
+print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
+dep = out['id']
+for i in range(40):
+    s, d = api('GET', '/v13/deployments/' + dep)
+    print(i, d.get('readyState'), d.get('url'))
+    if d.get('readyState') in ('READY', 'ERROR', 'CANCELED'):
+        print('FINAL', json.dumps({'id': d.get('id'), 'readyState': d.get('readyState'), 'alias': d.get('alias')}, indent=1))
+        break
+    time.sleep(3)
+api('PATCH', f'/v9/projects/{pid}', {'ssoProtection': None})
+print('ssoProtection disabled')

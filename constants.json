@@ -1,0 +1,197 @@
+{
+  "palette": [
+    "#0f0f1b",
+    "#1a1c2c",
+    "#5d275d",
+    "#b13e53",
+    "#ef7d57",
+    "#ffcd75",
+    "#a7f070",
+    "#38b764",
+    "#257179",
+    "#29366f",
+    "#3b5dc9",
+    "#41a6f6",
+    "#73eff7",
+    "#f4f4f4",
+    "#94b0c2",
+    "#566c86"
+  ],
+  "resources": [
+    "comida",
+    "agua",
+    "energia",
+    "oro"
+  ],
+  "starting": {
+    "comida": 60,
+    "agua": 60,
+    "energia": 40,
+    "oro": 600,
+    "orcos": 6,
+    "cap_orcos": 8
+  },
+  "consumption_per_orc_min": {
+    "comida": 0.3,
+    "agua": 0.3
+  },
+  "energy_use_per_room_level_min": 0.35,
+  "rooms": {
+    "cocina": {
+      "stat": "AGI",
+      "prod": "comida",
+      "base": 1.3,
+      "cost": 100,
+      "energy": 1
+    },
+    "destileria": {
+      "stat": "INT",
+      "prod": "agua",
+      "base": 1.3,
+      "cost": 100,
+      "energy": 1
+    },
+    "generador": {
+      "stat": "FUE",
+      "prod": "energia",
+      "base": 1.0,
+      "cost": 120,
+      "energy": 0
+    },
+    "granja": {
+      "stat": "AGI",
+      "prod": "comida",
+      "base": 0.9,
+      "cost": 80,
+      "energy": 1
+    },
+    "forja": {
+      "stat": "FUE",
+      "prod": "oro",
+      "base": 0.9,
+      "cost": 170,
+      "energy": 2
+    },
+    "taller": {
+      "stat": "INT",
+      "prod": "oro",
+      "base": 0.7,
+      "cost": 150,
+      "energy": 2
+    },
+    "dormitorio": {
+      "stat": null,
+      "prod": null,
+      "base": 0,
+      "cost": 90,
+      "energy": 1,
+      "cap_bonus": 4
+    },
+    "entrenamiento": {
+      "stat": "FUE",
+      "prod": null,
+      "base": 0,
+      "cost": 150,
+      "energy": 1
+    },
+    "biblioteca": {
+      "stat": "INT",
+      "prod": null,
+      "base": 0,
+      "cost": 150,
+      "energy": 1
+    },
+    "enfermeria": {
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost": 160,
+      "energy": 1
+    },
+    "radio": {
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost": 200,
+      "energy": 2
+    },
+    "almacen": {
+      "stat": null,
+      "prod": null,
+      "base": 0,
+      "cost": 70,
+      "energy": 0,
+      "storage_bonus": 200
+    }
+  },
+  "room_max_level": 5,
+  "upgrade_cost_mult": 1.9,
+  "upgrade_prod_mult": 1.4,
+  "build_cost_growth_per_room": 1.12,
+  "storage_base": {
+    "comida": 200,
+    "agua": 200,
+    "energia": 150
+  },
+  "orc_max_level": 50,
+  "xp_curve": "round(60 * level^1.6)",
+  "shop": {
+    "caja_comida": {
+      "precio": 45,
+      "da": {
+        "comida": 50
+      }
+    },
+    "caja_agua": {
+      "precio": 45,
+      "da": {
+        "agua": 50
+      }
+    },
+    "pocion_salud": {
+      "precio": 60,
+      "da": {
+        "salud": 50
+      }
+    },
+    "hacha_hierro": {
+      "precio": 150,
+      "da": {
+        "FUE": 2
+      }
+    },
+    "amuleto_chaman": {
+      "precio": 150,
+      "da": {
+        "INT": 2
+      }
+    },
+    "botas_rapidas": {
+      "precio": 150,
+      "da": {
+        "AGI": 2
+      }
+    },
+    "collar_jefe": {
+      "precio": 150,
+      "da": {
+        "CAR": 2
+      }
+    },
+    "caja_sorpresa": {
+      "precio": 300,
+      "da": {
+        "aleatorio": 1
+      }
+    }
+  },
+  "market_sell": {
+    "comida": 0.6,
+    "agua": 0.6,
+    "energia": 0.5
+  },
+  "market_fluctuation": 0.35,
+  "offline_cap_hours": 8,
+  "offline_rate": 0.5,
+  "stat_factor": "0.5 + 0.05 * stat"
+}
