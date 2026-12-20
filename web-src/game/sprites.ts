@@ -558,25 +558,27 @@ const ICON_DEFS: Record<string, IconDef> = {
       "................",
     ],
   },
+  // Engranaje de 8 dientes a 16x16 completo, con agujero central
+  // vacío: se lee como rueda dentada, no como cara.
   ajustes: {
-    pal: { s: "#c9d9e6", S: "#33424f" },
+    pal: { s: "#e8f4ff", S: "#8fb8d8", h: "#ffffff" },
     rows: [
-      "....ss..ss..ss..",
+      "......hhhh......",
+      "......hsss......",
+      ".ss...hsss...ss.",
+      ".ss.ssssssss.ss.",
       "...ssssssssss...",
       "..ssssssssssss..",
-      "..ssssSSSSssss..",
-      ".ss...SSSS...ss.",
-      ".ss...SSSS...ss.",
-      "..ssssSSSSssss..",
-      "..ssssssssssss..",
-      "...ssssssssss...",
-      "....ss..ss..ss..",
-      "................",
-      "................",
-      "................",
-      "................",
-      "................",
-      "................",
+      "..ssss....ssss..",
+      "ssssss....ssssss",
+      "SSSSSS....SSSSSS",
+      "..SSSS....SSSS..",
+      "..SSSSSSSSSSSS..",
+      "...SSSSSSSSSS...",
+      ".SS.SSSSSSSS.SS.",
+      ".SS...SSSS...SS.",
+      "......SSSS......",
+      "......SSSS......",
     ],
   },
   pausa: {
@@ -652,7 +654,7 @@ function drawIcon(c: Ctx, name: string) {
 
 export function iconSprite(name: string): string {
   if (!ICON_DEFS[name]) return "";
-  return cached(`icon4-${name}`, 16, 16, (c) => drawIcon(c, name));
+  return cached(`icon5-${name}`, 16, 16, (c) => drawIcon(c, name));
 }
 
 /** Icono como canvas cacheado para dibujarlo en el lienzo del refugio. */

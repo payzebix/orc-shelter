@@ -45,6 +45,8 @@ type Sheet =
   | { kind: "tienda" }
   | { kind: "mercado" }
   | { kind: "objetivos" }
+  | { kind: "entrenamiento" }
+  | { kind: "ajustes" }
   | null;
 
 const fmt = (n: number) => Math.floor(n).toLocaleString("es-ES");
@@ -399,13 +401,9 @@ export function App() {
     if (firstEmpty >= 0) setSheet({ kind: "build", cell: firstEmpty });
     else showToast("No queda roca por excavar.");
   };
-  const openTraining = () => {
-    if (trainingCell >= 0) setSheet({ kind: "room", cell: trainingCell });
-    else {
-      showToast("Construye una sala de Entrenamiento para tus guerreros.");
-      openBuild();
-    }
-  };
+  // ENTRENA abre siempre Entrenamiento, nunca EXCAVAR SALA: si aún no
+  // hay sala, el propio panel lo explica y ofrece construirla allí.
+  const openTraining = () => setSheet({ kind: "entrenamiento" });
 
   const doReset = () => {
     clearSavedGame();
@@ -484,14 +482,9 @@ export function App() {
               </div>
             </div>
             {claimable > 0 ? (
-              <button
-                type="button"
-                onClick={() => setSheet({ kind: "objetivos" })}
-                className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2 py-1.5 text-[8px] text-[#100c26]"
-                aria-label={`${claimable} objetivos para reclamar`}
-              >
+              <span className="font-pixel px-blink shrink-0 border-2 border-black bg-[#ffcd75] px-2 py-1.5 text-[8px] text-[#100c26]">
                 ¡RECLAMAR! x{claimable}
-              </button>
+              </span>
             ) : (
               <span className="font-pixel shrink-0 text-[8px] text-white">
                 {nextProgress ? `${fmt(Math.min(nextProgress.cur, nextProgress.target))}/${fmt(nextProgress.target)}` : ""}
@@ -499,26 +492,23 @@ export function App() {
             )}
           </div>
           <div className="ml-auto flex shrink-0 gap-1.5 min-[1100px]:ml-0">
+            {/* Único botón de pausa/reanudar: || corriendo, ▶ pausado */}
             <button
               type="button"
               onClick={togglePause}
               aria-label={paused ? "Reanudar el juego" : "Pausar el juego"}
+              aria-pressed={paused}
               className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
             >
               <PxIcon name={paused ? "play" : "pausa"} size={22} />
             </button>
             <button
               type="button"
-              onClick={() => setSheet({ kind: "objetivos" })}
-              aria-label="Ajustes y objetivos"
-              className="px-btn relative flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
+              onClick={() => setSheet({ kind: "ajustes" })}
+              aria-label="Configuración"
+              className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
             >
-              <PxIcon name="ajustes" size={22} />
-              {claimable > 0 && (
-                <span className="font-pixel absolute -right-1 -top-1 rounded-full border-2 border-white bg-[#c22e2e] px-1 py-px text-[8px] text-white min-[1100px]:hidden">
-                  {claimable}
-                </span>
-              )}
+              <PxIcon name="ajustes" size={24} />
             </button>
           </div>
         </div>
@@ -581,15 +571,13 @@ export function App() {
         <div className="flex flex-wrap items-stretch gap-1.5 px-1.5 py-1.5 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:py-1">
           <NavBtn icon="martillo" label="Construir" color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
           <NavBtn icon="orco" label="Orcos" color="#f2760a" badge={unassigned.length || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
-          <NavBtn icon="espadas" label="Entrena" color="#8b2fc9" onClick={openTraining} />
+          <NavBtn icon="espadas" label="Entrena" color="#8b2fc9" active={sheet?.kind === "entrenamiento"} onClick={openTraining} />
           <NavBtn icon="pergamino" label="Misiones" color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
           <NavBtn icon="cofre" label="Tienda" color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
           <NavBtn icon="hoguera" label="Mercado" color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
-          <button
-            type="button"
-            onClick={() => setSheet({ kind: "objetivos" })}
+          <div
             aria-label={nextObjective ? `Objetivo actual: ${nextObjective.text}` : "Objetivos completados"}
-            className="order-1 flex h-12 min-w-0 basis-[calc(100%-4.75rem)] items-center gap-2 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2.5 min-[640px]:order-none min-[640px]:h-auto min-[640px]:basis-auto min-[640px]:flex-1 [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-1"
+            className="order-1 flex h-12 min-w-0 basis-full items-center gap-2 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2.5 min-[640px]:order-none min-[640px]:h-auto min-[640px]:basis-auto min-[640px]:flex-1 [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-1"
             style={{ boxShadow: "0 0 8px rgba(43,127,212,0.35), inset 0 2px 0 rgba(255,255,255,0.25), inset 0 -3px 0 rgba(0,0,0,0.45)" }}
           >
             <PxIcon name="pergamino" size={22} />
@@ -616,15 +604,7 @@ export function App() {
                 {nextObjective ? `+${nextObjective.reward}` : ""}
               </span>
             </span>
-          </button>
-          <button
-            type="button"
-            onClick={togglePause}
-            aria-label={paused ? "Reanudar el juego" : "Pausar el juego"}
-            className="px-btn order-2 flex w-16 shrink-0 items-center justify-center bg-[#ffc21f] min-[640px]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:w-[72px]"
-          >
-            <PxIcon name="play" size={32} />
-          </button>
+          </div>
         </div>
       </nav>
 
@@ -798,8 +778,35 @@ export function App() {
           {sheet.kind === "objetivos" && (
             <ObjetivosSheet
               game={game}
-              perf={perf}
               onClaim={(id) => update((s) => claimObjective(s, id))}
+            />
+          )}
+          {sheet.kind === "entrenamiento" && (
+            <EntrenamientoSheet
+              game={game}
+              cell={trainingCell}
+              frame={frame}
+              onBuild={() => {
+                if (firstEmpty < 0) return;
+                update((s) => buildRoom(s, firstEmpty, "entrenamiento"), {
+                  burstCell: firstEmpty, burstKind: "build",
+                });
+              }}
+              onUpgrade={() =>
+                update((s) => upgradeRoom(s, trainingCell), {
+                  burstCell: trainingCell, burstKind: "upgrade",
+                })
+              }
+              onOrc={(id) => setSheet({ kind: "orc", id })}
+              onAssign={(orcId) => update((s) => assignOrc(s, orcId, trainingCell))}
+              onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null))}
+            />
+          )}
+          {sheet.kind === "ajustes" && (
+            <AjustesSheet
+              game={game}
+              perf={perf}
+              paused={paused}
               confirmReset={confirmReset}
               setConfirmReset={setConfirmReset}
               onReset={doReset}
@@ -825,7 +832,9 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState): string {
     case "orcos": return "LA TRIBU";
     case "tienda": return "TIENDA";
     case "mercado": return "MERCADO";
-    case "objetivos": return "OBJETIVOS";
+    case "objetivos": return "MISIONES / OBJETIVOS";
+    case "entrenamiento": return "ENTRENAMIENTO";
+    case "ajustes": return "CONFIGURACION";
   }
 }
 
@@ -1525,14 +1534,10 @@ function MercadoSheet({
 }
 
 function ObjetivosSheet({
-  game, perf, onClaim, confirmReset, setConfirmReset, onReset,
+  game, onClaim,
 }: {
   game: GameState;
-  perf: PerfInfo | null;
   onClaim: (id: string) => void;
-  confirmReset: boolean;
-  setConfirmReset: (v: boolean) => void;
-  onReset: () => void;
 }) {
   return (
     <div>
@@ -1576,6 +1581,108 @@ function ObjetivosSheet({
           );
         })}
       </ul>
+
+    </div>
+  );
+}
+
+// Panel de ENTRENA: nunca es EXCAVAR SALA. Con sala construida muestra
+// la sala de Entrenamiento (asignar/mejorar); sin sala, explica cómo
+// funciona, ordena a los guerreros por FUE y ofrece construirla aquí.
+function EntrenamientoSheet({
+  game, cell, frame, onBuild, onUpgrade, onOrc, onAssign, onUnassign,
+}: {
+  game: GameState;
+  cell: number;
+  frame: number;
+  onBuild: () => void;
+  onUpgrade: () => void;
+  onOrc: (id: number) => void;
+  onAssign: (orcId: number) => void;
+  onUnassign: (orcId: number) => void;
+}) {
+  if (cell >= 0) {
+    return (
+      <div>
+        <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
+          <PxIcon name="espadas" size={22} />
+          Los orcos asignados suben su FUE entrenando aquí.
+        </p>
+        <RoomSheet
+          game={game}
+          cell={cell}
+          frame={frame}
+          onUpgrade={onUpgrade}
+          onOrc={onOrc}
+          onAssign={onAssign}
+          onUnassign={onUnassign}
+        />
+      </div>
+    );
+  }
+  const cost = buildCost(game, "entrenamiento");
+  const afford = game.resources.oro >= cost;
+  const hasRock = game.cells.some((c) => c === null);
+  const warriors = [...game.orcs].sort(
+    (a, b) => effectiveStat(b, "FUE") - effectiveStat(a, "FUE"),
+  );
+  return (
+    <div>
+      <p className="mb-3 flex items-start gap-2 text-xl leading-6 text-[#cdbcf5]">
+        <PxIcon name="espadas" size={24} className="mt-0.5" />
+        <span>
+          Aún no hay sala de Entrenamiento. Cuando la construyas, los
+          orcos asignados subirán su <span className="text-[#ffcd75]">FUE</span> golpeando
+          el muñeco de práctica.
+        </span>
+      </p>
+      <button
+        type="button"
+        disabled={!afford || !hasRock}
+        onClick={onBuild}
+        aria-label={`Construir sala de Entrenamiento por ${cost} de oro`}
+        className="px-btn font-pixel flex w-full items-center justify-center gap-3 bg-[#8b2fc9] py-3 text-[10px] text-white"
+      >
+        {hasRock ? "CONSTRUIR ENTRENAMIENTO" : "NO QUEDA ROCA POR EXCAVAR"}
+        {hasRock && <GoldCost amount={cost} game={game} />}
+      </button>
+      {!afford && hasRock && (
+        <p className="mt-2 text-center text-lg leading-5 text-[#ef7d57]">
+          Te faltan {fmt(cost - game.resources.oro)} de oro.
+        </p>
+      )}
+      <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
+        GUERREROS POR FUE
+      </h3>
+      <ul className="space-y-2">
+        {warriors.map((orc) => (
+          <OrcRow key={orc.id} game={game} orc={orc} frame={frame} onTap={() => onOrc(orc.id)} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
+// registro y reinicio). Las misiones viven solo en el botón MISIONES.
+function AjustesSheet({
+  game, perf, paused, confirmReset, setConfirmReset, onReset,
+}: {
+  game: GameState;
+  perf: PerfInfo | null;
+  paused: boolean;
+  confirmReset: boolean;
+  setConfirmReset: (v: boolean) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div>
+      <p className="flex items-center justify-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2.5 text-center text-xl leading-6 text-[#cdbcf5]">
+        <PxIcon name={paused ? "play" : "pausa"} size={20} />
+        {paused
+          ? "La tribu está en pausa. Reanuda con el botón ▶ de arriba."
+          : "La tribu está trabajando. Pausa con el botón || de arriba."}
+      </p>
 
       {perf && (
         <p className="font-pixel mt-5 border-[3px] border-black bg-[#100c26] px-2 py-2 text-center text-[8px] leading-4 text-[#cdbcf5]">
