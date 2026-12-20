@@ -23,13 +23,13 @@ function clearSavedGame() {
   }
 }
 import {
-MAX_WORKERS, OBJECTIVES, ROOMS, ROOM_TYPES,
+MAX_WORKERS, OBJECTIVES, ROOMS, ROOM_TYPES, TRAIN_HOUR_SEC,
 SHOP, STATS, acceptCandidate, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
 demolishRefund, demolishRoom, demolishWarnings,
-derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, marketPrice,
+derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, isTrainingRoom, marketPrice,
 nextDailyReset, nextWeeklyReset, pxText, rejectCandidate, roomEnergyUse, roomInvested,
-newGame, roomStatus, roomWorkers, sellResource, tick, upgradeCost,
+newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingOutcomes, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
 } from "./game/engine";
@@ -60,6 +60,15 @@ type Sheet =
 
 const fmt = (n: number, lang: Lang = "en") =>
   Math.floor(n).toLocaleString(lang === "es" ? "es-ES" : "en-US");
+const fmtCountdown = (seconds: number) => {
+  const total = Math.max(0, Math.ceil(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  return h > 0
+    ? `${h}h ${String(m).padStart(2, "0")}m`
+    : `${m}m ${String(sec).padStart(2, "0")}s`;
+};
 const fmtRate = (n: number) =>
   `${n >= 0 ? "+" : "−"}${Math.abs(n) >= 10 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(2)}/min`;
 
@@ -370,7 +379,7 @@ export function App() {
 
   // Ambiente según salas activas + sonidos de eventos del tick
   // (incidente, candidato nuevo, recluta aceptado, objetivo listo).
-  const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number } | null>(null);
+  const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number; trainFxId: number } | null>(null);
   const lastEnemySoundRef = useRef(0);
   useEffect(() => {
     if (!game) return;
@@ -398,11 +407,13 @@ export function App() {
     }
     const prev = prevEventsRef.current;
     const candidatesNow = game.candidates?.length ?? 0;
+    const trainFxId = Math.max(0, ...(game.trainFx ?? []).map((fx) => fx.id));
     prevEventsRef.current = {
       incident: !!game.incident, orcs: game.orcs.length,
-      candidates: candidatesNow, claimable: claimableNow,
+      candidates: candidatesNow, claimable: claimableNow, trainFxId,
     };
     if (!prev) return;
+    if (trainFxId > prev.trainFxId) gameAudio.play("train");
     if (game.incident && !prev.incident) gameAudio.play("alarm");
     if (candidatesNow > prev.candidates) gameAudio.play("recruit");
     if (game.orcs.length > prev.orcs) gameAudio.play("objective");
@@ -796,6 +807,24 @@ export function App() {
                 </li>
               ))}
             </ul>
+            {offline.trained.length > 0 && (
+              <div className="mt-3 border-t-2 border-[#4a5fc9] pt-2">
+                <p className="text-center text-lg leading-5 text-[#cdbcf5]">
+                  {t(lang, "offlineTrained")}
+                </p>
+                <ul className="mt-1 space-y-0.5">
+                  {offline.trained.map((tr, i) => (
+                    <li key={i} className="flex items-center justify-between text-xl">
+                      <span>{tr.name}</span>
+                      <span className="text-[#a7f070]">
+                        +{tr.amount} {statCode(lang, tr.stat)}{" "}
+                        <span className="text-[#ffcd75]">−{tr.cost}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setOffline(null)}
@@ -1220,6 +1249,7 @@ function OrcRow({
           </span>
           <span className="block truncate text-lg leading-5 text-[#cdbcf5]">
             {room ? roomName(lang, room.type) : t(lang, "noRoom")} · {statCode(lang, "FUE")} {effectiveStat(orc, "FUE")} {statCode(lang, "AGI")} {effectiveStat(orc, "AGI")} {statCode(lang, "INT")} {effectiveStat(orc, "INT")} {statCode(lang, "CAR")} {effectiveStat(orc, "CAR")}
+            {(orc.stats.EFI ?? 0) > 0 && <> · {statCode(lang, "EFI")} {orc.stats.EFI}</>}
           </span>
         </span>
       </button>
@@ -1344,6 +1374,60 @@ function RoomSheet({
           )}
         </div>
       </div>
+
+      {isTrainingRoom(room.type) && (
+        <div
+          className="px-frame mt-3 bg-[#100c26] px-3 py-2.5"
+          style={{ ["--frame" as string]: def.frame }}
+        >
+          <h3 className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
+            {pxText(t(lang, "trainTableTitle", { level: room.level }))}
+          </h3>
+          <ul className="mt-1.5 space-y-0.5">
+            {trainingOutcomes(room.type, room.level).map((outcome) => (
+              <li
+                key={outcome.stat}
+                className="flex items-center justify-between text-xl leading-6"
+              >
+                <span className="text-[#cdbcf5]">
+                  {outcome.chance}% · {statName(lang, outcome.stat)}
+                </span>
+                <span className="font-pixel text-[10px] text-[#a7f070]">
+                  +{outcome.min}
+                  {outcome.max > outcome.min ? `–${outcome.max}` : ""}{" "}
+                  {statCode(lang, outcome.stat)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
+            <PxIcon name="oro" size={16} />
+            {t(lang, "trainCostLine", { cost: trainCost(room.level) })}
+          </p>
+          {workers.length > 0 && game.resources.oro < trainCost(room.level) && (
+            <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
+              {pxText(t(lang, "trainNoGoldWarn", { cost: trainCost(room.level) }).toUpperCase())}
+            </p>
+          )}
+          {workers.length > 0 && (
+            <ul className="mt-2 space-y-1.5">
+              {workers.map((orc) => (
+                <li key={orc.id}>
+                  <p className="flex justify-between text-lg leading-5">
+                    <span>{orc.name}</span>
+                    <span className="text-[#5ce1ff]">
+                      {t(lang, "trainNextRoll", {
+                        time: fmtCountdown(TRAIN_HOUR_SEC - orc.train),
+                      })}
+                    </span>
+                  </p>
+                  <Bar value={orc.train} max={TRAIN_HOUR_SEC} color="#ffcd75" />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {room.type === "radio" && (
         <CandidatesList
@@ -1661,7 +1745,7 @@ function OrcSheet({
         </div>
       </div>
 
-      <div className="mt-4 grid grid-cols-5 gap-1.5">
+      <div className="mt-4 grid grid-cols-3 gap-1.5">
         {STATS.map((stat) => {
           const eff = effectiveStat(orc, stat);
           const bonus = eff - orc.stats[stat];
@@ -1677,6 +1761,37 @@ function OrcSheet({
           );
         })}
       </div>
+
+      {(orc.stats.EFI ?? 0) > 0 && (
+        <p className="mt-2 text-center text-lg leading-5 text-[#ffcd75]">
+          {t(lang, "effBonus", { n: (orc.stats.EFI ?? 0) * 2 })}
+        </p>
+      )}
+
+      {room && isTrainingRoom(room.type) && (
+        <div className="mt-3">
+          <p className="flex justify-between text-lg leading-5">
+            <span className="text-[#cdbcf5]">
+              {roomName(lang, room.type)} · {t(lang, "levelShort")} {room.level}
+            </span>
+            <span className="text-[#5ce1ff]">
+              {t(lang, "trainNextRoll", {
+                time: fmtCountdown(TRAIN_HOUR_SEC - orc.train),
+              })}
+            </span>
+          </p>
+          <Bar value={orc.train} max={TRAIN_HOUR_SEC} color="#ffcd75" />
+          <p className="mt-1 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
+            <PxIcon name="oro" size={16} />
+            {t(lang, "trainCostLine", { cost: trainCost(room.level) })}
+          </p>
+          {game.resources.oro < trainCost(room.level) && (
+            <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
+              {pxText(t(lang, "trainNoGoldWarn", { cost: trainCost(room.level) }).toUpperCase())}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="mt-4 flex gap-2">
         <button

@@ -4,16 +4,16 @@
 // auditoría: inicio neto comida/agua +0.15/min, energía +0.45/min, sin
 // arbitraje tienda/mercado (venta máx 0.81 < compra 0.90).
 
-export type Stat = "FUE" | "AGI" | "INT" | "CAR" | "SUE";
+export type Stat = "FUE" | "AGI" | "INT" | "CAR" | "SUE" | "EFI";
 export type Resource = "comida" | "agua" | "energia" | "oro" | "minerales";
 export type RoomType =
   | "cocina" | "destileria" | "generador" | "granja" | "forja" | "taller"
   | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "radio"
   | "almacen" | "mina";
 
-export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE"];
+export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE", "EFI"];
 export const STAT_NAMES: Record<Stat, string> = {
-  FUE: "Fuerza", AGI: "Agilidad", INT: "Inteligencia", CAR: "Carisma", SUE: "Suerte",
+  FUE: "Fuerza", AGI: "Agilidad", INT: "Inteligencia", CAR: "Carisma", SUE: "Suerte", EFI: "Eficiencia",
 };
 export const RESOURCE_NAMES: Record<Resource, string> = {
   comida: "Comida", agua: "Agua", energia: "Energía", oro: "Oro", minerales: "Minerales",
@@ -49,8 +49,8 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   forja:         { name: "Forja",           stat: "FUE", prod: "oro",     base: 0.9, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana oro. Rinde con FUE. Requiere una mina construida y consume 0,4 minerales/min por orco." },
   taller:        { name: "Taller",          stat: "INT", prod: "oro",     base: 0.7, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden. Rinde con INT." },
   dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Descansar cura y alegra." },
-  entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Sube la FUE de quien entrena." },
-  biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Sube la INT de quien estudia." },
+  entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Cada hora de entrenamiento, tirada según el nivel: FUE, AGI o Eficiencia. Cuesta oro por orco y hora." },
+  biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Cada hora de estudio, tirada según el nivel: INT, CAR o SUE. Cuesta oro por orco y hora." },
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
   radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu. Rinde con CAR." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+200 de almacenamiento por nivel. Sin puestos." },
@@ -120,7 +120,7 @@ export interface Orc {
   equip: Partial<Record<Stat, string>>; // stat -> item id
   skin: number;
   hair: number;
-  train: number; // progreso de entrenamiento/estudio
+  train: number; // segundos acumulados hacia la próxima hora de entrenamiento/estudio
 }
 
 export interface Room {
@@ -219,6 +219,15 @@ export interface CombatFx {
   at: number;
 }
 
+/** Mejora reciente de entrenamiento/estudio para el flotante +N STAT. */
+export interface TrainFx {
+  id: number;
+  orcId: number;
+  stat: Stat;
+  amount: number;
+  at: number;
+}
+
 export interface GameState {
   version: 1;
   resources: Record<Resource, number>;
@@ -243,6 +252,7 @@ export interface GameState {
   candidates?: Candidate[];
   missions?: MissionsState;
   combatFx?: CombatFx[];
+  trainFx?: TrainFx[];
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -281,9 +291,9 @@ export function randomOrc(id: number, usedNames: Set<string>): Orc {
     : `Orco ${id}`;
   const roll = () => 2 + Math.floor(Math.random() * 6); // 2-7
   const stats: Record<Stat, number> = {
-    FUE: roll(), AGI: roll(), INT: roll(), CAR: roll(), SUE: roll(),
+    FUE: roll(), AGI: roll(), INT: roll(), CAR: roll(), SUE: roll(), EFI: 0,
   };
-  const specialty = STATS[Math.floor(Math.random() * STATS.length)] ?? "FUE";
+  const specialty = STATS[Math.floor(Math.random() * 5)] ?? "FUE";
   stats[specialty] = Math.min(9, stats[specialty] + 2);
   return makeOrc(id, name, stats, null);
 }
@@ -298,12 +308,12 @@ export function newGame(now: number): GameState {
   cells[2] = { type: "generador", level: 1, invested: ROOMS.generador.cost };
   cells[3] = { type: "dormitorio", level: 1, invested: ROOMS.dormitorio.cost };
   const orcs: Orc[] = [
-    makeOrc(1, "Ghorza", { FUE: 5, AGI: 6, INT: 3, CAR: 4, SUE: 5 }, 0),
-    makeOrc(2, "Brakk", { FUE: 7, AGI: 5, INT: 2, CAR: 3, SUE: 4 }, 0),
-    makeOrc(3, "Urzog", { FUE: 4, AGI: 3, INT: 6, CAR: 5, SUE: 6 }, 1),
-    makeOrc(4, "Mokna", { FUE: 3, AGI: 4, INT: 5, CAR: 6, SUE: 5 }, 1),
-    makeOrc(5, "Thokk", { FUE: 6, AGI: 4, INT: 3, CAR: 3, SUE: 5 }, 2),
-    makeOrc(6, "Zarga", { FUE: 5, AGI: 5, INT: 4, CAR: 4, SUE: 7 }, 2),
+    makeOrc(1, "Ghorza", { FUE: 5, AGI: 6, INT: 3, CAR: 4, SUE: 5, EFI: 0 }, 0),
+    makeOrc(2, "Brakk", { FUE: 7, AGI: 5, INT: 2, CAR: 3, SUE: 4, EFI: 0 }, 0),
+    makeOrc(3, "Urzog", { FUE: 4, AGI: 3, INT: 6, CAR: 5, SUE: 6, EFI: 0 }, 1),
+    makeOrc(4, "Mokna", { FUE: 3, AGI: 4, INT: 5, CAR: 6, SUE: 5, EFI: 0 }, 1),
+    makeOrc(5, "Thokk", { FUE: 6, AGI: 4, INT: 3, CAR: 3, SUE: 5, EFI: 0 }, 2),
+    makeOrc(6, "Zarga", { FUE: 5, AGI: 5, INT: 4, CAR: 4, SUE: 7, EFI: 0 }, 2),
   ];
   return {
     version: 1,
@@ -338,6 +348,10 @@ export function ensureState(s: GameState): GameState {
   s.counters.upgraded ??= 0;
   s.candidates ??= [];
   s.combatFx ??= [];
+  s.trainFx ??= [];
+  // Eficiencia (stat nuevo): partidas anteriores empiezan en 0.
+  for (const orc of s.orcs) orc.stats.EFI ??= 0;
+  for (const cand of s.candidates) cand.stats.EFI ??= 0;
   if (s.incident) {
     // Partidas anteriores: "invasion" pasa a goblin y se rellenan
     // botín/ataque si no se guardaron.
@@ -351,6 +365,11 @@ export function ensureState(s: GameState): GameState {
 
 export function effectiveStat(orc: Orc, stat: Stat): number {
   return orc.stats[stat] + (orc.equip[stat] ? 2 : 0);
+}
+
+/** Eficiencia: +2% de producción por punto en cualquier sala. */
+export function efficiencyFactor(orc: Orc): number {
+  return 1 + 0.02 * (orc.stats.EFI ?? 0);
 }
 
 export function xpForLevel(level: number): number {
@@ -384,7 +403,8 @@ export function roomProduction(s: GameState, cell: number): number {
   if (!def.prod || !def.stat) return 0;
   const workers = roomWorkers(s, cell);
   const sum = workers.reduce(
-    (acc, o) => acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)),
+    (acc, o) =>
+      acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)) * efficiencyFactor(o),
     0,
   );
   return def.base * Math.pow(1.4, room.level - 1) * sum;
@@ -625,10 +645,175 @@ export function marketPrice(
   return { price, trend: price - prev };
 }
 
+// ------------------------------------------------- entrenamiento/estudio
+// Cada orco asignado acumula tiempo; cada HORA completada hace una
+// tirada según el nivel de la sala y paga oro por la mejora.
+// Entrenamiento: FUE/AGI/EFI. Biblioteca: INT/CAR/SUE (mismo sistema).
+// Tope 20 por stat: si la tirada cae en un stat al tope no se cobra.
+
+export const TRAIN_HOUR_SEC = 3600;
+export const STAT_CAP = 20;
+/** Oro por mejora según el nivel de la sala (por orco y hora). */
+export const TRAIN_COST: Record<number, number> = {
+  1: 10, 2: 20, 3: 35, 4: 55, 5: 80,
+};
+export function trainCost(level: number): number {
+  return TRAIN_COST[Math.max(1, Math.min(5, level))] ?? 10;
+}
+
+export interface TrainOutcome {
+  stat: Stat;
+  min: number;
+  max: number;
+  chance: number; // 0-100
+}
+
+export const TRAIN_TABLE: Record<
+  "entrenamiento" | "biblioteca",
+  Record<number, TrainOutcome[]>
+> = {
+  entrenamiento: {
+    1: [{ stat: "FUE", min: 1, max: 1, chance: 100 }],
+    2: [
+      { stat: "FUE", min: 1, max: 2, chance: 80 },
+      { stat: "AGI", min: 1, max: 1, chance: 20 },
+    ],
+    3: [
+      { stat: "FUE", min: 1, max: 3, chance: 75 },
+      { stat: "AGI", min: 1, max: 1, chance: 25 },
+    ],
+    4: [
+      { stat: "FUE", min: 1, max: 3, chance: 60 },
+      { stat: "AGI", min: 1, max: 2, chance: 30 },
+      { stat: "EFI", min: 1, max: 1, chance: 10 },
+    ],
+    5: [
+      { stat: "FUE", min: 1, max: 3, chance: 50 },
+      { stat: "AGI", min: 1, max: 3, chance: 25 },
+      { stat: "EFI", min: 1, max: 2, chance: 25 },
+    ],
+  },
+  biblioteca: {
+    1: [{ stat: "INT", min: 1, max: 1, chance: 100 }],
+    2: [
+      { stat: "INT", min: 1, max: 2, chance: 80 },
+      { stat: "CAR", min: 1, max: 1, chance: 20 },
+    ],
+    3: [
+      { stat: "INT", min: 1, max: 3, chance: 75 },
+      { stat: "CAR", min: 1, max: 1, chance: 25 },
+    ],
+    4: [
+      { stat: "INT", min: 1, max: 3, chance: 60 },
+      { stat: "CAR", min: 1, max: 2, chance: 30 },
+      { stat: "SUE", min: 1, max: 1, chance: 10 },
+    ],
+    5: [
+      { stat: "INT", min: 1, max: 3, chance: 50 },
+      { stat: "CAR", min: 1, max: 3, chance: 25 },
+      { stat: "SUE", min: 1, max: 2, chance: 25 },
+    ],
+  },
+};
+
+export function isTrainingRoom(
+  type: RoomType,
+): type is "entrenamiento" | "biblioteca" {
+  return type === "entrenamiento" || type === "biblioteca";
+}
+
+export function trainingOutcomes(
+  type: "entrenamiento" | "biblioteca",
+  level: number,
+): TrainOutcome[] {
+  return TRAIN_TABLE[type][Math.max(1, Math.min(5, level))] ?? TRAIN_TABLE[type][1]!;
+}
+
+/** Una tirada de la tabla: stat y cantidad (uniforme min-max). */
+export function rollTraining(
+  type: "entrenamiento" | "biblioteca",
+  level: number,
+  rng: () => number = Math.random,
+): { stat: Stat; amount: number } {
+  const outcomes = trainingOutcomes(type, level);
+  let roll = rng() * 100;
+  let picked = outcomes[outcomes.length - 1]!;
+  for (const outcome of outcomes) {
+    roll -= outcome.chance;
+    if (roll < 0) {
+      picked = outcome;
+      break;
+    }
+  }
+  const amount =
+    picked.min + Math.floor(rng() * (picked.max - picked.min + 1));
+  return { stat: picked.stat, amount };
+}
+
+export interface TrainResult {
+  ok: boolean;
+  stat?: Stat;
+  amount?: number;
+  cost: number;
+  reason?: "gold" | "cap";
+}
+
+/** Resuelve una hora completada de entrenamiento/estudio: tirada,
+ *  cobro en oro y mejora. Sin oro o con el stat al tope (20) no hay
+ *  mejora ni cobro, y queda avisado en el registro. */
+export function resolveTrainingHour(
+  s: GameState,
+  orc: Orc,
+  room: Room,
+  now: number,
+  rng: () => number = Math.random,
+  fx = true,
+): TrainResult {
+  if (!isTrainingRoom(room.type)) return { ok: false, cost: 0 };
+  const cost = trainCost(room.level);
+  const studying = room.type === "biblioteca";
+  if (s.resources.oro < cost) {
+    logEvent(
+      s,
+      studying
+        ? `Sin oro para hacer estudiar a ${orc.name} (cuesta ${cost} de oro): no mejora esta hora.`
+        : `Sin oro para entrenar a ${orc.name} (cuesta ${cost} de oro): no mejora esta hora.`,
+    );
+    return { ok: false, cost, reason: "gold" };
+  }
+  const { stat, amount } = rollTraining(room.type, room.level, rng);
+  const current = orc.stats[stat] ?? 0;
+  if (current >= STAT_CAP) {
+    logEvent(
+      s,
+      `${orc.name} ya tiene ${stat} al máximo (${STAT_CAP}): no se cobra.`,
+    );
+    return { ok: false, stat, amount: 0, cost, reason: "cap" };
+  }
+  const gain = Math.min(amount, STAT_CAP - current);
+  s.resources.oro -= cost;
+  orc.stats[stat] = current + gain;
+  logEvent(
+    s,
+    studying
+      ? `${orc.name} estudia: +${gain} ${stat} (ahora ${orc.stats[stat]}, -${cost} oro).`
+      : `${orc.name} entrena: +${gain} ${stat} (ahora ${orc.stats[stat]}, -${cost} oro).`,
+  );
+  if (fx) {
+    s.trainFx = [
+      ...(s.trainFx ?? []),
+      {
+        id: now * 100 + orc.id + Math.floor(Math.random() * 90),
+        orcId: orc.id, stat, amount: gain, at: now,
+      },
+    ].slice(-16);
+  }
+  return { ok: true, stat, amount: gain, cost };
+}
+
 // ---------------------------------------------------------------- tick
 
 const RADIO_THRESHOLD = 240;
-const TRAIN_THRESHOLD = 150;
 
 function gainXp(s: GameState, orc: Orc, amount: number) {
   if (orc.level >= ORC_MAX_LEVEL) return;
@@ -647,6 +832,7 @@ function gainXp(s: GameState, orc: Orc, amount: number) {
 export function tick(s: GameState, dt: number, now: number) {
   ensureMissions(s, now);
   s.combatFx = (s.combatFx ?? []).filter((fx) => now - fx.at < 2500);
+  s.trainFx = (s.trainFx ?? []).filter((fx) => now - fx.at < 2500);
   const d = derived(s);
   const min = dt / 60;
 
@@ -675,16 +861,13 @@ export function tick(s: GameState, dt: number, now: number) {
     if (room && powered) gainXp(s, orc, min * 5);
     else if (!room) gainXp(s, orc, min * 1);
 
-    // Entrenamiento / biblioteca
-    if (room && powered && (room.type === "entrenamiento" || room.type === "biblioteca")) {
-      const stat: Stat = room.type === "entrenamiento" ? "FUE" : "INT";
-      if (orc.stats[stat] < 10) {
-        orc.train += dt * (0.5 + 0.05 * effectiveStat(orc, stat));
-        if (orc.train >= TRAIN_THRESHOLD) {
-          orc.train = 0;
-          orc.stats[stat]++;
-          logEvent(s, `${orc.name} sube ${stat} a ${orc.stats[stat]}.`);
-        }
+    // Entrenamiento / biblioteca: cada hora completada, tirada
+    // según el nivel de la sala pagando oro (ver TRAIN_TABLE).
+    if (room && powered && isTrainingRoom(room.type)) {
+      orc.train += dt;
+      while (orc.train >= TRAIN_HOUR_SEC) {
+        orc.train -= TRAIN_HOUR_SEC;
+        resolveTrainingHour(s, orc, room, now);
       }
     }
 
@@ -692,7 +875,7 @@ export function tick(s: GameState, dt: number, now: number) {
     if (room && powered && room.type === "enfermeria") {
       orc.health = Math.min(
         orc.maxHealth,
-        orc.health + min * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")),
+        orc.health + min * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc),
       );
     }
     if (room?.type === "dormitorio") {
@@ -735,7 +918,7 @@ export function tick(s: GameState, dt: number, now: number) {
   });
   if (radioWorkers.length && s.candidates.length < MAX_CANDIDATES) {
     s.radioProgress +=
-      dt * radioWorkers.reduce((a, o) => a + 0.5 + 0.05 * effectiveStat(o, "CAR"), 0);
+      dt * radioWorkers.reduce((a, o) => a + (0.5 + 0.05 * effectiveStat(o, "CAR")) * efficiencyFactor(o), 0);
     if (s.radioProgress >= RADIO_THRESHOLD) {
       s.radioProgress = 0;
       const used = new Set([
@@ -861,6 +1044,8 @@ function clamp(v: number, lo: number, hi: number) {
 export interface OfflineSummary {
   minutes: number;
   gains: Record<Resource, number>;
+  /** Mejoras de entrenamiento/estudio resueltas offline. */
+  trained: { name: string; stat: Stat; amount: number; cost: number }[];
 }
 
 /** Ganancias offline: producción neta, tope 8h al 50%. */
@@ -881,14 +1066,36 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     gains[r] = s.resources[r] - before;
     s.counters.produced[r] += d.prod[r] * minutes * 0.5;
   });
-  s.lastSeen = now;
+  // Entrenamiento/estudio offline: cuenta dentro del límite
+  // habitual (tope 8 h al 50%, igual que la producción), cobrando
+  // el oro de cada hora completada tras aplicar las ganancias.
   ensureState(s);
+  const trained: OfflineSummary["trained"] = [];
+  const trainSeconds = minutes * 60 * 0.5;
+  for (const orc of s.orcs) {
+    const room = orc.room !== null ? s.cells[orc.room] : null;
+    if (!room || !isTrainingRoom(room.type)) continue;
+    if (orc.room === null || !d.powered.has(orc.room)) continue;
+    orc.train += trainSeconds;
+    while (orc.train >= TRAIN_HOUR_SEC) {
+      orc.train -= TRAIN_HOUR_SEC;
+      const result = resolveTrainingHour(s, orc, room, now, Math.random, false);
+      if (result.ok && result.stat && result.amount) {
+        trained.push({
+          name: orc.name, stat: result.stat,
+          amount: result.amount, cost: result.cost,
+        });
+      }
+    }
+  }
+  s.lastSeen = now;
   ensureMissions(s, now);
   s.combatFx = [];
+  s.trainFx = [];
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
   if (s.incident) s.incident = null;
-  return { minutes, gains };
+  return { minutes, gains, trained };
 }
 
 // ------------------------------------------------------------- acciones

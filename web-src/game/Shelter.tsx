@@ -17,7 +17,7 @@ type GameState, type Orc, type RoomBlock, type RoomType,
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { roomName, roomShort, t, type Lang } from "./i18n";
+import { roomName, roomShort, statCode, t, type Lang } from "./i18n";
 
 export interface Walker {
   id: number; // id del orco
@@ -99,8 +99,8 @@ export function Shelter({
   const size = { w: innerW, h: innerW ? (innerW * 18) / (cols * cols) : 0 };
 
   // Referencias vivas para el bucle (sin reiniciarlo en cada render).
-  const stateRef = useRef({ game, powered, assigning, paused, walkers, bursts });
-  stateRef.current = { game, powered, assigning, paused, walkers, bursts };
+  const stateRef = useRef({ game, lang, powered, assigning, paused, walkers, bursts });
+  stateRef.current = { game, lang, powered, assigning, paused, walkers, bursts };
   const callbacksRef = useRef({ onWalkDone, onPerf });
   callbacksRef.current = { onWalkDone, onPerf };
   const sizeRef = useRef({ w: 0, h: 0, cols: 2 });
@@ -229,7 +229,7 @@ export function Shelter({
     };
 
     const draw = (t: number) => {
-      const { game: g, assigning: assigningId, walkers: walkerList, bursts: burstList, paused: drawPaused } =
+      const { game: g, lang: drawLang, assigning: assigningId, walkers: walkerList, bursts: burstList, paused: drawPaused } =
         stateRef.current;
       const cellW = W / cols;
       const cellH = cellW * 0.75;
@@ -841,6 +841,30 @@ export function Shelter({
           ctx.fillRect(bx - 1, by - 1, bw + 2, 7);
           ctx.fillStyle = "#c22e2e";
           ctx.fillRect(bx, by, (bw * orc.health) / orc.maxHealth, 5);
+        }
+        // Flotante de mejora de entrenamiento/estudio: +N STAT
+        // subiendo sobre el orco durante ~1,8 s.
+        for (const fx of g.trainFx ?? []) {
+          if (fx.orcId !== orc.id) continue;
+          const age = Date.now() - fx.at;
+          if (age < 0 || age > 1800) continue;
+          const k = age / 1800;
+          const STAT_COLOR: Record<string, string> = {
+            FUE: "#ff9e3b", AGI: "#a7f070", EFI: "#ffcd75",
+            INT: "#5ce1ff", CAR: "#e879f9", SUE: "#73eff7",
+          };
+          ctx.globalAlpha = k < 0.12 ? k / 0.12 : 1 - Math.max(0, k - 0.65) / 0.35;
+          ctx.font = `${Math.max(10, Math.round(cellW * 0.07))}px "Press Start 2P", monospace`;
+          ctx.textAlign = "center";
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "#0b0820";
+          const label = `+${fx.amount} ${statCode(drawLang, fx.stat)}`;
+          const fy = feetY - orcH - 12 - k * cellH * 0.30;
+          ctx.strokeText(label, cx, fy);
+          ctx.fillStyle = STAT_COLOR[fx.stat] ?? "#ffffff";
+          ctx.fillText(label, cx, fy);
+          ctx.globalAlpha = 1;
+          ctx.textAlign = "left";
         }
         // Marco pulsante del orco en modo asignación.
         if (assigningId === orc.id) {

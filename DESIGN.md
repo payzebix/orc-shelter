@@ -58,3 +58,25 @@ validadas, verificación visual en retrato móvil).
 - Misiones en tres pestañas: diarias (4, renuevan 00:00 UTC, 50-100 oro), semanales (3, lunes 00:00 UTC, 300-500 oro) y únicas (objetivos de progreso). Selección determinista por periodo; progreso = contador menos base guardada al empezar el periodo; se renuevan solas al entrar tras el cambio UTC.
 - Enemigos: incendio, arañas, rata de cueva, goblin saqueador, murciélago gigante y troll, con sprite pixel propio, vida/ataque/recompensa escalando con salas, población y nivel máximo (ver `enemies` en constants.json), barra de vida con cifras y sonido de ataque único por tipo. Los orcos golpean cada ~0,9 s según el equipo (hacha=tajo, amuleto=rayo mágico, botas=patada, collar=grito de guerra, sin equipo=puñetazos) con número de daño flotante por golpe. La música cambia a un tema de invasión a 138 BPM en Re menor durante el ataque y vuelve a la tranquila al terminar.
 - Anuncios inferiores (eventos y toast) desaparecen solos a los 5 s con fundido. HUD: solo botón de ajustes; pausa y silencio dentro de Configuración.
+
+## Entrenamiento/estudio por nivel de sala (2026-12-20)
+- Cada orco asignado a Entrenamiento o Biblioteca acumula tiempo; cada hora
+  completada hace una tirada según el nivel de la sala y paga oro por la
+  mejora (por orco y hora: nv1 10, nv2 20, nv3 35, nv4 55, nv5 80).
+  Sin oro suficiente no hay mejora esa hora y se avisa en registro y panel.
+- Entrenamiento (FUE/AGI/EFI): nv1 +1 FUE seguro; nv2 80% +1-2 FUE, 20% +1 AGI;
+  nv3 75% +1-3 FUE, 25% +1 AGI; nv4 60% +1-3 FUE, 30% +1-2 AGI, 10% +1 EFI;
+  nv5 50% +1-3 FUE, 25% +1-3 AGI, 25% +1-2 EFI.
+- Biblioteca, mismo sistema con INT/CAR/SUE: nv1 +1 INT; nv2 80% +1-2 INT,
+  20% +1 CAR; nv3 75% +1-3 INT, 25% +1 CAR; nv4 60% +1-3 INT, 30% +1-2 CAR,
+  10% +1 SUE; nv5 50% +1-3 INT, 25% +1-3 CAR, 25% +1-2 SUE.
+- EFICIENCIA (EFI) es un stat nuevo del orco (empieza en 0): +2% de producción
+  por punto cuando trabaja en cualquier sala. Se muestra en la ficha del orco
+  y en los candidatos de la radio.
+- Tope de 20 por stat: si la tirada cae en un stat al tope no se cobra y se
+  avisa; si la cantidad excede el tope se gana solo hasta 20.
+- El progreso de la hora (barra + cuenta atrás) se ve en el panel de la sala y
+  en la ficha del orco, y cuenta offline dentro del límite habitual (tope 8 h
+  al 50%: máximo 4 h de entrenamiento por ausencia). Al mejorar: flotante
+  +N STAT sobre el orco, sonido y línea en el registro. Tabla en `training`
+  de constants.json.
