@@ -125,6 +125,9 @@ export interface Orc {
 export interface Room {
   type: RoomType;
   level: number;
+  /** Oro total pagado por esta sala (construcción + mejoras).
+   *  Ausente en partidas anteriores a la demolición: se estima. */
+  invested?: number;
 }
 
 export type IncidentType = "incendio" | "aranas" | "invasion";
@@ -201,10 +204,10 @@ export function newGame(now: number): GameState {
     { length: GRID_COLS * GRID_ROWS },
     () => null,
   );
-  cells[0] = { type: "cocina", level: 1 };
-  cells[1] = { type: "destileria", level: 1 };
-  cells[2] = { type: "generador", level: 1 };
-  cells[3] = { type: "dormitorio", level: 1 };
+  cells[0] = { type: "cocina", level: 1, invested: ROOMS.cocina.cost };
+  cells[1] = { type: "destileria", level: 1, invested: ROOMS.destileria.cost };
+  cells[2] = { type: "generador", level: 1, invested: ROOMS.generador.cost };
+  cells[3] = { type: "dormitorio", level: 1, invested: ROOMS.dormitorio.cost };
   const orcs: Orc[] = [
     makeOrc(1, "Ghorza", { FUE: 5, AGI: 6, INT: 3, CAR: 4, SUE: 5 }, 0),
     makeOrc(2, "Brakk", { FUE: 7, AGI: 5, INT: 2, CAR: 3, SUE: 4 }, 0),
@@ -345,6 +348,67 @@ export function buildCost(s: GameState, type: RoomType): number {
 /** Coste de mejorar desde el nivel actual: base x1.9^(nivel-1). */
 export function upgradeCost(room: Room): number {
   return Math.round(ROOMS[room.type].cost * Math.pow(1.9, room.level - 1));
+}
+
+/** Fracción de lo invertido que se recupera al demoler una sala. */
+export const DEMOLISH_REFUND = 0.75;
+
+/** Oro invertido en la sala. Si la partida es anterior al registro de
+ *  inversión, se estima desde el coste base y las mejoras hasta su
+ *  nivel (sin el recargo x1.12 de construcción, que no se guardó). */
+export function roomInvested(room: Room): number {
+  if (room.invested !== undefined && room.invested > 0) return room.invested;
+  let total = ROOMS[room.type].cost;
+  for (let lvl = 1; lvl < room.level; lvl++) {
+    total += Math.round(ROOMS[room.type].cost * Math.pow(1.9, lvl - 1));
+  }
+  return total;
+}
+
+/** Oro exacto que devuelve demoler esta sala (75% de lo invertido). */
+export function demolishRefund(room: Room): number {
+  return Math.floor(roomInvested(room) * DEMOLISH_REFUND);
+}
+
+/** Avisos para la confirmación de demolición (no bloquean: demoler
+ *  siempre se permite, también las salas iniciales). */
+export function demolishWarnings(s: GameState, cell: number): string[] {
+  const room = s.cells[cell];
+  if (!room) return [];
+  const def = ROOMS[room.type];
+  const warnings: string[] = [];
+  if (def.prod) {
+    const producers = s.cells.filter(
+      (r) => r && ROOMS[r.type].prod === def.prod,
+    ).length;
+    if (producers <= 1) {
+      warnings.push(
+        `Es tu única fuente de ${RESOURCE_NAMES[def.prod].toLowerCase()}: la tribu se quedará sin producción de ${RESOURCE_NAMES[def.prod].toLowerCase()}.`,
+      );
+    }
+  }
+  if (room.type === "dormitorio") {
+    const d = derived(s);
+    const newCap = d.cap - 4 * room.level;
+    if (s.orcs.length > newCap) {
+      warnings.push(
+        `El cupo bajará a ${newCap} con ${s.orcs.length} orcos: no podrás reclutar hasta construir dormitorios.`,
+      );
+    }
+  }
+  if (room.type === "almacen") {
+    const d = derived(s);
+    const loss = 200 * room.level;
+    const over = (["comida", "agua", "energia"] as const).some(
+      (r) => s.resources[r] > d.storage[r] - loss,
+    );
+    if (over) {
+      warnings.push(
+        "El almacenamiento bajará y perderás los recursos que excedan el nuevo límite.",
+      );
+    }
+  }
+  return warnings;
 }
 
 /** Precio de mercado determinista por hora: base ±35%. */
@@ -580,7 +644,7 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
   const cost = buildCost(s, type);
   if (s.resources.oro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro.` };
   s.resources.oro -= cost;
-  s.cells[cell] = { type, level: 1 };
+  s.cells[cell] = { type, level: 1, invested: cost };
   if (!s.counters.builtTypes.includes(type)) s.counters.builtTypes.push(type);
   logEvent(s, `Construida: ${ROOMS[type].name} (-${cost} oro).`);
   return { ok: true, msg: `${ROOMS[type].name} construida.` };
@@ -593,9 +657,38 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   const cost = upgradeCost(room);
   if (s.resources.oro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro.` };
   s.resources.oro -= cost;
+  room.invested = roomInvested(room) + cost;
   room.level++;
   logEvent(s, `${ROOMS[room.type].name} mejorada a nivel ${room.level}.`);
   return { ok: true, msg: `${ROOMS[room.type].name} nivel ${room.level}.` };
+}
+
+/** Demuele la sala: devuelve el 75% de lo invertido, libera a sus
+ *  orcos y la celda vuelve a roca excavable. */
+export function demolishRoom(s: GameState, cell: number, now: number): ActionResult {
+  const room = s.cells[cell];
+  if (!room) return { ok: false, msg: "No hay sala ahí." };
+  const refund = demolishRefund(room);
+  const name = ROOMS[room.type].name;
+  let freed = 0;
+  for (const orc of s.orcs) {
+    if (orc.room === cell) {
+      orc.room = null;
+      orc.train = 0;
+      freed++;
+    }
+  }
+  if (s.incident && s.incident.cell === cell) {
+    s.incident = null;
+    s.nextIncidentAt = now + 3 * 60_000;
+  }
+  s.cells[cell] = null;
+  s.resources.oro += refund;
+  logEvent(
+    s,
+    `${name} demolida: +${refund} de oro (75% de lo invertido)${freed ? `, ${freed} orco${freed > 1 ? "s" : ""} sin sala` : ""}.`,
+  );
+  return { ok: true, msg: `${name} demolida. +${refund} de oro.` };
 }
 
 export function assignOrc(s: GameState, orcId: number, cell: number | null): ActionResult {

@@ -27,6 +27,11 @@ validadas, verificación visual en retrato móvil).
 - Tienda: cajas de recurso 45, poción 60, equipo +2 stat 150, caja sorpresa 300.
 - Mercado: venta de excedentes comida/agua 0.6, energía 0.5 por unidad, fluctuación
   ±35% por hora; sin arbitraje contra la tienda (venta máx 0.81 < compra 0.90).
+- Demoler una sala (tocarla → DEMOLER, con confirmación) devuelve el 75% de lo
+  invertido en ella (construcción + mejoras, `demolish_refund: 0.75`); sus orcos
+  quedan sin asignar y la celda vuelve a roca excavable. Sin salas protegidas:
+  si es la única fuente de un recurso se avisa en la confirmación, pero se permite.
+  Como el reembolso es <100%, construir-demoler nunca genera oro.
 
 ## Auditoría (audit.py, ejecutada 2026-12-20)
 - Inicio (6 orcos): comida +0.15/min, agua +0.15/min, energía +0.45/min. Justo pero

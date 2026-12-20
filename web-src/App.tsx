@@ -25,7 +25,8 @@ function clearSavedGame() {
 import {
 MAX_WORKERS, OBJECTIVES, RESOURCE_NAMES, ROOMS, ROOM_TYPES,
 SHOP, STATS, STAT_NAMES, applyOffline, assignOrc, buildCost, buildRoom,
-buyItem, claimObjective, derived, effectiveStat, equipItem, marketPrice, pxText,
+buyItem, claimObjective, demolishRefund, demolishRoom, demolishWarnings,
+derived, effectiveStat, equipItem, marketPrice, pxText, roomInvested,
 newGame, roomProduction, roomWorkers, sellResource, tick, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -143,7 +144,7 @@ export function App() {
   const update = useCallback(
     (
       fn: (s: GameState) => { ok: boolean; msg: string } | void,
-      opts?: { burstCell?: number; burstKind?: "build" | "upgrade" },
+      opts?: { burstCell?: number; burstKind?: "build" | "upgrade" | "demolish" },
     ) => {
       const prev = gameRef.current;
       if (!prev) return;
@@ -739,6 +740,12 @@ export function App() {
                   burstCell: sheet.cell, burstKind: "upgrade",
                 })
               }
+              onDemolish={() => {
+                update((s) => demolishRoom(s, sheet.cell, Date.now()), {
+                  burstCell: sheet.cell, burstKind: "demolish",
+                });
+                setSheet(null); // cerrar para ver los escombros y el oro
+              }}
               onOrc={(id) => setSheet({ kind: "orc", id })}
               onAssign={(orcId) => update((s) => assignOrc(s, orcId, sheet.cell))}
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null))}
@@ -797,6 +804,12 @@ export function App() {
                   burstCell: trainingCell, burstKind: "upgrade",
                 })
               }
+              onDemolish={() => {
+                update((s) => demolishRoom(s, trainingCell, Date.now()), {
+                  burstCell: trainingCell, burstKind: "demolish",
+                });
+                setSheet(null);
+              }}
               onOrc={(id) => setSheet({ kind: "orc", id })}
               onAssign={(orcId) => update((s) => assignOrc(s, orcId, trainingCell))}
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null))}
@@ -1070,16 +1083,18 @@ function OrcRow({
 }
 
 function RoomSheet({
-  game, cell, frame, onUpgrade, onOrc, onAssign, onUnassign,
+  game, cell, frame, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
 }: {
   game: GameState;
   cell: number;
   frame: number;
   onUpgrade: () => void;
+  onDemolish: () => void;
   onOrc: (id: number) => void;
   onAssign: (orcId: number) => void;
   onUnassign: (orcId: number) => void;
 }) {
+  const [confirmDemolish, setConfirmDemolish] = useState(false);
   const room = game.cells[cell];
   if (!room) return <p className="text-xl">Roca sin excavar.</p>;
   const def = ROOMS[room.type];
@@ -1089,6 +1104,9 @@ function RoomSheet({
   const maxed = room.level >= 5;
   const idle = game.orcs.filter((o) => o.room === null);
   const d = derived(game);
+  const invested = roomInvested(room);
+  const refund = demolishRefund(room);
+  const warnings = demolishWarnings(game, cell);
 
   return (
     <div>
@@ -1139,6 +1157,77 @@ function RoomSheet({
         <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
           Producción x1.4 al mejorar
         </p>
+      )}
+
+      {/* Demoler: recupera el 75% de lo invertido, con confirmación */}
+      {!confirmDemolish ? (
+        <button
+          type="button"
+          onClick={() => setConfirmDemolish(true)}
+          aria-label={`Demoler ${def.name} y recuperar ${refund} de oro, el 75% de lo invertido`}
+          className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-3 bg-[#b13e53] py-3 text-[10px] text-white"
+        >
+          <PxIcon name="martillo" size={18} />
+          DEMOLER · RECUPERAR
+          <span className="flex items-center gap-1 text-[#ffcd75]">
+            <PxIcon name="oro" size={16} />
+            <span className="font-pixel text-[9px]">{fmt(refund)}</span>
+          </span>
+        </button>
+      ) : (
+        <div
+          className="px-frame mt-2.5 bg-[#2c1428] px-3 py-3"
+          style={{ ["--frame" as string]: "#b13e53" }}
+          role="alertdialog"
+          aria-label={`Confirmar demolición de ${def.name}`}
+        >
+          <p className="font-pixel text-center text-[10px] leading-5 text-white">
+            {pxText(`¿DEMOLER ${def.name.toUpperCase()} NV ${room.level}?`)}
+          </p>
+          <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
+            Invertido en esta sala:{" "}
+            <span className="text-[#ffcd75]">{fmt(invested)} de oro</span>.
+            <br />
+            Recuperas el 75%:{" "}
+            <span className="font-pixel text-[11px] text-[#a7f070]">
+              +{fmt(refund)} ORO
+            </span>
+            .
+          </p>
+          <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
+            La celda volverá a roca excavable
+            {workers.length > 0
+              ? ` y ${workers.length === 1 ? "el orco que trabaja" : `los ${workers.length} orcos que trabajan`} aquí ${workers.length === 1 ? "quedará" : "quedarán"} sin sala.`
+              : "."}
+          </p>
+          {warnings.map((w) => (
+            <p
+              key={w}
+              className="mt-2 flex items-start gap-2 border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1.5 text-lg leading-5 text-[#ffcd75]"
+              role="alert"
+            >
+              <span aria-hidden>⚠</span>
+              <span>{w}</span>
+            </p>
+          ))}
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={onDemolish}
+              aria-label={`Sí, demoler ${def.name} y recuperar ${refund} de oro`}
+              className="px-btn font-pixel flex-1 bg-[#e02424] py-3 text-[10px] text-white"
+            >
+              SI, DEMOLER
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDemolish(false)}
+              className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-3 text-[10px] text-white"
+            >
+              CANCELAR
+            </button>
+          </div>
+        </div>
       )}
 
       {room.type !== "almacen" && (
@@ -1590,13 +1679,14 @@ function ObjetivosSheet({
 // la sala de Entrenamiento (asignar/mejorar); sin sala, explica cómo
 // funciona, ordena a los guerreros por FUE y ofrece construirla aquí.
 function EntrenamientoSheet({
-  game, cell, frame, onBuild, onUpgrade, onOrc, onAssign, onUnassign,
+  game, cell, frame, onBuild, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
 }: {
   game: GameState;
   cell: number;
   frame: number;
   onBuild: () => void;
   onUpgrade: () => void;
+  onDemolish: () => void;
   onOrc: (id: number) => void;
   onAssign: (orcId: number) => void;
   onUnassign: (orcId: number) => void;
@@ -1613,6 +1703,7 @@ function EntrenamientoSheet({
           cell={cell}
           frame={frame}
           onUpgrade={onUpgrade}
+          onDemolish={onDemolish}
           onOrc={onOrc}
           onAssign={onAssign}
           onUnassign={onUnassign}

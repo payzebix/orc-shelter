@@ -32,7 +32,7 @@ export interface Walker {
 export interface Burst {
   id: number;
   cell: number;
-  kind: "build" | "upgrade";
+  kind: "build" | "upgrade" | "demolish";
 }
 
 export interface PerfInfo {
@@ -227,7 +227,7 @@ export function Shelter({
     };
 
     const draw = (t: number) => {
-      const { game: g, assigning: assigningId, walkers: walkerList, bursts: burstList } =
+      const { game: g, assigning: assigningId, walkers: walkerList, bursts: burstList, paused: drawPaused } =
         stateRef.current;
       const cellW = W / cols;
       const cellH = cellW * 0.75;
@@ -765,40 +765,56 @@ export function Shelter({
         );
       }
 
-      // --- Polvo al construir / mejorar
-      for (const burst of burstList) {
+      // --- Polvo al construir / mejorar; escombros al demoler.
+      // En pausa el bucle duerme tras un frame: sin FX, o el destello
+      // quedaría congelado sobre la celda.
+      for (const burst of drawPaused ? [] : burstList) {
         if (!burstSeenRef.current.has(burst.id)) {
           burstSeenRef.current.add(burst.id);
           burstFxRef.current.push({ cell: burst.cell, kind: burst.kind, start: t, seed: burst.id });
         }
       }
       burstFxRef.current = burstFxRef.current.filter((fx) => t - fx.start < 1100);
-      for (const fx of burstFxRef.current) {
+      for (const fx of drawPaused ? [] : burstFxRef.current) {
         const k = (t - fx.start) / 1100;
         const { x: cellX, y: cellY } = cellXY(fx.cell);
+        const demolish = fx.kind === "demolish";
         const count = q === 0 ? 14 : 30;
         for (let i = 0; i < count; i++) {
           const rnd = Math.sin(fx.seed * 91.7 + i * 47.3) * 0.5 + 0.5;
           const rnd2 = Math.sin(fx.seed * 57.1 + i * 89.9) * 0.5 + 0.5;
           const px = cellX + (0.08 + rnd * 0.84) * cellW + (rnd2 - 0.5) * k * cellW * 0.2;
-          const py = cellY + cellH * (0.86 - k * (0.25 + rnd2 * 0.45));
+          // Construir/mejorar: el polvo sube. Demoler: los escombros
+          // caen desde arriba y se acumulan abajo.
+          const py = demolish
+            ? cellY + cellH * (0.08 + rnd2 * 0.3 + k * k * (0.55 + rnd * 0.25))
+            : cellY + cellH * (0.86 - k * (0.25 + rnd2 * 0.45));
           const pr = cellW * (0.015 + k * 0.045) * (0.6 + rnd);
-          ctx.globalAlpha = 0.5 * (1 - k);
-          ctx.fillStyle = fx.kind === "upgrade" ? "#ffcd75" : "#c9ae74";
-          ctx.beginPath();
-          ctx.arc(px, py, pr, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.globalAlpha = 0.55 * (1 - k);
+          ctx.fillStyle = demolish
+            ? (i % 3 === 0 ? "#8a7a5c" : i % 3 === 1 ? "#566c9e" : "#a89880")
+            : fx.kind === "upgrade" ? "#ffcd75" : "#c9ae74";
+          if (demolish) {
+            // Cascotes cuadrados pixelados, no círculos suaves.
+            const side = Math.max(2, pr * 1.6);
+            ctx.fillRect(px - side / 2, py - side / 2, side, side);
+          } else {
+            ctx.beginPath();
+            ctx.arc(px, py, pr, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
-        // Destello de aparición (fuerte al principio, se apaga rápido).
-        ctx.globalAlpha = 0.45 * Math.max(0, 1 - k * 2.2);
-        ctx.fillStyle = "#fff3b0";
+        // Destello de aparición (fuerte al principio, se apaga rápido);
+        // al demoler es un velo de polvo grisáceo.
+        ctx.globalAlpha = (demolish ? 0.35 : 0.45) * Math.max(0, 1 - k * 2.2);
+        ctx.fillStyle = demolish ? "#b8a888" : "#fff3b0";
         ctx.fillRect(cellX, cellY, cellW, cellH);
         // Onda de polvo: anillo pixelado que se expande desde el centro
         // de la celda hasta cubrirla, en pasos duros (sin suavizado).
         const ringK = Math.min(1, k * 1.6);
         const inset = (1 - ringK) * 0.46;
         ctx.globalAlpha = 0.75 * (1 - ringK);
-        ctx.strokeStyle = fx.kind === "upgrade" ? "#ffcd75" : "#e8d9b0";
+        ctx.strokeStyle = demolish ? "#c9b896" : fx.kind === "upgrade" ? "#ffcd75" : "#e8d9b0";
         ctx.lineWidth = Math.max(3, cellW * 0.03);
         ctx.strokeRect(
           cellX + inset * cellW, cellY + inset * cellH,

@@ -193,5 +193,6 @@
   "market_fluctuation": 0.35,
   "offline_cap_hours": 8,
   "offline_rate": 0.5,
+  "demolish_refund": 0.75,
   "stat_factor": "0.5 + 0.05 * stat"
 }
