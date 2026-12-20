@@ -11,11 +11,11 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, roomProduction, roomWorkers,
-type GameState, type Orc, type RoomType,
+MAX_WORKERS, ROOMS, enemyOf, roomStatus, roomWorkers, weaponKind,
+type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
-iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
+enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
 import { roomName, roomShort, t, type Lang } from "./i18n";
 
@@ -269,6 +269,25 @@ export function Shelter({
         const workers = roomWorkers(g, cell);
         const working = workers.length > 0;
         const phase = cell * 1.37;
+
+        // Sala sin uso = luces apagadas: velo frío oscuro sobre toda
+        // la celda, sin halo cálido ni antorchas. El almacén es
+        // estructural (sin puestos) y se mantiene encendido.
+        if (room && !working && room.type !== "almacen") {
+          const { x: cellX } = cellXY(cell);
+          ctx.fillStyle = "rgba(6,8,34,0.68)";
+          ctx.fillRect(cellX, cellY, cellW, cellH);
+          ctx.fillStyle = "rgba(38,58,140,0.20)";
+          ctx.fillRect(cellX, cellY, cellW, cellH * 0.55);
+          ctx.fillStyle = "rgba(2,3,16,0.35)";
+          ctx.fillRect(cellX, cellY + cellH * 0.72, cellW, cellH * 0.28);
+          // Rendija de luz fría bajo la plataforma: se lee "apagada".
+          ctx.globalAlpha = 0.25 + 0.08 * Math.sin(t * 0.001 + phase);
+          ctx.fillStyle = "#5ce1ff";
+          ctx.fillRect(cellX + cellW * 0.18, cellY + cellH * 0.86, cellW * 0.64, 2);
+          ctx.globalAlpha = 1;
+          return;
+        }
 
         // Luz dinámica 2D con identidad por sala: naranja de forja y
         // cocina, morado bioluminiscente de granja, cian de destilería
@@ -673,10 +692,131 @@ export function Shelter({
             ? (Math.floor(t / 300) + orc.id * 4) % 8
             : Math.floor(t / (FRAME_MS[room.type] ?? 300) + orc.id) % 4;
         const jitter = incidentHere ? Math.sin(t * 0.06 + orc.id) * 2.5 : 0;
+        // Combate: ciclo de golpe de 0,9 s por orco; embiste hacia el
+        // enemigo y ataca según el equipo equipado.
+        const hitPhase = incidentHere ? ((t + orc.id * 170) % 900) / 900 : 0;
+        const lunge = incidentHere
+          ? Math.max(0, Math.sin(hitPhase * Math.PI * 2 - 0.6)) * cellW * 0.045
+          : 0;
         const orcH = drawOrcAt(
           orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
-          orc.id, "work", cx + jitter, feetY, false,
+          orc.id, "work", cx + jitter + lunge, feetY, false,
         );
+        if (incidentHere && g.incident) {
+          const kind = weaponKind(orc);
+          const ex = cellX + cellW * 0.80;
+          const ey = cellY + cellH * 0.62;
+          const hx = cx + lunge + cellW * 0.10;
+          const hy = feetY - orcH * 0.62;
+          const strike = hitPhase > 0.42 && hitPhase < 0.82;
+          const k = Math.min(1, Math.max(0, (hitPhase - 0.42) / 0.4));
+          ctx.save();
+          if (kind === "hacha") {
+            // Tajo: arco de acero que barre hacia el enemigo.
+            if (strike) {
+              ctx.strokeStyle = "#fff3b0";
+              ctx.lineWidth = Math.max(3, cellW * 0.022);
+              ctx.globalAlpha = 0.95 * (1 - k * 0.5);
+              ctx.beginPath();
+              ctx.arc(hx, hy, cellW * 0.17, -2.2 + k * 2.4, -1.5 + k * 2.4);
+              ctx.stroke();
+              const ax = hx + Math.cos(-1.85 + k * 2.4) * cellW * 0.17;
+              const ay = hy + Math.sin(-1.85 + k * 2.4) * cellW * 0.17;
+              ctx.translate(ax, ay);
+              ctx.rotate(-0.6 + k * 2.2);
+              const is = cellW * 0.14;
+              ctx.drawImage(iconCanvas("hacha"), -is / 2, -is / 2, is, is);
+            }
+          } else if (kind === "magia") {
+            // Rayo mágico: proyectil violeta con estela hasta el enemigo.
+            if (strike) {
+              const px = hx + (ex - hx) * k;
+              const py = hy + (ey - hy) * k - Math.sin(k * Math.PI) * cellH * 0.08;
+              for (let i = 0; i < 5; i++) {
+                const tk = Math.max(0, k - i * 0.07);
+                ctx.globalAlpha = 0.85 - i * 0.16;
+                ctx.fillStyle = i === 0 ? "#f0abfc" : "#a855f7";
+                ctx.beginPath();
+                ctx.arc(
+                  hx + (ex - hx) * tk,
+                  hy + (ey - hy) * tk - Math.sin(tk * Math.PI) * cellH * 0.08,
+                  cellW * (0.035 - i * 0.005), 0, Math.PI * 2,
+                );
+                ctx.fill();
+              }
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(px - 2, py - 2, 4, 4);
+            } else {
+              // Orbe cargándose en la mano.
+              ctx.globalAlpha = 0.55 + 0.4 * Math.sin(t * 0.02 + orc.id);
+              ctx.fillStyle = "#c084fc";
+              ctx.beginPath();
+              ctx.arc(hx, hy - cellH * 0.05, cellW * 0.032, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          } else if (kind === "patada") {
+            // Patada: bota extendida con líneas de velocidad.
+            if (strike) {
+              const ext = Math.sin(k * Math.PI);
+              const bx = cx + lunge + cellW * (0.10 + ext * 0.16);
+              const by = feetY - orcH * (0.18 + ext * 0.30);
+              ctx.strokeStyle = "#ffcd75";
+              ctx.lineWidth = 2.5;
+              ctx.globalAlpha = 0.8;
+              for (let i = 0; i < 3; i++) {
+                ctx.beginPath();
+                ctx.moveTo(bx - cellW * 0.10, by - 6 + i * 6);
+                ctx.lineTo(bx - cellW * 0.02, by - 6 + i * 6);
+                ctx.stroke();
+              }
+              ctx.globalAlpha = 1;
+              const is = cellW * 0.15;
+              ctx.translate(bx, by);
+              ctx.rotate(-0.5 * ext);
+              ctx.drawImage(iconCanvas("botas"), -is / 2, -is / 2, is, is);
+            }
+          } else if (kind === "grito") {
+            // Grito de guerra: anillos sónicos desde la boca.
+            if (strike) {
+              for (let i = 0; i < 3; i++) {
+                const rk = Math.min(1, k + i * 0.18);
+                ctx.globalAlpha = 0.85 * (1 - rk);
+                ctx.strokeStyle = "#5ce1ff";
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(cx + lunge + cellW * 0.07, feetY - orcH * 0.80,
+                  cellW * (0.05 + rk * 0.30), -0.9, 0.9);
+                ctx.stroke();
+              }
+            }
+          } else {
+            // Puñetazos: puños alternos con estrella de impacto.
+            if (strike) {
+              const ext = Math.sin(k * Math.PI);
+              const fx = hx + ext * cellW * 0.13;
+              const fy = hy + (orc.id % 2 === 0 ? -4 : 5);
+              ctx.fillStyle = "#6fca3a";
+              ctx.beginPath();
+              ctx.arc(fx, fy, cellW * 0.045, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = "#b8f06e";
+              ctx.beginPath();
+              ctx.arc(fx - 2, fy - 2, cellW * 0.026, 0, Math.PI * 2);
+              ctx.fill();
+              if (k > 0.35 && k < 0.8) {
+                ctx.fillStyle = "#fff3b0";
+                const ix = fx + cellW * 0.07;
+                for (let i = 0; i < 6; i++) {
+                  const a = (i / 6) * Math.PI * 2;
+                  ctx.fillRect(ix + Math.cos(a) * cellW * 0.05 - 2, fy + Math.sin(a) * cellW * 0.05 - 2, 4, 4);
+                }
+              }
+            }
+          }
+          ctx.restore();
+          ctx.globalAlpha = 1;
+        }
         // Z flotantes al dormir.
         if (room.type === "dormitorio") {
           for (let i = 0; i < 3; i++) {
@@ -710,6 +850,87 @@ export function Shelter({
           ctx.strokeRect(cx - cellW * 0.12 - pad, feetY - orcH - pad, cellW * 0.24 + pad * 2, orcH + pad * 2);
         }
       });
+
+      // --- Enemigo del incidente: sprite propio, barra de vida con
+      // cifras y números de daño flotantes por golpe.
+      if (g.incident) {
+        const inc = g.incident;
+        const enemy = enemyOf(inc);
+        const { x: cellX, y: cellY } = cellXY(inc.cell);
+        if (inView(cellY)) {
+          const frame = Math.floor(t / 190) % 4;
+          const ew = cellW * (enemy === "troll" ? 0.42 : enemy === "murcielago" ? 0.40 : 0.35);
+          const eh = (ew * 56) / 64;
+          const ex = cellX + cellW * 0.80;
+          const feet = cellY + cellH * 0.875;
+          const hover = enemy === "murcielago" ? Math.sin(t * 0.008) * cellH * 0.05 + cellH * 0.10 : 0;
+          // Sombra y resplandor de peligro.
+          ctx.globalAlpha = 0.45;
+          ctx.fillStyle = "#000000";
+          ctx.beginPath();
+          ctx.ellipse(ex, feet + 2, ew * 0.36, eh * 0.06, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 0.16 + 0.08 * Math.sin(t * 0.01);
+          ctx.fillStyle = "#e03a2e";
+          ctx.beginPath();
+          ctx.arc(ex, feet - eh * 0.5 - hover, ew * 0.62, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          // Destello blanco al recibir golpes recientes.
+          const recentHit = (g.combatFx ?? []).some(
+            (fx) => Date.now() - fx.at < 160,
+          );
+          const img = enemySpriteCanvas(enemy, frame);
+          if (recentHit) ctx.filter = "brightness(1.9) saturate(0.4)";
+          ctx.drawImage(img, ex - ew / 2, feet - eh - hover, ew, eh);
+          ctx.filter = "none";
+          // Nombre + barra de vida con cifras.
+          const bw = cellW * 0.46;
+          const bx = Math.min(W - bw - 3, Math.max(3, ex - bw / 2));
+          const by = Math.max(24, feet - eh - hover - 16);
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(bx - 2, by - 2, bw + 4, 13);
+          ctx.fillStyle = "#3a0d14";
+          ctx.fillRect(bx, by, bw, 9);
+          const frac = Math.max(0, Math.min(1, inc.hp / Math.max(1, inc.maxHp)));
+          ctx.fillStyle = frac > 0.5 ? "#e03a2e" : frac > 0.25 ? "#f2760a" : "#ffcd3b";
+          ctx.fillRect(bx, by, bw * frac, 9);
+          ctx.fillStyle = "rgba(255,255,255,0.35)";
+          ctx.fillRect(bx, by, bw * frac, 3);
+          ctx.font = `${Math.max(7, Math.round(cellW * 0.04))}px "Press Start 2P", monospace`;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(
+            `${Math.max(0, Math.ceil(inc.hp))}/${inc.maxHp}`,
+            bx + bw / 2, by + 8,
+          );
+          ctx.textAlign = "left";
+          // Daño flotante por golpe, color según el arma.
+          const KIND_COLOR: Record<string, string> = {
+            hacha: "#fff3b0", magia: "#e879f9", patada: "#ff9e3b",
+            grito: "#5ce1ff", puno: "#ffffff",
+          };
+          const nowMs = Date.now();
+          for (const fx of g.combatFx ?? []) {
+            const age = nowMs - fx.at;
+            if (age < 0 || age > 1300) continue;
+            const k = age / 1300;
+            const off = ((fx.orcId * 37) % 5 - 2) * cellW * 0.055;
+            const fxX = ex + off;
+            const fxY = feet - eh - hover - 4 - k * cellH * 0.22;
+            ctx.globalAlpha = k < 0.15 ? k / 0.15 : 1 - Math.max(0, k - 0.6) / 0.4;
+            ctx.font = `${Math.max(10, Math.round(cellW * 0.075))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = "#0b0820";
+            ctx.strokeText(`-${fx.dmg}`, fxX, fxY);
+            ctx.fillStyle = KIND_COLOR[fx.kind] ?? "#ffffff";
+            ctx.fillText(`-${fx.dmg}`, fxX, fxY);
+          }
+          ctx.globalAlpha = 1;
+          ctx.textAlign = "left";
+        }
+      }
 
       // --- Orcos caminando: puesto -> escalera -> puesto
       const shaftX = W - 9;
@@ -1000,14 +1221,10 @@ export function Shelter({
             roomType={room?.type ?? null}
             level={room?.level ?? 0}
             workers={room ? roomWorkers(game, cell).length : 0}
-            prod={room ? Math.round(roomProduction(game, cell) * 10) / 10 : 0}
+            prod={room ? Math.round(roomStatus(game, cell).prod * 10) / 10 : 0}
+            block={room ? roomStatus(game, cell).block : null}
             powered={powered.has(cell)}
             incidentType={game.incident?.cell === cell ? game.incident.type : null}
-            incidentFrac={
-              game.incident?.cell === cell
-                ? Math.round((game.incident.hp / game.incident.maxHp) * 20) / 20
-                : 0
-            }
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             adjacent={
               !room &&
@@ -1056,8 +1273,8 @@ export function Shelter({
 }
 
 const CellOverlay = memo(function CellOverlay({
-  cell, cols, roomType, level, workers, prod, powered,
-  incidentType, incidentFrac, adjacent, candidates, lang, onTap,
+  cell, cols, roomType, level, workers, prod, block, powered,
+  incidentType, adjacent, candidates, lang, onTap,
 }: {
   cell: number;
   candidates: number;
@@ -1067,9 +1284,9 @@ const CellOverlay = memo(function CellOverlay({
   level: number;
   workers: number;
   prod: number;
+  block: RoomBlock;
   powered: boolean;
   incidentType: string | null;
-  incidentFrac: number;
   adjacent: boolean;
   onTap: (cell: number) => void;
 }) {
@@ -1141,7 +1358,7 @@ const CellOverlay = memo(function CellOverlay({
             className="pixelated"
             draggable={false}
           />
-          <span className={`font-pixel text-[8px] ${noPower ? "text-[#e04a5a]" : "text-[#a7f070]"}`}>
+          <span className={`font-pixel text-[8px] ${noPower || block === "sin_mina" || block === "sin_minerales" ? "text-[#e04a5a]" : block === "sin_agua" ? "text-[#ffcd75]" : "text-[#a7f070]"}`}>
             {noPower ? "0" : `+${prod.toFixed(1)}`}
           </span>
         </div>
@@ -1160,6 +1377,21 @@ const CellOverlay = memo(function CellOverlay({
           {t(lang, "noOrcsBadge")}
         </span>
       )}
+      {block && workers > 0 && (
+        <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
+          <img
+            src={iconSprite(block === "sin_agua" ? "agua" : "minerales")}
+            alt=""
+            width={16}
+            height={16}
+            className="pixelated px-blink"
+            draggable={false}
+          />
+          <span className="font-pixel text-[7px] text-[#ffcd75]">
+            {t(lang, block === "sin_agua" ? "kitchenWaterBadge" : block === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge")}
+          </span>
+        </span>
+      )}
       {noPower && (
         <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
           <img
@@ -1176,22 +1408,6 @@ const CellOverlay = memo(function CellOverlay({
       {incidentType && (
         <div className="pointer-events-none absolute inset-0 z-30" aria-hidden>
           <div className="px-blink absolute inset-0 border-4 border-[#c22e2e]" />
-          <img
-            src={iconSprite(
-              incidentType === "incendio" ? "llama" : incidentType === "aranas" ? "arana" : "invasor",
-            )}
-            alt=""
-            width={56}
-            height={56}
-            className="pixelated px-shake absolute left-1/2 top-5 -translate-x-1/2"
-            draggable={false}
-          />
-          <div className="absolute inset-x-3 top-1.5 h-3 border-2 border-black bg-[#141033]">
-            <div
-              className="h-full bg-[#c22e2e]"
-              style={{ width: `${Math.max(0, Math.min(100, incidentFrac * 100))}%` }}
-            />
-          </div>
         </div>
       )}
     </div>

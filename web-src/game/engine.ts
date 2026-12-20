@@ -42,11 +42,11 @@ export interface RoomDef {
 }
 
 export const ROOMS: Record<RoomType, RoomDef> = {
-  cocina:        { name: "Cocina",          stat: "AGI", prod: "comida",  base: 1.3, cost: 100, energy: 1, wall: "#7a2d12", frame: "#ef7d57", desc: "Produce comida. Rinde con AGI." },
+  cocina:        { name: "Cocina",          stat: "AGI", prod: "comida",  base: 1.3, cost: 100, energy: 1, wall: "#7a2d12", frame: "#ef7d57", desc: "Produce comida. Rinde con AGI. Desde nv3 consume agua (0,5/min por orco; nv4: 1,0; nv5: 1,5)." },
   destileria:    { name: "Destilería",      stat: "INT", prod: "agua",    base: 1.3, cost: 100, energy: 1, wall: "#14524a", frame: "#41a6f6", desc: "Produce agua. Rinde con INT." },
   generador:     { name: "Generador",       stat: "FUE", prod: "energia", base: 1.0, cost: 120, energy: 0, wall: "#5a4314", frame: "#ffcd75", desc: "Produce energía. Rinde con FUE. No consume." },
   granja:        { name: "Granja de hongos",stat: "AGI", prod: "comida",  base: 0.9, cost: 80,  energy: 1, wall: "#2d5a1e", frame: "#a7f070", desc: "Hongos comestibles. Rinde con AGI." },
-  forja:         { name: "Forja",           stat: "FUE", prod: "oro",     base: 0.9, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana oro. Rinde con FUE." },
+  forja:         { name: "Forja",           stat: "FUE", prod: "oro",     base: 0.9, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana oro. Rinde con FUE. Requiere una mina construida y consume 0,4 minerales/min por orco." },
   taller:        { name: "Taller",          stat: "INT", prod: "oro",     base: 0.7, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden. Rinde con INT." },
   dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Descansar cura y alegra." },
   entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Sube la FUE de quien entrena." },
@@ -145,19 +145,79 @@ export interface Candidate {
 export const CANDIDATE_TTL_MS = 6 * 60 * 60_000;
 export const MAX_CANDIDATES = 8;
 
-export type IncidentType = "incendio" | "aranas" | "invasion";
+export type EnemyType =
+  | "incendio" | "aranas" | "rata" | "goblin" | "murcielago" | "troll";
+/** "invasion" solo aparece en partidas guardadas anteriores. */
+export type IncidentType = EnemyType | "invasion";
 export interface Incident {
   type: IncidentType;
   cell: number;
   hp: number;
   maxHp: number;
   deadline: number;
+  /** Botín y daño/s a los defensores, fijados al aparecer (escalan
+   *  con el progreso del refugio). Ausentes en partidas anteriores. */
+  reward?: number;
+  attack?: number;
+  hitAcc?: number;
 }
-export const INCIDENT_NAMES: Record<IncidentType, string> = {
-  incendio: "¡Incendio!",
-  aranas: "¡Arañas de cueva!",
-  invasion: "¡Invasión!",
+export interface EnemyDef {
+  name: string;
+  hp: number;
+  attack: number; // daño/s total repartido entre defensores
+  reward: number;
+  deadlineSec: number;
+  minRooms: number;
+  minPop: number;
+  weight: number;
+}
+export const ENEMIES: Record<EnemyType, EnemyDef> = {
+  incendio:   { name: "¡Incendio!",             hp: 55,  attack: 0.30, reward: 45,  deadlineSec: 60,  minRooms: 0,  minPop: 4,  weight: 3 },
+  aranas:     { name: "¡Arañas de cueva!",      hp: 70,  attack: 0.45, reward: 65,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 3 },
+  rata:       { name: "¡Rata de cueva!",        hp: 50,  attack: 0.35, reward: 55,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 4 },
+  goblin:     { name: "¡Goblin saqueador!",     hp: 110, attack: 0.65, reward: 120, deadlineSec: 90,  minRooms: 6,  minPop: 8,  weight: 3 },
+  murcielago: { name: "¡Murciélago gigante!",   hp: 85,  attack: 0.55, reward: 110, deadlineSec: 80,  minRooms: 8,  minPop: 8,  weight: 2 },
+  troll:      { name: "¡Troll de las cavernas!",hp: 260, attack: 1.15, reward: 320, deadlineSec: 120, minRooms: 10, minPop: 12, weight: 1 },
 };
+export const INCIDENT_NAMES: Record<IncidentType, string> = {
+  incendio: ENEMIES.incendio.name,
+  aranas: ENEMIES.aranas.name,
+  rata: ENEMIES.rata.name,
+  goblin: ENEMIES.goblin.name,
+  murcielago: ENEMIES.murcielago.name,
+  troll: ENEMIES.troll.name,
+  invasion: ENEMIES.goblin.name,
+};
+export function enemyOf(inc: Incident): EnemyType {
+  return inc.type === "invasion" ? "goblin" : inc.type;
+}
+/** Arma según el equipo equipado: manda la animación y el daño. */
+export type WeaponKind = "hacha" | "magia" | "patada" | "grito" | "puno";
+export function weaponKind(orc: Orc): WeaponKind {
+  if (orc.equip.FUE) return "hacha";
+  if (orc.equip.INT) return "magia";
+  if (orc.equip.AGI) return "patada";
+  if (orc.equip.CAR) return "grito";
+  return "puno";
+}
+/** Daño por golpe de un orco según su equipo. */
+export function orcDamage(orc: Orc): number {
+  switch (weaponKind(orc)) {
+    case "hacha": return 4 + effectiveStat(orc, "FUE") * 1.3;
+    case "magia": return 3 + effectiveStat(orc, "INT") * 1.2;
+    case "patada": return 3 + effectiveStat(orc, "AGI") * 1.1;
+    case "grito": return 2 + effectiveStat(orc, "CAR") * 1.0;
+    default: return 2 + effectiveStat(orc, "FUE") * 0.8;
+  }
+}
+/** Golpe reciente para el número de daño flotante sobre el enemigo. */
+export interface CombatFx {
+  id: number;
+  orcId: number;
+  dmg: number;
+  kind: WeaponKind;
+  at: number;
+}
 
 export interface GameState {
   version: 1;
@@ -172,6 +232,8 @@ export interface GameState {
     incidentsWon: number;
     equipped: number;
     recruited: number;
+    built?: number;
+    upgraded?: number;
   };
   objectivesClaimed: string[];
   incident: Incident | null;
@@ -179,6 +241,8 @@ export interface GameState {
   radioProgress: number;
   radioReadyWarned: boolean;
   candidates?: Candidate[];
+  missions?: MissionsState;
+  combatFx?: CombatFx[];
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -250,7 +314,7 @@ export function newGame(now: number): GameState {
     counters: {
       produced: { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 },
       builtTypes: ["cocina", "destileria", "generador", "dormitorio"],
-      soldUnits: 0, incidentsWon: 0, equipped: 0, recruited: 0,
+      soldUnits: 0, incidentsWon: 0, equipped: 0, recruited: 0, built: 0, upgraded: 0,
     },
     objectivesClaimed: [],
     incident: null,
@@ -270,7 +334,18 @@ export function newGame(now: number): GameState {
 export function ensureState(s: GameState): GameState {
   s.resources.minerales ??= 0;
   s.counters.produced.minerales ??= 0;
+  s.counters.built ??= 0;
+  s.counters.upgraded ??= 0;
   s.candidates ??= [];
+  s.combatFx ??= [];
+  if (s.incident) {
+    // Partidas anteriores: "invasion" pasa a goblin y se rellenan
+    // botín/ataque si no se guardaron.
+    if (s.incident.type === "invasion") s.incident.type = "goblin";
+    const def = ENEMIES[enemyOf(s.incident)];
+    s.incident.reward ??= def.reward;
+    s.incident.attack ??= def.attack;
+  }
   return s;
 }
 
@@ -290,6 +365,9 @@ export interface Derived {
   prod: Record<Resource, number>; // por minuto
   net: Record<Resource, number>; // por minuto (producción - consumo)
   energyUse: number;
+  waterUse: number;
+  mineralUse: number;
+  roomBlocks: Map<number, RoomBlock>;
   powered: Set<number>;
   happinessAvg: number;
 }
@@ -310,6 +388,57 @@ export function roomProduction(s: GameState, cell: number): number {
     0,
   );
   return def.base * Math.pow(1.4, room.level - 1) * sum;
+}
+
+/** Agua/min por trabajador de una cocina: nv1-2 no consume; nv3
+ *  0,5, nv4 1,0, nv5 1,5. Sin agua produce a la mitad. */
+export function cocinaWaterPerWorker(level: number): number {
+  return level >= 3 ? 0.5 * (level - 2) : 0;
+}
+/** Minerales/min por trabajador de la forja. */
+export const FORJA_MINERAL_PER_WORKER = 0.4;
+
+export function hasMine(s: GameState): boolean {
+  return s.cells.some((r) => r?.type === "mina");
+}
+
+export type RoomBlock = "sin_mina" | "sin_minerales" | "sin_agua" | null;
+export interface RoomStatus {
+  /** Producción efectiva/min (cocina sin agua: mitad; forja
+   *  bloqueada: 0). No descuenta la falta de energía. */
+  prod: number;
+  gross: number;
+  waterUse: number;
+  mineralUse: number;
+  block: RoomBlock;
+}
+
+export function roomStatus(s: GameState, cell: number): RoomStatus {
+  const room = s.cells[cell];
+  const gross = roomProduction(s, cell);
+  const workers = room ? roomWorkers(s, cell).length : 0;
+  if (!room || workers === 0) {
+    return { prod: gross, gross, waterUse: 0, mineralUse: 0, block: null };
+  }
+  if (room.type === "cocina") {
+    const waterUse = cocinaWaterPerWorker(room.level) * workers;
+    const block: RoomBlock =
+      waterUse > 0 && s.resources.agua <= 0.01 ? "sin_agua" : null;
+    return { prod: block ? gross / 2 : gross, gross, waterUse, mineralUse: 0, block };
+  }
+  if (room.type === "forja") {
+    if (!hasMine(s)) {
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, block: "sin_mina" };
+    }
+    if (s.resources.minerales <= 0.01) {
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, block: "sin_minerales" };
+    }
+    return {
+      prod: gross, gross, waterUse: 0,
+      mineralUse: FORJA_MINERAL_PER_WORKER * workers, block: null,
+    };
+  }
+  return { prod: gross, gross, waterUse: 0, mineralUse: 0, block: null };
 }
 
 /** Energía/min que consume una sala: 0 si no tiene ningún orco
@@ -359,35 +488,43 @@ export function derived(s: GameState): Derived {
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
-    if (def.prod) grossProd[def.prod] += roomProduction(s, i);
+    if (def.prod) grossProd[def.prod] += roomStatus(s, i).prod;
   });
   const starved = s.resources.energia <= 0.01 && grossProd.energia < energyUse;
 
   const prod: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
   const powered = new Set<number>();
+  const roomBlocks = new Map<number, RoomBlock>();
+  let waterUse = 0;
+  let mineralUse = 0;
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
     const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
+    const status = roomStatus(s, i);
+    if (status.block) roomBlocks.set(i, status.block);
     const isPowered = !(starved && def.energy > 0 && occupied);
     if (isPowered) {
       powered.add(i);
-      if (def.prod) prod[def.prod] += roomProduction(s, i);
+      if (def.prod) prod[def.prod] += status.prod;
+      // Sin energía la sala no trabaja ni consume insumos.
+      waterUse += status.waterUse;
+      mineralUse += status.mineralUse;
     }
   });
 
   const pop = s.orcs.length;
   const net: Record<Resource, number> = {
     comida: prod.comida - CONSUMPTION * pop,
-    agua: prod.agua - CONSUMPTION * pop,
+    agua: prod.agua - CONSUMPTION * pop - waterUse,
     energia: prod.energia - energyUse,
     oro: prod.oro,
-    minerales: prod.minerales,
+    minerales: prod.minerales - mineralUse,
   };
   const happinessAvg = pop
     ? s.orcs.reduce((a, o) => a + o.happiness, 0) / pop
     : 0;
-  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, powered, happinessAvg };
+  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, waterUse, mineralUse, roomBlocks, powered, happinessAvg };
 }
 
 /** Coste de construir: base x1.12^(salas-1) — reproduce la auditoría
@@ -436,6 +573,14 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
     if (producers <= 1) {
       warnings.push(
         `Es tu única fuente de ${RESOURCE_NAMES[def.prod].toLowerCase()}: la tribu se quedará sin producción de ${RESOURCE_NAMES[def.prod].toLowerCase()}.`,
+      );
+    }
+  }
+  if (room.type === "mina" && s.cells.some((r) => r?.type === "forja")) {
+    const mines = s.cells.filter((r) => r?.type === "mina").length;
+    if (mines <= 1) {
+      warnings.push(
+        "Es tu única mina: la forja dejará de producir oro sin ella.",
       );
     }
   }
@@ -500,6 +645,8 @@ function gainXp(s: GameState, orc: Orc, amount: number) {
 
 /** Avanza la simulación dt segundos (mutando el estado). */
 export function tick(s: GameState, dt: number, now: number) {
+  ensureMissions(s, now);
+  s.combatFx = (s.combatFx ?? []).filter((fx) => now - fx.at < 2500);
   const d = derived(s);
   const min = dt / 60;
 
@@ -611,12 +758,32 @@ export function tick(s: GameState, dt: number, now: number) {
       .filter((i) => i >= 0 && s.cells[i]?.type !== "almacen");
     if (built.length && s.orcs.length >= 4) {
       const cell = built[Math.floor(Math.random() * built.length)] ?? 0;
-      const types: IncidentType[] = ["incendio", "aranas", "invasion"];
-      const type = types[Math.floor(Math.random() * types.length)] ?? "aranas";
-      const hp = 40 + s.orcs.length * 6;
-      s.incident = { type, cell, hp, maxHp: hp, deadline: now + 60_000 };
+      const roomsBuilt = s.cells.filter(Boolean).length;
+      const eligible = (Object.keys(ENEMIES) as EnemyType[]).filter(
+        (type) =>
+          roomsBuilt >= ENEMIES[type].minRooms &&
+          s.orcs.length >= ENEMIES[type].minPop,
+      );
+      const totalWeight = eligible.reduce((a, type) => a + ENEMIES[type].weight, 0);
+      let roll = Math.random() * totalWeight;
+      let type: EnemyType = eligible[0] ?? "rata";
+      for (const candidate of eligible) {
+        roll -= ENEMIES[candidate].weight;
+        if (roll <= 0) { type = candidate; break; }
+      }
+      const def = ENEMIES[type];
+      const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
+      const scale = 1 + roomsBuilt * 0.07 + s.orcs.length * 0.04 + maxLevel * 0.03;
+      const hp = Math.round(def.hp * scale);
+      s.incident = {
+        type, cell, hp, maxHp: hp,
+        deadline: now + def.deadlineSec * 1000,
+        reward: Math.round(def.reward * (0.8 + scale * 0.35)),
+        attack: def.attack * (0.8 + scale * 0.25),
+        hitAcc: 0,
+      };
       const roomName = s.cells[cell] ? ROOMS[s.cells[cell]!.type].name : "una sala";
-      logEvent(s, `${INCIDENT_NAMES[type]} en ${roomName}. ¡Defiende la sala!`);
+      logEvent(s, `${def.name} en ${roomName}. ¡Defiende la sala!`);
     } else {
       s.nextIncidentAt = now + 60_000;
     }
@@ -624,11 +791,31 @@ export function tick(s: GameState, dt: number, now: number) {
 
   if (s.incident) {
     const inc = s.incident;
+    const enemy = enemyOf(inc);
     const defenders = roomWorkers(s, inc.cell).filter((o) => o.health > 5);
-    const dps = defenders.reduce((a, o) => a + effectiveStat(o, "FUE") * 0.35, 0);
-    inc.hp -= dps * dt;
-    if (defenders.length) {
-      const dmg = ((0.25 + s.orcs.length * 0.02) * dt) / defenders.length;
+    // Golpes por orco cada ~0,9 s: daño según el equipo equipado y
+    // número flotante sobre el enemigo (combatFx lo lee el lienzo).
+    inc.hitAcc = Math.min(2.7, (inc.hitAcc ?? 0) + dt);
+    while (inc.hitAcc >= 0.9 && inc.hp > 0 && defenders.length) {
+      inc.hitAcc -= 0.9;
+      for (const o of defenders) {
+        if (inc.hp <= 0) break;
+        const dmg = Math.max(
+          1,
+          Math.round(orcDamage(o) * (0.85 + Math.random() * 0.3)),
+        );
+        inc.hp -= dmg;
+        s.combatFx = [
+          ...(s.combatFx ?? []),
+          {
+            id: now * 100 + o.id + Math.floor(Math.random() * 90),
+            orcId: o.id, dmg, kind: weaponKind(o), at: now,
+          },
+        ].slice(-24);
+      }
+    }
+    if (defenders.length && inc.hp > 0) {
+      const dmg = ((inc.attack ?? ENEMIES[enemy].attack) * dt) / defenders.length;
       for (const o of defenders) {
         o.health = Math.max(1, o.health - dmg);
         if (o.health <= 5) {
@@ -639,10 +826,15 @@ export function tick(s: GameState, dt: number, now: number) {
     }
     if (inc.hp <= 0) {
       const luck = defenders.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
-      const reward = Math.round(40 + s.orcs.length * 4 + luck * 2 + Math.random() * 30);
+      const reward = Math.round(
+        (inc.reward ?? ENEMIES[enemy].reward) + luck * 2 + Math.random() * 20,
+      );
       s.resources.oro += reward;
       s.counters.incidentsWon++;
-      logEvent(s, `Incidente resuelto. Botín: +${reward} de oro.`);
+      logEvent(
+        s,
+        `Enemigo derrotado: ${ENEMIES[enemy].name.replace(/[¡!]/g, "")}. Botín: +${reward} de oro.`,
+      );
       s.incident = null;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
     } else if (now >= inc.deadline) {
@@ -691,6 +883,8 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   });
   s.lastSeen = now;
   ensureState(s);
+  ensureMissions(s, now);
+  s.combatFx = [];
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
   if (s.incident) s.incident = null;
@@ -707,6 +901,7 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
   if (s.resources.oro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro.` };
   s.resources.oro -= cost;
   s.cells[cell] = { type, level: 1, invested: cost };
+  s.counters.built = (s.counters.built ?? 0) + 1;
   if (!s.counters.builtTypes.includes(type)) s.counters.builtTypes.push(type);
   logEvent(s, `Construida: ${ROOMS[type].name} (-${cost} oro).`);
   return { ok: true, msg: `${ROOMS[type].name} construida.` };
@@ -721,6 +916,7 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   s.resources.oro -= cost;
   room.invested = roomInvested(room) + cost;
   room.level++;
+  s.counters.upgraded = (s.counters.upgraded ?? 0) + 1;
   logEvent(s, `${ROOMS[room.type].name} mejorada a nivel ${room.level}.`);
   return { ok: true, msg: `${ROOMS[room.type].name} nivel ${room.level}.` };
 }
@@ -958,4 +1154,195 @@ export function claimObjective(s: GameState, id: string): ActionResult {
   s.resources.oro += obj.reward;
   logEvent(s, `Objetivo cumplido: ${obj.text} (+${obj.reward} oro).`);
   return { ok: true, msg: `+${obj.reward} de oro por el objetivo.` };
+}
+
+// ------------------------------------------------------------- misiones
+// Diarias (renuevan 00:00 UTC), semanales (lunes 00:00 UTC) y únicas
+// (OBJECTIVES). El progreso es el contador actual menos la base
+// guardada al empezar el periodo; al cambiar el día/semana UTC se
+// regeneran solas, entre el jugador cuando entre.
+
+export type MissionMetric =
+  | "comida" | "agua" | "minerales" | "oro" | "vendido"
+  | "incidentes" | "reclutados" | "equipados" | "construidas" | "mejoradas";
+
+export interface MissionDef {
+  id: string;
+  metric: MissionMetric;
+  target: number;
+  reward: number;
+  text: string;
+}
+
+export const DAILY_MISSIONS: MissionDef[] = [
+  { id: "d_comida", metric: "comida", target: 60, reward: 60, text: "Produce 60 de comida hoy" },
+  { id: "d_agua", metric: "agua", target: 60, reward: 60, text: "Produce 60 de agua hoy" },
+  { id: "d_vender", metric: "vendido", target: 20, reward: 50, text: "Vende 20 unidades en el mercado hoy" },
+  { id: "d_incidente", metric: "incidentes", target: 1, reward: 100, text: "Derrota 1 enemigo hoy" },
+  { id: "d_construir", metric: "construidas", target: 1, reward: 80, text: "Construye 1 sala hoy" },
+  { id: "d_mejorar", metric: "mejoradas", target: 1, reward: 80, text: "Mejora 1 sala hoy" },
+  { id: "d_minerales", metric: "minerales", target: 30, reward: 90, text: "Extrae 30 minerales hoy" },
+  { id: "d_oro", metric: "oro", target: 40, reward: 70, text: "Produce 40 de oro (forja/taller) hoy" },
+  { id: "d_equipar", metric: "equipados", target: 1, reward: 60, text: "Equipa 1 ítem hoy" },
+  { id: "d_reclutar", metric: "reclutados", target: 1, reward: 100, text: "Acepta 1 candidato de la radio hoy" },
+];
+
+export const WEEKLY_MISSIONS: MissionDef[] = [
+  { id: "w_comida", metric: "comida", target: 600, reward: 350, text: "Produce 600 de comida esta semana" },
+  { id: "w_agua", metric: "agua", target: 600, reward: 350, text: "Produce 600 de agua esta semana" },
+  { id: "w_vender", metric: "vendido", target: 200, reward: 300, text: "Vende 200 unidades en el mercado esta semana" },
+  { id: "w_incidentes", metric: "incidentes", target: 5, reward: 500, text: "Derrota 5 enemigos esta semana" },
+  { id: "w_construir", metric: "construidas", target: 3, reward: 400, text: "Construye 3 salas esta semana" },
+  { id: "w_mejorar", metric: "mejoradas", target: 3, reward: 400, text: "Mejora 3 salas esta semana" },
+  { id: "w_minerales", metric: "minerales", target: 300, reward: 450, text: "Extrae 300 minerales esta semana" },
+  { id: "w_oro", metric: "oro", target: 400, reward: 400, text: "Produce 400 de oro (forja/taller) esta semana" },
+  { id: "w_equipar", metric: "equipados", target: 3, reward: 300, text: "Equipa 3 ítems esta semana" },
+  { id: "w_reclutar", metric: "reclutados", target: 2, reward: 500, text: "Acepta 2 candidatos de la radio esta semana" },
+];
+
+export interface MissionEntry {
+  id: string;
+  baseline: number;
+  claimed: boolean;
+}
+export interface MissionsState {
+  dayKey: string;
+  weekKey: string;
+  daily: MissionEntry[];
+  weekly: MissionEntry[];
+}
+export type MissionPeriod = "daily" | "weekly";
+
+function metricValue(s: GameState, metric: MissionMetric): number {
+  switch (metric) {
+    case "comida": return s.counters.produced.comida;
+    case "agua": return s.counters.produced.agua;
+    case "minerales": return s.counters.produced.minerales ?? 0;
+    case "oro": return s.counters.produced.oro;
+    case "vendido": return s.counters.soldUnits;
+    case "incidentes": return s.counters.incidentsWon;
+    case "reclutados": return s.counters.recruited;
+    case "equipados": return s.counters.equipped;
+    case "construidas": return s.counters.built ?? 0;
+    case "mejoradas": return s.counters.upgraded ?? 0;
+  }
+}
+
+/** Clave del día UTC (YYYY-MM-DD). */
+export function utcDayKey(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+/** Clave de la semana: fecha UTC del lunes (00:00 UTC). */
+export function utcWeekKey(now: number): string {
+  const d = new Date(now);
+  const monday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+    - ((d.getUTCDay() + 6) % 7) * 86_400_000;
+  return new Date(monday).toISOString().slice(0, 10);
+}
+export function nextDailyReset(now: number): number {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+}
+export function nextWeeklyReset(now: number): number {
+  return Date.parse(`${utcWeekKey(now)}T00:00:00Z`) + 7 * 86_400_000;
+}
+
+/** Selección determinista del periodo: mismas misiones todo el
+ *  día/semana, distintas al siguiente. */
+function pickMissions(pool: MissionDef[], key: string, count: number): MissionDef[] {
+  let seed = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    seed ^= key.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const rand = () => {
+    seed = Math.imul(seed ^ (seed >>> 15), 2246822519);
+    seed ^= seed >>> 13;
+    return (seed >>> 0) / 4294967296;
+  };
+  const copy = [...pool];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j]!, copy[i]!];
+  }
+  return copy.slice(0, count);
+}
+
+function freshEntries(s: GameState, pool: MissionDef[], key: string, count: number): MissionEntry[] {
+  return pickMissions(pool, key, count).map((def) => ({
+    id: def.id,
+    baseline: metricValue(s, def.metric),
+    claimed: false,
+  }));
+}
+
+/** Crea/renueva las misiones si cambió el día o la semana UTC. */
+export function ensureMissions(s: GameState, now: number): MissionsState {
+  ensureState(s);
+  const dayKey = utcDayKey(now);
+  const weekKey = utcWeekKey(now);
+  if (!s.missions) {
+    s.missions = {
+      dayKey, weekKey,
+      daily: freshEntries(s, DAILY_MISSIONS, dayKey, 4),
+      weekly: freshEntries(s, WEEKLY_MISSIONS, weekKey, 3),
+    };
+    return s.missions;
+  }
+  if (s.missions.dayKey !== dayKey) {
+    s.missions.dayKey = dayKey;
+    s.missions.daily = freshEntries(s, DAILY_MISSIONS, dayKey, 4);
+  }
+  if (s.missions.weekKey !== weekKey) {
+    s.missions.weekKey = weekKey;
+    s.missions.weekly = freshEntries(s, WEEKLY_MISSIONS, weekKey, 3);
+  }
+  return s.missions;
+}
+
+export interface ActiveMission {
+  def: MissionDef;
+  cur: number;
+  target: number;
+  claimed: boolean;
+  done: boolean;
+}
+
+export function activeMissions(
+  s: GameState, period: MissionPeriod, now: number,
+): ActiveMission[] {
+  const m = ensureMissions(s, now);
+  const pool = period === "daily" ? DAILY_MISSIONS : WEEKLY_MISSIONS;
+  return m[period].flatMap((entry) => {
+    const def = pool.find((d) => d.id === entry.id);
+    if (!def) return [];
+    const cur = Math.max(0, Math.floor(metricValue(s, def.metric) - entry.baseline));
+    return [{ def, cur, target: def.target, claimed: entry.claimed, done: cur >= def.target }];
+  });
+}
+
+export function claimMission(
+  s: GameState, period: MissionPeriod, id: string, now: number,
+): ActionResult {
+  const m = ensureMissions(s, now);
+  const entry = m[period].find((e) => e.id === id);
+  const pool = period === "daily" ? DAILY_MISSIONS : WEEKLY_MISSIONS;
+  const def = pool.find((d) => d.id === id);
+  if (!entry || !def) return { ok: false, msg: "Misión no encontrada." };
+  if (entry.claimed) return { ok: false, msg: "Ya reclamado." };
+  const cur = metricValue(s, def.metric) - entry.baseline;
+  if (cur < def.target) return { ok: false, msg: "Misión aún no cumplida." };
+  entry.claimed = true;
+  s.resources.oro += def.reward;
+  logEvent(s, `Misión cumplida: ${def.text} (+${def.reward} oro).`);
+  return { ok: true, msg: `+${def.reward} de oro por la misión.` };
+}
+
+/** Misiones diarias+semanales listas para reclamar. */
+export function claimableMissions(s: GameState, now: number): number {
+  return (["daily", "weekly"] as const).reduce(
+    (acc, period) =>
+      acc + activeMissions(s, period, now).filter((m) => m.done && !m.claimed).length,
+    0,
+  );
 }

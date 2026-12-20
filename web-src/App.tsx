@@ -24,12 +24,14 @@ function clearSavedGame() {
 }
 import {
 MAX_WORKERS, OBJECTIVES, ROOMS, ROOM_TYPES,
-SHOP, STATS, acceptCandidate, applyOffline, assignOrc, buildCost, buildRoom,
-buyItem, claimObjective, demolishRefund, demolishRoom, demolishWarnings,
-derived, effectiveStat, ensureState, equipItem, marketPrice, pxText, rejectCandidate, roomEnergyUse, roomInvested,
-newGame, roomProduction, roomWorkers, sellResource, tick, upgradeCost,
+SHOP, STATS, acceptCandidate, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
+buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
+demolishRefund, demolishRoom, demolishWarnings,
+derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, marketPrice,
+nextDailyReset, nextWeeklyReset, pxText, rejectCandidate, roomEnergyUse, roomInvested,
+newGame, roomStatus, roomWorkers, sellResource, tick, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
-type GameState, type OfflineSummary, type Orc, type Resource, type RoomType,
+type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
 } from "./game/engine";
 import {
 iconSprite, orcPortrait, orcSprite, roomIcon, roomScene,
@@ -38,7 +40,7 @@ import {
 Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
 import {
-engineText, incidentName, loadSettings, objectiveText, resourceName,
+engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
 roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
 type Lang, type Settings,
 } from "./game/i18n";
@@ -88,6 +90,9 @@ export function App() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const [assigning, setAssigning] = useState<number | null>(null);
   const [toast, setToast] = useState("");
+  const [toastFading, setToastFading] = useState(false);
+  const [logBanner, setLogBanner] = useState("");
+  const [logFading, setLogFading] = useState(false);
   const [offline, setOffline] = useState<OfflineSummary | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [frame, setFrame] = useState(0);
@@ -112,6 +117,7 @@ export function App() {
   const dirtyRef = useRef(false);
   const initRef = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
+  const toastHideTimer = useRef<number | undefined>(undefined);
   const prevRoomsRef = useRef<Map<number, number | null> | null>(null);
   const saveTimerRef = useRef<number | undefined>(undefined);
   const floaterIdRef = useRef(0);
@@ -126,8 +132,12 @@ export function App() {
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
+    setToastFading(false);
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(""), 3600);
+    window.clearTimeout(toastHideTimer.current);
+    // El anuncio inferior se va solo a los 5 s, con fundido.
+    toastTimer.current = window.setTimeout(() => setToastFading(true), 4400);
+    toastHideTimer.current = window.setTimeout(() => setToast(""), 5000);
   }, []);
 
   const spawnFloaters = useCallback(
@@ -224,6 +234,7 @@ export function App() {
       const summary = applyOffline(state, now);
       if (summary && summary.minutes >= 5) setOffline(summary);
     }
+    ensureMissions(state, now);
     state.settings = settingsRef.current;
     setGame(state);
     dirtyRef.current = true;
@@ -360,6 +371,7 @@ export function App() {
   // Ambiente según salas activas + sonidos de eventos del tick
   // (incidente, candidato nuevo, recluta aceptado, objetivo listo).
   const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number } | null>(null);
+  const lastEnemySoundRef = useRef(0);
   useEffect(() => {
     if (!game) return;
     let fire = 0, hum = 0, water = 0;
@@ -373,7 +385,17 @@ export function App() {
 
     const claimableNow = OBJECTIVES.filter(
       (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
-    ).length;
+    ).length + claimableMissions(game, Date.now());
+    // Música de invasión mientras haya enemigo; sonido de ataque
+    // propio de cada enemigo al aparecer y cada ~2 s.
+    gameAudio.setBattle(!!game.incident);
+    if (game.incident) {
+      const nowMs = Date.now();
+      if (nowMs - lastEnemySoundRef.current > 1900) {
+        lastEnemySoundRef.current = nowMs;
+        gameAudio.playEnemy(enemyOf(game.incident));
+      }
+    }
     const prev = prevEventsRef.current;
     const candidatesNow = game.candidates?.length ?? 0;
     prevEventsRef.current = {
@@ -386,6 +408,25 @@ export function App() {
     if (game.orcs.length > prev.orcs) gameAudio.play("objective");
     if (claimableNow > prev.claimable) gameAudio.play("objective");
   }, [game]);
+
+  // Anuncio inferior de eventos: aparece con cada evento nuevo y
+  // desaparece solo a los 5 segundos (fundido), sin esperar al siguiente.
+  const lastLogRef = useRef<string>("");
+  const latestLog = game?.log[0] ?? "";
+  useEffect(() => {
+    // Solo depende del mensaje: los ticks del juego no cancelan
+    // los temporizadores de desaparición.
+    if (!latestLog || latestLog === lastLogRef.current) return;
+    lastLogRef.current = latestLog;
+    setLogBanner(latestLog);
+    setLogFading(false);
+    const fade = window.setTimeout(() => setLogFading(true), 4400);
+    const hide = window.setTimeout(() => setLogBanner(""), 5000);
+    return () => {
+      window.clearTimeout(fade);
+      window.clearTimeout(hide);
+    };
+  }, [latestLog]);
 
   const onWalkDone = useCallback((orcId: number) => {
     setWalkers((prev) => prev.filter((w) => w.id !== orcId));
@@ -467,7 +508,7 @@ export function App() {
   const now = Date.now();
   const claimable = OBJECTIVES.filter(
     (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
-  ).length;
+  ).length + claimableMissions(game, now);
   const unassigned = game.orcs.filter((o) => o.room === null);
   const candidatesCount = game.candidates?.length ?? 0;
   const assigningOrc = assigning !== null ? game.orcs.find((o) => o.id === assigning) : undefined;
@@ -477,6 +518,13 @@ export function App() {
   const nextProgress = nextObjective ? nextObjective.progress(game) : null;
   const firstEmpty = game.cells.findIndex((r) => r === null);
   const trainingCell = game.cells.findIndex((r) => r?.type === "entrenamiento");
+  const roomBlockValues = [...d.roomBlocks.values()];
+  const kitchenNoWater = roomBlockValues.includes("sin_agua");
+  const forgeBlock = roomBlockValues.includes("sin_mina")
+    ? "sin_mina"
+    : roomBlockValues.includes("sin_minerales")
+      ? "sin_minerales"
+      : null;
 
   const togglePause = () => {
     gameAudio.play(paused ? "resume" : "pause");
@@ -541,9 +589,9 @@ export function App() {
           <HudChip icon="oro" label={resourceName(lang, "oro")} accent="#f2b83b" value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
           <HudChip icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
-          <HudChip icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
+          <HudChip icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
           <HudChip icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
-          <HudChip icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
+          <HudChip icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
           <HudChip icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} />
           <HudChip icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
@@ -582,26 +630,7 @@ export function App() {
             )}
           </div>
           <div className="ml-auto flex shrink-0 gap-1.5 min-[1100px]:ml-0">
-            {/* Único botón de pausa/reanudar: || corriendo, ▶ pausado */}
-            <button
-              type="button"
-              onClick={togglePause}
-              aria-label={t(lang, paused ? "resume" : "pause")}
-              aria-pressed={paused}
-              className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
-            >
-              <PxIcon name={paused ? "play" : "pausa"} size={22} />
-            </button>
-            {/* Silencio rápido */}
-            <button
-              type="button"
-              onClick={() => updateSettings({ muted: !settings.muted })}
-              aria-label={t(lang, settings.muted ? "unmute" : "mute")}
-              aria-pressed={settings.muted}
-              className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
-            >
-              <PxIcon name={settings.muted ? "silencio" : "sonido"} size={24} />
-            </button>
+            {/* Solo ajustes: pausa y silencio viven en Configuración */}
             <button
               type="button"
               onClick={() => setSheet({ kind: "ajustes" })}
@@ -655,12 +684,12 @@ export function App() {
           onWalkDone={onWalkDone}
           onPerf={onPerf}
         />
-        {game.log[0] && (
+        {logBanner && (
           <p
-            className="pointer-events-none absolute bottom-2 left-1/2 z-20 max-w-[92%] -translate-x-1/2 truncate border border-[#ffcd75]/50 bg-[#0d1226]/78 px-2.5 py-0.5 text-center text-lg leading-5 text-[#ffcd75]"
+            className={`pointer-events-none absolute bottom-2 left-1/2 z-20 max-w-[92%] -translate-x-1/2 truncate border border-[#ffcd75]/50 bg-[#0d1226]/78 px-2.5 py-0.5 text-center text-lg leading-5 text-[#ffcd75] transition-opacity duration-500 ${logFading ? "opacity-0" : "opacity-100"}`}
             aria-live="polite"
           >
-            {engineText(lang, game.log[0])}
+            {engineText(lang, logBanner)}
           </p>
         )}
       </main>
@@ -734,7 +763,7 @@ export function App() {
 
       {toast && (
         <div
-          className="px-frame font-pixel fixed inset-x-4 bottom-40 z-40 min-[480px]:bottom-28 mx-auto max-w-md bg-[#2c2360] px-3 py-3 text-center text-[9px] leading-4 text-white"
+          className={`px-frame font-pixel fixed inset-x-4 bottom-40 z-40 min-[480px]:bottom-28 mx-auto max-w-md bg-[#2c2360] px-3 py-3 text-center text-[9px] leading-4 text-white transition-opacity duration-500 ${toastFading ? "opacity-0" : "opacity-100"}`}
           style={{ ["--frame" as string]: "#5ce1ff" }}
           role="status"
         >
@@ -893,6 +922,9 @@ export function App() {
               game={game}
               lang={lang}
               onClaim={(id) => update((s) => claimObjective(s, id), { sfx: "objective" })}
+              onClaimMission={(period, id) =>
+                update((s) => claimMission(s, period, id, Date.now()), { sfx: "objective" })
+              }
             />
           )}
           {sheet.kind === "entrenamiento" && (
@@ -931,6 +963,7 @@ export function App() {
               onSettings={updateSettings}
               perf={perf}
               paused={paused}
+              onTogglePause={togglePause}
               confirmReset={confirmReset}
               setConfirmReset={setConfirmReset}
               onReset={doReset}
@@ -1216,7 +1249,8 @@ function RoomSheet({
   if (!room) return <p className="text-xl">{t(lang, "unexcavatedRock")}</p>;
   const def = ROOMS[room.type];
   const workers = roomWorkers(game, cell);
-  const prod = roomProduction(game, cell);
+  const status = roomStatus(game, cell);
+  const prod = status.prod;
   const cost = upgradeCost(room);
   const maxed = room.level >= 5;
   const idle = game.orcs.filter((o) => o.room === null);
@@ -1240,6 +1274,43 @@ function RoomSheet({
               <span className="text-[#a7f070]">+{prod.toFixed(2)}/min</span>
               {room.type === "mina" && (
                 <span className="text-[#cdbcf5]">{t(lang, "sellAtMarket")}</span>
+              )}
+            </p>
+          )}
+          {workers.length === 0 && room.type !== "almacen" && (
+            <p className="flex items-center gap-1.5 text-xl leading-6 text-[#8fa3c9]">
+              <PxIcon name="silencio" size={18} />
+              {t(lang, "lightsOff")}
+            </p>
+          )}
+          {room.type === "cocina" && room.level >= 3 && workers.length > 0 && (
+            <p className="flex items-center gap-1.5 text-xl leading-6">
+              <PxIcon name="agua" size={18} />
+              {status.block === "sin_agua" ? (
+                <span className="font-pixel px-blink text-[9px] text-[#ff6b7a]">
+                  {pxText(t(lang, "kitchenNoWater"))}
+                </span>
+              ) : (
+                <span className="text-[#cdbcf5]">
+                  {t(lang, "kitchenWater", {
+                    n: status.waterUse.toFixed(1), level: room.level,
+                  })}
+                  {" "}({cocinaWaterPerWorker(room.level).toFixed(1)}/orc)
+                </span>
+              )}
+            </p>
+          )}
+          {room.type === "forja" && workers.length > 0 && (
+            <p className="flex items-center gap-1.5 text-xl leading-6">
+              <PxIcon name="minerales" size={18} />
+              {status.block ? (
+                <span className="font-pixel px-blink text-[9px] text-[#ff6b7a]">
+                  {pxText(t(lang, status.block === "sin_mina" ? "forgeNeedsMine" : "forgeNoMinerals"))}
+                </span>
+              ) : (
+                <span className="text-[#cdbcf5]">
+                  {t(lang, "forgeMineralsUse", { n: status.mineralUse.toFixed(1) })}
+                </span>
               )}
             </p>
           )}
@@ -1856,55 +1927,145 @@ function MercadoSheet({
 }
 
 function ObjetivosSheet({
-  game, lang, onClaim,
+  game, lang, onClaim, onClaimMission,
 }: {
   game: GameState;
   lang: Lang;
   onClaim: (id: string) => void;
+  onClaimMission: (period: MissionPeriod, id: string) => void;
 }) {
+  const [tab, setTab] = useState<MissionPeriod | "unique">("daily");
+  const now = Date.now();
+  const fmtLeft = (ms: number) => {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return d > 0 ? `${d}d ${h}h` : `${h}h ${String(m).padStart(2, "0")}m`;
+  };
+  const tabs: { id: MissionPeriod | "unique"; label: string; badge: number }[] = [
+    {
+      id: "daily", label: t(lang, "tabDaily"),
+      badge: activeMissions(game, "daily", now).filter((m) => m.done && !m.claimed).length,
+    },
+    {
+      id: "weekly", label: t(lang, "tabWeekly"),
+      badge: activeMissions(game, "weekly", now).filter((m) => m.done && !m.claimed).length,
+    },
+    {
+      id: "unique", label: t(lang, "tabUnique"),
+      badge: OBJECTIVES.filter(
+        (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
+      ).length,
+    },
+  ];
   return (
     <div>
-      <ul className="space-y-2">
-        {OBJECTIVES.map((obj) => {
-          const p = obj.progress(game);
-          const claimed = game.objectivesClaimed.includes(obj.id);
-          const done = p.cur >= p.target;
-          return (
+      <div className="mb-3 flex gap-2" role="tablist" aria-label={t(lang, "questsTitle")}>
+        {tabs.map(({ id, label, badge }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`px-btn font-pixel relative flex-1 py-3 text-[9px] ${tab === id ? "bg-[#ffcd75] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
+            style={tab === id ? { outline: "3px solid #a7f070", outlineOffset: -3 } : undefined}
+          >
+            {pxText(label)}
+            {badge > 0 && (
+              <span className="font-pixel px-blink absolute -right-1.5 -top-1.5 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[9px] text-white">
+                {badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      <p className="mb-3 text-center text-lg leading-5 text-[#cdbcf5]">
+        {tab === "daily"
+          ? t(lang, "dailyReset", { time: fmtLeft(nextDailyReset(now) - now) })
+          : tab === "weekly"
+            ? t(lang, "weeklyReset", { time: fmtLeft(nextWeeklyReset(now) - now) })
+            : t(lang, "uniqueHint")}
+      </p>
+      {tab !== "unique" ? (
+        <ul className="space-y-2">
+          {activeMissions(game, tab, now).map(({ def, cur, target, claimed, done }) => (
             <li
-              key={obj.id}
+              key={def.id}
               className={`border-[3px] border-black px-2 py-2 ${claimed ? "bg-[#100c26] opacity-55" : "bg-[#100c26]"}`}
             >
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="text-xl leading-6 text-white">
-                    {claimed ? "✓ " : ""}{objectiveText(lang, obj.id)}
+                    {claimed ? "✓ " : ""}{missionText(lang, def.id)}
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
-                    {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "rewardLine", { n: obj.reward })}
+                    {fmt(Math.min(cur, target), lang)}/{fmt(target, lang)} · {t(lang, "rewardLine", { n: def.reward })}
                   </p>
                   <div className="mt-1">
-                    <Bar value={p.cur} max={p.target} color={done ? "#a7f070" : "#41a6f6"} />
+                    <Bar value={cur} max={target} color={done ? "#a7f070" : tab === "daily" ? "#41a6f6" : "#c084fc"} />
                   </div>
                 </div>
                 {done && !claimed && (
                   <button
                     type="button"
-                    onClick={() => onClaim(obj.id)}
-                    aria-label={t(lang, "claimAria", { n: obj.reward, text: objectiveText(lang, obj.id) })}
+                    onClick={() => onClaimMission(tab, def.id)}
+                    aria-label={t(lang, "claimAria", { n: def.reward, text: missionText(lang, def.id) })}
                     className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
                   >
                     {t(lang, "claimBtn")}
                     <span className="mt-1 flex justify-center">
-                      <GoldCost amount={obj.reward} game={game} lang={lang} />
+                      <GoldCost amount={def.reward} game={game} lang={lang} />
                     </span>
                   </button>
                 )}
               </div>
             </li>
-          );
-        })}
-      </ul>
-
+          ))}
+        </ul>
+      ) : (
+        <ul className="space-y-2">
+          {OBJECTIVES.map((obj) => {
+            const p = obj.progress(game);
+            const claimed = game.objectivesClaimed.includes(obj.id);
+            const done = p.cur >= p.target;
+            return (
+              <li
+                key={obj.id}
+                className={`border-[3px] border-black px-2 py-2 ${claimed ? "bg-[#100c26] opacity-55" : "bg-[#100c26]"}`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xl leading-6 text-white">
+                      {claimed ? "✓ " : ""}{objectiveText(lang, obj.id)}
+                    </p>
+                    <p className="text-lg leading-5 text-[#cdbcf5]">
+                      {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "rewardLine", { n: obj.reward })}
+                    </p>
+                    <div className="mt-1">
+                      <Bar value={p.cur} max={p.target} color={done ? "#a7f070" : "#41a6f6"} />
+                    </div>
+                  </div>
+                  {done && !claimed && (
+                    <button
+                      type="button"
+                      onClick={() => onClaim(obj.id)}
+                      aria-label={t(lang, "claimAria", { n: obj.reward, text: objectiveText(lang, obj.id) })}
+                      className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
+                    >
+                      {t(lang, "claimBtn")}
+                      <span className="mt-1 flex justify-center">
+                        <GoldCost amount={obj.reward} game={game} lang={lang} />
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }
@@ -1991,7 +2152,7 @@ function EntrenamientoSheet({
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
 // registro y reinicio). Las misiones viven solo en el botón MISIONES.
 function AjustesSheet({
-  game, lang, settings, onSettings, perf, paused, confirmReset, setConfirmReset, onReset,
+  game, lang, settings, onSettings, perf, paused, onTogglePause, confirmReset, setConfirmReset, onReset,
 }: {
   game: GameState;
   lang: Lang;
@@ -1999,6 +2160,7 @@ function AjustesSheet({
   onSettings: (patch: Partial<Settings>) => void;
   perf: PerfInfo | null;
   paused: boolean;
+  onTogglePause: () => void;
   confirmReset: boolean;
   setConfirmReset: (v: boolean) => void;
   onReset: () => void;
@@ -2014,6 +2176,16 @@ function AjustesSheet({
         <PxIcon name={paused ? "play" : "pausa"} size={20} />
         {t(lang, paused ? "settingsPaused" : "settingsWorking")}
       </p>
+      <button
+        type="button"
+        onClick={onTogglePause}
+        aria-label={t(lang, paused ? "resume" : "pause")}
+        aria-pressed={paused}
+        className={`px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 py-3 text-[10px] ${paused ? "bg-[#38b764] text-[#100c26]" : "bg-[#2b9df4] text-white"}`}
+      >
+        <PxIcon name={paused ? "play" : "pausa"} size={20} />
+        {t(lang, paused ? "resumeBtn" : "pauseBtn")}
+      </button>
 
       <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">{t(lang, "audioTitle")}</h3>
       <div className="space-y-3 border-[3px] border-black bg-[#100c26] px-3 py-3">

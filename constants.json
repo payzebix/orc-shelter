@@ -44,7 +44,14 @@
       "prod": "comida",
       "base": 1.3,
       "cost": 100,
-      "energy": 1
+      "energy": 1,
+      "water_use_per_worker_min": {
+        "level_1_2": 0,
+        "level_3": 0.5,
+        "level_4": 1.0,
+        "level_5": 1.5
+      },
+      "no_water_production_factor": 0.5
     },
     "destileria": {
       "stat": "INT",
@@ -72,7 +79,9 @@
       "prod": "oro",
       "base": 0.9,
       "cost": 170,
-      "energy": 2
+      "energy": 2,
+      "requires_room": "mina",
+      "minerals_use_per_worker_min": 0.4
     },
     "taller": {
       "stat": "INT",
@@ -206,5 +215,84 @@
   "offline_rate": 0.5,
   "demolish_refund": 0.75,
   "stat_factor": "0.5 + 0.05 * stat",
-  "empty_room_energy_use": 0
+  "empty_room_energy_use": 0,
+  "enemies": {
+    "incendio": {
+      "hp": 55,
+      "attack_dps": 0.3,
+      "reward": 45,
+      "deadline_sec": 60,
+      "min_rooms": 0,
+      "min_pop": 4
+    },
+    "aranas": {
+      "hp": 70,
+      "attack_dps": 0.45,
+      "reward": 65,
+      "deadline_sec": 75,
+      "min_rooms": 0,
+      "min_pop": 4
+    },
+    "rata": {
+      "hp": 50,
+      "attack_dps": 0.35,
+      "reward": 55,
+      "deadline_sec": 75,
+      "min_rooms": 0,
+      "min_pop": 4
+    },
+    "goblin": {
+      "hp": 110,
+      "attack_dps": 0.65,
+      "reward": 120,
+      "deadline_sec": 90,
+      "min_rooms": 6,
+      "min_pop": 8
+    },
+    "murcielago": {
+      "hp": 85,
+      "attack_dps": 0.55,
+      "reward": 110,
+      "deadline_sec": 80,
+      "min_rooms": 8,
+      "min_pop": 8
+    },
+    "troll": {
+      "hp": 260,
+      "attack_dps": 1.15,
+      "reward": 320,
+      "deadline_sec": 120,
+      "min_rooms": 10,
+      "min_pop": 12
+    },
+    "scale": "hp x(1 + 0.07*salas + 0.04*orcos + 0.03*nivel_max); recompensa x(0.8+0.35*escala); ataque x(0.8+0.25*escala)",
+    "orc_damage_per_hit": {
+      "hacha": "4 + 1.3*FUE",
+      "magia": "3 + 1.2*INT",
+      "patada": "3 + 1.1*AGI",
+      "grito": "2 + 1.0*CAR",
+      "puno": "2 + 0.8*FUE",
+      "hit_interval_sec": 0.9
+    }
+  },
+  "missions": {
+    "daily": {
+      "count": 4,
+      "reset": "00:00 UTC",
+      "reward_range": [
+        50,
+        100
+      ]
+    },
+    "weekly": {
+      "count": 3,
+      "reset": "lunes 00:00 UTC",
+      "reward_range": [
+        300,
+        500
+      ]
+    },
+    "unique": "objetivos de progreso, sin reinicio"
+  },
+  "empty_room_lights_off": true
 }

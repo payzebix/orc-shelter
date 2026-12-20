@@ -50,3 +50,11 @@ validadas, verificación visual en retrato móvil).
 - Tablas completas sin huecos: 13 salas x 5 niveles; XP de orco hasta nivel 50.
 - Corregido tras la primera auditoría: producción inicial era ~12x el consumo y el
   mercado permitía arbitraje (venta 1.62 > compra 1.20). Ambos cerrados.
+
+## Cocina-agua, forja-minerales, misiones y enemigos (2026-12-20)
+- Cocina nv3+ consume agua: 0,5 agua/min por trabajador en nv3, 1,0 en nv4, 1,5 en nv5. Sin agua almacenada produce a la mitad; el consumo se refleja en la tasa neta de agua del HUD y se indica «COCINA SIN AGUA» en HUD, celda y panel.
+- Forja: requiere una mina construida para producir oro y consume 0,4 minerales/min por trabajador (además de energía). Sin mina o sin minerales no produce ni consume minerales; se indica «REQUIERE MINA» / «SIN MINERALES». Demoler la única mina con forja avisa.
+- Sala sin orcos: consume 0 y se renderiza con las luces apagadas (velo frío, sin halo ni antorchas); el almacén, estructural, se mantiene encendido.
+- Misiones en tres pestañas: diarias (4, renuevan 00:00 UTC, 50-100 oro), semanales (3, lunes 00:00 UTC, 300-500 oro) y únicas (objetivos de progreso). Selección determinista por periodo; progreso = contador menos base guardada al empezar el periodo; se renuevan solas al entrar tras el cambio UTC.
+- Enemigos: incendio, arañas, rata de cueva, goblin saqueador, murciélago gigante y troll, con sprite pixel propio, vida/ataque/recompensa escalando con salas, población y nivel máximo (ver `enemies` en constants.json), barra de vida con cifras y sonido de ataque único por tipo. Los orcos golpean cada ~0,9 s según el equipo (hacha=tajo, amuleto=rayo mágico, botas=patada, collar=grito de guerra, sin equipo=puñetazos) con número de daño flotante por golpe. La música cambia a un tema de invasión a 138 BPM en Re menor durante el ataque y vuelve a la tranquila al terminar.
+- Anuncios inferiores (eventos y toast) desaparecen solos a los 5 s con fundido. HUD: solo botón de ajustes; pausa y silencio dentro de Configuración.
