@@ -98,7 +98,6 @@ const WOOD_D = "#3a1e0c";
 const WOOD = "#7a4a20";
 const WOOD_L = "#9a6530";
 const WOOD_XL = "#c08a44";
-const DIRT_D = "#241a3d";
 const GOLD = "#f2b83b";
 const GOLD_L = "#ffd75e";
 const GOLD_D = "#b97e1e";
@@ -644,6 +643,48 @@ const ICON_DEFS: Record<string, IconDef> = {
       "................",
     ],
   },
+  sonido: {
+    pal: { w: "#f4f4f4", c: "#5ce1ff" },
+    rows: [
+      "................",
+      ".....ww....c....",
+      "....www...c.c...",
+      "...wwww..c...c..",
+      "..wwwwww.c...c..",
+      ".wwwwwww.c...c..",
+      ".wwwwwww.c...c..",
+      ".wwwwwww.c...c..",
+      ".wwwwwww.c...c..",
+      "..wwwwww.c...c..",
+      "...wwww..c...c..",
+      "....www...c.c...",
+      ".....ww....c....",
+      "................",
+      "................",
+      "................",
+    ],
+  },
+  silencio: {
+    pal: { w: "#a8b8e8", r: "#e04a5a" },
+    rows: [
+      "................",
+      ".....ww.........",
+      "....www...r..r..",
+      "...wwww....rr...",
+      "..wwwwww....r...",
+      ".wwwwwww...r.r..",
+      ".wwwwwww..r...r.",
+      ".wwwwwww.r.....r",
+      ".wwwwwww..r...r.",
+      "..wwwwww...r.r..",
+      "...wwww.....r...",
+      "....www....rr...",
+      ".....ww...r..r..",
+      "................",
+      "................",
+      "................",
+    ],
+  },
 };
 ICON_DEFS.orco = ICON_DEFS.poblacion!;
 ICON_DEFS.caja = ICON_DEFS.cofre!;
@@ -815,7 +856,12 @@ function drawOrc(
   const hairCol = HAIRS[hair % HAIRS.length] ?? HAIRS[0]!;
   const sleeping = tool === "dormitorio" && pose === "work";
   const walking = pose === "walk";
-  const dy = sleeping ? 1 : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0;
+  // Entrenamiento: alterna sentadillas (frames 0-3) y flexión de
+  // bíceps con pesa de piedra (frames 4-7).
+  const training = tool === "entrenamiento" && pose === "work";
+  const curling = training && ((frame % 8) + 8) % 8 >= 4;
+  const squatDepth = training && !curling ? [0, 3, 6, 3][f] ?? 0 : 0;
+  const dy = (sleeping ? 1 : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0) + squatDepth;
   const lean = walking ? 1 : 0;
 
   // Piernas: zancada con balanceo al caminar, firmes al trabajar.
@@ -830,6 +876,18 @@ function drawOrc(
     R(c, 24 - swing, 49 - liftB, 11, 5, "#1a0e04");
     R(c, 14 + swing, 49 - liftA, 11, 2, "#4a3418");
     R(c, 24 - swing, 49 - liftB, 11, 2, "#3d2a12");
+  } else if (squatDepth > 0) {
+    // Sentadilla: muslos diagonales, rodillas fuera, pies firmes.
+    const kneeY = 43 + squatDepth * 0.5;
+    limb(c, 19, 40 + dy, 11, kneeY, 9, "#4a3418");
+    limb(c, 30, 40 + dy, 38, kneeY, 9, "#3d2a12");
+    limb(c, 11, kneeY, 15, 50, 7, "#4a3418");
+    limb(c, 38, kneeY, 34, 50, 7, "#3d2a12");
+    limb(c, 19, 40 + dy, 12, kneeY - 1, 3, "#5f4522");
+    R(c, 10, 49, 11, 5, "#241407");
+    R(c, 28, 49, 11, 5, "#1a0e04");
+    R(c, 10, 49, 11, 2, "#4a3418");
+    R(c, 28, 49, 11, 2, "#3d2a12");
   } else {
     R(c, 16, 40, 7, 10, "#4a3418");
     R(c, 26, 40, 7, 10, "#3d2a12");
@@ -899,9 +957,14 @@ function drawOrc(
   R(c, 23 + lean, 39 + dy, 3, 2, GOLD_D);
 
   // Brazo izquierdo: balanceo contrario al caminar.
+  const curlHandL: [number, number][] = [[9, 41], [6, 35], [11, 29], [6, 35]];
   const leftHand: [number, number] = walking
     ? [10 + ([-6, -2, 6, 2][f] ?? 0), 37]
-    : [9, 37];
+    : curling
+      ? curlHandL[f]!
+      : squatDepth > 0
+        ? [5, 31]
+        : [9, 37];
   limb(c, 14 + lean, 27 + dy, leftHand[0], leftHand[1] + dy, 9, shadow);
   limb(c, 14 + lean, 27 + dy, leftHand[0], leftHand[1] + dy, 7, base);
   limb(c, 13 + lean, 27 + dy, leftHand[0], leftHand[1] + dy - 1, 3, light);
@@ -917,9 +980,14 @@ function drawOrc(
 
   // Brazo derecho: arco de trabajo por oficio o balanceo al caminar.
   const path = HAND_PATHS[tool ?? "none"] ?? HAND_PATHS.none!;
+  const curlHandR: [number, number][] = [[40, 41], [43, 35], [38, 29], [43, 35]];
   const [hx, hy] = walking
     ? [38 + ([6, 2, -6, -2][f] ?? 0), 36]
-    : path[f] ?? path[0]!;
+    : curling
+      ? curlHandR[f]!
+      : squatDepth > 0
+        ? [44, 31]
+        : path[f] ?? path[0]!;
   limb(c, 34 + lean, 27 + dy, hx, hy + dy, 9, shadow);
   limb(c, 34 + lean, 27 + dy, hx, hy + dy, 7, base);
   limb(c, 34 + lean, 26 + dy, hx, hy + dy - 1, 3, light);
@@ -927,7 +995,32 @@ function drawOrc(
   ell(c, hx, hy + dy, 4, 4, base);
   ell(c, hx - 1, hy + dy - 1, 2, 2, light);
   if (tool === "generador") R(c, hx - 3, hy + dy - 3, 6, 3, "#e8c04a");
-  if (!walking) drawTool(c, tool, hx, hy + dy, f);
+  if (training) {
+    // Bíceps marcados al flexionar; pesas de piedra en ambas manos.
+    if (curling && f === 2) {
+      ell(c, 12, 29 + dy, 5, 5, base);
+      ell(c, 37, 29 + dy, 5, 5, base);
+      ell(c, 11, 28 + dy, 3, 3, light);
+      ell(c, 36, 28 + dy, 3, 3, light);
+    }
+    if (curling) {
+      for (const [wx, wy] of [leftHand, [hx, hy] as [number, number]]) {
+        const y = wy + dy;
+        R(c, wx - 6, y - 2, 12, 3, "#6b4423"); // barra de madera
+        R(c, wx - 8, y - 5, 4, 9, "#566c9e"); // piedra izquierda
+        R(c, wx + 4, y - 5, 4, 9, "#48596a"); // piedra derecha
+        R(c, wx - 8, y - 5, 4, 2, "#a8b8e8");
+        R(c, wx + 4, y - 5, 4, 2, "#8fa3c9");
+        R(c, wx - 7, y + 1, 2, 2, "#5ce1ff");
+      }
+    }
+    // Gotas de esfuerzo en el punto más bajo/alto del ejercicio.
+    if ((squatDepth >= 6) || (curling && f === 2)) {
+      R(c, 8, 6 + dy, 2, 3, "#bdeaff");
+      R(c, 39, 4 + dy, 2, 3, "#bdeaff");
+      R(c, 43, 9 + dy, 2, 3, "#5ce1ff");
+    }
+  } else if (!walking) drawTool(c, tool, hx, hy + dy, f);
   else if (tool === "almacen" || tool === "biblioteca") drawTool(c, tool, hx, hy + dy, 0);
 
   // Cabeza grande: orejas, ceño, colmillos, sombreado por capas.
@@ -1033,9 +1126,11 @@ export function orcSpriteCanvas(
   variant = 0,
   pose: OrcPose = "work",
 ): HTMLCanvasElement {
-  const f = ((frame % 4) + 4) % 4;
+  const f = tool === "entrenamiento" && pose === "work"
+    ? ((frame % 8) + 8) % 8
+    : ((frame % 4) + 4) % 4;
   return cachedCanvas(
-    `orc4-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
+    `orc5-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
     48,
     56,
     (c) => {

@@ -11,12 +11,13 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, pxText, roomProduction, roomWorkers,
+MAX_WORKERS, ROOMS, roomProduction, roomWorkers,
 type GameState, type Orc, type RoomType,
 } from "./engine";
 import {
 iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
+import { roomName, roomShort, t, type Lang } from "./i18n";
 
 export interface Walker {
   id: number; // id del orco
@@ -45,6 +46,7 @@ export interface PerfInfo {
 
 interface Props {
   game: GameState;
+  lang: Lang;
   powered: Set<number>;
   assigning: number | null;
   paused: boolean;
@@ -82,7 +84,7 @@ function postFrac(index: number): { x: number; feet: number } {
 }
 
 export function Shelter({
-  game, powered, assigning, paused, walkers, bursts,
+  game, lang, powered, assigning, paused, walkers, bursts,
   onCellTap, onOrcTap, onWalkDone, onPerf,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -648,10 +650,14 @@ export function Shelter({
         // Idle vivo: balanceo y respiración; cada oficio a su ritmo
         // (martillazo rápido, remover el caldero lento, guardia en
         // entrenamiento apoyado que se mece entre golpes).
-        const sway = room.type === "dormitorio" ? 0 : Math.sin(t * 0.0016 + orc.id * 2.1) * 1.6;
-        const bob = room.type === "dormitorio"
-          ? Math.sin(t * 0.0011 + orc.id) * 0.8
-          : Math.abs(Math.sin(t * 0.0028 + orc.id * 1.7)) * 1.8;
+        const sway = room.type === "dormitorio" || room.type === "entrenamiento"
+          ? 0
+          : Math.sin(t * 0.0016 + orc.id * 2.1) * 1.6;
+        const bob = room.type === "entrenamiento"
+          ? 0 // la sentadilla/flexión ya mueve el sprite
+          : room.type === "dormitorio"
+            ? Math.sin(t * 0.0011 + orc.id) * 0.8
+            : Math.abs(Math.sin(t * 0.0028 + orc.id * 1.7)) * 1.8;
         const cx = cellX + post.x * cellW + sway;
         const feetY = cellY + post.feet * cellH - bob;
         const incidentHere = g.incident?.cell === orc.room;
@@ -659,9 +665,13 @@ export function Shelter({
           forja: 230, taller: 250, entrenamiento: 320, cocina: 380, mina: 240,
           granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
         };
+        // Entrenamiento: ciclo de 8 (sentadillas + flexión con pesa),
+        // alternando el ejercicio inicial entre orcos vecinos.
         const frame = incidentHere
           ? Math.floor(t / 150 + orc.id) % 4
-          : Math.floor(t / (FRAME_MS[room.type] ?? 300) + orc.id) % 4;
+          : room.type === "entrenamiento"
+            ? (Math.floor(t / 300) + orc.id * 4) % 8
+            : Math.floor(t / (FRAME_MS[room.type] ?? 300) + orc.id) % 4;
         const jitter = incidentHere ? Math.sin(t * 0.06 + orc.id) * 2.5 : 0;
         const orcH = drawOrcAt(
           orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
@@ -980,7 +990,7 @@ export function Shelter({
         className="relative z-10 grid gap-0"
         style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
         role="group"
-        aria-label="Refugio de orcos"
+        aria-label={t(lang, "shelterAria")}
       >
         {game.cells.map((room, cell) => (
           <CellOverlay
@@ -998,6 +1008,7 @@ export function Shelter({
                 ? Math.round((game.incident.hp / game.incident.maxHp) * 20) / 20
                 : 0
             }
+            candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             adjacent={
               !room &&
               [cell - 1, cell + 1, cell - cols, cell + cols].some(
@@ -1007,6 +1018,7 @@ export function Shelter({
                   game.cells[n],
               )
             }
+            lang={lang}
             onTap={onCellTap}
           />
         ))}
@@ -1027,7 +1039,7 @@ export function Shelter({
               key={orc.id}
               type="button"
               onClick={() => onOrcTap(orc)}
-              aria-label={`Orco ${orc.name}, nivel ${orc.level}, en ${game.cells[cell] ? ROOMS[game.cells[cell]!.type].name : "una sala"}`}
+              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") })}
               className="absolute z-20"
               style={{
                 left: `${((col + post.x - 0.1125) / cols) * 100}%`,
@@ -1043,19 +1055,13 @@ export function Shelter({
   );
 }
 
-const SHORT_NAMES: Record<string, string> = {
-  cocina: "COCINA", destileria: "ALQUIMIA", generador: "GENERADOR",
-  granja: "GRANJA", forja: "FORJA", taller: "TALLER",
-  dormitorio: "DORMITORIO", entrenamiento: "ENTRENA",
-  biblioteca: "BIBLIOTECA", enfermeria: "ENFERM.",
-  radio: "RADIO", almacen: "ALMACEN", mina: "MINA",
-};
-
 const CellOverlay = memo(function CellOverlay({
   cell, cols, roomType, level, workers, prod, powered,
-  incidentType, incidentFrac, adjacent, onTap,
+  incidentType, incidentFrac, adjacent, candidates, lang, onTap,
 }: {
   cell: number;
+  candidates: number;
+  lang: Lang;
   cols: number;
   roomType: string | null;
   level: number;
@@ -1081,7 +1087,7 @@ const CellOverlay = memo(function CellOverlay({
         <button
           type="button"
           onClick={() => onTap(cell)}
-          aria-label={`Excavar sala en fila ${row}, columna ${col}`}
+          aria-label={t(lang, "digCellAria", { row, col })}
           className={`${adjacent ? "px-dig" : ""} group absolute inset-0 flex items-center justify-center`}
           style={{ animationDelay: `${(cell % 6) * 0.43}s` }}
         >
@@ -1109,15 +1115,15 @@ const CellOverlay = memo(function CellOverlay({
       <button
         type="button"
         onClick={() => onTap(cell)}
-        aria-label={`${def.name} nivel ${level}, ${workers} de ${MAX_WORKERS} orcos${noPower ? ", sin energía" : ""}${incidentType ? ", incidente en curso" : ""}`}
+        aria-label={t(lang, "roomCellAria", { room: roomName(lang, roomType as RoomType), level, workers, max: MAX_WORKERS }) + (noPower ? t(lang, "noEnergySuffix") : "") + (incidentType ? t(lang, "incidentSuffix") : "")}
         className="absolute inset-0"
       />
       <div
         className="room-plaque pointer-events-none absolute left-1/2 top-0 flex -translate-x-1/2 items-center gap-1.5 px-2.5 py-1"
-        title={def.name}
+        title={roomName(lang, roomType as RoomType)}
       >
         <span className="font-pixel whitespace-nowrap text-[7px] leading-3 text-[#ffe9b8] sm:text-[8px]" style={{ textShadow: "1px 1px 0 #241407" }}>
-          {SHORT_NAMES[roomType] ?? pxText(def.name.toUpperCase())}
+          {roomShort(lang, roomType as RoomType)}
         </span>
         <span className="flex shrink-0 gap-0.5" aria-hidden>
           {Array.from({ length: level }).map((_, i) => (
@@ -1140,9 +1146,18 @@ const CellOverlay = memo(function CellOverlay({
           </span>
         </div>
       )}
+      {candidates > 0 && (
+        <span
+          className="font-pixel px-blink pointer-events-none absolute right-1 top-7 z-20 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[10px] text-white"
+          style={{ boxShadow: "2px 2px 0 rgba(0,0,0,0.6)" }}
+          aria-hidden
+        >
+          {candidates}
+        </span>
+      )}
       {workers === 0 && roomType !== "almacen" && (
         <span className="iron-badge font-pixel pointer-events-none absolute bottom-[16%] left-1 px-1.5 py-0.5 text-[7px] text-[#ffcd75]">
-          SIN ORCOS
+          {t(lang, "noOrcsBadge")}
         </span>
       )}
       {noPower && (
@@ -1155,7 +1170,7 @@ const CellOverlay = memo(function CellOverlay({
             className="pixelated px-blink"
             draggable={false}
           />
-          <span className="font-pixel text-[7px] text-[#ffcd75]">SIN ENERGIA</span>
+          <span className="font-pixel text-[7px] text-[#ffcd75]">{t(lang, "noEnergyBadge")}</span>
         </span>
       )}
       {incidentType && (

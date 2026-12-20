@@ -64,7 +64,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   if (!existsSync(join(STAGE, "node_modules"))) {
@@ -148,7 +148,7 @@ function clearSavedGame() {
     `  if (!game) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
-        <p className="font-pixel px-blink text-xs text-[#a7f070]">CARGANDO REFUGIO…</p>
+        <p className="font-pixel px-blink text-xs text-[#a7f070]">{t(lang, "loading")}</p>
       </div>
     );
   }

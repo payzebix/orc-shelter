@@ -23,10 +23,10 @@ function clearSavedGame() {
   }
 }
 import {
-MAX_WORKERS, OBJECTIVES, RESOURCE_NAMES, ROOMS, ROOM_TYPES,
-SHOP, STATS, STAT_NAMES, applyOffline, assignOrc, buildCost, buildRoom,
+MAX_WORKERS, OBJECTIVES, ROOMS, ROOM_TYPES,
+SHOP, STATS, acceptCandidate, applyOffline, assignOrc, buildCost, buildRoom,
 buyItem, claimObjective, demolishRefund, demolishRoom, demolishWarnings,
-derived, effectiveStat, ensureState, equipItem, marketPrice, pxText, roomEnergyUse, roomInvested,
+derived, effectiveStat, ensureState, equipItem, marketPrice, pxText, rejectCandidate, roomEnergyUse, roomInvested,
 newGame, roomProduction, roomWorkers, sellResource, tick, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -37,6 +37,12 @@ iconSprite, orcPortrait, orcSprite, roomIcon, roomScene,
 import {
 Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
+import {
+engineText, incidentName, loadSettings, objectiveText, resourceName,
+roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
+type Lang, type Settings,
+} from "./game/i18n";
+import { gameAudio, type SfxKind } from "./game/audio";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -50,7 +56,8 @@ type Sheet =
   | { kind: "ajustes" }
   | null;
 
-const fmt = (n: number) => Math.floor(n).toLocaleString("es-ES");
+const fmt = (n: number, lang: Lang = "en") =>
+  Math.floor(n).toLocaleString(lang === "es" ? "es-ES" : "en-US");
 const fmtRate = (n: number) =>
   `${n >= 0 ? "+" : "−"}${Math.abs(n) >= 10 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(2)}/min`;
 
@@ -91,6 +98,12 @@ export function App() {
     { id: number; text: string; color: string; icon: string; offset: number }[]
   >([]);
   const [perf, setPerf] = useState<PerfInfo | null>(null);
+  const initialSettingsRef = useRef<{ settings: Settings; stored: boolean } | null>(null);
+  if (!initialSettingsRef.current) initialSettingsRef.current = loadSettings();
+  const [settings, setSettingsState] = useState<Settings>(initialSettingsRef.current.settings);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const lang = settings.lang;
   const [portraitPhone, setPortraitPhone] = useState(false);
   const pausedRef = useRef(false);
   pausedRef.current = paused || portraitPhone;
@@ -106,6 +119,10 @@ export function App() {
   const assigningRef = useRef<number | null>(null);
   assigningRef.current = assigning;
   gameRef.current = game;
+
+  const updateSettings = useCallback((patch: Partial<Settings>) => {
+    setSettingsState((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -124,7 +141,7 @@ export function App() {
         if (Math.abs(delta) >= 1) {
           news.push({
             id: ++floaterIdRef.current,
-            text: `${delta > 0 ? "+" : "−"}${Math.abs(delta).toLocaleString("es-ES")}`,
+            text: `${delta > 0 ? "+" : "−"}${Math.abs(delta).toLocaleString(settingsRef.current.lang === "es" ? "es-ES" : "en-US")}`,
             color: delta > 0 ? (colors[r] ?? "#ffffff") : "#ef7d57",
             icon: r,
             offset: i,
@@ -144,14 +161,20 @@ export function App() {
   const update = useCallback(
     (
       fn: (s: GameState) => { ok: boolean; msg: string } | void,
-      opts?: { burstCell?: number; burstKind?: "build" | "upgrade" | "demolish" },
+      opts?: { burstCell?: number; burstKind?: "build" | "upgrade" | "demolish"; sfx?: SfxKind },
     ) => {
       const prev = gameRef.current;
       if (!prev) return;
       const before = { ...prev.resources };
       const s = structuredClone(prev);
       const result = fn(s);
-      if (result) showToast(result.msg);
+      if (result) {
+        showToast(engineText(settingsRef.current.lang, result.msg));
+        if (result.ok && opts?.sfx) gameAudio.play(opts.sfx);
+        if (!result.ok) gameAudio.play("error");
+      } else if (opts?.sfx) {
+        gameAudio.play(opts.sfx);
+      }
       if (!result || result.ok) {
         spawnFloaters(before, s.resources);
         if (opts?.burstCell !== undefined) {
@@ -190,13 +213,18 @@ export function App() {
         state = null;
       }
     }
+    if (!initialSettingsRef.current?.stored && state?.settings) {
+      setSettingsState(state.settings);
+      settingsRef.current = state.settings;
+    }
     if (!state) {
       state = newGame(now);
-      showToast("Nueva partida: 6 orcos, 600 de oro. ¡Excava y construye!");
+      showToast(t(settingsRef.current.lang, "newGameToast"));
     } else {
       const summary = applyOffline(state, now);
       if (summary && summary.minutes >= 5) setOffline(summary);
     }
+    state.settings = settingsRef.current;
     setGame(state);
     dirtyRef.current = true;
   }, [showToast]);
@@ -302,6 +330,63 @@ export function App() {
     return () => window.removeEventListener("pointerdown", onFirstTap);
   }, [tryLandscapeLock]);
 
+  // Ajustes: aplicar al audio, guardar en localStorage y espejar en
+  // la partida (persiste también entre dispositivos).
+  useEffect(() => {
+    gameAudio.setSettings(settings);
+    saveSettings(settings);
+    const g = gameRef.current;
+    if (g && JSON.stringify(g.settings) !== JSON.stringify(settings)) {
+      g.settings = settings;
+      dirtyRef.current = true;
+    }
+  }, [settings]);
+
+  // El audio arranca tras la primera interacción; clics de botones.
+  useEffect(() => {
+    const unlock = () => gameAudio.unlock();
+    const click = (e: Event) => {
+      const btn = (e.target as HTMLElement).closest?.("button");
+      if (btn && !(btn as HTMLButtonElement).disabled) gameAudio.play("click");
+    };
+    window.addEventListener("pointerdown", unlock);
+    document.addEventListener("click", click);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      document.removeEventListener("click", click);
+    };
+  }, []);
+
+  // Ambiente según salas activas + sonidos de eventos del tick
+  // (incidente, candidato nuevo, recluta aceptado, objetivo listo).
+  const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number } | null>(null);
+  useEffect(() => {
+    if (!game) return;
+    let fire = 0, hum = 0, water = 0;
+    game.cells.forEach((room, i) => {
+      if (!room || roomWorkers(game, i).length === 0) return;
+      if (room.type === "forja" || room.type === "cocina") fire = Math.min(1, fire + 0.6);
+      if (room.type === "generador") hum = 1;
+      if (room.type === "destileria") water = 1;
+    });
+    gameAudio.setLayers({ fire, hum, water });
+
+    const claimableNow = OBJECTIVES.filter(
+      (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
+    ).length;
+    const prev = prevEventsRef.current;
+    const candidatesNow = game.candidates?.length ?? 0;
+    prevEventsRef.current = {
+      incident: !!game.incident, orcs: game.orcs.length,
+      candidates: candidatesNow, claimable: claimableNow,
+    };
+    if (!prev) return;
+    if (game.incident && !prev.incident) gameAudio.play("alarm");
+    if (candidatesNow > prev.candidates) gameAudio.play("recruit");
+    if (game.orcs.length > prev.orcs) gameAudio.play("objective");
+    if (claimableNow > prev.claimable) gameAudio.play("objective");
+  }, [game]);
+
   const onWalkDone = useCallback((orcId: number) => {
     setWalkers((prev) => prev.filter((w) => w.id !== orcId));
   }, []);
@@ -350,10 +435,10 @@ export function App() {
       const assigningId = assigningRef.current;
       if (assigningId !== null) {
         if (!room) {
-          showToast("Ahí solo hay roca. Toca una sala construida.");
+          showToast(t(settingsRef.current.lang, "rockOnly"));
           return;
         }
-        update((s) => assignOrc(s, assigningId, cell));
+        update((s) => assignOrc(s, assigningId, cell), { sfx: "assign" });
         setAssigning(null);
         return;
       }
@@ -373,7 +458,7 @@ export function App() {
   if (!game) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
-        <p className="font-pixel px-blink text-xs text-[#a7f070]">CARGANDO REFUGIO…</p>
+        <p className="font-pixel px-blink text-xs text-[#a7f070]">{t(lang, "loading")}</p>
       </div>
     );
   }
@@ -384,6 +469,7 @@ export function App() {
     (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
   ).length;
   const unassigned = game.orcs.filter((o) => o.room === null);
+  const candidatesCount = game.candidates?.length ?? 0;
   const assigningOrc = assigning !== null ? game.orcs.find((o) => o.id === assigning) : undefined;
   const tribeLevel = game.orcs.reduce((m, o) => Math.max(m, o.level), 1);
   const chief = game.orcs[0];
@@ -393,14 +479,15 @@ export function App() {
   const trainingCell = game.cells.findIndex((r) => r?.type === "entrenamiento");
 
   const togglePause = () => {
+    gameAudio.play(paused ? "resume" : "pause");
     setPaused((p) => {
-      showToast(p ? "¡A trabajar!" : "Pausa. La tribu descansa.");
+      showToast(t(lang, p ? "backToWork" : "pausedToast"));
       return !p;
     });
   };
   const openBuild = () => {
     if (firstEmpty >= 0) setSheet({ kind: "build", cell: firstEmpty });
-    else showToast("No queda roca por excavar.");
+    else showToast(t(lang, "noRock"));
   };
   // ENTRENA abre siempre Entrenamiento, nunca EXCAVAR SALA: si aún no
   // hay sala, el propio panel lo explica y ofrece construirla allí.
@@ -409,6 +496,7 @@ export function App() {
   const doReset = () => {
     clearSavedGame();
     const fresh = newGame(Date.now());
+    fresh.settings = settingsRef.current;
     prevRoomsRef.current = null;
     setWalkers([]);
     setBursts([]);
@@ -420,7 +508,7 @@ export function App() {
     setConfirmReset(false);
     dirtyRef.current = true;
     persistGame(JSON.stringify(fresh));
-    showToast("Partida nueva. La tribu vuelve a excavar.");
+    showToast(t(lang, "resetToast"));
   };
 
   return (
@@ -435,7 +523,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setSheet({ kind: "orcos" })}
-            aria-label={`La tribu, nivel ${tribeLevel}. Ver orcos`}
+            aria-label={t(lang, "tribeAria", { level: tribeLevel })}
             className="relative shrink-0"
           >
             <img
@@ -450,27 +538,27 @@ export function App() {
               {tribeLevel}
             </span>
           </button>
-          <HudChip icon="oro" label="Oro" accent="#f2b83b" value={fmt(game.resources.oro)} rate={d.net.oro} raw={game.resources.oro} />
+          <HudChip icon="oro" label={resourceName(lang, "oro")} accent="#f2b83b" value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip icon="comida" label="Comida" accent="#ef7d57" value={`${fmt(game.resources.comida)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
-          <HudChip icon="agua" label="Agua" accent="#41a6f6" value={`${fmt(game.resources.agua)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
-          <HudChip icon="energia" label="Energía" accent="#ffcd3b" value={`${fmt(game.resources.energia)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
-          <HudChip icon="minerales" label="Minerales" accent="#c084fc" value={`${fmt(game.resources.minerales)}/${d.storage.minerales}`} rate={d.net.minerales} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
+          <HudChip icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
+          <HudChip icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
+          <HudChip icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
+          <HudChip icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip icon="poblacion" label="Población" accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={unassigned.length ? `${unassigned.length} SIN SALA` : undefined} capacity={[game.orcs.length, d.cap]} />
-          <HudChip icon="corazon" label="Felicidad" accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
+          <HudChip icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} />
+          <HudChip icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
           {/* Objetivo actual integrado en la misma fila (pantallas anchas;
               en horizontal móvil vive en la barra inferior) */}
           <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 min-[1100px]:flex">
             <PxIcon name="pergamino" size={18} />
             <div className="min-w-0 flex-1">
               <p className="font-pixel truncate text-[8px] leading-3 text-[#cdbcf5]">
-                {nextObjective ? pxText(nextObjective.text.toUpperCase()) : "¡TODO HECHO!"}
+                {nextObjective ? pxText(objectiveText(lang, nextObjective.id).toUpperCase()) : t(lang, "allDone")}
               </p>
               <div
                 className="mt-1 h-2.5 border border-[#a8ecff]/80 bg-[#0b0820]/85"
                 role="progressbar"
-                aria-label={nextObjective ? `Objetivo: ${nextObjective.text}` : "Todos los objetivos completados"}
+                aria-label={nextObjective ? t(lang, "objectiveAria", { text: objectiveText(lang, nextObjective.id) }) : t(lang, "objectivesDoneAria")}
                 aria-valuenow={nextProgress ? Math.min(nextProgress.cur, nextProgress.target) : 1}
                 aria-valuemax={nextProgress?.target ?? 1}
               >
@@ -485,11 +573,11 @@ export function App() {
             </div>
             {claimable > 0 ? (
               <span className="font-pixel px-blink shrink-0 border-2 border-black bg-[#ffcd75] px-2 py-1.5 text-[8px] text-[#100c26]">
-                ¡RECLAMAR! x{claimable}
+                {t(lang, "claimBadge", { n: claimable })}
               </span>
             ) : (
               <span className="font-pixel shrink-0 text-[8px] text-white">
-                {nextProgress ? `${fmt(Math.min(nextProgress.cur, nextProgress.target))}/${fmt(nextProgress.target)}` : ""}
+                {nextProgress ? `${fmt(Math.min(nextProgress.cur, nextProgress.target), lang)}/${fmt(nextProgress.target, lang)}` : ""}
               </span>
             )}
           </div>
@@ -498,16 +586,26 @@ export function App() {
             <button
               type="button"
               onClick={togglePause}
-              aria-label={paused ? "Reanudar el juego" : "Pausar el juego"}
+              aria-label={t(lang, paused ? "resume" : "pause")}
               aria-pressed={paused}
               className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
             >
               <PxIcon name={paused ? "play" : "pausa"} size={22} />
             </button>
+            {/* Silencio rápido */}
+            <button
+              type="button"
+              onClick={() => updateSettings({ muted: !settings.muted })}
+              aria-label={t(lang, settings.muted ? "unmute" : "mute")}
+              aria-pressed={settings.muted}
+              className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
+            >
+              <PxIcon name={settings.muted ? "silencio" : "sonido"} size={24} />
+            </button>
             <button
               type="button"
               onClick={() => setSheet({ kind: "ajustes" })}
-              aria-label="Configuración"
+              aria-label={t(lang, "settings")}
               className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
             >
               <PxIcon name="ajustes" size={24} />
@@ -517,24 +615,26 @@ export function App() {
         {game.incident && (
           <div className="border-t-2 border-black bg-[#b13e53] px-3 py-1.5 text-center" role="alert">
             <span className="font-pixel px-blink text-[9px] text-white">
-              {game.incident.type === "incendio" ? "¡INCENDIO!" : game.incident.type === "aranas" ? "¡ARANAS DE CUEVA!" : "¡INVASION!"}
-              {" EN "}
-              {game.cells[game.incident.cell] ? pxText(ROOMS[game.cells[game.incident.cell]!.type].name.toUpperCase()) : "UNA SALA"}
-              {" — LOS ORCOS DE LA SALA DEFIENDEN"}
+              {pxText(t(lang, "incidentBanner", {
+                incident: incidentName(lang, game.incident.type),
+                room: game.cells[game.incident.cell]
+                  ? roomName(lang, game.cells[game.incident.cell]!.type).toUpperCase()
+                  : t(lang, "aRoom"),
+              }))}
             </span>
           </div>
         )}
         {assigningOrc && (
           <div className="flex items-center justify-between gap-2 border-t-2 border-black bg-[#2c2360] px-3 py-1.5">
             <span className="font-pixel text-[9px] leading-4 text-[#5ce1ff]">
-              TOCA UNA SALA PARA ASIGNAR A {pxText(assigningOrc.name.toUpperCase())}
+              {pxText(t(lang, "assignPrompt", { name: assigningOrc.name.toUpperCase() }))}
             </span>
             <button
               type="button"
               onClick={() => setAssigning(null)}
               className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1.5 text-[8px] text-white"
             >
-              CANCELAR
+              {t(lang, "cancel")}
             </button>
           </div>
         )}
@@ -544,6 +644,7 @@ export function App() {
       <main className="relative flex min-h-0 w-full flex-1 flex-col px-1.5 pb-1 pt-1.5">
         <Shelter
           game={game}
+          lang={lang}
           powered={d.powered}
           assigning={assigning}
           paused={paused || portraitPhone}
@@ -559,7 +660,7 @@ export function App() {
             className="pointer-events-none absolute bottom-2 left-1/2 z-20 max-w-[92%] -translate-x-1/2 truncate border border-[#ffcd75]/50 bg-[#0d1226]/78 px-2.5 py-0.5 text-center text-lg leading-5 text-[#ffcd75]"
             aria-live="polite"
           >
-            {game.log[0]}
+            {engineText(lang, game.log[0])}
           </p>
         )}
       </main>
@@ -568,26 +669,26 @@ export function App() {
           barra de progreso larga y botón amarillo de play */}
       <nav
         className="z-30 shrink-0 border-t-4 border-black pb-safe" style={{ background: "linear-gradient(180deg,#241a4d 0%,#171233 40%,#0b0820 100%)", boxShadow: "inset 0 3px 0 rgba(92,225,255,0.35)" }}
-        aria-label="Secciones del juego"
+        aria-label={t(lang, "sectionsAria")}
       >
         <div className="flex flex-wrap items-stretch gap-1.5 px-1.5 py-1.5 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:py-1">
-          <NavBtn icon="martillo" label="Construir" color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
-          <NavBtn icon="orco" label="Orcos" color="#f2760a" badge={unassigned.length || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
-          <NavBtn icon="espadas" label="Entrena" color="#8b2fc9" active={sheet?.kind === "entrenamiento"} onClick={openTraining} />
-          <NavBtn icon="pergamino" label="Misiones" color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
-          <NavBtn icon="cofre" label="Tienda" color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
-          <NavBtn icon="hoguera" label="Mercado" color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
+          <NavBtn icon="martillo" label={t(lang, "navBuild")} color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
+          <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
+          <NavBtn icon="espadas" label={t(lang, "navTrain")} color="#8b2fc9" active={sheet?.kind === "entrenamiento"} onClick={openTraining} />
+          <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
+          <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
+          <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <div
-            aria-label={nextObjective ? `Objetivo actual: ${nextObjective.text}` : "Objetivos completados"}
+            aria-label={nextObjective ? t(lang, "currentObjectiveAria", { text: objectiveText(lang, nextObjective.id) }) : t(lang, "objectivesDoneAria")}
             className="order-1 flex h-12 min-w-0 basis-full items-center gap-2 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2.5 min-[640px]:order-none min-[640px]:h-auto min-[640px]:basis-auto min-[640px]:flex-1 [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-1"
             style={{ boxShadow: "0 0 8px rgba(43,127,212,0.35), inset 0 2px 0 rgba(255,255,255,0.25), inset 0 -3px 0 rgba(0,0,0,0.45)" }}
           >
             <PxIcon name="pergamino" size={22} />
             <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
               <span className="font-pixel truncate text-left text-[8px] leading-3 text-white">
-                {nextObjective ? pxText(nextObjective.text.toUpperCase()) : "¡TODO HECHO!"}
+                {nextObjective ? pxText(objectiveText(lang, nextObjective.id).toUpperCase()) : t(lang, "allDone")}
                 {nextProgress && (
-                  <span className="text-[#a7f070]"> {fmt(Math.min(nextProgress.cur, nextProgress.target))}/{fmt(nextProgress.target)}</span>
+                  <span className="text-[#a7f070]"> {fmt(Math.min(nextProgress.cur, nextProgress.target), lang)}/{fmt(nextProgress.target, lang)}</span>
                 )}
               </span>
               <span className="block h-3 border-2 border-black bg-black" aria-hidden>
@@ -645,22 +746,23 @@ export function App() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-4">
           <div className="px-frame px-rise w-full max-w-sm bg-[#1e1845] p-4" style={{ ["--frame" as string]: "#ffcd75" }}>
             <h2 className="font-pixel text-center text-[11px] leading-5 text-[#ffcd75]">
-              MIENTRAS NO ESTABAS
+              {t(lang, "whileAway")}
             </h2>
             <p className="mt-2 text-center text-xl leading-6 text-[#cdbcf5]">
-              {offline.minutes >= 60
-                ? `${Math.floor(offline.minutes / 60)} h ${Math.round(offline.minutes % 60)} min`
-                : `${Math.round(offline.minutes)} min`}{" "}
-              de trabajo al 50%
+              {t(lang, "awayWork", {
+                time: offline.minutes >= 60
+                  ? `${Math.floor(offline.minutes / 60)} h ${Math.round(offline.minutes % 60)} min`
+                  : `${Math.round(offline.minutes)} min`,
+              })}
             </p>
             <ul className="mt-3 space-y-1.5">
               {(Object.keys(offline.gains) as Resource[]).map((r) => (
                 <li key={r} className="flex items-center justify-between text-xl">
                   <span className="flex items-center gap-2">
-                    <PxIcon name={r} size={20} /> {RESOURCE_NAMES[r]}
+                    <PxIcon name={r} size={20} /> {resourceName(lang, r)}
                   </span>
                   <span className={offline.gains[r] >= 0 ? "text-[#a7f070]" : "text-[#b13e53]"}>
-                    {offline.gains[r] >= 0 ? "+" : "−"}{fmt(Math.abs(offline.gains[r]))}
+                    {offline.gains[r] >= 0 ? "+" : "−"}{fmt(Math.abs(offline.gains[r]), lang)}
                   </span>
                 </li>
               ))}
@@ -670,7 +772,7 @@ export function App() {
               onClick={() => setOffline(null)}
               className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]"
             >
-              ¡A TRABAJAR!
+              {t(lang, "workBtn")}
             </button>
           </div>
         </div>
@@ -684,7 +786,7 @@ export function App() {
               "radial-gradient(100% 70% at 50% 30%, #2a1e5e 0%, #171233 55%, #0b0820 100%)",
           }}
           role="alertdialog"
-          aria-label="Gira tu teléfono a horizontal para jugar"
+          aria-label={t(lang, "rotateAria")}
         >
           <div
             className="px-frame px-rise w-full max-w-sm bg-[#1e1845] px-5 py-6 text-center"
@@ -700,33 +802,31 @@ export function App() {
               </div>
             </div>
             <h2 className="font-pixel text-[13px] leading-6 text-white">
-              GIRA TU TELEFONO
+              {t(lang, "rotateTitle")}
             </h2>
             <p className="mt-3 text-xl leading-6 text-[#cdbcf5]">
-              Orc Shelter se juega en horizontal: así ves todo el refugio
-              en corte, con el HUD arriba y los botones abajo, como en
-              la referencia.
+              {t(lang, "rotateBody")}
             </p>
             <button
               type="button"
               onClick={() => void tryLandscapeLock(true)}
               className="px-btn font-pixel mt-5 w-full bg-[#ffc21f] py-3.5 text-[10px] leading-4 text-[#100c26]"
             >
-              JUGAR EN HORIZONTAL
+              {t(lang, "rotateBtn")}
             </button>
             <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
-              Si no gira solo, desactiva el bloqueo de rotación de tu teléfono.
+              {t(lang, "rotateHint")}
             </p>
           </div>
         </div>
       )}
 
       {sheet && (
-        <SheetShell title={sheetTitle(sheet, game)} onClose={() => setSheet(null)}>
+        <SheetShell title={sheetTitle(sheet, game, lang)} lang={lang} onClose={() => setSheet(null)}>
           {sheet.kind === "build" && (
-            <BuildSheet game={game} cell={sheet.cell} onBuild={(type) => {
+            <BuildSheet game={game} lang={lang} cell={sheet.cell} onBuild={(type) => {
               update((s) => buildRoom(s, sheet.cell, type), {
-                burstCell: sheet.cell, burstKind: "build",
+                burstCell: sheet.cell, burstKind: "build", sfx: "build",
               });
               setSheet(null); // cerrar para ver el feedback en la sala
             }} />
@@ -734,27 +834,31 @@ export function App() {
           {sheet.kind === "room" && (
             <RoomSheet
               game={game}
+              lang={lang}
               cell={sheet.cell}
               frame={frame}
               onUpgrade={() =>
                 update((s) => upgradeRoom(s, sheet.cell), {
-                  burstCell: sheet.cell, burstKind: "upgrade",
+                  burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade",
                 })
               }
               onDemolish={() => {
                 update((s) => demolishRoom(s, sheet.cell, Date.now()), {
-                  burstCell: sheet.cell, burstKind: "demolish",
+                  burstCell: sheet.cell, burstKind: "demolish", sfx: "demolish",
                 });
                 setSheet(null); // cerrar para ver los escombros y el oro
               }}
               onOrc={(id) => setSheet({ kind: "orc", id })}
-              onAssign={(orcId) => update((s) => assignOrc(s, orcId, sheet.cell))}
-              onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null))}
+              onAssign={(orcId) => update((s) => assignOrc(s, orcId, sheet.cell), { sfx: "assign" })}
+              onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
+              onAcceptCandidate={(id) => update((s) => acceptCandidate(s, id, Date.now()))}
+              onRejectCandidate={(id) => update((s) => rejectCandidate(s, id), { sfx: "unassign" })}
             />
           )}
           {sheet.kind === "orc" && (
             <OrcSheet
               game={game}
+              lang={lang}
               orcId={sheet.id}
               frame={frame}
               onAssignMode={() => {
@@ -762,63 +866,69 @@ export function App() {
                 setSheet(null);
               }}
               onAssignRoom={(cell) => {
-                update((s) => assignOrc(s, sheet.id, cell));
+                update((s) => assignOrc(s, sheet.id, cell), { sfx: "assign" });
                 setSheet(null);
               }}
-              onUnassign={() => update((s) => assignOrc(s, sheet.id, null))}
-              onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId))}
-              onPotion={() => update((s) => usePotion(s, sheet.id))}
+              onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
+              onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
+              onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
             />
           )}
           {sheet.kind === "orcos" && (
-            <OrcosSheet game={game} frame={frame} onOrc={(id) => setSheet({ kind: "orc", id })} />
+            <OrcosSheet game={game} lang={lang} frame={frame} onOrc={(id) => setSheet({ kind: "orc", id })} />
           )}
           {sheet.kind === "tienda" && (
-            <TiendaSheet game={game} onBuy={(id) => update((s) => buyItem(s, id))} />
+            <TiendaSheet game={game} lang={lang} onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })} />
           )}
           {sheet.kind === "mercado" && (
             <MercadoSheet
               game={game}
+              lang={lang}
               now={now}
-              onSell={(r, qty) => update((s) => sellResource(s, r, qty, Date.now()))}
+              onSell={(r, qty) => update((s) => sellResource(s, r, qty, Date.now()), { sfx: "sell" })}
             />
           )}
           {sheet.kind === "objetivos" && (
             <ObjetivosSheet
               game={game}
-              onClaim={(id) => update((s) => claimObjective(s, id))}
+              lang={lang}
+              onClaim={(id) => update((s) => claimObjective(s, id), { sfx: "objective" })}
             />
           )}
           {sheet.kind === "entrenamiento" && (
             <EntrenamientoSheet
               game={game}
+              lang={lang}
               cell={trainingCell}
               frame={frame}
               onBuild={() => {
                 if (firstEmpty < 0) return;
                 update((s) => buildRoom(s, firstEmpty, "entrenamiento"), {
-                  burstCell: firstEmpty, burstKind: "build",
+                  burstCell: firstEmpty, burstKind: "build", sfx: "build",
                 });
               }}
               onUpgrade={() =>
                 update((s) => upgradeRoom(s, trainingCell), {
-                  burstCell: trainingCell, burstKind: "upgrade",
+                  burstCell: trainingCell, burstKind: "upgrade", sfx: "upgrade",
                 })
               }
               onDemolish={() => {
                 update((s) => demolishRoom(s, trainingCell, Date.now()), {
-                  burstCell: trainingCell, burstKind: "demolish",
+                  burstCell: trainingCell, burstKind: "demolish", sfx: "demolish",
                 });
                 setSheet(null);
               }}
               onOrc={(id) => setSheet({ kind: "orc", id })}
-              onAssign={(orcId) => update((s) => assignOrc(s, orcId, trainingCell))}
-              onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null))}
+              onAssign={(orcId) => update((s) => assignOrc(s, orcId, trainingCell), { sfx: "assign" })}
+              onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
             />
           )}
           {sheet.kind === "ajustes" && (
             <AjustesSheet
               game={game}
+              lang={lang}
+              settings={settings}
+              onSettings={updateSettings}
               perf={perf}
               paused={paused}
               confirmReset={confirmReset}
@@ -832,23 +942,23 @@ export function App() {
   );
 }
 
-function sheetTitle(sheet: NonNullable<Sheet>, game: GameState): string {
+function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): string {
   switch (sheet.kind) {
-    case "build": return "EXCAVAR SALA";
+    case "build": return t(lang, "digRoom");
     case "room": {
       const room = game.cells[sheet.cell];
-      return room ? ROOMS[room.type].name.toUpperCase() : "SALA";
+      return room ? roomName(lang, room.type).toUpperCase() : t(lang, "roomFallback");
     }
     case "orc": {
       const orc = game.orcs.find((o) => o.id === sheet.id);
-      return orc ? orc.name.toUpperCase() : "ORCO";
+      return orc ? orc.name.toUpperCase() : t(lang, "orcFallback");
     }
-    case "orcos": return "LA TRIBU";
-    case "tienda": return "TIENDA";
-    case "mercado": return "MERCADO";
-    case "objetivos": return "MISIONES / OBJETIVOS";
-    case "entrenamiento": return "ENTRENAMIENTO";
-    case "ajustes": return "CONFIGURACION";
+    case "orcos": return t(lang, "tribe");
+    case "tienda": return t(lang, "shop");
+    case "mercado": return t(lang, "market");
+    case "objetivos": return t(lang, "questsTitle");
+    case "entrenamiento": return t(lang, "training");
+    case "ajustes": return t(lang, "settingsTitle");
   }
 }
 
@@ -950,9 +1060,10 @@ function NavBtn({
 // ------------------------------------------------------------ paneles
 
 function SheetShell({
-  title, onClose, children,
+  title, lang, onClose, children,
 }: {
   title: string;
+  lang: Lang;
   onClose: () => void;
   children: React.ReactNode;
 }) {
@@ -960,7 +1071,7 @@ function SheetShell({
     <div className="fixed inset-0 z-40">
       <button
         type="button"
-        aria-label="Cerrar panel"
+        aria-label={t(lang, "closePanel")}
         onClick={onClose}
         className="px-backdrop absolute inset-0 h-full w-full bg-[#0b0820]/75"
       />
@@ -974,7 +1085,7 @@ function SheetShell({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Cerrar"
+            aria-label={t(lang, "close")}
             className="px-btn font-pixel bg-[#e02424] px-2.5 py-1.5 text-[10px] text-white"
           >
             X
@@ -986,20 +1097,21 @@ function SheetShell({
   );
 }
 
-function GoldCost({ amount, game }: { amount: number; game: GameState }) {
+function GoldCost({ amount, game, lang }: { amount: number; game: GameState; lang: Lang }) {
   const afford = game.resources.oro >= amount;
   return (
     <span className={`flex items-center gap-1 ${afford ? "text-[#ffcd75]" : "text-[#b13e53]"}`}>
       <PxIcon name="oro" size={16} />
-      <span className="font-pixel text-[9px]">{fmt(amount)}</span>
+      <span className="font-pixel text-[9px]">{fmt(amount, lang)}</span>
     </span>
   );
 }
 
 function BuildSheet({
-  game, cell, onBuild,
+  game, lang, cell, onBuild,
 }: {
   game: GameState;
+  lang: Lang;
   cell: number;
   onBuild: (type: RoomType) => void;
 }) {
@@ -1007,8 +1119,7 @@ function BuildSheet({
   return (
     <div>
       <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
-        Oro disponible: <span className="text-[#ffcd75]">{fmt(game.resources.oro)}</span>.
-        Cada sala nueva encarece la siguiente.
+        {t(lang, "goldAvailable", { gold: fmt(game.resources.oro, lang) })}
       </p>
       <ul className="space-y-2">
         {ROOM_TYPES.map((type) => {
@@ -1026,19 +1137,19 @@ function BuildSheet({
             >
               <img src={roomIcon(type)} alt="" width={64} height={48} className="pixelated shrink-0 border-2 border-black" draggable={false} />
               <div className="min-w-0 flex-1">
-                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(def.name.toUpperCase())}</p>
-                <p className="text-lg leading-5 text-[#f4f4f4]/85">{def.desc}</p>
+                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(roomName(lang, type).toUpperCase())}</p>
+                <p className="text-lg leading-5 text-[#f4f4f4]/85">{roomDesc(lang, type)}</p>
               </div>
               <button
                 type="button"
                 disabled={!afford}
                 onClick={() => onBuild(type)}
-                aria-label={`Construir ${def.name} por ${cost} de oro`}
+                aria-label={t(lang, "buildAria", { room: roomName(lang, type), cost })}
                 className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
               >
-                CONSTRUIR
+                {t(lang, "buildBtn")}
                 <span className="mt-1 flex justify-center">
-                  <GoldCost amount={cost} game={game} />
+                  <GoldCost amount={cost} game={game} lang={lang} />
                 </span>
               </button>
             </li>
@@ -1050,9 +1161,10 @@ function BuildSheet({
 }
 
 function OrcRow({
-  game, orc, frame, onTap, action,
+  game, lang, orc, frame, onTap, action,
 }: {
   game: GameState;
+  lang: Lang;
   orc: Orc;
   frame: number;
   onTap?: () => void;
@@ -1065,16 +1177,16 @@ function OrcRow({
       <button
         type="button"
         onClick={onTap}
-        aria-label={`Ver tarjeta de ${orc.name}`}
+        aria-label={t(lang, "orcCardAria", { name: orc.name })}
         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
       >
         <img src={orcSprite(orc.skin, orc.hair, shirt, frame, room?.type ?? null, orc.id)} alt="" width={40} height={47} className="pixelated shrink-0" draggable={false} />
         <span className="min-w-0">
           <span className="font-pixel block truncate text-[9px] leading-4 text-white">
-            {pxText(orc.name.toUpperCase())} <span className="text-[#5ce1ff]">NV {orc.level}</span>
+            {pxText(orc.name.toUpperCase())} <span className="text-[#5ce1ff]">{t(lang, "levelShort")} {orc.level}</span>
           </span>
           <span className="block truncate text-lg leading-5 text-[#cdbcf5]">
-            {room ? ROOMS[room.type].name : "Sin sala"} · FUE {effectiveStat(orc, "FUE")} AGI {effectiveStat(orc, "AGI")} INT {effectiveStat(orc, "INT")} CAR {effectiveStat(orc, "CAR")}
+            {room ? roomName(lang, room.type) : t(lang, "noRoom")} · {statCode(lang, "FUE")} {effectiveStat(orc, "FUE")} {statCode(lang, "AGI")} {effectiveStat(orc, "AGI")} {statCode(lang, "INT")} {effectiveStat(orc, "INT")} {statCode(lang, "CAR")} {effectiveStat(orc, "CAR")}
           </span>
         </span>
       </button>
@@ -1084,9 +1196,11 @@ function OrcRow({
 }
 
 function RoomSheet({
-  game, cell, frame, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
+  game, lang, cell, frame, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
+  onAcceptCandidate, onRejectCandidate,
 }: {
   game: GameState;
+  lang: Lang;
   cell: number;
   frame: number;
   onUpgrade: () => void;
@@ -1094,10 +1208,12 @@ function RoomSheet({
   onOrc: (id: number) => void;
   onAssign: (orcId: number) => void;
   onUnassign: (orcId: number) => void;
+  onAcceptCandidate?: (id: number) => void;
+  onRejectCandidate?: (id: number) => void;
 }) {
   const [confirmDemolish, setConfirmDemolish] = useState(false);
   const room = game.cells[cell];
-  if (!room) return <p className="text-xl">Roca sin excavar.</p>;
+  if (!room) return <p className="text-xl">{t(lang, "unexcavatedRock")}</p>;
   const def = ROOMS[room.type];
   const workers = roomWorkers(game, cell);
   const prod = roomProduction(game, cell);
@@ -1115,15 +1231,15 @@ function RoomSheet({
         <img src={roomScene(room.type, room.level, frame, cell)} alt="" width={96} height={72} className="pixelated shrink-0 border-[3px] border-black" draggable={false} />
         <div className="min-w-0 flex-1">
           <p className="font-pixel text-[10px] leading-5 text-white">
-            NIVEL {room.level}/5
+            {t(lang, "levelOf", { level: room.level })}
           </p>
-          <p className="text-xl leading-6 text-[#cdbcf5]">{def.desc}</p>
+          <p className="text-xl leading-6 text-[#cdbcf5]">{roomDesc(lang, room.type)}</p>
           {def.prod && (
             <p className="flex items-center gap-1.5 text-xl leading-6">
               <PxIcon name={def.prod} size={18} />
               <span className="text-[#a7f070]">+{prod.toFixed(2)}/min</span>
               {room.type === "mina" && (
-                <span className="text-[#cdbcf5]">· véndelos en el mercado</span>
+                <span className="text-[#cdbcf5]">{t(lang, "sellAtMarket")}</span>
               )}
             </p>
           )}
@@ -1132,25 +1248,25 @@ function RoomSheet({
               <PxIcon name="energia" size={18} />
               {workers.length === 0 ? (
                 <span className="text-[#a7f070]">
-                  Sin orcos: consume 0 energía
+                  {t(lang, "noOrcsNoEnergy")}
                 </span>
               ) : (
                 <span className="text-[#cdbcf5]">
-                  Consume {roomEnergyUse(game, cell).toFixed(2)} energía/min
+                  {t(lang, "consumesEnergy", { n: roomEnergyUse(game, cell).toFixed(2) })}
                 </span>
               )}
             </p>
           )}
           {room.type === "dormitorio" && (
-            <p className="text-xl leading-6 text-[#a7f070]">Cupo +{4 * room.level} orcos</p>
+            <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "capPlus", { n: 4 * room.level })}</p>
           )}
           {room.type === "almacen" && (
-            <p className="text-xl leading-6 text-[#a7f070]">Almacenamiento +{200 * room.level}</p>
+            <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: 200 * room.level })}</p>
           )}
           {room.type === "radio" && (
             <div className="mt-1">
               <p className="text-lg leading-5 text-[#cdbcf5]">
-                Señal de reclutamiento {game.orcs.length >= d.cap ? "(sin cupo)" : ""}
+                {t(lang, "recruitSignal")} {game.orcs.length >= d.cap ? t(lang, "noCap") : ""}
               </p>
               <Bar value={game.radioProgress} max={240} color="#5ce1ff" />
             </div>
@@ -1158,19 +1274,29 @@ function RoomSheet({
         </div>
       </div>
 
+      {room.type === "radio" && (
+        <CandidatesList
+          game={game}
+          lang={lang}
+          frame={frame}
+          onAccept={onAcceptCandidate}
+          onReject={onRejectCandidate}
+        />
+      )}
+
       <button
         type="button"
         disabled={maxed || game.resources.oro < cost}
         onClick={onUpgrade}
-        aria-label={maxed ? "Sala a nivel máximo" : `Mejorar ${def.name} a nivel ${room.level + 1} por ${cost} de oro`}
+        aria-label={maxed ? t(lang, "maxLevelAria") : t(lang, "upgradeAria", { room: roomName(lang, room.type), level: room.level + 1, cost })}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
       >
-        {maxed ? "NIVEL MAXIMO" : `MEJORAR A NV ${room.level + 1}`}
-        {!maxed && <GoldCost amount={cost} game={game} />}
+        {maxed ? t(lang, "upgradeMax") : t(lang, "upgradeTo", { level: room.level + 1 })}
+        {!maxed && <GoldCost amount={cost} game={game} lang={lang} />}
       </button>
       {!maxed && def.prod && (
         <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
-          Producción x1.4 al mejorar
+          {t(lang, "prodUpgrade")}
         </p>
       )}
 
@@ -1179,14 +1305,14 @@ function RoomSheet({
         <button
           type="button"
           onClick={() => setConfirmDemolish(true)}
-          aria-label={`Demoler ${def.name} y recuperar ${refund} de oro, el 75% de lo invertido`}
+          aria-label={t(lang, "demolishAria", { room: roomName(lang, room.type), refund: fmt(refund, lang) })}
           className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-3 bg-[#b13e53] py-3 text-[10px] text-white"
         >
           <PxIcon name="martillo" size={18} />
-          DEMOLER · RECUPERAR
+          {t(lang, "demolishBtn")}
           <span className="flex items-center gap-1 text-[#ffcd75]">
             <PxIcon name="oro" size={16} />
-            <span className="font-pixel text-[9px]">{fmt(refund)}</span>
+            <span className="font-pixel text-[9px]">{fmt(refund, lang)}</span>
           </span>
         </button>
       ) : (
@@ -1194,26 +1320,28 @@ function RoomSheet({
           className="px-frame mt-2.5 bg-[#2c1428] px-3 py-3"
           style={{ ["--frame" as string]: "#b13e53" }}
           role="alertdialog"
-          aria-label={`Confirmar demolición de ${def.name}`}
+          aria-label={t(lang, "demolishConfirmAria", { room: roomName(lang, room.type) })}
         >
           <p className="font-pixel text-center text-[10px] leading-5 text-white">
-            {pxText(`¿DEMOLER ${def.name.toUpperCase()} NV ${room.level}?`)}
+            {pxText(t(lang, "demolishQ", { room: roomName(lang, room.type).toUpperCase(), level: room.level }))}
           </p>
           <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
-            Invertido en esta sala:{" "}
-            <span className="text-[#ffcd75]">{fmt(invested)} de oro</span>.
+            {t(lang, "investedLine")}{" "}
+            <span className="text-[#ffcd75]">{t(lang, "goldAmount", { n: fmt(invested, lang) })}</span>.
             <br />
-            Recuperas el 75%:{" "}
+            {t(lang, "recoverLine")}{" "}
             <span className="font-pixel text-[11px] text-[#a7f070]">
-              +{fmt(refund)} ORO
+              +{fmt(refund, lang)} {t(lang, "goldUpper")}
             </span>
             .
           </p>
           <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
-            La celda volverá a roca excavable
-            {workers.length > 0
-              ? ` y ${workers.length === 1 ? "el orco que trabaja" : `los ${workers.length} orcos que trabajan`} aquí ${workers.length === 1 ? "quedará" : "quedarán"} sin sala.`
-              : "."}
+            {t(lang, "cellRockAgain")}
+            {workers.length === 1
+              ? t(lang, "workerFreedOne")
+              : workers.length > 1
+                ? t(lang, "workersFreedMany", { n: workers.length })
+                : "."}
           </p>
           {warnings.map((w) => (
             <p
@@ -1222,24 +1350,24 @@ function RoomSheet({
               role="alert"
             >
               <span aria-hidden>⚠</span>
-              <span>{w}</span>
+              <span>{engineText(lang, w)}</span>
             </p>
           ))}
           <div className="mt-3 flex gap-2">
             <button
               type="button"
               onClick={onDemolish}
-              aria-label={`Sí, demoler ${def.name} y recuperar ${refund} de oro`}
+              aria-label={t(lang, "yesDemolishAria", { room: roomName(lang, room.type), refund: fmt(refund, lang) })}
               className="px-btn font-pixel flex-1 bg-[#e02424] py-3 text-[10px] text-white"
             >
-              SI, DEMOLER
+              {t(lang, "yesDemolish")}
             </button>
             <button
               type="button"
               onClick={() => setConfirmDemolish(false)}
               className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-3 text-[10px] text-white"
             >
-              CANCELAR
+              {t(lang, "cancel")}
             </button>
           </div>
         </div>
@@ -1248,16 +1376,17 @@ function RoomSheet({
       {room.type !== "almacen" && (
         <>
           <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-            TRABAJANDO ({workers.length}/{MAX_WORKERS})
+            {t(lang, "working", { n: workers.length, max: MAX_WORKERS })}
           </h3>
           {workers.length === 0 ? (
-            <p className="text-xl leading-6 text-[#ffcd75]">Nadie trabaja aquí. Asigna orcos:</p>
+            <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyWorking")}</p>
           ) : (
             <ul className="space-y-2">
               {workers.map((orc) => (
                 <OrcRow
                   key={orc.id}
                   game={game}
+                  lang={lang}
                   orc={orc}
                   frame={frame}
                   onTap={() => onOrc(orc.id)}
@@ -1265,10 +1394,10 @@ function RoomSheet({
                     <button
                       type="button"
                       onClick={() => onUnassign(orc.id)}
-                      aria-label={`Quitar a ${orc.name} de ${def.name}`}
+                      aria-label={t(lang, "removeFromAria", { name: orc.name, room: roomName(lang, room.type) })}
                       className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-2 text-[8px] text-white"
                     >
-                      QUITAR
+                      {t(lang, "remove")}
                     </button>
                   }
                 />
@@ -1277,12 +1406,13 @@ function RoomSheet({
           )}
           {workers.length < MAX_WORKERS && idle.length > 0 && (
             <>
-              <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">ORCOS SIN SALA</h3>
+              <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
               <ul className="space-y-2">
                 {idle.map((orc) => (
                   <OrcRow
                     key={orc.id}
                     game={game}
+                    lang={lang}
                     orc={orc}
                     frame={frame}
                     onTap={() => onOrc(orc.id)}
@@ -1290,10 +1420,10 @@ function RoomSheet({
                       <button
                         type="button"
                         onClick={() => onAssign(orc.id)}
-                        aria-label={`Asignar a ${orc.name} a ${def.name}`}
+                        aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
                         className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
                       >
-                        ASIGNAR
+                        {t(lang, "assign")}
                       </button>
                     }
                   />
@@ -1303,8 +1433,7 @@ function RoomSheet({
           )}
           {workers.length < MAX_WORKERS && idle.length === 0 && (
             <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
-              Todos los orcos tienen sala. Toca un orco en el refugio y pulsa
-              «Asignar a una sala» para moverlo aquí.
+              {t(lang, "allAssigned")}
             </p>
           )}
         </>
@@ -1313,10 +1442,97 @@ function RoomSheet({
   );
 }
 
-function OrcSheet({
-  game, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion,
+// Candidatos captados por la radio: esperan hasta 6 horas reales a
+// ser aceptados; si el plazo vence, se marchan (también offline).
+function CandidatesList({
+  game, lang, frame, onAccept, onReject,
 }: {
   game: GameState;
+  lang: Lang;
+  frame: number;
+  onAccept?: (id: number) => void;
+  onReject?: (id: number) => void;
+}) {
+  const candidates = game.candidates ?? [];
+  const now = Date.now();
+  const fmtLeft = (ms: number) => {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = total % 60;
+    return h > 0
+      ? `${h}h ${String(m).padStart(2, "0")}m`
+      : `${m}m ${String(sec).padStart(2, "0")}s`;
+  };
+  return (
+    <div className="mt-4">
+      <h3 className="font-pixel mb-2 text-[9px] text-[#ffcd75]">
+        {t(lang, "candidatesTitle", { n: candidates.length })}
+      </h3>
+      {candidates.length === 0 ? (
+        <p className="text-lg leading-5 text-[#cdbcf5]">{t(lang, "noCandidates")}</p>
+      ) : (
+        <>
+          <p className="mb-2 text-lg leading-5 text-[#cdbcf5]">{t(lang, "candidatesHint")}</p>
+          <ul className="space-y-2">
+            {candidates.map((cand) => (
+              <li
+                key={cand.id}
+                className="flex items-center gap-2.5 border-[3px] border-black bg-[#100c26] px-2 py-1.5"
+                style={{ boxShadow: "inset 0 0 0 2px rgba(255,205,117,0.45)" }}
+              >
+                <img
+                  src={orcSprite(cand.skin, cand.hair, "#73eff7", frame, "radio", cand.id)}
+                  alt=""
+                  width={40}
+                  height={47}
+                  className="pixelated shrink-0"
+                  draggable={false}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="font-pixel block truncate text-[9px] leading-4 text-white">
+                    {pxText(cand.name.toUpperCase())}{" "}
+                    <span className="text-[#5ce1ff]">{t(lang, "levelShort")} {cand.level}</span>
+                  </span>
+                  <span className="block truncate text-lg leading-5 text-[#cdbcf5]">
+                    {STATS.map((stat) => `${statCode(lang, stat)} ${cand.stats[stat]}`).join(" · ")}
+                  </span>
+                  <span className="font-pixel block text-[8px] leading-4 text-[#ffcd75]">
+                    {t(lang, "candidateExpires", { time: fmtLeft(cand.expiresAt - now) })}
+                  </span>
+                </span>
+                <span className="flex shrink-0 flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onAccept?.(cand.id)}
+                    aria-label={t(lang, "acceptAria", { name: cand.name })}
+                    className="px-btn font-pixel bg-[#38b764] px-2.5 py-2 text-[8px] text-[#100c26]"
+                  >
+                    {t(lang, "accept")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onReject?.(cand.id)}
+                    aria-label={t(lang, "rejectAria", { name: cand.name })}
+                    className="px-btn font-pixel bg-[#b13e53] px-2.5 py-2 text-[8px] text-white"
+                  >
+                    {t(lang, "reject")}
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function OrcSheet({
+  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion,
+}: {
+  game: GameState;
+  lang: Lang;
   orcId: number;
   frame: number;
   onAssignMode: () => void;
@@ -1326,7 +1542,7 @@ function OrcSheet({
   onPotion: () => void;
 }) {
   const orc = game.orcs.find((o) => o.id === orcId);
-  if (!orc) return <p className="text-xl">Ese orco ya no está.</p>;
+  if (!orc) return <p className="text-xl">{t(lang, "orcGone")}</p>;
   const room = orc.room !== null ? game.cells[orc.room] : null;
   const shirt = room ? ROOMS[room.type].frame : "#4a5fc9";
   const potions = game.inventory["pocion_salud"] ?? 0;
@@ -1340,7 +1556,7 @@ function OrcSheet({
       <div className="flex items-start gap-3">
         <img
           src={orcSprite(orc.skin, orc.hair, shirt, frame, room?.type ?? null, orc.id)}
-          alt={`Sprite de ${orc.name}`}
+          alt={t(lang, "spriteAlt", { name: orc.name })}
           width={84}
           height={98}
           className="pixelated border-[3px] border-black bg-[#2c2360] p-1"
@@ -1348,18 +1564,18 @@ function OrcSheet({
         />
         <div className="min-w-0 flex-1">
           <p className="font-pixel text-[10px] leading-5 text-white">
-            NIVEL {orc.level} <span className="text-[#cdbcf5]">· {room ? ROOMS[room.type].name : "SIN SALA"}</span>
+            {t(lang, "levelWord")} {orc.level} <span className="text-[#cdbcf5]">· {room ? roomName(lang, room.type) : t(lang, "noRoomUpper")}</span>
           </p>
           <div className="mt-1.5">
             <p className="flex justify-between text-lg leading-5">
-              <span className="text-[#cdbcf5]">Salud</span>
+              <span className="text-[#cdbcf5]">{t(lang, "health")}</span>
               <span>{Math.floor(orc.health)}/{orc.maxHealth}</span>
             </p>
             <Bar value={orc.health} max={orc.maxHealth} color="#38b764" />
           </div>
           <div className="mt-1.5">
             <p className="flex justify-between text-lg leading-5">
-              <span className="text-[#cdbcf5]">Felicidad</span>
+              <span className="text-[#cdbcf5]">{t(lang, "happiness")}</span>
               <span>{Math.round(orc.happiness)}%</span>
             </p>
             <Bar value={orc.happiness} max={100} color="#ffcd75" />
@@ -1380,12 +1596,12 @@ function OrcSheet({
           const bonus = eff - orc.stats[stat];
           return (
             <div key={stat} className="border-[3px] border-black bg-[#100c26] px-1 py-2 text-center">
-              <p className="font-pixel text-[8px] text-[#5ce1ff]">{stat}</p>
+              <p className="font-pixel text-[8px] text-[#5ce1ff]">{statCode(lang, stat)}</p>
               <p className="font-pixel mt-1 text-[13px] text-white">
                 {eff}
                 {bonus > 0 && <span className="text-[8px] text-[#a7f070]"> +{bonus}</span>}
               </p>
-              <p className="mt-0.5 text-base leading-4 text-[#cdbcf5]">{STAT_NAMES[stat]}</p>
+              <p className="mt-0.5 text-base leading-4 text-[#cdbcf5]">{statName(lang, stat)}</p>
             </div>
           );
         })}
@@ -1397,23 +1613,23 @@ function OrcSheet({
           onClick={onAssignMode}
           className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[9px] leading-4 text-[#100c26]"
         >
-          ASIGNAR A UNA SALA
+          {t(lang, "assignToRoom")}
         </button>
         {orc.room !== null && (
           <button
             type="button"
             onClick={onUnassign}
-            aria-label={`Quitar a ${orc.name} de su sala`}
+            aria-label={t(lang, "removeFromRoomAria", { name: orc.name })}
             className="px-btn font-pixel bg-[#b13e53] px-3 py-3 text-[9px] text-white"
           >
-            QUITAR
+            {t(lang, "remove")}
           </button>
         )}
         <button
           type="button"
           onClick={onPotion}
           disabled={potions <= 0}
-          aria-label={`Usar poción de salud en ${orc.name}, tienes ${potions}`}
+          aria-label={t(lang, "potionAria", { name: orc.name, n: potions })}
           className="px-btn font-pixel flex items-center gap-1.5 bg-[#5d275d] px-3 py-3 text-[9px] text-white"
         >
           <PxIcon name="pocion" size={18} /> x{potions}
@@ -1422,24 +1638,24 @@ function OrcSheet({
 
       {gearInBag.length > 0 && (
         <>
-          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">EQUIPO EN INVENTARIO</h3>
+          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "gearInBag")}</h3>
           <ul className="space-y-2">
             {gearInBag.map((item) => (
               <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
                 <PxIcon name={item.id === "hacha_hierro" ? "hacha" : item.id === "amuleto_chaman" ? "amuleto" : item.id === "botas_rapidas" ? "botas" : "collar"} size={32} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
-                    {pxText(item.name.toUpperCase())} x{game.inventory[item.id]}
+                    {pxText(shopName(lang, item.id).toUpperCase())} x{game.inventory[item.id]}
                   </p>
-                  <p className="text-lg leading-5 text-[#cdbcf5]">{item.desc}</p>
+                  <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onEquip(item.id)}
-                  aria-label={`Equipar ${item.name} a ${orc.name}`}
+                  aria-label={t(lang, "equipAria", { item: shopName(lang, item.id), name: orc.name })}
                   className="px-btn font-pixel shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] text-[#100c26]"
                 >
-                  EQUIPAR
+                  {t(lang, "equip")}
                 </button>
               </li>
             ))}
@@ -1449,18 +1665,18 @@ function OrcSheet({
 
       {roomsWithSpace.length > 0 && (
         <>
-          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">MOVER A…</h3>
+          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "moveTo")}</h3>
           <div className="flex flex-wrap gap-2">
             {roomsWithSpace.map(({ r, i }) => (
               <button
                 key={i}
                 type="button"
                 onClick={() => onAssignRoom(i)}
-                aria-label={`Asignar a ${orc.name} a ${ROOMS[r!.type].name}`}
+                aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, r!.type) })}
                 className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
                 style={{ background: ROOMS[r!.type].wall }}
               >
-                {pxText(ROOMS[r!.type].name.toUpperCase())} {roomWorkers(game, i).length}/{MAX_WORKERS}
+                {pxText(roomName(lang, r!.type).toUpperCase())} {roomWorkers(game, i).length}/{MAX_WORKERS}
               </button>
             ))}
           </div>
@@ -1471,9 +1687,10 @@ function OrcSheet({
 }
 
 function OrcosSheet({
-  game, frame, onOrc,
+  game, lang, frame, onOrc,
 }: {
   game: GameState;
+  lang: Lang;
   frame: number;
   onOrc: (id: number) => void;
 }) {
@@ -1485,21 +1702,21 @@ function OrcosSheet({
   return (
     <div>
       <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
-        {game.orcs.length} de {d.cap} orcos · felicidad media {Math.round(d.happinessAvg)}%.
-        Recluta más con la radio y dormitorios.
+        {t(lang, "tribeSummary", { n: game.orcs.length, cap: d.cap, happiness: Math.round(d.happinessAvg) })}
       </p>
       <ul className="space-y-2">
         {sorted.map((orc) => (
           <OrcRow
             key={orc.id}
             game={game}
+            lang={lang}
             orc={orc}
             frame={frame}
             onTap={() => onOrc(orc.id)}
             action={
               orc.room === null ? (
                 <span className="font-pixel px-blink shrink-0 bg-[#ffcd75] px-1.5 py-1 text-[7px] text-[#100c26]">
-                  SIN SALA
+                  {t(lang, "noRoomUpper")}
                 </span>
               ) : undefined
             }
@@ -1522,20 +1739,21 @@ const SHOP_ICONS: Record<string, string> = {
 };
 
 function TiendaSheet({
-  game, onBuy,
+  game, lang, onBuy,
 }: {
   game: GameState;
+  lang: Lang;
   onBuy: (id: string) => void;
 }) {
   const bag = SHOP.filter((i) => (game.inventory[i.id] ?? 0) > 0);
   return (
     <div>
       <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
-        Oro: <PxIcon name="oro" size={18} />
-        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro)}</span>
+        {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
+        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
         {bag.length > 0 && (
           <span className="ml-2">
-            Inventario: {bag.map((i) => `${i.name} x${game.inventory[i.id]}`).join(" · ")}
+            {t(lang, "inventory")} {bag.map((i) => `${shopName(lang, i.id)} x${game.inventory[i.id]}`).join(" · ")}
           </span>
         )}
       </p>
@@ -1546,19 +1764,19 @@ function TiendaSheet({
             <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
               <PxIcon name={SHOP_ICONS[item.id] ?? "caja"} size={38} />
               <div className="min-w-0 flex-1">
-                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(item.name.toUpperCase())}</p>
-                <p className="text-lg leading-5 text-[#cdbcf5]">{item.desc}</p>
+                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(shopName(lang, item.id).toUpperCase())}</p>
+                <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
               </div>
               <button
                 type="button"
                 disabled={!afford}
                 onClick={() => onBuy(item.id)}
-                aria-label={`Comprar ${item.name} por ${item.price} de oro`}
+                aria-label={t(lang, "buyAria", { item: shopName(lang, item.id), price: item.price })}
                 className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
               >
-                COMPRAR
+                {t(lang, "buy")}
                 <span className="mt-1 flex justify-center">
-                  <GoldCost amount={item.price} game={game} />
+                  <GoldCost amount={item.price} game={game} lang={lang} />
                 </span>
               </button>
             </li>
@@ -1566,16 +1784,17 @@ function TiendaSheet({
         })}
       </ul>
       <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
-        El equipo y las pociones se usan desde la tarjeta de cada orco.
+        {t(lang, "shopHint")}
       </p>
     </div>
   );
 }
 
 function MercadoSheet({
-  game, now, onSell,
+  game, lang, now, onSell,
 }: {
   game: GameState;
+  lang: Lang;
   now: number;
   onSell: (r: "comida" | "agua" | "energia" | "minerales", qty: number) => void;
 }) {
@@ -1584,9 +1803,8 @@ function MercadoSheet({
   return (
     <div>
       <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
-        Vende excedentes. Los precios fluctúan cada hora
-        (nuevos en ~{nextHour} min). Oro:{" "}
-        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro)}</span>
+        {t(lang, "marketIntro", { min: nextHour })}{" "}
+        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
       </p>
       <ul className="space-y-2">
         {resources.map((r) => {
@@ -1598,19 +1816,19 @@ function MercadoSheet({
                 <PxIcon name={r} size={36} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
-                    {pxText(RESOURCE_NAMES[r].toUpperCase())} · {fmt(stock)} U.
+                    {pxText(resourceName(lang, r).toUpperCase())} · {fmt(stock, lang)} {t(lang, "unitsShort")}
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
-                    Precio: <span className="text-[#ffcd75]">{price.toFixed(2)} oro/u</span>{" "}
+                    {t(lang, "priceLine")} <span className="text-[#ffcd75]">{t(lang, "goldPerUnit", { price: price.toFixed(2) })}</span>{" "}
                     <span className={trend >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}>
-                      {trend >= 0 ? "▲ subiendo" : "▼ bajando"}
+                      {t(lang, trend >= 0 ? "rising" : "falling")}
                     </span>
                   </p>
                 </div>
               </div>
               <div className="mt-2 grid grid-cols-3 gap-2">
                 {[10, 50, stock].map((qty, idx) => {
-                  const label = idx === 2 ? `TODO (${stock})` : `VENDER ${qty}`;
+                  const label = idx === 2 ? t(lang, "sellAll", { n: stock }) : t(lang, "sellQty", { n: qty });
                   const sellQty = idx === 2 ? stock : qty;
                   return (
                     <button
@@ -1618,12 +1836,12 @@ function MercadoSheet({
                       type="button"
                       disabled={stock <= 0 || sellQty <= 0}
                       onClick={() => onSell(r, sellQty)}
-                      aria-label={`Vender ${sellQty} de ${RESOURCE_NAMES[r].toLowerCase()} por ${(Math.min(sellQty, stock) * price).toFixed(1)} de oro`}
+                      aria-label={t(lang, "sellAria", { qty: sellQty, resource: resourceName(lang, r).toLowerCase(), gold: (Math.min(sellQty, stock) * price).toFixed(1) })}
                       className="px-btn font-pixel bg-[#ffcd75] px-1 py-2.5 text-[8px] leading-4 text-[#100c26]"
                     >
                       {label}
                       <span className="block text-[7px] text-[#5d275d]">
-                        +{(Math.min(sellQty, stock) * price).toFixed(1)} ORO
+                        +{(Math.min(sellQty, stock) * price).toFixed(1)} {t(lang, "goldUpper")}
                       </span>
                     </button>
                   );
@@ -1638,9 +1856,10 @@ function MercadoSheet({
 }
 
 function ObjetivosSheet({
-  game, onClaim,
+  game, lang, onClaim,
 }: {
   game: GameState;
+  lang: Lang;
   onClaim: (id: string) => void;
 }) {
   return (
@@ -1658,10 +1877,10 @@ function ObjetivosSheet({
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="text-xl leading-6 text-white">
-                    {claimed ? "✓ " : ""}{obj.text}
+                    {claimed ? "✓ " : ""}{objectiveText(lang, obj.id)}
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
-                    {fmt(Math.min(p.cur, p.target))}/{fmt(p.target)} · recompensa {obj.reward} oro
+                    {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "rewardLine", { n: obj.reward })}
                   </p>
                   <div className="mt-1">
                     <Bar value={p.cur} max={p.target} color={done ? "#a7f070" : "#41a6f6"} />
@@ -1671,12 +1890,12 @@ function ObjetivosSheet({
                   <button
                     type="button"
                     onClick={() => onClaim(obj.id)}
-                    aria-label={`Reclamar ${obj.reward} de oro por: ${obj.text}`}
+                    aria-label={t(lang, "claimAria", { n: obj.reward, text: objectiveText(lang, obj.id) })}
                     className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
                   >
-                    RECLAMAR
+                    {t(lang, "claimBtn")}
                     <span className="mt-1 flex justify-center">
-                      <GoldCost amount={obj.reward} game={game} />
+                      <GoldCost amount={obj.reward} game={game} lang={lang} />
                     </span>
                   </button>
                 )}
@@ -1694,9 +1913,10 @@ function ObjetivosSheet({
 // la sala de Entrenamiento (asignar/mejorar); sin sala, explica cómo
 // funciona, ordena a los guerreros por FUE y ofrece construirla aquí.
 function EntrenamientoSheet({
-  game, cell, frame, onBuild, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
+  game, lang, cell, frame, onBuild, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
 }: {
   game: GameState;
+  lang: Lang;
   cell: number;
   frame: number;
   onBuild: () => void;
@@ -1711,10 +1931,11 @@ function EntrenamientoSheet({
       <div>
         <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
           <PxIcon name="espadas" size={22} />
-          Los orcos asignados suben su FUE entrenando aquí.
+          {t(lang, "trainingIntro")}
         </p>
         <RoomSheet
           game={game}
+          lang={lang}
           cell={cell}
           frame={frame}
           onUpgrade={onUpgrade}
@@ -1737,32 +1958,30 @@ function EntrenamientoSheet({
       <p className="mb-3 flex items-start gap-2 text-xl leading-6 text-[#cdbcf5]">
         <PxIcon name="espadas" size={24} className="mt-0.5" />
         <span>
-          Aún no hay sala de Entrenamiento. Cuando la construyas, los
-          orcos asignados subirán su <span className="text-[#ffcd75]">FUE</span> golpeando
-          el muñeco de práctica.
+          {t(lang, "trainingNone")}
         </span>
       </p>
       <button
         type="button"
         disabled={!afford || !hasRock}
         onClick={onBuild}
-        aria-label={`Construir sala de Entrenamiento por ${cost} de oro`}
+        aria-label={t(lang, "buildTrainingAria", { cost })}
         className="px-btn font-pixel flex w-full items-center justify-center gap-3 bg-[#8b2fc9] py-3 text-[10px] text-white"
       >
-        {hasRock ? "CONSTRUIR ENTRENAMIENTO" : "NO QUEDA ROCA POR EXCAVAR"}
-        {hasRock && <GoldCost amount={cost} game={game} />}
+        {t(lang, hasRock ? "buildTraining" : "noRockDig")}
+        {hasRock && <GoldCost amount={cost} game={game} lang={lang} />}
       </button>
       {!afford && hasRock && (
         <p className="mt-2 text-center text-lg leading-5 text-[#ef7d57]">
-          Te faltan {fmt(cost - game.resources.oro)} de oro.
+          {t(lang, "missingGold", { n: fmt(cost - game.resources.oro, lang) })}
         </p>
       )}
       <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-        GUERREROS POR FUE
+        {t(lang, "warriorsBy")}
       </h3>
       <ul className="space-y-2">
         {warriors.map((orc) => (
-          <OrcRow key={orc.id} game={game} orc={orc} frame={frame} onTap={() => onOrc(orc.id)} />
+          <OrcRow key={orc.id} game={game} lang={lang} orc={orc} frame={frame} onTap={() => onOrc(orc.id)} />
         ))}
       </ul>
     </div>
@@ -1772,35 +1991,107 @@ function EntrenamientoSheet({
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
 // registro y reinicio). Las misiones viven solo en el botón MISIONES.
 function AjustesSheet({
-  game, perf, paused, confirmReset, setConfirmReset, onReset,
+  game, lang, settings, onSettings, perf, paused, confirmReset, setConfirmReset, onReset,
 }: {
   game: GameState;
+  lang: Lang;
+  settings: Settings;
+  onSettings: (patch: Partial<Settings>) => void;
   perf: PerfInfo | null;
   paused: boolean;
   confirmReset: boolean;
   setConfirmReset: (v: boolean) => void;
   onReset: () => void;
 }) {
+  const sliders: { key: "music" | "sfx" | "ambience"; label: string; icon: string }[] = [
+    { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
+    { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
+    { key: "ambience", label: t(lang, "ambienceVol"), icon: "hoguera" },
+  ];
   return (
     <div>
       <p className="flex items-center justify-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2.5 text-center text-xl leading-6 text-[#cdbcf5]">
         <PxIcon name={paused ? "play" : "pausa"} size={20} />
-        {paused
-          ? "La tribu está en pausa. Reanuda con el botón ▶ de arriba."
-          : "La tribu está trabajando. Pausa con el botón || de arriba."}
+        {t(lang, paused ? "settingsPaused" : "settingsWorking")}
       </p>
 
+      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">{t(lang, "audioTitle")}</h3>
+      <div className="space-y-3 border-[3px] border-black bg-[#100c26] px-3 py-3">
+        {sliders.map(({ key, label, icon }) => (
+          <div key={key} className="flex items-center gap-3">
+            <PxIcon name={icon} size={24} />
+            <label
+              htmlFor={`vol-${key}`}
+              className="font-pixel w-28 shrink-0 text-[8px] leading-4 text-white"
+            >
+              {pxText(label.toUpperCase())}
+            </label>
+            <input
+              id={`vol-${key}`}
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={settings[key]}
+              disabled={settings.muted}
+              aria-label={label}
+              onChange={(e) => onSettings({ [key]: Number(e.target.value) })}
+              onPointerUp={() => {
+                if (key === "sfx") gameAudio.play("assign");
+              }}
+              className="px-range min-w-0 flex-1"
+            />
+            <span className="font-pixel w-10 shrink-0 text-right text-[10px] text-[#ffcd75]">
+              {settings[key]}
+            </span>
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() => onSettings({ muted: !settings.muted })}
+          aria-pressed={settings.muted}
+          className={`px-btn font-pixel flex w-full items-center justify-center gap-2 py-2.5 text-[9px] ${settings.muted ? "bg-[#b13e53] text-white" : "bg-[#3b5dc9] text-white"}`}
+        >
+          <PxIcon name={settings.muted ? "silencio" : "sonido"} size={20} />
+          {pxText(t(lang, "masterMute").toUpperCase())}: {settings.muted ? "ON" : "OFF"}
+        </button>
+      </div>
+
+      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">
+        {pxText(t(lang, "language").toUpperCase())}
+      </h3>
+      <div className="flex gap-2" role="group" aria-label={t(lang, "language")}>
+        {([
+          { code: "en" as Lang, label: "ENGLISH" },
+          { code: "es" as Lang, label: "ESPANOL" },
+        ]).map(({ code, label }) => (
+          <button
+            key={code}
+            type="button"
+            onClick={() => onSettings({ lang: code })}
+            aria-pressed={settings.lang === code}
+            className={`px-btn font-pixel flex-1 py-3 text-[10px] ${settings.lang === code ? "bg-[#ffcd75] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
+            style={settings.lang === code ? { outline: "3px solid #a7f070", outlineOffset: -3 } : undefined}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {perf && (
-        <p className="font-pixel mt-5 border-[3px] border-black bg-[#100c26] px-2 py-2 text-center text-[8px] leading-4 text-[#cdbcf5]">
-          RENDIMIENTO: {perf.fps > 0 ? `${perf.fps} FPS` : "SIN MOVIMIENTO"} · LIENZO{" "}
-          {perf.canvasW}×{perf.canvasH} · DPR {perf.dpr} · CALIDAD {perf.quality.toUpperCase()}
+        <p className="font-pixel mt-6 border-[3px] border-black bg-[#100c26] px-2 py-2 text-center text-[8px] leading-4 text-[#cdbcf5]">
+          {t(lang, "perfLine", {
+            fps: perf.fps > 0 ? `${perf.fps} FPS` : t(lang, "noMotion"),
+            w: perf.canvasW, h: perf.canvasH, dpr: perf.dpr,
+            quality: perf.quality.toUpperCase(),
+          })}
         </p>
       )}
 
-      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">REGISTRO DE LA TRIBU</h3>
+      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">{t(lang, "tribeLog")}</h3>
       <ul className="space-y-1">
         {game.log.slice(0, 10).map((line, i) => (
-          <li key={i} className="text-lg leading-5 text-[#cdbcf5]">· {line}</li>
+          <li key={i} className="text-lg leading-5 text-[#cdbcf5]">· {engineText(lang, line)}</li>
         ))}
       </ul>
 
@@ -1811,12 +2102,12 @@ function AjustesSheet({
             onClick={() => setConfirmReset(true)}
             className="px-btn font-pixel w-full bg-[#b13e53] py-3 text-[9px] text-white"
           >
-            REINICIAR PARTIDA
+            {t(lang, "resetGame")}
           </button>
         ) : (
           <div className="border-[3px] border-[#b13e53] bg-[#100c26] p-3 text-center">
             <p className="font-pixel text-[9px] leading-5 text-[#ef7d57]">
-              ¿BORRAR LA PARTIDA Y EMPEZAR DE CERO?
+              {pxText(t(lang, "resetConfirmQ"))}
             </p>
             <div className="mt-3 flex gap-2">
               <button
@@ -1824,14 +2115,14 @@ function AjustesSheet({
                 onClick={onReset}
                 className="px-btn font-pixel flex-1 bg-[#b13e53] py-3 text-[9px] text-white"
               >
-                SI, REINICIAR
+                {t(lang, "yesReset")}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmReset(false)}
                 className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[9px] text-white"
               >
-                CANCELAR
+                {t(lang, "cancel")}
               </button>
             </div>
           </div>

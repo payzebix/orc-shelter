@@ -52,7 +52,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Sube la FUE de quien entrena." },
   biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Sube la INT de quien estudia." },
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
-  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Recluta orcos nuevos. Rinde con CAR." },
+  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu. Rinde con CAR." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+200 de almacenamiento por nivel. Sin puestos." },
   mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.0, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por oro." },
 };
@@ -131,6 +131,20 @@ export interface Room {
   invested?: number;
 }
 
+/** Candidato captado por la radio: espera en lista hasta ser
+ *  aceptado/rechazado o hasta que expira su plazo (6 horas reales). */
+export interface Candidate {
+  id: number;
+  name: string;
+  level: number;
+  stats: Record<Stat, number>;
+  skin: number;
+  hair: number;
+  expiresAt: number;
+}
+export const CANDIDATE_TTL_MS = 6 * 60 * 60_000;
+export const MAX_CANDIDATES = 8;
+
 export type IncidentType = "incendio" | "aranas" | "invasion";
 export interface Incident {
   type: IncidentType;
@@ -164,10 +178,20 @@ export interface GameState {
   nextIncidentAt: number;
   radioProgress: number;
   radioReadyWarned: boolean;
+  candidates?: Candidate[];
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
   log: string[];
+  /** Ajustes de audio/idioma guardados con la partida (la UI también
+   *  los guarda en localStorage). Ausente en partidas anteriores. */
+  settings?: {
+    lang: "en" | "es";
+    music: number;
+    sfx: number;
+    ambience: number;
+    muted: boolean;
+  };
 }
 
 function logEvent(s: GameState, msg: string) {
@@ -233,6 +257,7 @@ export function newGame(now: number): GameState {
     nextIncidentAt: now + 4 * 60_000,
     radioProgress: 0,
     radioReadyWarned: false,
+    candidates: [],
     nextOrcId: 7,
     lastSeen: now,
     startedAt: now,
@@ -245,6 +270,7 @@ export function newGame(now: number): GameState {
 export function ensureState(s: GameState): GameState {
   s.resources.minerales ??= 0;
   s.counters.produced.minerales ??= 0;
+  s.candidates ??= [];
   return s;
 }
 
@@ -548,26 +574,33 @@ export function tick(s: GameState, dt: number, now: number) {
     orc.happiness = clamp(orc.happiness, 0, 100);
   }
 
-  // Radio: reclutamiento
+  // Radio: genera candidatos que esperan en lista (6 h para aceptar).
+  // Ya no entran solos: el jugador acepta o rechaza desde la Radio.
+  ensureState(s);
+  const beforeExpiry = s.candidates!.length;
+  s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
+  if (s.candidates.length < beforeExpiry) {
+    logEvent(s, "Un candidato se cansó de esperar y se marchó.");
+  }
   const radioWorkers = s.orcs.filter((o) => {
     const r = o.room !== null ? s.cells[o.room] : null;
     return r?.type === "radio" && o.room !== null && d.powered.has(o.room);
   });
-  if (radioWorkers.length) {
+  if (radioWorkers.length && s.candidates.length < MAX_CANDIDATES) {
     s.radioProgress +=
       dt * radioWorkers.reduce((a, o) => a + 0.5 + 0.05 * effectiveStat(o, "CAR"), 0);
     if (s.radioProgress >= RADIO_THRESHOLD) {
-      if (s.orcs.length < d.cap) {
-        s.radioProgress = 0;
-        s.radioReadyWarned = false;
-        const orc = randomOrc(s.nextOrcId++, new Set(s.orcs.map((o) => o.name)));
-        s.orcs.push(orc);
-        s.counters.recruited++;
-        logEvent(s, `${orc.name} escucha la radio y se une a la tribu.`);
-      } else if (!s.radioReadyWarned) {
-        s.radioReadyWarned = true;
-        logEvent(s, "La radio atrae orcos, pero no hay cupo. Construye dormitorios.");
-      }
+      s.radioProgress = 0;
+      const used = new Set([
+        ...s.orcs.map((o) => o.name),
+        ...s.candidates.map((cand) => cand.name),
+      ]);
+      const orc = randomOrc(s.nextOrcId++, used);
+      s.candidates.push({
+        id: orc.id, name: orc.name, level: orc.level, stats: orc.stats,
+        skin: orc.skin, hair: orc.hair, expiresAt: now + CANDIDATE_TTL_MS,
+      });
+      logEvent(s, `${orc.name} captó la señal de la radio y espera ser aceptado.`);
     }
   }
 
@@ -657,6 +690,8 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     s.counters.produced[r] += d.prod[r] * minutes * 0.5;
   });
   s.lastSeen = now;
+  ensureState(s);
+  s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
   if (s.incident) s.incident = null;
   return { minutes, gains };
@@ -735,6 +770,45 @@ export function assignOrc(s: GameState, orcId: number, cell: number | null): Act
   orc.room = cell;
   orc.train = 0;
   return { ok: true, msg: `${orc.name} trabaja en ${ROOMS[room.type].name}.` };
+}
+
+/** Acepta un candidato de la radio: entra a la tribu si hay cupo;
+ *  sin cupo sigue esperando hasta que expire su plazo. */
+export function acceptCandidate(s: GameState, candidateId: number, now: number): ActionResult {
+  ensureState(s);
+  const idx = s.candidates!.findIndex((cand) => cand.id === candidateId);
+  if (idx < 0) return { ok: false, msg: "Ese candidato ya no está." };
+  const cand = s.candidates![idx]!;
+  if (cand.expiresAt <= now) {
+    s.candidates!.splice(idx, 1);
+    return { ok: false, msg: `${cand.name} se cansó de esperar y se marchó.` };
+  }
+  const d = derived(s);
+  if (s.orcs.length >= d.cap) {
+    return {
+      ok: false,
+      msg: `Sin cupo para ${cand.name}. Construye dormitorios; seguirá esperando.`,
+    };
+  }
+  s.candidates!.splice(idx, 1);
+  const orc = makeOrc(cand.id, cand.name, cand.stats, null);
+  orc.level = cand.level;
+  orc.skin = cand.skin;
+  orc.hair = cand.hair;
+  s.orcs.push(orc);
+  s.counters.recruited++;
+  logEvent(s, `${cand.name} se une a la tribu.`);
+  return { ok: true, msg: `${cand.name} se une a la tribu.` };
+}
+
+export function rejectCandidate(s: GameState, candidateId: number): ActionResult {
+  ensureState(s);
+  const idx = s.candidates!.findIndex((cand) => cand.id === candidateId);
+  if (idx < 0) return { ok: false, msg: "Ese candidato ya no está." };
+  const cand = s.candidates![idx]!;
+  s.candidates!.splice(idx, 1);
+  logEvent(s, `${cand.name} fue rechazado y se marchó.`);
+  return { ok: true, msg: `${cand.name} rechazado.` };
 }
 
 export function buyItem(s: GameState, itemId: string): ActionResult {
