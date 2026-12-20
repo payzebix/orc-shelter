@@ -21,7 +21,8 @@
     "comida",
     "agua",
     "energia",
-    "oro"
+    "oro",
+    "minerales"
   ],
   "starting": {
     "comida": 60,
@@ -29,7 +30,8 @@
     "energia": 40,
     "oro": 600,
     "orcos": 6,
-    "cap_orcos": 8
+    "cap_orcos": 8,
+    "minerales": 0
   },
   "consumption_per_orc_min": {
     "comida": 0.3,
@@ -122,6 +124,13 @@
       "cost": 70,
       "energy": 0,
       "storage_bonus": 200
+    },
+    "mina": {
+      "stat": "FUE",
+      "prod": "minerales",
+      "base": 1.0,
+      "cost": 250,
+      "energy": 2
     }
   },
   "room_max_level": 5,
@@ -131,7 +140,8 @@
   "storage_base": {
     "comida": 200,
     "agua": 200,
-    "energia": 150
+    "energia": 150,
+    "minerales": 200
   },
   "orc_max_level": 50,
   "xp_curve": "round(60 * level^1.6)",
@@ -188,11 +198,13 @@
   "market_sell": {
     "comida": 0.6,
     "agua": 0.6,
-    "energia": 0.5
+    "energia": 0.5,
+    "minerales": 1.5
   },
   "market_fluctuation": 0.35,
   "offline_cap_hours": 8,
   "offline_rate": 0.5,
   "demolish_refund": 0.75,
-  "stat_factor": "0.5 + 0.05 * stat"
+  "stat_factor": "0.5 + 0.05 * stat",
+  "empty_room_energy_use": 0
 }

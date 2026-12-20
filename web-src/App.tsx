@@ -26,7 +26,7 @@ import {
 MAX_WORKERS, OBJECTIVES, RESOURCE_NAMES, ROOMS, ROOM_TYPES,
 SHOP, STATS, STAT_NAMES, applyOffline, assignOrc, buildCost, buildRoom,
 buyItem, claimObjective, demolishRefund, demolishRoom, demolishWarnings,
-derived, effectiveStat, equipItem, marketPrice, pxText, roomInvested,
+derived, effectiveStat, ensureState, equipItem, marketPrice, pxText, roomEnergyUse, roomInvested,
 newGame, roomProduction, roomWorkers, sellResource, tick, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -116,7 +116,7 @@ export function App() {
   const spawnFloaters = useCallback(
     (before: GameState["resources"], after: GameState["resources"]) => {
       const colors: Record<string, string> = {
-        oro: "#ffcd75", comida: "#a7f070", agua: "#5ce1ff", energia: "#ffcd3b",
+        oro: "#ffcd75", comida: "#a7f070", agua: "#5ce1ff", energia: "#ffcd3b", minerales: "#c084fc",
       };
       const news: typeof floaters = [];
       (Object.keys(after) as (keyof typeof after)[]).forEach((r, i) => {
@@ -184,7 +184,7 @@ export function App() {
       try {
         const parsed = JSON.parse(saved) as GameState;
         if (parsed.version === 1 && Array.isArray(parsed.cells) && parsed.cells.length === 24) {
-          state = parsed;
+          state = ensureState(parsed); // partidas viejas: minerales = 0
         }
       } catch {
         state = null;
@@ -455,6 +455,7 @@ export function App() {
           <HudChip icon="comida" label="Comida" accent="#ef7d57" value={`${fmt(game.resources.comida)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
           <HudChip icon="agua" label="Agua" accent="#41a6f6" value={`${fmt(game.resources.agua)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
           <HudChip icon="energia" label="Energía" accent="#ffcd3b" value={`${fmt(game.resources.energia)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
+          <HudChip icon="minerales" label="Minerales" accent="#c084fc" value={`${fmt(game.resources.minerales)}/${d.storage.minerales}`} rate={d.net.minerales} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
           <HudChip icon="poblacion" label="Población" accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={unassigned.length ? `${unassigned.length} SIN SALA` : undefined} capacity={[game.orcs.length, d.cap]} />
           <HudChip icon="corazon" label="Felicidad" accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
@@ -1121,9 +1122,23 @@ function RoomSheet({
             <p className="flex items-center gap-1.5 text-xl leading-6">
               <PxIcon name={def.prod} size={18} />
               <span className="text-[#a7f070]">+{prod.toFixed(2)}/min</span>
-              <span className="text-[#cdbcf5]">
-                · consume {(0.35 * def.energy * room.level).toFixed(2)} energía/min
-              </span>
+              {room.type === "mina" && (
+                <span className="text-[#cdbcf5]">· véndelos en el mercado</span>
+              )}
+            </p>
+          )}
+          {def.energy > 0 && (
+            <p className="flex items-center gap-1.5 text-xl leading-6">
+              <PxIcon name="energia" size={18} />
+              {workers.length === 0 ? (
+                <span className="text-[#a7f070]">
+                  Sin orcos: consume 0 energía
+                </span>
+              ) : (
+                <span className="text-[#cdbcf5]">
+                  Consume {roomEnergyUse(game, cell).toFixed(2)} energía/min
+                </span>
+              )}
             </p>
           )}
           {room.type === "dormitorio" && (
@@ -1562,9 +1577,9 @@ function MercadoSheet({
 }: {
   game: GameState;
   now: number;
-  onSell: (r: "comida" | "agua" | "energia", qty: number) => void;
+  onSell: (r: "comida" | "agua" | "energia" | "minerales", qty: number) => void;
 }) {
-  const resources = ["comida", "agua", "energia"] as const;
+  const resources = ["minerales", "comida", "agua", "energia"] as const;
   const nextHour = 60 - new Date(now).getMinutes();
   return (
     <div>

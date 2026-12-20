@@ -5,18 +5,18 @@
 // arbitraje tienda/mercado (venta máx 0.81 < compra 0.90).
 
 export type Stat = "FUE" | "AGI" | "INT" | "CAR" | "SUE";
-export type Resource = "comida" | "agua" | "energia" | "oro";
+export type Resource = "comida" | "agua" | "energia" | "oro" | "minerales";
 export type RoomType =
   | "cocina" | "destileria" | "generador" | "granja" | "forja" | "taller"
   | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "radio"
-  | "almacen";
+  | "almacen" | "mina";
 
 export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE"];
 export const STAT_NAMES: Record<Stat, string> = {
   FUE: "Fuerza", AGI: "Agilidad", INT: "Inteligencia", CAR: "Carisma", SUE: "Suerte",
 };
 export const RESOURCE_NAMES: Record<Resource, string> = {
-  comida: "Comida", agua: "Agua", energia: "Energía", oro: "Oro",
+  comida: "Comida", agua: "Agua", energia: "Energía", oro: "Oro", minerales: "Minerales",
 };
 
 /**
@@ -54,6 +54,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
   radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Recluta orcos nuevos. Rinde con CAR." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+200 de almacenamiento por nivel. Sin puestos." },
+  mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.0, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -64,11 +65,11 @@ export const ROOM_MAX_LEVEL = 5;
 export const ORC_MAX_LEVEL = 50;
 
 // Cupo base 4 + dormitorio inicial (+4) = cupo 8 al empezar (especificación).
-const START = { comida: 60, agua: 60, energia: 40, oro: 600, cap: 4 };
+const START = { comida: 60, agua: 60, energia: 40, oro: 600, minerales: 0, cap: 4 };
 const CONSUMPTION = 0.3; // comida y agua por orco/min
 const ENERGY_PER_LEVEL = 0.35;
-const STORAGE_BASE: Record<"comida" | "agua" | "energia", number> = {
-  comida: 200, agua: 200, energia: 150,
+const STORAGE_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
+  comida: 200, agua: 200, energia: 150, minerales: 200,
 };
 
 export interface ShopItem {
@@ -93,8 +94,8 @@ export const SHOP: ShopItem[] = [
   { id: "caja_sorpresa", name: "Caja sorpresa", price: 300, desc: "Equipo, poción, recursos u oro… a la suerte", kind: "sorpresa" },
 ];
 
-export const MARKET_BASE: Record<"comida" | "agua" | "energia", number> = {
-  comida: 0.6, agua: 0.6, energia: 0.5,
+export const MARKET_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
+  comida: 0.6, agua: 0.6, energia: 0.5, minerales: 1.5,
 };
 
 const ORC_NAMES = [
@@ -218,12 +219,12 @@ export function newGame(now: number): GameState {
   ];
   return {
     version: 1,
-    resources: { comida: START.comida, agua: START.agua, energia: START.energia, oro: START.oro },
+    resources: { comida: START.comida, agua: START.agua, energia: START.energia, oro: START.oro, minerales: START.minerales },
     cells,
     orcs,
     inventory: {},
     counters: {
-      produced: { comida: 0, agua: 0, energia: 0, oro: 0 },
+      produced: { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 },
       builtTypes: ["cocina", "destileria", "generador", "dormitorio"],
       soldUnits: 0, incidentsWon: 0, equipped: 0, recruited: 0,
     },
@@ -239,6 +240,14 @@ export function newGame(now: number): GameState {
   };
 }
 
+/** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
+ *  minerales, añadido con la mina) para que no queden undefined. */
+export function ensureState(s: GameState): GameState {
+  s.resources.minerales ??= 0;
+  s.counters.produced.minerales ??= 0;
+  return s;
+}
+
 export function effectiveStat(orc: Orc, stat: Stat): number {
   return orc.stats[stat] + (orc.equip[stat] ? 2 : 0);
 }
@@ -249,7 +258,7 @@ export function xpForLevel(level: number): number {
 
 export interface Derived {
   cap: number;
-  storage: Record<"comida" | "agua" | "energia", number>;
+  storage: Record<"comida" | "agua" | "energia" | "minerales", number>;
   roomsBuilt: number;
   workersByCell: Map<number, Orc[]>;
   prod: Record<Resource, number>; // por minuto
@@ -277,23 +286,22 @@ export function roomProduction(s: GameState, cell: number): number {
   return def.base * Math.pow(1.4, room.level - 1) * sum;
 }
 
+/** Energía/min que consume una sala: 0 si no tiene ningún orco
+ *  asignado (una sala vacía no consume nada; el cupo del dormitorio
+ *  y el almacenamiento del almacén son estructurales y se mantienen). */
+export function roomEnergyUse(s: GameState, cell: number): number {
+  const room = s.cells[cell];
+  if (!room) return 0;
+  if (roomWorkers(s, cell).length === 0) return 0;
+  return ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
+}
+
 export function derived(s: GameState): Derived {
+  ensureState(s);
   let cap = START.cap;
   const storage = { ...STORAGE_BASE };
   let roomsBuilt = 0;
   let energyUse = 0;
-  s.cells.forEach((room) => {
-    if (!room) return;
-    roomsBuilt++;
-    const def = ROOMS[room.type];
-    energyUse += ENERGY_PER_LEVEL * def.energy * room.level;
-    if (room.type === "dormitorio") cap += 4 * room.level;
-    if (room.type === "almacen") {
-      storage.comida += 200 * room.level;
-      storage.agua += 200 * room.level;
-      storage.energia += 200 * room.level;
-    }
-  });
 
   const workersByCell = new Map<number, Orc[]>();
   for (const o of s.orcs) {
@@ -303,9 +311,25 @@ export function derived(s: GameState): Derived {
     workersByCell.set(o.room, list);
   }
 
+  s.cells.forEach((room, i) => {
+    if (!room) return;
+    roomsBuilt++;
+    // Solo consumen energía las salas con al menos un orco trabajando.
+    if ((workersByCell.get(i)?.length ?? 0) > 0) {
+      energyUse += ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
+    }
+    if (room.type === "dormitorio") cap += 4 * room.level;
+    if (room.type === "almacen") {
+      storage.comida += 200 * room.level;
+      storage.agua += 200 * room.level;
+      storage.energia += 200 * room.level;
+      storage.minerales += 200 * room.level;
+    }
+  });
+
   // Sin energía almacenada y con balance negativo, las salas que
   // consumen se pausan (el generador sigue produciendo).
-  const grossProd: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0 };
+  const grossProd: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
@@ -313,12 +337,13 @@ export function derived(s: GameState): Derived {
   });
   const starved = s.resources.energia <= 0.01 && grossProd.energia < energyUse;
 
-  const prod: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0 };
+  const prod: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
   const powered = new Set<number>();
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
-    const isPowered = !(starved && def.energy > 0);
+    const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
+    const isPowered = !(starved && def.energy > 0 && occupied);
     if (isPowered) {
       powered.add(i);
       if (def.prod) prod[def.prod] += roomProduction(s, i);
@@ -331,6 +356,7 @@ export function derived(s: GameState): Derived {
     agua: prod.agua - CONSUMPTION * pop,
     energia: prod.energia - energyUse,
     oro: prod.oro,
+    minerales: prod.minerales,
   };
   const happinessAvg = pop
     ? s.orcs.reduce((a, o) => a + o.happiness, 0) / pop
@@ -399,7 +425,7 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
   if (room.type === "almacen") {
     const d = derived(s);
     const loss = 200 * room.level;
-    const over = (["comida", "agua", "energia"] as const).some(
+    const over = (["comida", "agua", "energia", "minerales"] as const).some(
       (r) => s.resources[r] > d.storage[r] - loss,
     );
     if (over) {
@@ -413,10 +439,10 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
 
 /** Precio de mercado determinista por hora: base ±35%. */
 export function marketPrice(
-  resource: "comida" | "agua" | "energia",
+  resource: "comida" | "agua" | "energia" | "minerales",
   now: number,
 ): { price: number; trend: number } {
-  const seed = resource === "comida" ? 1 : resource === "agua" ? 2 : 3;
+  const seed = resource === "comida" ? 1 : resource === "agua" ? 2 : resource === "energia" ? 3 : 4;
   const factor = (hour: number) => {
     const x = Math.sin(hour * 12.9898 + seed * 78.233) * 43758.5453;
     const frac = x - Math.floor(x);
@@ -459,6 +485,7 @@ export function tick(s: GameState, dt: number, now: number) {
   s.resources.agua = clamp(s.resources.agua + d.net.agua * min, 0, d.storage.agua);
   s.resources.energia = clamp(s.resources.energia + d.net.energia * min, 0, d.storage.energia);
   s.resources.oro = Math.max(0, s.resources.oro + d.net.oro * min);
+  s.resources.minerales = clamp(s.resources.minerales + d.net.minerales * min, 0, d.storage.minerales);
 
   const hungry = s.resources.comida <= 0.01;
   const thirsty = s.resources.agua <= 0.01;
@@ -620,7 +647,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   }
   const minutes = Math.min(awayMin, 8 * 60);
   const d = derived(s);
-  const gains: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0 };
+  const gains: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
   (Object.keys(gains) as Resource[]).forEach((r) => {
     const raw = d.net[r] * minutes * 0.5;
     const before = s.resources[r];
@@ -758,7 +785,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
 
 export function sellResource(
   s: GameState,
-  resource: "comida" | "agua" | "energia",
+  resource: "comida" | "agua" | "energia" | "minerales",
   qty: number,
   now: number,
 ): ActionResult {
@@ -819,6 +846,10 @@ export const OBJECTIVES: Objective[] = [
     progress: (s) => ({ cur: Math.floor(s.counters.produced.comida), target: 300 }) },
   { id: "forja", text: "Construye una forja", reward: 150,
     progress: (s) => ({ cur: s.counters.builtTypes.includes("forja") ? 1 : 0, target: 1 }) },
+  { id: "mina", text: "Construye una mina", reward: 200,
+    progress: (s) => ({ cur: s.counters.builtTypes.includes("mina") ? 1 : 0, target: 1 }) },
+  { id: "minerales100", text: "Extrae 100 minerales en total", reward: 150,
+    progress: (s) => ({ cur: Math.floor(s.counters.produced.minerales ?? 0), target: 100 }) },
   { id: "sala3", text: "Mejora una sala a nivel 3", reward: 150,
     progress: (s) => ({ cur: Math.max(0, ...s.cells.map((r) => r?.level ?? 0)), target: 3 }) },
   { id: "vender100", text: "Vende 100 unidades en el mercado", reward: 120,

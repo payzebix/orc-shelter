@@ -279,6 +279,7 @@ export function Shelter({
             enfermeria: ["140,230,160", 0.16], radio: ["92,225,255", 0.20],
             dormitorio: ["150,110,230", 0.14], entrenamiento: ["255,170,70", 0.20],
             almacen: ["255,200,90", 0.18], taller: ["115,239,247", 0.18],
+            mina: ["92,225,255", 0.24],
           };
           const [rgb, baseStrength] = LIGHT[room.type] ?? ["255,170,60", 0.18];
           const strength = baseStrength * (working ? 1.15 : 0.6);
@@ -517,6 +518,22 @@ export function Shelter({
             ctx.fillRect(px, py, 2.5, 2.5);
           }
           ctx.globalAlpha = 1;
+        } else if (room.type === "mina") {
+          // Polvo de roca y chispas de cristal al picar la veta.
+          for (let i = 0; i < (q === 0 ? 5 : 11); i++) {
+            const cyc = ((t * 0.0011 + i * 0.19 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 30 + ((i * 47) % 62)) + Math.sin(cyc * 6 + i * 2) * 4;
+            const py = sy(cell, 72) - cyc * cellH * 0.3;
+            ctx.globalAlpha = 0.4 * (1 - cyc);
+            ctx.fillStyle = "#a898c9";
+            ctx.beginPath();
+            ctx.arc(px, py, 2 + cyc * 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 0.95 * (1 - cyc);
+            ctx.fillStyle = i % 3 === 0 ? "#5ce1ff" : i % 3 === 1 ? "#e879f9" : "#fff3b0";
+            ctx.fillRect(px + 3, py - 6 - cyc * 10, 2.5, 2.5);
+          }
+          ctx.globalAlpha = 1;
         } else if (room.type === "entrenamiento") {
           // Polvo levantado alrededor del muñeco de práctica.
           for (let i = 0; i < (q === 0 ? 4 : 8); i++) {
@@ -639,7 +656,7 @@ export function Shelter({
         const feetY = cellY + post.feet * cellH - bob;
         const incidentHere = g.incident?.cell === orc.room;
         const FRAME_MS: Record<string, number> = {
-          forja: 230, taller: 250, entrenamiento: 320, cocina: 380,
+          forja: 230, taller: 250, entrenamiento: 320, cocina: 380, mina: 240,
           granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
         };
         const frame = incidentHere
@@ -1031,7 +1048,7 @@ const SHORT_NAMES: Record<string, string> = {
   granja: "GRANJA", forja: "FORJA", taller: "TALLER",
   dormitorio: "DORMITORIO", entrenamiento: "ENTRENA",
   biblioteca: "BIBLIOTECA", enfermeria: "ENFERM.",
-  radio: "RADIO", almacen: "ALMACEN",
+  radio: "RADIO", almacen: "ALMACEN", mina: "MINA",
 };
 
 const CellOverlay = memo(function CellOverlay({
@@ -1085,7 +1102,7 @@ const CellOverlay = memo(function CellOverlay({
   }
 
   const def = ROOMS[roomType as keyof typeof ROOMS];
-  const noPower = !powered && def.energy > 0;
+  const noPower = !powered && def.energy > 0 && workers > 0;
 
   return (
     <div className="relative aspect-[4/3]">

@@ -201,6 +201,27 @@ const ICON_DEFS: Record<string, IconDef> = {
       "................",
     ],
   },
+  minerales: {
+    pal: { c: "#2fb9ff", C: "#1668b5", l: "#a8ecff", p: "#c026d3", P: "#7c3aed", h: "#ffffff", g: "#f2b83b", G: "#b97e1e" },
+    rows: [
+      ".......cc.......",
+      "......clcc..pp..",
+      "......clcc.pPp..",
+      ".....cclcccPPp..",
+      ".....clccccPp...",
+      "....cclccccc....",
+      "..ppclcccccc....",
+      ".pPpccccccC.....",
+      ".pPcccccCC..gg..",
+      "..ccccCCC..gGg..",
+      "...ccCCC....g...",
+      "....CCC.........",
+      "................",
+      "................",
+      "................",
+      "................",
+    ],
+  },
   corazon: {
     pal: { r: "#c22e3e", R: "#9e2233", h: "#ffb3ba", p: "#e04a5a" },
     rows: [
@@ -736,6 +757,19 @@ function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: 
       R(c, hx - 3, hy - 9, 11, 2, WOOD_L);
       R(c, hx + 1, hy - 9, 2, 9, WOOD_D);
       break;
+    case "mina": {
+      // Pico de minero: mango de madera y cabeza curva de acero.
+      limb(c, hx, hy, hx + 6, hy - 10, 3, WOOD_L);
+      for (let i = 0; i <= 6; i++) {
+        R(c, hx - 2 + i * 2.2, hy - 13 + Math.abs(i - 3) * 1.1, 3, 3, "#9fb4c4");
+        R(c, hx - 2 + i * 2.2, hy - 14 + Math.abs(i - 3) * 1.1, 3, 1, "#d7e6f2");
+      }
+      if (frame === 2) {
+        R(c, hx + 12, hy - 6, 2, 2, "#5ce1ff");
+        R(c, hx + 9, hy - 3, 2, 2, "#c084fc");
+      }
+      break;
+    }
     case "dormitorio":
       break;
     default:
@@ -761,6 +795,7 @@ const HAND_PATHS: Record<string, [number, number][]> = {
   generador: [[38, 15], [43, 21], [38, 28], [33, 21]],
   destileria: [[37, 15], [40, 18], [37, 22], [34, 18]],
   almacen: [[35, 26], [36, 27], [35, 26], [34, 27]],
+  mina: [[36, 8], [42, 14], [40, 28], [34, 16]],
   dormitorio: [[40, 38], [40, 38], [40, 38], [40, 38]],
   none: [[37, 14], [40, 20], [38, 28], [35, 21]],
 };
@@ -830,6 +865,13 @@ function drawOrc(
     R(c, 18 + lean, 27 + dy, 13, 2, "#fff6e0");
     R(c, 21 + lean, 32 + dy, 3, 3, "#b6542a");
     R(c, 26 + lean, 35 + dy, 2, 2, "#37955f");
+  } else if (tool === "mina") {
+    R(c, 17 + lean, 26 + dy, 15, 13, "#5a3a1a");
+    R(c, 17 + lean, 26 + dy, 15, 2, "#7a5226");
+    R(c, 19 + lean, 32 + dy, 4, 4, "#3d2810");
+    R(c, 27 + lean, 32 + dy, 4, 4, "#3d2810");
+    R(c, 20 + lean, 33 + dy, 2, 2, "#5ce1ff");
+    R(c, 28 + lean, 33 + dy, 2, 2, "#c084fc");
   } else if (tool === "forja") {
     R(c, 17 + lean, 26 + dy, 15, 13, "#4a2a16");
     R(c, 17 + lean, 26 + dy, 15, 2, "#6b3f1d");
@@ -962,6 +1004,16 @@ function drawOrc(
     tri(c, 15 + lean, -2 + dy, 16, 9, "#6b2d8f", false);
     R(c, 14 + lean, 5 + dy, 20, 3, "#53216e");
     ell(c, 31 + lean, 0 + dy, 3, 3, "#e8dcc0");
+  } else if (tool === "mina") {
+    // Casco amarillo de minero con lámpara frontal encendida.
+    ell(c, 24 + lean, 5 + dy, 13, 5, "#e8a00c");
+    ell(c, 24 + lean, 4 + dy, 11, 4, "#ffcd3b");
+    R(c, 11 + lean, 7 + dy, 26, 3, "#b97e1e");
+    R(c, 21 + lean, 1 + dy, 6, 5, "#48596a");
+    ell(c, 24 + lean, 3 + dy, 3, 3, "#fff3b0");
+    c.globalAlpha = 0.35;
+    ell(c, 24 + lean, 3 + dy, 6, 5, "#ffcd75");
+    c.globalAlpha = 1;
   } else if (tool === "radio") {
     limb(c, 13 + lean, 12 + dy, 16 + lean, 3 + dy, 3, "#33424f");
     limb(c, 35 + lean, 12 + dy, 32 + lean, 3 + dy, 3, "#33424f");
@@ -1462,6 +1514,7 @@ const TINTS: Record<RoomType, string> = {
   enfermeria: "#3f4022",
   radio: "#14423d",
   almacen: "#4d3712",
+  mina: "#33265e",
 };
 
 function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
@@ -1747,6 +1800,73 @@ function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
       shelf(c, 84, 40, 36, rnd);
       break;
     }
+    case "mina": {
+      // Túnel de mina: boca oscura con marco de vigas, vetas de
+      // cristal/mineral brillante, vagoneta sobre raíles, montón de
+      // mineral y pico apoyado.
+      // Boca del túnel (fondo)
+      ell(c, 88, 52, 30, 32, "#0d0a24");
+      ell(c, 88, 52, 26, 28, "#171233");
+      ell(c, 88, 54, 21, 23, "#0b0820");
+      // Marco de vigas del túnel
+      R(c, 60, 26, 6, FLOOR_Y - 26, WOOD_D);
+      R(c, 61, 26, 2, FLOOR_Y - 26, WOOD);
+      R(c, 110, 26, 6, FLOOR_Y - 26, WOOD_D);
+      R(c, 111, 26, 2, FLOOR_Y - 26, WOOD);
+      R(c, 56, 20, 64, 7, WOOD_D);
+      R(c, 56, 20, 64, 2, WOOD_XL);
+      limb(c, 66, 27, 78, 38, 3, WOOD_D);
+      limb(c, 110, 27, 98, 38, 3, WOOD_D);
+      // Vetas brillantes dentro del túnel y en la pared izquierda
+      crystals(c, 82, 44, 1.3);
+      crystals(c, 98, 58, 0.9);
+      crystals(c, 24, 40, 1.4);
+      crystals(c, 40, 62, 0.9);
+      for (let i = 0; i < 14; i++) {
+        const x = 8 + rnd() * 44;
+        const y = 22 + rnd() * 52;
+        R(c, x, y, 2, 2, rnd() > 0.5 ? TURQ : rnd() > 0.5 ? "#e879f9" : GOLD_L);
+        if (rnd() > 0.6) R(c, x + 2, y - 1, 1, 1, "#ffffff");
+      }
+      // Raíles hacia la vagoneta
+      R(c, 30, FLOOR_Y - 2, 86, 2, "#6b7f8f");
+      R(c, 30, FLOOR_Y - 2, 86, 1, "#c9d9e6");
+      for (let x = 32; x < 114; x += 9) R(c, x, FLOOR_Y - 1, 5, 2, WOOD_D);
+      // Vagoneta cargada de mineral
+      R(c, 44, FLOOR_Y - 20, 34, 14, "#48596a");
+      R(c, 44, FLOOR_Y - 20, 34, 3, "#6b7f8f");
+      R(c, 47, FLOOR_Y - 14, 28, 2, "#33424f");
+      for (const wx of [50, 72]) {
+        ell(c, wx, FLOOR_Y - 4, 5, 5, "#1c1c22");
+        ell(c, wx, FLOOR_Y - 4, 2, 2, "#9fb4c4");
+      }
+      ell(c, 61, FLOOR_Y - 21, 15, 5, "#2e2440");
+      ell(c, 54, FLOOR_Y - 24, 6, 4, "#3a2c50");
+      ell(c, 68, FLOOR_Y - 24, 6, 4, "#33265e");
+      for (const [gx, gy, col] of [[52, -26, TURQ], [61, -28, "#e879f9"], [70, -26, GOLD_L], [57, -23, "#a8ecff"]] as const) {
+        tri(c, gx, FLOOR_Y + gy, 5, 7, col, false);
+        R(c, gx + 2, FLOOR_Y + gy + 2, 1, 2, "#ffffff");
+      }
+      // Montón de mineral en el suelo
+      ell(c, 18, FLOOR_Y - 3, 13, 5, "#2e2440");
+      ell(c, 14, FLOOR_Y - 6, 7, 4, "#3a2c50");
+      tri(c, 10, FLOOR_Y - 14, 6, 9, TURQ, false);
+      tri(c, 20, FLOOR_Y - 12, 5, 8, "#c026d3", false);
+      R(c, 12, FLOOR_Y - 11, 1, 3, "#ffffff");
+      // Pico apoyado en la pared
+      limb(c, 104, FLOOR_Y - 2, 112, FLOOR_Y - 20, 3, WOOD_L);
+      for (let i = 0; i <= 5; i++) {
+        R(c, 104 + i * 2.4, FLOOR_Y - 24 + Math.abs(i - 2.5) * 1.2, 3, 3, "#9fb4c4");
+      }
+      // Farol colgando del marco
+      R(c, 87, 27, 2, 6, "#33424f");
+      R(c, 83, 33, 10, 12, "#48596a");
+      R(c, 85, 35, 6, 8, frame % 2 ? "#ffcd75" : "#ffe0a0");
+      c.globalAlpha = 0.25;
+      ell(c, 88, 39, 13, 10, "#ffcd75");
+      c.globalAlpha = 1;
+      break;
+    }
   }
 }
 
@@ -1936,6 +2056,25 @@ function roomPropsExtra(c: Ctx, type: RoomType, frame: number, seed: number) {
       R(c, 50, FLOOR_Y - 14, 4, 2, "#8a6a3a");
       for (let i = 0; i < 5; i++) {
         R(c, 20 + rnd() * 80, FLOOR_Y - 4 - rnd() * 3, 3, 2, GOLD_L);
+      }
+      break;
+    }
+    case "mina": {
+      // Sacos de mineral, pala, cartel de veta y gemas sueltas.
+      ell(c, 102, FLOOR_Y - 7, 9, 7, "#6b543a");
+      ell(c, 102, FLOOR_Y - 13, 4, 3, "#57432c");
+      tri(c, 99, FLOOR_Y - 18, 5, 6, TURQ, false);
+      ell(c, 34, FLOOR_Y - 6, 8, 6, "#7a6242");
+      tri(c, 32, FLOOR_Y - 15, 4, 5, "#e879f9", false);
+      limb(c, 8, FLOOR_Y - 2, 14, FLOOR_Y - 18, 2, WOOD_L);
+      ell(c, 15, FLOOR_Y - 20, 4, 5, "#9fb4c4");
+      R(c, 46, 14, 30, 11, WOOD);
+      R(c, 46, 14, 30, 2, WOOD_XL);
+      tri(c, 58, 17, 6, 6, TURQ, false);
+      R(c, 50, 19, 6, 2, "#ffcd75");
+      R(c, 67, 19, 6, 2, "#ffcd75");
+      for (let i = 0; i < 8; i++) {
+        R(c, 12 + rnd() * 100, FLOOR_Y - 3 - rnd() * 3, 2, 2, rnd() > 0.5 ? TURQ : "#e879f9");
       }
       break;
     }
