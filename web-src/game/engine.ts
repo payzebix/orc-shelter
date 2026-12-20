@@ -19,6 +19,16 @@ export const RESOURCE_NAMES: Record<Resource, string> = {
   comida: "Comida", agua: "Agua", energia: "Energía", oro: "Oro",
 };
 
+/**
+ * Texto para la fuente pixel (Press Start 2P): sus glifos acentuados
+ * (Í, É, Ñ…) se dibujan rotos a tamaño pequeño («DESTILERîA»), así que
+ * las etiquetas arcade van sin diacríticos, como en los arcades
+ * clásicos. El texto corrido (VT323) conserva el español correcto.
+ */
+export function pxText(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
 export interface RoomDef {
   name: string;
   stat: Stat | null;

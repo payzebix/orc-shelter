@@ -11,11 +11,11 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-  MAX_WORKERS, ROOMS, roomProduction, roomWorkers,
-  type GameState, type Orc, type RoomType,
+MAX_WORKERS, ROOMS, pxText, roomProduction, roomWorkers,
+type GameState, type Orc, type RoomType,
 } from "./engine";
 import {
-  iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
+iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
 
 export interface Walker {
@@ -280,29 +280,32 @@ export function Shelter({
             dormitorio: ["150,110,230", 0.14], entrenamiento: ["255,170,70", 0.20],
             almacen: ["255,200,90", 0.18], taller: ["115,239,247", 0.18],
           };
-          const [rgb, strength] = LIGHT[room.type] ?? ["255,170,60", 0.18];
+          const [rgb, baseStrength] = LIGHT[room.type] ?? ["255,170,60", 0.18];
+          const strength = baseStrength * (working ? 1.15 : 0.6);
           const flicker = 0.85 + 0.15 * Math.sin(t * 0.01 + phase * 3);
           const hx = sx(cell, room.type === "forja" ? 34 : 64);
           const hy = sy(cell, 52);
-          const gKey = `halo-${cell}-${room.type}`;
+          const gKey = `halo-${cell}-${room.type}-${working ? 1 : 0}`;
           let halo = gradCache.get(gKey);
           if (!halo) {
-            halo = ctx.createRadialGradient(hx, hy, 2, hx, hy, cellW * 0.95);
+            // Radio > 1 celda: la luz se derrama sobre la roca y las
+            // escaleras adyacentes, no se queda dentro de la sala.
+            halo = ctx.createRadialGradient(hx, hy, 2, hx, hy, cellW * 1.3);
             halo.addColorStop(0, `rgba(${rgb},${strength})`);
-            halo.addColorStop(0.45, `rgba(${rgb},${strength * 0.45})`);
-            halo.addColorStop(0.75, `rgba(${rgb},${strength * 0.18})`);
+            halo.addColorStop(0.38, `rgba(${rgb},${strength * 0.5})`);
+            halo.addColorStop(0.68, `rgba(${rgb},${strength * 0.22})`);
             halo.addColorStop(1, `rgba(${rgb},0)`);
             gradCache.set(gKey, halo);
           }
           ctx.globalAlpha = flicker;
           ctx.fillStyle = halo;
           ctx.beginPath();
-          ctx.arc(hx, hy, cellW * 0.95, 0, Math.PI * 2);
+          ctx.arc(hx, hy, cellW * 1.3, 0, Math.PI * 2);
           ctx.fill();
           ctx.globalAlpha = 1;
         }
         // Cristales azules pulsando (en roca, la columna central).
-        if (!room || cell % 2 === 0 || room.level >= 3) {
+        if (!room || room.level >= 3) {
           const cx = room ? sx(cell, 24 + (cell % 5) * 20) : sx(cell, 58 + (cell % 3) * 10);
           const cy = room ? sy(cell, 22) : sy(cell, 54);
           const pulse = 0.08 + 0.08 * (0.5 + 0.5 * Math.sin(t * 0.0022 + phase));
@@ -347,15 +350,15 @@ export function Shelter({
           cocina: [68, 44], forja: [28, 16], destileria: [70, 14],
         };
         const smokePos = smokeAt[room.type];
-        if (smokePos && (working || room.type === "forja")) {
-          const puffs = q === 2 ? 7 : q === 1 ? 5 : 3;
+        if (smokePos) {
+          const puffs = working ? (q === 2 ? 8 : q === 1 ? 6 : 3) : 3;
           for (let i = 0; i < puffs; i++) {
             const cyc = ((t * 0.00016 + i / puffs + phase * 0.1) % 1 + 1) % 1;
             const px = sx(cell, smokePos[0]) + Math.sin(cyc * 6 + phase) * cellW * 0.03 * cyc;
             const py = sy(cell, smokePos[1]) - cyc * cellH * 0.34;
             const pr = cellW * (0.02 + cyc * 0.055);
             ctx.globalAlpha = 0.34 * (1 - cyc) * Math.min(1, cyc * 5);
-            ctx.fillStyle = room.type === "cocina" ? "#e8e0cc" : "#9fb4c4";
+            ctx.fillStyle = room.type === "forja" ? "#9fb4c4" : "#f4f8ff";
             ctx.beginPath();
             ctx.arc(px, py, pr, 0, Math.PI * 2);
             ctx.fill();
@@ -375,6 +378,19 @@ export function Shelter({
           ctx.beginPath();
           ctx.arc(gx, gy, cellW * 0.42, 0, Math.PI * 2);
           ctx.fill();
+        }
+        // Chispas del generador: salen aunque no haya orcos (menos).
+        if (room.type === "generador") {
+          const sparks = working ? (q === 0 ? 5 : 11) : 4;
+          for (let i = 0; i < sparks; i++) {
+            const cyc = ((t * 0.0013 + i * 0.37 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 52 + ((i * 29) % 38)) + Math.sin(cyc * 9 + i * 3) * 3;
+            const py = sy(cell, 44) + cyc * cellH * 0.34;
+            ctx.globalAlpha = 0.95 * (1 - cyc);
+            ctx.fillStyle = i % 3 === 0 ? "#73eff7" : i % 3 === 1 ? "#ffcd3b" : "#fff3b0";
+            ctx.fillRect(px, py, 2.5, 2.5);
+          }
+          ctx.globalAlpha = 1;
         }
         if (!working) return;
         const workFrame = Math.floor(t / 280 + cell) % 4;
@@ -773,10 +789,21 @@ export function Shelter({
           ctx.arc(px, py, pr, 0, Math.PI * 2);
           ctx.fill();
         }
-        // Destello de aparición.
-        ctx.globalAlpha = 0.35 * (1 - k);
+        // Destello de aparición (fuerte al principio, se apaga rápido).
+        ctx.globalAlpha = 0.45 * Math.max(0, 1 - k * 2.2);
         ctx.fillStyle = "#fff3b0";
         ctx.fillRect(cellX, cellY, cellW, cellH);
+        // Onda de polvo: anillo pixelado que se expande desde el centro
+        // de la celda hasta cubrirla, en pasos duros (sin suavizado).
+        const ringK = Math.min(1, k * 1.6);
+        const inset = (1 - ringK) * 0.46;
+        ctx.globalAlpha = 0.75 * (1 - ringK);
+        ctx.strokeStyle = fx.kind === "upgrade" ? "#ffcd75" : "#e8d9b0";
+        ctx.lineWidth = Math.max(3, cellW * 0.03);
+        ctx.strokeRect(
+          cellX + inset * cellW, cellY + inset * cellH,
+          cellW * (1 - inset * 2), cellH * (1 - inset * 2),
+        );
         ctx.globalAlpha = 1;
       }
 
@@ -786,23 +813,33 @@ export function Shelter({
       for (let row = 0; row < rowCount; row++) {
         const topY = row * cellH;
         if (!inView(topY)) continue;
+        // Solo sobre celdas de roca: las salas construidas (también en
+        // las filas inferiores) mantienen su marco completo y su placa
+        // sin estalactitas ni cadenas tapándolas.
         ctx.globalAlpha = 0.6;
         ctx.fillStyle = "#0d0a24";
-        for (let i = 0; i < cols * 3; i++) {
-          const seedX = ((i * 197.3 + row * 89.7) % 100) / 100;
-          const px = seedX * W;
-          const len = cellH * (0.10 + ((i * 37 + row * 13) % 10) / 10 * 0.16);
-          const wdt = cellW * 0.09;
-          ctx.beginPath();
-          ctx.moveTo(px - wdt / 2, topY);
-          ctx.lineTo(px + wdt / 2, topY);
-          ctx.lineTo(px, topY + len);
-          ctx.closePath();
-          ctx.fill();
+        for (let colI = 0; colI < cols; colI++) {
+          const cellI = row * cols + colI;
+          if (cellI >= TOTAL_CELLS || g.cells[cellI]) continue;
+          for (let i = 0; i < 3; i++) {
+            const seedX = ((i * 197.3 + row * 89.7 + colI * 61.7) % 100) / 100;
+            const px = colI * cellW + seedX * cellW;
+            const len = cellH * (0.10 + ((i * 37 + row * 13 + colI * 7) % 10) / 10 * 0.16);
+            const wdt = cellW * 0.09;
+            ctx.beginPath();
+            ctx.moveTo(px - wdt / 2, topY);
+            ctx.lineTo(px + wdt / 2, topY);
+            ctx.lineTo(px, topY + len);
+            ctx.closePath();
+            ctx.fill();
+          }
         }
         ctx.globalAlpha = 1;
-        // Cadena con gancho balanceándose.
-        const chainX = (((row * 0.37 + 0.18) % 1) * W) + Math.sin(t * 0.0011 + row * 2) * 3;
+        // Cadena con gancho balanceándose, sobre la primera roca de la fila.
+        const rockCol = Array.from({ length: cols }, (_, cI) => cI)
+          .find((cI) => row * cols + cI < TOTAL_CELLS && !g.cells[row * cols + cI]);
+        if (rockCol === undefined) continue;
+        const chainX = (rockCol + 0.72) * cellW + Math.sin(t * 0.0011 + row * 2) * 3;
         ctx.strokeStyle = "#48596a";
         ctx.lineWidth = 2.5;
         for (let i = 0; i < 4; i++) {
@@ -978,7 +1015,7 @@ const SHORT_NAMES: Record<string, string> = {
   granja: "GRANJA", forja: "FORJA", taller: "TALLER",
   dormitorio: "DORMITORIO", entrenamiento: "ENTRENA",
   biblioteca: "BIBLIOTECA", enfermeria: "ENFERM.",
-  radio: "RADIO", almacen: "ALMACÉN",
+  radio: "RADIO", almacen: "ALMACEN",
 };
 
 const CellOverlay = memo(function CellOverlay({
@@ -1021,8 +1058,8 @@ const CellOverlay = memo(function CellOverlay({
               alt=""
               width={32}
               height={32}
-              className="pixelated px-pick-pulse opacity-0 transition-opacity duration-150 group-hover:opacity-90 group-focus-visible:opacity-90"
-              style={{ filter: "drop-shadow(0 0 5px rgba(255,205,117,0.8))" }}
+              className="pixelated px-pick-pulse opacity-60 transition-opacity duration-150 group-hover:opacity-90 group-focus-visible:opacity-90"
+              style={{ filter: "brightness(1.2) drop-shadow(0 0 6px rgba(255,205,117,0.9)) drop-shadow(2px 2px 0 rgba(11,8,32,0.8))" }}
               draggable={false}
             />
           )}
@@ -1047,7 +1084,7 @@ const CellOverlay = memo(function CellOverlay({
         title={def.name}
       >
         <span className="font-pixel whitespace-nowrap text-[7px] leading-3 text-[#ffe9b8] sm:text-[8px]" style={{ textShadow: "1px 1px 0 #241407" }}>
-          {SHORT_NAMES[roomType] ?? def.name.toUpperCase()}
+          {SHORT_NAMES[roomType] ?? pxText(def.name.toUpperCase())}
         </span>
         <span className="flex shrink-0 gap-0.5" aria-hidden>
           {Array.from({ length: level }).map((_, i) => (
@@ -1085,7 +1122,7 @@ const CellOverlay = memo(function CellOverlay({
             className="pixelated px-blink"
             draggable={false}
           />
-          <span className="font-pixel text-[7px] text-[#ffcd75]">SIN ENERGÍA</span>
+          <span className="font-pixel text-[7px] text-[#ffcd75]">SIN ENERGIA</span>
         </span>
       )}
       {incidentType && (

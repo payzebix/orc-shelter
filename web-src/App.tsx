@@ -25,7 +25,7 @@ function clearSavedGame() {
 import {
 MAX_WORKERS, OBJECTIVES, RESOURCE_NAMES, ROOMS, ROOM_TYPES,
 SHOP, STATS, STAT_NAMES, applyOffline, assignOrc, buildCost, buildRoom,
-buyItem, claimObjective, derived, effectiveStat, equipItem, marketPrice,
+buyItem, claimObjective, derived, effectiveStat, equipItem, marketPrice, pxText,
 newGame, roomProduction, roomWorkers, sellResource, tick, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -451,11 +451,11 @@ export function App() {
               {tribeLevel}
             </span>
           </button>
-          <HudChip icon="oro" label="Oro" accent="#f2b83b" value={fmt(game.resources.oro)} rate={d.net.oro} />
+          <HudChip icon="oro" label="Oro" accent="#f2b83b" value={fmt(game.resources.oro)} rate={d.net.oro} raw={game.resources.oro} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip icon="comida" label="Comida" accent="#ef7d57" value={`${fmt(game.resources.comida)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} />
-          <HudChip icon="agua" label="Agua" accent="#41a6f6" value={`${fmt(game.resources.agua)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} capacity={[game.resources.agua, d.storage.agua]} />
-          <HudChip icon="energia" label="Energía" accent="#ffcd3b" value={`${fmt(game.resources.energia)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} />
+          <HudChip icon="comida" label="Comida" accent="#ef7d57" value={`${fmt(game.resources.comida)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
+          <HudChip icon="agua" label="Agua" accent="#41a6f6" value={`${fmt(game.resources.agua)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
+          <HudChip icon="energia" label="Energía" accent="#ffcd3b" value={`${fmt(game.resources.energia)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
           <HudChip icon="poblacion" label="Población" accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={unassigned.length ? `${unassigned.length} SIN SALA` : undefined} capacity={[game.orcs.length, d.cap]} />
           <HudChip icon="corazon" label="Felicidad" accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
@@ -465,7 +465,7 @@ export function App() {
             <PxIcon name="pergamino" size={18} />
             <div className="min-w-0 flex-1">
               <p className="font-pixel truncate text-[8px] leading-3 text-[#cdbcf5]">
-                {nextObjective ? nextObjective.text.toUpperCase() : "¡TODO HECHO!"}
+                {nextObjective ? pxText(nextObjective.text.toUpperCase()) : "¡TODO HECHO!"}
               </p>
               <div
                 className="mt-1 h-2.5 border border-[#a8ecff]/80 bg-[#0b0820]/85"
@@ -525,9 +525,9 @@ export function App() {
         {game.incident && (
           <div className="border-t-2 border-black bg-[#b13e53] px-3 py-1.5 text-center" role="alert">
             <span className="font-pixel px-blink text-[9px] text-white">
-              {game.incident.type === "incendio" ? "¡INCENDIO!" : game.incident.type === "aranas" ? "¡ARAÑAS DE CUEVA!" : "¡INVASIÓN!"}
+              {game.incident.type === "incendio" ? "¡INCENDIO!" : game.incident.type === "aranas" ? "¡ARANAS DE CUEVA!" : "¡INVASION!"}
               {" EN "}
-              {game.cells[game.incident.cell] ? ROOMS[game.cells[game.incident.cell]!.type].name.toUpperCase() : "UNA SALA"}
+              {game.cells[game.incident.cell] ? pxText(ROOMS[game.cells[game.incident.cell]!.type].name.toUpperCase()) : "UNA SALA"}
               {" — LOS ORCOS DE LA SALA DEFIENDEN"}
             </span>
           </div>
@@ -535,7 +535,7 @@ export function App() {
         {assigningOrc && (
           <div className="flex items-center justify-between gap-2 border-t-2 border-black bg-[#2c2360] px-3 py-1.5">
             <span className="font-pixel text-[9px] leading-4 text-[#5ce1ff]">
-              TOCA UNA SALA PARA ASIGNAR A {assigningOrc.name.toUpperCase()}
+              TOCA UNA SALA PARA ASIGNAR A {pxText(assigningOrc.name.toUpperCase())}
             </span>
             <button
               type="button"
@@ -595,7 +595,7 @@ export function App() {
             <PxIcon name="pergamino" size={22} />
             <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
               <span className="font-pixel truncate text-left text-[8px] leading-3 text-white">
-                {nextObjective ? nextObjective.text.toUpperCase() : "¡TODO HECHO!"}
+                {nextObjective ? pxText(nextObjective.text.toUpperCase()) : "¡TODO HECHO!"}
                 {nextProgress && (
                   <span className="text-[#a7f070]"> {fmt(Math.min(nextProgress.cur, nextProgress.target))}/{fmt(nextProgress.target)}</span>
                 )}
@@ -655,7 +655,7 @@ export function App() {
           style={{ ["--frame" as string]: "#5ce1ff" }}
           role="status"
         >
-          {toast.toUpperCase()}
+          {pxText(toast.toUpperCase())}
         </div>
       )}
 
@@ -718,7 +718,7 @@ export function App() {
               </div>
             </div>
             <h2 className="font-pixel text-[13px] leading-6 text-white">
-              GIRA TU TELÉFONO
+              GIRA TU TELEFONO
             </h2>
             <p className="mt-3 text-xl leading-6 text-[#cdbcf5]">
               Orc Shelter se juega en horizontal: así ves todo el refugio
@@ -746,7 +746,7 @@ export function App() {
               update((s) => buildRoom(s, sheet.cell, type), {
                 burstCell: sheet.cell, burstKind: "build",
               });
-              setSheet({ kind: "room", cell: sheet.cell });
+              setSheet(null); // cerrar para ver el feedback en la sala
             }} />
           )}
           {sheet.kind === "room" && (
@@ -830,7 +830,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState): string {
 }
 
 function HudChip({
-  icon, label, value, rate, danger, badge, accent, capacity,
+  icon, label, value, rate, danger, badge, accent, capacity, raw,
 }: {
   icon: string;
   label: string;
@@ -840,7 +840,22 @@ function HudChip({
   badge?: string;
   accent: string;
   capacity?: [number, number];
+  raw?: number;
 }) {
+  // Pulso breve del número cuando el contador salta (construir, vender…):
+  // el cambio se nota al instante, sin esperar al tick.
+  const prevRaw = useRef(raw);
+  const [pop, setPop] = useState(false);
+  useEffect(() => {
+    if (raw !== undefined && prevRaw.current !== undefined && Math.abs(raw - prevRaw.current) >= 5) {
+      setPop(true);
+      const id = window.setTimeout(() => setPop(false), 450);
+      prevRaw.current = raw;
+      return () => window.clearTimeout(id);
+    }
+    prevRaw.current = raw;
+    return undefined;
+  }, [raw]);
   return (
     <div
       className="hud-chip flex h-10 shrink-0 items-center gap-1.5 px-2 pb-1"
@@ -849,7 +864,7 @@ function HudChip({
     >
       <PxIcon name={icon} size={24} />
       <span className="flex flex-col justify-center">
-        <span className={`font-pixel whitespace-nowrap text-[12px] leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"}`} style={{ textShadow: "2px 2px 0 #0b0820" }}>
+        <span className={`font-pixel whitespace-nowrap text-[12px] leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"} ${pop ? "px-chip-pop" : ""}`} style={{ textShadow: "2px 2px 0 #0b0820" }}>
           {value}
         </span>
         {(rate !== undefined || badge) && (
@@ -898,7 +913,7 @@ function NavBtn({
     >
       <PxIcon name={icon} size={32} className="[@media(orientation:landscape)_and_(max-height:540px)]:h-6 [@media(orientation:landscape)_and_(max-height:540px)]:w-6" />
       <span className="font-pixel whitespace-nowrap px-1 text-[7px] leading-3 text-white [@media(orientation:landscape)_and_(max-height:540px)]:text-[6px]" style={{ textShadow: "1px 1px 0 #000" }}>
-        {label.toUpperCase()}
+        {pxText(label.toUpperCase())}
       </span>
       {badge !== undefined && (
         <span className="font-pixel absolute -right-1.5 -top-1.5 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[9px] text-white" style={{ boxShadow: "2px 2px 0 rgba(0,0,0,0.6), inset 0 2px 0 rgba(255,255,255,0.45)" }}>
@@ -932,7 +947,7 @@ function SheetShell({
         aria-label={title}
       >
         <div className="modal-header sticky top-0 z-10 flex items-center justify-between border-b-[3px] border-black px-3 py-2.5">
-          <h2 className="font-pixel px-1 text-[11px] text-white" style={{ textShadow: "2px 2px 0 #0b0820" }}>{title}</h2>
+          <h2 className="font-pixel px-1 text-[11px] text-white" style={{ textShadow: "2px 2px 0 #0b0820" }}>{pxText(title)}</h2>
           <button
             type="button"
             onClick={onClose}
@@ -988,7 +1003,7 @@ function BuildSheet({
             >
               <img src={roomIcon(type)} alt="" width={64} height={48} className="pixelated shrink-0 border-2 border-black" draggable={false} />
               <div className="min-w-0 flex-1">
-                <p className="font-pixel text-[9px] leading-4 text-white">{def.name.toUpperCase()}</p>
+                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(def.name.toUpperCase())}</p>
                 <p className="text-lg leading-5 text-[#f4f4f4]/85">{def.desc}</p>
               </div>
               <button
@@ -1033,7 +1048,7 @@ function OrcRow({
         <img src={orcSprite(orc.skin, orc.hair, shirt, frame, room?.type ?? null, orc.id)} alt="" width={40} height={47} className="pixelated shrink-0" draggable={false} />
         <span className="min-w-0">
           <span className="font-pixel block truncate text-[9px] leading-4 text-white">
-            {orc.name.toUpperCase()} <span className="text-[#5ce1ff]">NV {orc.level}</span>
+            {pxText(orc.name.toUpperCase())} <span className="text-[#5ce1ff]">NV {orc.level}</span>
           </span>
           <span className="block truncate text-lg leading-5 text-[#cdbcf5]">
             {room ? ROOMS[room.type].name : "Sin sala"} · FUE {effectiveStat(orc, "FUE")} AGI {effectiveStat(orc, "AGI")} INT {effectiveStat(orc, "INT")} CAR {effectiveStat(orc, "CAR")}
@@ -1108,7 +1123,7 @@ function RoomSheet({
         aria-label={maxed ? "Sala a nivel máximo" : `Mejorar ${def.name} a nivel ${room.level + 1} por ${cost} de oro`}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
       >
-        {maxed ? "NIVEL MÁXIMO" : `MEJORAR A NV ${room.level + 1}`}
+        {maxed ? "NIVEL MAXIMO" : `MEJORAR A NV ${room.level + 1}`}
         {!maxed && <GoldCost amount={cost} game={game} />}
       </button>
       {!maxed && def.prod && (
@@ -1301,7 +1316,7 @@ function OrcSheet({
                 <PxIcon name={item.id === "hacha_hierro" ? "hacha" : item.id === "amuleto_chaman" ? "amuleto" : item.id === "botas_rapidas" ? "botas" : "collar"} size={32} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
-                    {item.name.toUpperCase()} x{game.inventory[item.id]}
+                    {pxText(item.name.toUpperCase())} x{game.inventory[item.id]}
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">{item.desc}</p>
                 </div>
@@ -1332,7 +1347,7 @@ function OrcSheet({
                 className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
                 style={{ background: ROOMS[r!.type].wall }}
               >
-                {ROOMS[r!.type].name.toUpperCase()} {roomWorkers(game, i).length}/{MAX_WORKERS}
+                {pxText(ROOMS[r!.type].name.toUpperCase())} {roomWorkers(game, i).length}/{MAX_WORKERS}
               </button>
             ))}
           </div>
@@ -1418,7 +1433,7 @@ function TiendaSheet({
             <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
               <PxIcon name={SHOP_ICONS[item.id] ?? "caja"} size={38} />
               <div className="min-w-0 flex-1">
-                <p className="font-pixel text-[9px] leading-4 text-white">{item.name.toUpperCase()}</p>
+                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(item.name.toUpperCase())}</p>
                 <p className="text-lg leading-5 text-[#cdbcf5]">{item.desc}</p>
               </div>
               <button
@@ -1470,7 +1485,7 @@ function MercadoSheet({
                 <PxIcon name={r} size={36} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
-                    {RESOURCE_NAMES[r].toUpperCase()} · {fmt(stock)} U.
+                    {pxText(RESOURCE_NAMES[r].toUpperCase())} · {fmt(stock)} U.
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
                     Precio: <span className="text-[#ffcd75]">{price.toFixed(2)} oro/u</span>{" "}
@@ -1596,7 +1611,7 @@ function ObjetivosSheet({
                 onClick={onReset}
                 className="px-btn font-pixel flex-1 bg-[#b13e53] py-3 text-[9px] text-white"
               >
-                SÍ, REINICIAR
+                SI, REINICIAR
               </button>
               <button
                 type="button"
