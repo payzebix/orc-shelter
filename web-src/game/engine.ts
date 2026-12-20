@@ -46,11 +46,11 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   destileria:    { name: "Destilería",      stat: "INT", prod: "agua",    base: 1.3, cost: 100, energy: 1, wall: "#14524a", frame: "#41a6f6", desc: "Produce agua. Rinde con INT." },
   generador:     { name: "Generador",       stat: "FUE", prod: "energia", base: 1.0, cost: 120, energy: 0, wall: "#5a4314", frame: "#ffcd75", desc: "Produce energía. Rinde con FUE. No consume." },
   granja:        { name: "Granja de hongos",stat: "AGI", prod: "comida",  base: 0.9, cost: 80,  energy: 1, wall: "#2d5a1e", frame: "#a7f070", desc: "Hongos comestibles. Rinde con AGI." },
-  forja:         { name: "Forja",           stat: "FUE", prod: "oro",     base: 0.9, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana oro. Rinde con FUE. Requiere una mina construida y consume 0,4 minerales/min por orco." },
+  forja:         { name: "Forja",           stat: "FUE", prod: "oro",     base: 0.9, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana oro. Rinde con FUE. Requiere una mina construida y consume minerales por orco según su nivel (nv1: 0,4/min; nv2: 0,6; nv3: 0,8; nv4: 1,0; nv5: 1,2)." },
   taller:        { name: "Taller",          stat: "INT", prod: "oro",     base: 0.7, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden. Rinde con INT." },
   dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Descansar cura y alegra." },
-  entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Cada hora de entrenamiento, tirada según el nivel: FUE, AGI o Eficiencia. Cuesta oro por orco y hora." },
-  biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Cada hora de estudio, tirada según el nivel: INT, CAR o SUE. Cuesta oro por orco y hora." },
+  entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga oro por adelantado y queda bloqueado 1 hora; al acabar, tirada según el nivel: FUE, AGI o Eficiencia." },
+  biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Manda un orco: paga oro por adelantado y queda bloqueado 1 hora; al acabar, tirada según el nivel: INT, CAR o SUE." },
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
   radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu. Rinde con CAR." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+200 de almacenamiento por nivel. Sin puestos." },
@@ -58,8 +58,19 @@ export const ROOMS: Record<RoomType, RoomDef> = {
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
-export const GRID_COLS = 4;
-export const GRID_ROWS = 6;
+/** Orden de la lista EXCAVAR SALA: primero taller, luego mina y
+ *  después forja; el resto en su orden habitual. */
+export const BUILD_ORDER: RoomType[] = [
+  "taller", "mina", "forja",
+  ...ROOM_TYPES.filter((type) => type !== "taller" && type !== "mina" && type !== "forja"),
+];
+
+/** Rejilla del refugio: 7 columnas x 3 filas = 21 celdas (antes
+ *  8x3 = 24; se eliminó la columna lateral para agrandar las salas).
+ *  Las partidas de 24 celdas se migran en ensureState. */
+export const GRID_COLS = 7;
+export const GRID_ROWS = 3;
+export const TOTAL_CELLS = GRID_COLS * GRID_ROWS;
 export const MAX_WORKERS = 4;
 export const ROOM_MAX_LEVEL = 5;
 export const ORC_MAX_LEVEL = 50;
@@ -120,7 +131,14 @@ export interface Orc {
   equip: Partial<Record<Stat, string>>; // stat -> item id
   skin: number;
   hair: number;
-  train: number; // segundos acumulados hacia la próxima hora de entrenamiento/estudio
+  train: number; // legado: segundos acumulados (partidas anteriores)
+  /** Sesión de entrenamiento/estudio en curso: se paga por adelantado
+   *  al mandar al orco y queda BLOQUEADO en la sala hasta trainEndsAt.
+   *  Al terminar se aplica la tirada y queda libre (hay que mandarlo
+   *  de nuevo, pagando de nuevo, para otra hora). */
+  trainEndsAt?: number | null;
+  trainPaid?: number; // oro pagado por la sesión (reembolso si stat al tope)
+  trainLevel?: number; // nivel de sala al pagar (manda la tirada)
 }
 
 export interface Room {
@@ -155,6 +173,15 @@ export interface Incident {
   hp: number;
   maxHp: number;
   deadline: number;
+  /** "arriving": el enemigo entra caminando y baja/sube por las
+   *  escaleras hasta la sala; el combate empieza al llegar.
+   *  Ausente en partidas anteriores = ya está peleando. */
+  phase?: "arriving" | "fighting";
+  arriveStart?: number;
+  arriveEnd?: number;
+  /** Acumulador y rotación de objetivo de los golpes del enemigo. */
+  enemyHitAcc?: number;
+  enemyTargetIdx?: number;
   /** Botín y daño/s a los defensores, fijados al aparecer (escalan
    *  con el progreso del refugio). Ausentes en partidas anteriores. */
   reward?: number;
@@ -219,6 +246,15 @@ export interface CombatFx {
   at: number;
 }
 
+/** Golpe reciente del enemigo a un orco defensor (daño flotante
+ *  rojo sobre el orco golpeado). */
+export interface EnemyFx {
+  id: number;
+  orcId: number;
+  dmg: number;
+  at: number;
+}
+
 /** Mejora reciente de entrenamiento/estudio para el flotante +N STAT. */
 export interface TrainFx {
   id: number;
@@ -252,7 +288,10 @@ export interface GameState {
   candidates?: Candidate[];
   missions?: MissionsState;
   combatFx?: CombatFx[];
+  enemyFx?: EnemyFx[];
   trainFx?: TrainFx[];
+  /** Nombre de usuario del jugador (editable en su perfil). */
+  playerName?: string;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -287,8 +326,8 @@ function makeOrc(
 export function randomOrc(id: number, usedNames: Set<string>): Orc {
   const free = ORC_NAMES.filter((n) => !usedNames.has(n));
   const name = free.length
-    ? (free[Math.floor(Math.random() * free.length)] ?? `Orco ${id}`)
-    : `Orco ${id}`;
+    ? (free[Math.floor(Math.random() * free.length)] ?? ORC_NAMES[id % ORC_NAMES.length]!)
+    : `${ORC_NAMES[id % ORC_NAMES.length]} ${Math.floor(id / ORC_NAMES.length) + 1}`;
   const roll = () => 2 + Math.floor(Math.random() * 6); // 2-7
   const stats: Record<Stat, number> = {
     FUE: roll(), AGI: roll(), INT: roll(), CAR: roll(), SUE: roll(), EFI: 0,
@@ -342,13 +381,70 @@ export function newGame(now: number): GameState {
 /** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
  *  minerales, añadido con la mina) para que no queden undefined. */
 export function ensureState(s: GameState): GameState {
+  // Migración de rejilla 8x3 (24 celdas) a 7x3 (21): se elimina la
+  // columna lateral derecha (índices 7, 15 y 23 en la vista de 8).
+  // Las salas de esa columna se reubican en celdas libres; si no hay
+  // hueco se reembolsa el 100% de lo invertido y sus orcos quedan
+  // sin sala. Nadie pierde salas ni oro.
+  if (Array.isArray(s.cells) && s.cells.length === 24) {
+    const old = s.cells;
+    const next: (Room | null)[] = Array.from({ length: TOTAL_CELLS }, () => null);
+    const remap = new Map<number, number>();
+    for (let i = 0; i < 24; i++) {
+      const col = i % 8;
+      if (col === 7) continue;
+      const ni = Math.floor(i / 8) * GRID_COLS + col;
+      next[ni] = old[i] ?? null;
+      remap.set(i, ni);
+    }
+    for (const i of [7, 15, 23]) {
+      const room = old[i];
+      if (!room) continue;
+      const free = next.findIndex((r) => r === null);
+      if (free >= 0) {
+        next[free] = room;
+        remap.set(i, free);
+        logEvent(s, `${ROOMS[room.type].name} reubicada al estrechar el refugio.`);
+      } else {
+        const refund = roomInvested(room);
+        s.resources.oro += refund;
+        logEvent(s, `${ROOMS[room.type].name} no cabía en el refugio estrechado: +${refund} de oro (100% de lo invertido).`);
+      }
+    }
+    s.cells = next;
+    for (const orc of s.orcs) {
+      if (orc.room !== null) orc.room = remap.get(orc.room) ?? null;
+    }
+    if (s.incident) {
+      const ni = remap.get(s.incident.cell);
+      if (ni === undefined) s.incident = null;
+      else s.incident.cell = ni;
+    }
+  } else if (Array.isArray(s.cells) && s.cells.length !== TOTAL_CELLS) {
+    s.cells = Array.from({ length: TOTAL_CELLS }, (_, i) => s.cells[i] ?? null);
+  }
   s.resources.minerales ??= 0;
   s.counters.produced.minerales ??= 0;
   s.counters.built ??= 0;
   s.counters.upgraded ??= 0;
   s.candidates ??= [];
   s.combatFx ??= [];
+  s.enemyFx ??= [];
   s.trainFx ??= [];
+  s.playerName ??= "";
+  // Sesiones de entrenamiento legadas: el orco ya llevaba tiempo
+  // acumulando sin pagar; termina esa hora bloqueado sin coste y
+  // después rige el pago por adelantado.
+  for (const orc of s.orcs) {
+    if (orc.trainEndsAt === undefined && orc.room !== null && orc.train > 0) {
+      const room = s.cells[orc.room];
+      if (room && isTrainingRoom(room.type)) {
+        orc.trainEndsAt = Date.now() + Math.max(0, TRAIN_HOUR_SEC - orc.train) * 1000;
+        orc.trainPaid = 0;
+        orc.trainLevel = room.level;
+      }
+    }
+  }
   // Eficiencia (stat nuevo): partidas anteriores empiezan en 0.
   for (const orc of s.orcs) orc.stats.EFI ??= 0;
   for (const cand of s.candidates) cand.stats.EFI ??= 0;
@@ -361,6 +457,24 @@ export function ensureState(s: GameState): GameState {
     s.incident.attack ??= def.attack;
   }
   return s;
+}
+
+/** Nivel del jugador/refugio: crece con salas, niveles de sala,
+ *  reclutas, enemigos derrotados y objetivos reclamados. */
+export function playerLevel(s: GameState): number {
+  const rooms = s.cells.filter(Boolean);
+  const points =
+    rooms.length * 2 +
+    rooms.reduce((a, r) => a + (r?.level ?? 0), 0) +
+    s.counters.recruited * 2 +
+    s.counters.incidentsWon +
+    s.objectivesClaimed.length * 3;
+  return 1 + Math.floor(Math.max(0, points - 12) / 10);
+}
+
+/** ¿Está el orco bloqueado en una sesión de entrenamiento/estudio? */
+export function orcLocked(orc: Orc, now: number): boolean {
+  return orc.trainEndsAt != null && orc.trainEndsAt > now;
 }
 
 export function effectiveStat(orc: Orc, stat: Stat): number {
@@ -415,8 +529,12 @@ export function roomProduction(s: GameState, cell: number): number {
 export function cocinaWaterPerWorker(level: number): number {
   return level >= 3 ? 0.5 * (level - 2) : 0;
 }
-/** Minerales/min por trabajador de la forja. */
-export const FORJA_MINERAL_PER_WORKER = 0.4;
+/** Minerales/min por trabajador de la forja según su nivel:
+ *  nv1 0,4 · nv2 0,6 · nv3 0,8 · nv4 1,0 · nv5 1,2.
+ *  El consumo total es por trabajador x orcos asignados. */
+export function forjaMineralPerWorker(level: number): number {
+  return Math.round((0.4 + 0.2 * (Math.max(1, Math.min(5, level)) - 1)) * 10) / 10;
+}
 
 export function hasMine(s: GameState): boolean {
   return s.cells.some((r) => r?.type === "mina");
@@ -455,7 +573,7 @@ export function roomStatus(s: GameState, cell: number): RoomStatus {
     }
     return {
       prod: gross, gross, waterUse: 0,
-      mineralUse: FORJA_MINERAL_PER_WORKER * workers, block: null,
+      mineralUse: forjaMineralPerWorker(room.level) * workers, block: null,
     };
   }
   return { prod: gross, gross, waterUse: 0, mineralUse: 0, block: null };
@@ -646,10 +764,13 @@ export function marketPrice(
 }
 
 // ------------------------------------------------- entrenamiento/estudio
-// Cada orco asignado acumula tiempo; cada HORA completada hace una
-// tirada según el nivel de la sala y paga oro por la mejora.
+// Al mandar un orco a entrenar/estudiar se cobra el oro DE UNA VEZ
+// según el nivel de la sala y queda BLOQUEADO 1 hora en la sala (no
+// se puede reasignar ni sacar). Al acabar, tirada según el nivel al
+// pagar y queda libre; otra hora = mandarlo y pagar de nuevo.
 // Entrenamiento: FUE/AGI/EFI. Biblioteca: INT/CAR/SUE (mismo sistema).
-// Tope 20 por stat: si la tirada cae en un stat al tope no se cobra.
+// Tope 20 por stat: si la tirada cae en un stat al tope se devuelve
+// el oro pagado.
 
 export const TRAIN_HOUR_SEC = 3600;
 export const STAT_CAP = 20;
@@ -758,46 +879,40 @@ export interface TrainResult {
   reason?: "gold" | "cap";
 }
 
-/** Resuelve una hora completada de entrenamiento/estudio: tirada,
- *  cobro en oro y mejora. Sin oro o con el stat al tope (20) no hay
- *  mejora ni cobro, y queda avisado en el registro. */
+/** Resuelve el fin de una sesión de entrenamiento/estudio ya PAGADA
+ *  por adelantado: tirada según el nivel de sala al pagar y mejora.
+ *  Si el stat cae al tope (20) se devuelve el oro pagado. El orco
+ *  queda libre: para otra hora hay que mandarlo (y pagar) de nuevo. */
 export function resolveTrainingHour(
   s: GameState,
   orc: Orc,
-  room: Room,
+  roomType: "entrenamiento" | "biblioteca",
+  level: number,
+  paid: number,
   now: number,
   rng: () => number = Math.random,
   fx = true,
 ): TrainResult {
-  if (!isTrainingRoom(room.type)) return { ok: false, cost: 0 };
-  const cost = trainCost(room.level);
-  const studying = room.type === "biblioteca";
-  if (s.resources.oro < cost) {
-    logEvent(
-      s,
-      studying
-        ? `Sin oro para hacer estudiar a ${orc.name} (cuesta ${cost} de oro): no mejora esta hora.`
-        : `Sin oro para entrenar a ${orc.name} (cuesta ${cost} de oro): no mejora esta hora.`,
-    );
-    return { ok: false, cost, reason: "gold" };
-  }
-  const { stat, amount } = rollTraining(room.type, room.level, rng);
+  const studying = roomType === "biblioteca";
+  const { stat, amount } = rollTraining(roomType, level, rng);
   const current = orc.stats[stat] ?? 0;
   if (current >= STAT_CAP) {
+    if (paid > 0) s.resources.oro += paid;
     logEvent(
       s,
-      `${orc.name} ya tiene ${stat} al máximo (${STAT_CAP}): no se cobra.`,
+      paid > 0
+        ? `${orc.name} ya tiene ${stat} al máximo (${STAT_CAP}): se le devuelven los ${paid} de oro pagados.`
+        : `${orc.name} ya tiene ${stat} al máximo (${STAT_CAP}).`,
     );
-    return { ok: false, stat, amount: 0, cost, reason: "cap" };
+    return { ok: false, stat, amount: 0, cost: paid, reason: "cap" };
   }
   const gain = Math.min(amount, STAT_CAP - current);
-  s.resources.oro -= cost;
   orc.stats[stat] = current + gain;
   logEvent(
     s,
     studying
-      ? `${orc.name} estudia: +${gain} ${stat} (ahora ${orc.stats[stat]}, -${cost} oro).`
-      : `${orc.name} entrena: +${gain} ${stat} (ahora ${orc.stats[stat]}, -${cost} oro).`,
+      ? `${orc.name} termina de estudiar: +${gain} ${stat} (ahora ${orc.stats[stat]}).`
+      : `${orc.name} termina de entrenar: +${gain} ${stat} (ahora ${orc.stats[stat]}).`,
   );
   if (fx) {
     s.trainFx = [
@@ -808,7 +923,51 @@ export function resolveTrainingHour(
       },
     ].slice(-16);
   }
-  return { ok: true, stat, amount: gain, cost };
+  return { ok: true, stat, amount: gain, cost: paid };
+}
+
+/** Manda un orco a entrenar/estudiar: cobra el oro DE UNA VEZ según
+ *  el nivel de la sala y lo deja bloqueado 1 hora en la sala. */
+export function startTraining(
+  s: GameState, orc: Orc, cell: number, now: number,
+): ActionResult {
+  const room = s.cells[cell];
+  if (!room || !isTrainingRoom(room.type)) {
+    return { ok: false, msg: "Esa sala no es de entrenamiento." };
+  }
+  if (orcLocked(orc, now)) {
+    return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
+  }
+  if (orc.room !== cell && roomWorkers(s, cell).length >= MAX_WORKERS) {
+    return { ok: false, msg: `${ROOMS[room.type].name} está llena (${MAX_WORKERS} orcos).` };
+  }
+  const cost = trainCost(room.level);
+  if (s.resources.oro < cost) {
+    return {
+      ok: false,
+      msg: room.type === "biblioteca"
+        ? `Sin oro para hacer estudiar a ${orc.name}: cuesta ${cost} de oro por adelantado.`
+        : `Sin oro para entrenar a ${orc.name}: cuesta ${cost} de oro por adelantado.`,
+    };
+  }
+  s.resources.oro -= cost;
+  orc.room = cell;
+  orc.train = 0;
+  orc.trainEndsAt = now + TRAIN_HOUR_SEC * 1000;
+  orc.trainPaid = cost;
+  orc.trainLevel = room.level;
+  logEvent(
+    s,
+    room.type === "biblioteca"
+      ? `${orc.name} empieza a estudiar (-${cost} oro), bloqueado 1 hora.`
+      : `${orc.name} empieza a entrenar (-${cost} oro), bloqueado 1 hora.`,
+  );
+  return {
+    ok: true,
+    msg: room.type === "biblioteca"
+      ? `${orc.name} estudia 1 hora (-${cost} oro). Queda bloqueado.`
+      : `${orc.name} entrena 1 hora (-${cost} oro). Queda bloqueado.`,
+  };
 }
 
 // ---------------------------------------------------------------- tick
@@ -832,6 +991,7 @@ function gainXp(s: GameState, orc: Orc, amount: number) {
 export function tick(s: GameState, dt: number, now: number) {
   ensureMissions(s, now);
   s.combatFx = (s.combatFx ?? []).filter((fx) => now - fx.at < 2500);
+  s.enemyFx = (s.enemyFx ?? []).filter((fx) => now - fx.at < 2500);
   s.trainFx = (s.trainFx ?? []).filter((fx) => now - fx.at < 2500);
   const d = derived(s);
   const min = dt / 60;
@@ -861,14 +1021,17 @@ export function tick(s: GameState, dt: number, now: number) {
     if (room && powered) gainXp(s, orc, min * 5);
     else if (!room) gainXp(s, orc, min * 1);
 
-    // Entrenamiento / biblioteca: cada hora completada, tirada
-    // según el nivel de la sala pagando oro (ver TRAIN_TABLE).
-    if (room && powered && isTrainingRoom(room.type)) {
-      orc.train += dt;
-      while (orc.train >= TRAIN_HOUR_SEC) {
-        orc.train -= TRAIN_HOUR_SEC;
-        resolveTrainingHour(s, orc, room, now);
-      }
+    // Entrenamiento / biblioteca: sesión pagada por adelantado con
+    // el orco bloqueado; al cumplirse la hora, tirada y libre.
+    if (orc.trainEndsAt != null && now >= orc.trainEndsAt) {
+      const roomType = room && isTrainingRoom(room.type) ? room.type : "entrenamiento";
+      resolveTrainingHour(
+        s, orc, roomType, orc.trainLevel ?? room?.level ?? 1,
+        orc.trainPaid ?? 0, now,
+      );
+      orc.trainEndsAt = null;
+      orc.trainPaid = 0;
+      orc.train = 0;
     }
 
     // Enfermería y descanso
@@ -958,21 +1121,32 @@ export function tick(s: GameState, dt: number, now: number) {
       const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
       const scale = 1 + roomsBuilt * 0.07 + s.orcs.length * 0.04 + maxLevel * 0.03;
       const hp = Math.round(def.hp * scale);
+      // El enemigo entra caminando y baja/sube por las escaleras
+      // hasta la sala: el combate (y el plazo) empieza al llegar.
+      const arriveMs = 2600 + Math.floor(cell / GRID_COLS) * 900 + (cell % GRID_COLS) * 220;
       s.incident = {
         type, cell, hp, maxHp: hp,
-        deadline: now + def.deadlineSec * 1000,
+        phase: "arriving",
+        arriveStart: now,
+        arriveEnd: now + arriveMs,
+        deadline: now + arriveMs + def.deadlineSec * 1000,
         reward: Math.round(def.reward * (0.8 + scale * 0.35)),
         attack: def.attack * (0.8 + scale * 0.25),
         hitAcc: 0,
+        enemyHitAcc: 0,
+        enemyTargetIdx: 0,
       };
       const roomName = s.cells[cell] ? ROOMS[s.cells[cell]!.type].name : "una sala";
-      logEvent(s, `${def.name} en ${roomName}. ¡Defiende la sala!`);
+      logEvent(s, `${def.name} viene hacia ${roomName}. ¡Defiende la sala!`);
     } else {
       s.nextIncidentAt = now + 60_000;
     }
   }
 
-  if (s.incident) {
+  if (s.incident && s.incident.phase === "arriving" && now >= (s.incident.arriveEnd ?? 0)) {
+    s.incident.phase = "fighting";
+  }
+  if (s.incident && s.incident.phase !== "arriving") {
     const inc = s.incident;
     const enemy = enemyOf(inc);
     const defenders = roomWorkers(s, inc.cell).filter((o) => o.health > 5);
@@ -997,13 +1171,31 @@ export function tick(s: GameState, dt: number, now: number) {
         ].slice(-24);
       }
     }
+    // Golpes del enemigo: cada ~1,2 s golpea a UN defensor (rota
+    // entre ellos) con daño visible flotante sobre ese orco. El
+    // daño total por segundo es el mismo de antes (attack).
     if (defenders.length && inc.hp > 0) {
-      const dmg = ((inc.attack ?? ENEMIES[enemy].attack) * dt) / defenders.length;
-      for (const o of defenders) {
-        o.health = Math.max(1, o.health - dmg);
-        if (o.health <= 5) {
-          o.room = null;
-          logEvent(s, `${o.name} huye herido del incidente.`);
+      inc.enemyHitAcc = Math.min(3.6, (inc.enemyHitAcc ?? 0) + dt);
+      while (inc.enemyHitAcc >= 1.2 && inc.hp > 0) {
+        inc.enemyHitAcc -= 1.2;
+        const idx = (inc.enemyTargetIdx ?? 0) % defenders.length;
+        inc.enemyTargetIdx = idx + 1;
+        const target = defenders[idx]!;
+        const dmg = Math.max(
+          1,
+          Math.round((inc.attack ?? ENEMIES[enemy].attack) * 1.2 * (0.85 + Math.random() * 0.3)),
+        );
+        target.health = Math.max(1, target.health - dmg);
+        s.enemyFx = [
+          ...(s.enemyFx ?? []),
+          {
+            id: now * 100 + target.id + Math.floor(Math.random() * 90),
+            orcId: target.id, dmg, at: now,
+          },
+        ].slice(-24);
+        if (target.health <= 5 && !orcLocked(target, now)) {
+          target.room = null;
+          logEvent(s, `${target.name} huye herido del incidente.`);
         }
       }
     }
@@ -1066,31 +1258,33 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     gains[r] = s.resources[r] - before;
     s.counters.produced[r] += d.prod[r] * minutes * 0.5;
   });
-  // Entrenamiento/estudio offline: cuenta dentro del límite
-  // habitual (tope 8 h al 50%, igual que la producción), cobrando
-  // el oro de cada hora completada tras aplicar las ganancias.
+  // Entrenamiento/estudio offline: la sesión pagada corre en tiempo
+  // real; si la hora se cumplió mientras no estabas, la tirada se
+  // aplica al volver (una sesión por orco, ya pagada por adelantado).
   ensureState(s);
   const trained: OfflineSummary["trained"] = [];
-  const trainSeconds = minutes * 60 * 0.5;
   for (const orc of s.orcs) {
+    if (orc.trainEndsAt == null || now < orc.trainEndsAt) continue;
     const room = orc.room !== null ? s.cells[orc.room] : null;
-    if (!room || !isTrainingRoom(room.type)) continue;
-    if (orc.room === null || !d.powered.has(orc.room)) continue;
-    orc.train += trainSeconds;
-    while (orc.train >= TRAIN_HOUR_SEC) {
-      orc.train -= TRAIN_HOUR_SEC;
-      const result = resolveTrainingHour(s, orc, room, now, Math.random, false);
-      if (result.ok && result.stat && result.amount) {
-        trained.push({
-          name: orc.name, stat: result.stat,
-          amount: result.amount, cost: result.cost,
-        });
-      }
+    const roomType = room && isTrainingRoom(room.type) ? room.type : "entrenamiento";
+    const result = resolveTrainingHour(
+      s, orc, roomType, orc.trainLevel ?? room?.level ?? 1,
+      orc.trainPaid ?? 0, now, Math.random, false,
+    );
+    orc.trainEndsAt = null;
+    orc.trainPaid = 0;
+    orc.train = 0;
+    if (result.ok && result.stat && result.amount) {
+      trained.push({
+        name: orc.name, stat: result.stat,
+        amount: result.amount, cost: 0, // ya pagado al mandarlo
+      });
     }
   }
   s.lastSeen = now;
   ensureMissions(s, now);
   s.combatFx = [];
+  s.enemyFx = [];
   s.trainFx = [];
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
@@ -1133,6 +1327,9 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
 export function demolishRoom(s: GameState, cell: number, now: number): ActionResult {
   const room = s.cells[cell];
   if (!room) return { ok: false, msg: "No hay sala ahí." };
+  if (roomWorkers(s, cell).some((o) => orcLocked(o, now))) {
+    return { ok: false, msg: "No se puede demoler: hay orcos bloqueados entrenando en esta sala." };
+  }
   const refund = demolishRefund(room);
   const name = ROOMS[room.type].name;
   let freed = 0;
@@ -1156,9 +1353,14 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   return { ok: true, msg: `${name} demolida. +${refund} de oro.` };
 }
 
-export function assignOrc(s: GameState, orcId: number, cell: number | null): ActionResult {
+export function assignOrc(
+  s: GameState, orcId: number, cell: number | null, now: number = Date.now(),
+): ActionResult {
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
+  if (orcLocked(orc, now)) {
+    return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
+  }
   if (cell === null) {
     orc.room = null;
     orc.train = 0;
@@ -1167,6 +1369,9 @@ export function assignOrc(s: GameState, orcId: number, cell: number | null): Act
   const room = s.cells[cell];
   if (!room) return { ok: false, msg: "Excava una sala primero." };
   if (room.type === "almacen") return { ok: false, msg: "El almacén no tiene puestos." };
+  // Mandarlo a entrenar/estudiar cobra de una vez y lo bloquea 1 h
+  // (también si ya estaba en la sala libre tras una sesión anterior).
+  if (isTrainingRoom(room.type)) return startTraining(s, orc, cell, now);
   if (orc.room !== cell && roomWorkers(s, cell).length >= MAX_WORKERS) {
     return { ok: false, msg: `${ROOMS[room.type].name} está llena (${MAX_WORKERS} orcos).` };
   }

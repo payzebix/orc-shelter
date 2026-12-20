@@ -81,7 +81,13 @@
       "cost": 170,
       "energy": 2,
       "requires_room": "mina",
-      "minerals_use_per_worker_min": 0.4
+      "minerals_use_per_worker_min_by_level": {
+        "1": 0.4,
+        "2": 0.6,
+        "3": 0.8,
+        "4": 1.0,
+        "5": 1.2
+      }
     },
     "taller": {
       "stat": "INT",
@@ -273,7 +279,9 @@
       "grito": "2 + 1.0*CAR",
       "puno": "2 + 0.8*FUE",
       "hit_interval_sec": 0.9
-    }
+    },
+    "arrival": "entra caminando y baja/sube por las escaleras hasta la sala; el combate y el plazo empiezan al llegar",
+    "hits": "golpea a un defensor cada ~1.2s (rota), dano flotante sobre el orco y barra de vida de cada defensor; dano total/s = attack"
   },
   "missions": {
     "daily": {
@@ -306,8 +314,6 @@
       "5": 80
     },
     "no_gold_no_upgrade": true,
-    "capped_stat_not_charged": true,
-    "offline_counts_within_cap": true,
     "efficiency_stat": "EFI: +2% production per point in any room (starts at 0)",
     "entrenamiento": {
       "1": [
@@ -464,6 +470,23 @@
           "chance": 25
         }
       ]
-    }
-  }
+    },
+    "prepaid_up_front": true,
+    "orc_locked_during_hour": true,
+    "another_hour_requires_resend_and_repay": true,
+    "capped_stat_refunds_prepaid": true,
+    "offline": "la sesion pagada corre en tiempo real; si la hora se cumple offline, la tirada se aplica al volver"
+  },
+  "grid": {
+    "cols": 7,
+    "rows": 3,
+    "cells": 21,
+    "migration_from_24": "columna lateral (indices 7,15,23 en vista de 8) eliminada; salas reubicadas en celdas libres o reembolso del 100% de lo invertido"
+  },
+  "build_list_order_first": [
+    "taller",
+    "mina",
+    "forja"
+  ],
+  "production_display": "sin tablero fijo: flotante cada 5s con lo generado en esos 5s"
 }

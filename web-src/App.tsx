@@ -23,12 +23,13 @@ function clearSavedGame() {
   }
 }
 import {
-MAX_WORKERS, OBJECTIVES, ROOMS, ROOM_TYPES, TRAIN_HOUR_SEC,
+BUILD_ORDER, MAX_WORKERS, OBJECTIVES, ROOMS, TRAIN_HOUR_SEC,
 SHOP, STATS, acceptCandidate, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
 demolishRefund, demolishRoom, demolishWarnings,
-derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, isTrainingRoom, marketPrice,
-nextDailyReset, nextWeeklyReset, pxText, rejectCandidate, roomEnergyUse, roomInvested,
+derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
+isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
+rejectCandidate, roomEnergyUse, roomInvested,
 newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingOutcomes, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -56,6 +57,7 @@ type Sheet =
   | { kind: "objetivos" }
   | { kind: "entrenamiento" }
   | { kind: "ajustes" }
+  | { kind: "perfil" }
   | null;
 
 const fmt = (n: number, lang: Lang = "en") =>
@@ -225,7 +227,7 @@ export function App() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved) as GameState;
-        if (parsed.version === 1 && Array.isArray(parsed.cells) && parsed.cells.length === 24) {
+        if (parsed.version === 1 && Array.isArray(parsed.cells) && (parsed.cells.length === 21 || parsed.cells.length === 24)) {
           state = ensureState(parsed); // partidas viejas: minerales = 0
         }
       } catch {
@@ -523,7 +525,7 @@ export function App() {
   const unassigned = game.orcs.filter((o) => o.room === null);
   const candidatesCount = game.candidates?.length ?? 0;
   const assigningOrc = assigning !== null ? game.orcs.find((o) => o.id === assigning) : undefined;
-  const tribeLevel = game.orcs.reduce((m, o) => Math.max(m, o.level), 1);
+  const tribeLevel = playerLevel(game);
   const chief = game.orcs[0];
   const nextObjective = OBJECTIVES.find((o) => !game.objectivesClaimed.includes(o.id));
   const nextProgress = nextObjective ? nextObjective.progress(game) : null;
@@ -556,6 +558,7 @@ export function App() {
     clearSavedGame();
     const fresh = newGame(Date.now());
     fresh.settings = settingsRef.current;
+    fresh.playerName = gameRef.current?.playerName ?? "";
     prevRoomsRef.current = null;
     setWalkers([]);
     setBursts([]);
@@ -581,8 +584,8 @@ export function App() {
         <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 min-[760px]:flex-nowrap">
           <button
             type="button"
-            onClick={() => setSheet({ kind: "orcos" })}
-            aria-label={t(lang, "tribeAria", { level: tribeLevel })}
+            onClick={() => setSheet({ kind: "perfil" })}
+            aria-label={t(lang, "profileAria", { level: tribeLevel })}
             className="relative shrink-0"
           >
             <img
@@ -655,7 +658,7 @@ export function App() {
         {game.incident && (
           <div className="border-t-2 border-black bg-[#b13e53] px-3 py-1.5 text-center" role="alert">
             <span className="font-pixel px-blink text-[9px] text-white">
-              {pxText(t(lang, "incidentBanner", {
+              {pxText(t(lang, game.incident.phase === "arriving" ? "incidentArriving" : "incidentBanner", {
                 incident: incidentName(lang, game.incident.type),
                 room: game.cells[game.incident.cell]
                   ? roomName(lang, game.cells[game.incident.cell]!.type).toUpperCase()
@@ -817,8 +820,8 @@ export function App() {
                     <li key={i} className="flex items-center justify-between text-xl">
                       <span>{tr.name}</span>
                       <span className="text-[#a7f070]">
-                        +{tr.amount} {statCode(lang, tr.stat)}{" "}
-                        <span className="text-[#ffcd75]">−{tr.cost}</span>
+                        +{tr.amount} {statCode(lang, tr.stat)}
+                        {tr.cost > 0 && <span className="text-[#ffcd75]"> −{tr.cost}</span>}
                       </span>
                     </li>
                   ))}
@@ -984,6 +987,20 @@ export function App() {
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
             />
           )}
+          {sheet.kind === "perfil" && (
+            <PerfilSheet
+              game={game}
+              lang={lang}
+              frame={frame}
+              onSaveName={(name) => {
+                update((s) => {
+                  s.playerName = name.slice(0, 24);
+                  return { ok: true, msg: t(lang, "nameSaved") };
+                });
+              }}
+              onTribe={() => setSheet({ kind: "orcos" })}
+            />
+          )}
           {sheet.kind === "ajustes" && (
             <AjustesSheet
               game={game}
@@ -1021,6 +1038,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "objetivos": return t(lang, "questsTitle");
     case "entrenamiento": return t(lang, "training");
     case "ajustes": return t(lang, "settingsTitle");
+    case "perfil": return t(lang, "profile");
   }
 }
 
@@ -1184,7 +1202,7 @@ function BuildSheet({
         {t(lang, "goldAvailable", { gold: fmt(game.resources.oro, lang) })}
       </p>
       <ul className="space-y-2">
-        {ROOM_TYPES.map((type) => {
+        {BUILD_ORDER.map((type) => {
           const def = ROOMS[type];
           const cost = buildCost(game, type);
           const afford = game.resources.oro >= cost;
@@ -1250,6 +1268,11 @@ function OrcRow({
           <span className="block truncate text-lg leading-5 text-[#cdbcf5]">
             {room ? roomName(lang, room.type) : t(lang, "noRoom")} · {statCode(lang, "FUE")} {effectiveStat(orc, "FUE")} {statCode(lang, "AGI")} {effectiveStat(orc, "AGI")} {statCode(lang, "INT")} {effectiveStat(orc, "INT")} {statCode(lang, "CAR")} {effectiveStat(orc, "CAR")}
             {(orc.stats.EFI ?? 0) > 0 && <> · {statCode(lang, "EFI")} {orc.stats.EFI}</>}
+            {orcLocked(orc, Date.now()) && (
+              <span className="font-pixel ml-1.5 bg-[#8b2fc9] px-1 py-px text-[7px] text-white">
+                {t(lang, "trainLockedBadge", { time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000) })}
+              </span>
+            )}
           </span>
         </span>
       </button>
@@ -1339,7 +1362,11 @@ function RoomSheet({
                 </span>
               ) : (
                 <span className="text-[#cdbcf5]">
-                  {t(lang, "forgeMineralsUse", { n: status.mineralUse.toFixed(1) })}
+                  {t(lang, "forgeMineralsUse2", {
+                    n: status.mineralUse.toFixed(1),
+                    per: forjaMineralPerWorker(room.level).toFixed(1),
+                    level: room.level,
+                  })}
                 </span>
               )}
             </p>
@@ -1402,28 +1429,36 @@ function RoomSheet({
           </ul>
           <p className="mt-1.5 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
             <PxIcon name="oro" size={16} />
-            {t(lang, "trainCostLine", { cost: trainCost(room.level) })}
+            {t(lang, "trainCostLine2", { cost: trainCost(room.level) })}
           </p>
-          {workers.length > 0 && game.resources.oro < trainCost(room.level) && (
+          {game.resources.oro < trainCost(room.level) && (
             <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
-              {pxText(t(lang, "trainNoGoldWarn", { cost: trainCost(room.level) }).toUpperCase())}
+              {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCost(room.level) }).toUpperCase())}
             </p>
           )}
           {workers.length > 0 && (
             <ul className="mt-2 space-y-1.5">
-              {workers.map((orc) => (
-                <li key={orc.id}>
-                  <p className="flex justify-between text-lg leading-5">
-                    <span>{orc.name}</span>
-                    <span className="text-[#5ce1ff]">
-                      {t(lang, "trainNextRoll", {
-                        time: fmtCountdown(TRAIN_HOUR_SEC - orc.train),
-                      })}
-                    </span>
-                  </p>
-                  <Bar value={orc.train} max={TRAIN_HOUR_SEC} color="#ffcd75" />
-                </li>
-              ))}
+              {workers.map((orc) => {
+                const locked = orcLocked(orc, Date.now());
+                const remain = locked ? ((orc.trainEndsAt ?? 0) - Date.now()) / 1000 : 0;
+                return (
+                  <li key={orc.id}>
+                    <p className="flex justify-between gap-2 text-lg leading-5">
+                      <span>{orc.name}</span>
+                      <span className={locked ? "text-[#e879f9]" : "text-[#cdbcf5]"}>
+                        {locked
+                          ? t(lang, "trainLockedLine", { name: "", time: fmtCountdown(remain) }).replace(/^ · /, "")
+                          : t(lang, "trainIdleLine", { name: "" }).replace(/^ · /, "")}
+                      </span>
+                    </p>
+                    <Bar
+                      value={locked ? TRAIN_HOUR_SEC - remain : 0}
+                      max={TRAIN_HOUR_SEC}
+                      color={locked ? "#e879f9" : "#ffcd75"}
+                    />
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -1546,14 +1581,38 @@ function RoomSheet({
                   frame={frame}
                   onTap={() => onOrc(orc.id)}
                   action={
-                    <button
-                      type="button"
-                      onClick={() => onUnassign(orc.id)}
-                      aria-label={t(lang, "removeFromAria", { name: orc.name, room: roomName(lang, room.type) })}
-                      className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-2 text-[8px] text-white"
-                    >
-                      {t(lang, "remove")}
-                    </button>
+                    orcLocked(orc, Date.now()) ? (
+                      <span className="font-pixel shrink-0 bg-[#8b2fc9] px-2 py-2 text-[7px] leading-3 text-white">
+                        {t(lang, "trainLockedBadge", {
+                          time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000),
+                        })}
+                      </span>
+                    ) : (
+                      <span className="flex shrink-0 gap-1.5">
+                        {isTrainingRoom(room.type) && (
+                          <button
+                            type="button"
+                            disabled={game.resources.oro < trainCost(room.level)}
+                            onClick={() => onAssign(orc.id)}
+                            aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCost(room.level) })}
+                            className="px-btn font-pixel bg-[#8b2fc9] px-2 py-2 text-[8px] text-white"
+                          >
+                            {t(lang, room.type === "biblioteca" ? "studyStart" : "trainStart")}
+                            <span className="mt-0.5 flex justify-center">
+                              <GoldCost amount={trainCost(room.level)} game={game} lang={lang} />
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onUnassign(orc.id)}
+                          aria-label={t(lang, "removeFromAria", { name: orc.name, room: roomName(lang, room.type) })}
+                          className="px-btn font-pixel bg-[#b13e53] px-2 py-2 text-[8px] text-white"
+                        >
+                          {t(lang, "remove")}
+                        </button>
+                      </span>
+                    )
                   }
                 />
               ))}
@@ -1562,6 +1621,12 @@ function RoomSheet({
           {workers.length < MAX_WORKERS && idle.length > 0 && (
             <>
               <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
+              {isTrainingRoom(room.type) && (
+                <p className="mb-2 flex items-center gap-1.5 text-lg leading-5 text-[#ffcd75]">
+                  <PxIcon name="oro" size={16} />
+                  {t(lang, "assignTrainHint", { cost: trainCost(room.level) })}
+                </p>
+              )}
               <ul className="space-y-2">
                 {idle.map((orc) => (
                   <OrcRow
@@ -1774,20 +1839,28 @@ function OrcSheet({
             <span className="text-[#cdbcf5]">
               {roomName(lang, room.type)} · {t(lang, "levelShort")} {room.level}
             </span>
-            <span className="text-[#5ce1ff]">
-              {t(lang, "trainNextRoll", {
-                time: fmtCountdown(TRAIN_HOUR_SEC - orc.train),
-              })}
+            <span className={orcLocked(orc, Date.now()) ? "text-[#e879f9]" : "text-[#cdbcf5]"}>
+              {orcLocked(orc, Date.now())
+                ? t(lang, "trainLockedBadge", {
+                    time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000),
+                  })
+                : t(lang, "trainIdleLine", { name: orc.name })}
             </span>
           </p>
-          <Bar value={orc.train} max={TRAIN_HOUR_SEC} color="#ffcd75" />
+          <Bar
+            value={orcLocked(orc, Date.now())
+              ? TRAIN_HOUR_SEC - ((orc.trainEndsAt ?? 0) - Date.now()) / 1000
+              : 0}
+            max={TRAIN_HOUR_SEC}
+            color="#e879f9"
+          />
           <p className="mt-1 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
             <PxIcon name="oro" size={16} />
-            {t(lang, "trainCostLine", { cost: trainCost(room.level) })}
+            {t(lang, "trainCostLine2", { cost: trainCost(room.level) })}
           </p>
-          {game.resources.oro < trainCost(room.level) && (
+          {!orcLocked(orc, Date.now()) && game.resources.oro < trainCost(room.level) && (
             <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
-              {pxText(t(lang, "trainNoGoldWarn", { cost: trainCost(room.level) }).toUpperCase())}
+              {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCost(room.level) }).toUpperCase())}
             </p>
           )}
         </div>
@@ -1797,6 +1870,7 @@ function OrcSheet({
         <button
           type="button"
           onClick={onAssignMode}
+          disabled={orcLocked(orc, Date.now())}
           className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[9px] leading-4 text-[#100c26]"
         >
           {t(lang, "assignToRoom")}
@@ -1805,6 +1879,7 @@ function OrcSheet({
           <button
             type="button"
             onClick={onUnassign}
+            disabled={orcLocked(orc, Date.now())}
             aria-label={t(lang, "removeFromRoomAria", { name: orc.name })}
             className="px-btn font-pixel bg-[#b13e53] px-3 py-3 text-[9px] text-white"
           >
@@ -1857,6 +1932,7 @@ function OrcSheet({
               <button
                 key={i}
                 type="button"
+                disabled={orcLocked(orc, Date.now())}
                 onClick={() => onAssignRoom(i)}
                 aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, r!.type) })}
                 className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
@@ -2370,7 +2446,7 @@ function AjustesSheet({
           {t(lang, "perfLine", {
             fps: perf.fps > 0 ? `${perf.fps} FPS` : t(lang, "noMotion"),
             w: perf.canvasW, h: perf.canvasH, dpr: perf.dpr,
-            quality: perf.quality.toUpperCase(),
+            quality: t(lang, perf.quality === "high" ? "qualityHigh" : perf.quality === "medium" ? "qualityMedium" : perf.quality === "low" ? "qualityLow" : "noMotion"),
           })}
         </p>
       )}
@@ -2415,6 +2491,122 @@ function AjustesSheet({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// Perfil del jugador (avatar superior izquierdo): nombre de usuario
+// editable y guardado, nivel del refugio y datos de la partida.
+function PerfilSheet({
+  game, lang, frame, onSaveName, onTribe,
+}: {
+  game: GameState;
+  lang: Lang;
+  frame: number;
+  onSaveName: (name: string) => void;
+  onTribe: () => void;
+}) {
+  const [name, setName] = useState(game.playerName ?? "");
+  const d = derived(game);
+  const chief = [...game.orcs].sort((a, b) => b.level - a.level)[0];
+  const roomsBuilt = game.cells.filter(Boolean).length;
+  const playMs = Math.max(0, Date.now() - game.startedAt);
+  const playDays = Math.floor(playMs / 86_400_000);
+  const playHours = Math.floor((playMs % 86_400_000) / 3_600_000);
+  const playMins = Math.floor((playMs % 3_600_000) / 60_000);
+  const playTime = playDays > 0
+    ? `${playDays}${t(lang, "dayShort")} ${playHours}${t(lang, "hourShort")}`
+    : playHours > 0
+      ? `${playHours}${t(lang, "hourShort")} ${playMins}${t(lang, "minShort")}`
+      : `${playMins}${t(lang, "minShort")}`;
+  const stats: { label: string; value: string; icon: string }[] = [
+    { label: t(lang, "shelterLevel"), value: String(playerLevel(game)), icon: "pergamino" },
+    { label: t(lang, "population"), value: `${game.orcs.length}/${d.cap}`, icon: "poblacion" },
+    { label: t(lang, "roomsBuilt"), value: `${roomsBuilt}/${game.cells.length}`, icon: "martillo" },
+    { label: t(lang, "recruited"), value: fmt(game.counters.recruited, lang), icon: "orco" },
+    { label: t(lang, "enemiesDefeated"), value: fmt(game.counters.incidentsWon, lang), icon: "espadas" },
+    { label: t(lang, "objectivesDone"), value: `${game.objectivesClaimed.length}/${OBJECTIVES.length}`, icon: "pergamino" },
+    { label: t(lang, "goldProduced"), value: fmt(game.counters.produced.oro, lang), icon: "oro" },
+    { label: t(lang, "mineralsExtracted"), value: fmt(game.counters.produced.minerales ?? 0, lang), icon: "minerales" },
+    { label: t(lang, "happiness"), value: `${Math.round(d.happinessAvg)}%`, icon: "corazon" },
+    { label: t(lang, "candidatesWaiting"), value: String(game.candidates?.length ?? 0), icon: "sonido" },
+    { label: t(lang, "playTime"), value: playTime, icon: "hoguera" },
+    {
+      label: t(lang, "strongestOrc"),
+      value: chief ? `${chief.name} · ${t(lang, "levelShort")} ${chief.level}` : "—",
+      icon: "orco",
+    },
+  ];
+  void frame;
+  return (
+    <div>
+      <div className="flex items-center gap-3">
+        <img
+          src={orcPortrait(chief?.skin ?? 0, chief?.hair ?? 2)}
+          alt=""
+          width={72}
+          height={72}
+          className="pixelated shrink-0 rounded-full border-4 border-[#f2b83b] bg-[#241a4d]"
+          style={{ boxShadow: "0 0 0 2px #0b0820, 0 0 14px rgba(242,184,59,0.45)" }}
+          draggable={false}
+        />
+        <div className="min-w-0 flex-1">
+          <p className="font-pixel truncate text-[12px] leading-5 text-white">
+            {pxText((game.playerName?.trim() || t(lang, "chiefFallback")).toUpperCase())}
+          </p>
+          <p className="text-xl leading-6 text-[#ffcd75]">
+            {t(lang, "shelterLevel")} {playerLevel(game)} · {game.orcs.length}/{d.cap} {t(lang, "population").toLowerCase()}
+          </p>
+        </div>
+      </div>
+
+      <label
+        htmlFor="player-name"
+        className="font-pixel mb-2 mt-5 block text-[9px] text-[#5ce1ff]"
+      >
+        {pxText(t(lang, "username").toUpperCase())}
+      </label>
+      <div className="flex gap-2">
+        <input
+          id="player-name"
+          type="text"
+          value={name}
+          maxLength={24}
+          placeholder={t(lang, "usernamePlaceholder")}
+          aria-label={t(lang, "username")}
+          onChange={(e) => setName(e.target.value)}
+          className="min-w-0 flex-1 border-[3px] border-black bg-[#100c26] px-3 py-2.5 text-xl text-white outline-none focus:border-[#ffcd75]"
+        />
+        <button
+          type="button"
+          onClick={() => onSaveName(name.trim())}
+          aria-label={t(lang, "saveNameAria")}
+          className="px-btn font-pixel shrink-0 bg-[#38b764] px-3 py-2.5 text-[9px] leading-4 text-[#100c26]"
+        >
+          {t(lang, "saveName")}
+        </button>
+      </div>
+
+      <div className="mt-5 grid grid-cols-2 gap-1.5 min-[640px]:grid-cols-3">
+        {stats.map((stat) => (
+          <div key={stat.label} className="border-[3px] border-black bg-[#100c26] px-2 py-2">
+            <p className="flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
+              <PxIcon name={stat.icon} size={18} />
+              <span className="truncate">{stat.label}</span>
+            </p>
+            <p className="font-pixel mt-1 truncate text-[12px] text-white">{stat.value}</p>
+          </div>
+        ))}
+      </div>
+
+      <button
+        type="button"
+        onClick={onTribe}
+        className="px-btn font-pixel mt-4 flex w-full items-center justify-center gap-2 bg-[#f2760a] py-3 text-[10px] text-white"
+      >
+        <PxIcon name="orco" size={20} />
+        {t(lang, "viewTribe")}
+      </button>
     </div>
   );
 }

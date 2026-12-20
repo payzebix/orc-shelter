@@ -1,5 +1,5 @@
 // Refugio en un solo lienzo (canvas) con capas:
-//  - Capa estática cacheada: cueva + decoración de las 24 celdas se
+//  - Capa estática cacheada: cueva + decoración de las 21 celdas se
 //    dibuja una vez en un canvas fuera de pantalla y se reutiliza;
 //    solo se reconstruye si cambia el tamaño o una sala/nivel.
 //  - Capa dinámica por frame: orcos trabajando/caminando, llamas,
@@ -58,24 +58,22 @@ interface Props {
   onPerf: (perf: PerfInfo) => void;
 }
 
-const TOTAL_CELLS = 24;
+const TOTAL_CELLS = 21; // 7 columnas x 3 filas (antes 8x3)
 
 function colsForWidth(w: number): number {
-  if (w >= 1024) return 4;
-  if (w >= 640) return 3;
-  return 2;
+  return w >= 900 ? 7 : 3;
 }
 
 /**
  * Columnas según el aspecto disponible para que el refugio completo
- * (24 celdas 4:3) quepa sin scroll: aspecto total = cols²/18.
- * En horizontal 16:9 salen 7-8 columnas, como la referencia.
+ * (21 celdas 4:3) quepa sin scroll: aspecto total = cols²/15.75.
+ * En horizontal salen 7 columnas (salas más grandes que con 8) y en
+ * vertical 3 columnas x 7 filas.
  */
 function colsForAspect(w: number, h: number): number {
-  if (!w) return 2;
+  if (!w) return 3;
   if (!h) return colsForWidth(w);
-  const target = Math.sqrt(18 * (w / h));
-  return Math.max(2, Math.min(8, Math.round(target)));
+  return w / h >= 1.35 ? 7 : 3;
 }
 
 /** Posición del puesto de un orco dentro de su celda (fracciones). */
@@ -94,16 +92,23 @@ export function Shelter({
   const rows = TOTAL_CELLS / cols;
   // Tamaño del refugio ajustado al hueco disponible (sin scroll).
   const innerW = avail.w
-    ? Math.min(avail.w, avail.h ? avail.h * ((cols * cols) / 18) : avail.w)
+    ? Math.min(avail.w, avail.h ? avail.h * ((cols * cols) / 15.75) : avail.w)
     : 0;
-  const size = { w: innerW, h: innerW ? (innerW * 18) / (cols * cols) : 0 };
+  // Las celdas se estiran en vertical (hasta 1,4x su alto 4:3) para
+  // aprovechar el alto disponible sin bandas vacías: las salas se
+  // ven más grandes también en pantallas menos panorámicas.
+  const baseH = innerW ? (innerW * 15.75) / (cols * cols) : 0;
+  const size = {
+    w: innerW,
+    h: avail.h ? Math.min(avail.h, baseH * 1.4) : baseH,
+  };
 
   // Referencias vivas para el bucle (sin reiniciarlo en cada render).
   const stateRef = useRef({ game, lang, powered, assigning, paused, walkers, bursts });
   stateRef.current = { game, lang, powered, assigning, paused, walkers, bursts };
   const callbacksRef = useRef({ onWalkDone, onPerf });
   callbacksRef.current = { onWalkDone, onPerf };
-  const sizeRef = useRef({ w: 0, h: 0, cols: 2 });
+  const sizeRef = useRef({ w: 0, h: 0, cols: 3 });
   sizeRef.current = { w: size.w, h: size.h, cols };
 
   const animTimeRef = useRef(0);
@@ -175,7 +180,7 @@ export function Shelter({
         c.setTransform(dpr, 0, 0, dpr, 0, 0);
         c.imageSmoothingEnabled = false;
         const cellW = W / cols;
-        const cellH = cellW * 0.75;
+        const cellH = H / (TOTAL_CELLS / cols);
         const { game: g } = stateRef.current;
         g.cells.forEach((room, cell) => {
           const x = (cell % cols) * cellW;
@@ -229,10 +234,10 @@ export function Shelter({
     };
 
     const draw = (t: number) => {
-      const { game: g, lang: drawLang, assigning: assigningId, walkers: walkerList, bursts: burstList, paused: drawPaused } =
+      const { game: g, lang: drawLang, assigning: assigningId, walkers: walkerList, bursts: burstList, paused: drawPaused, powered: poweredSet } =
         stateRef.current;
       const cellW = W / cols;
-      const cellH = cellW * 0.75;
+      const cellH = H / (TOTAL_CELLS / cols);
       const q = qualityRef.current;
 
       // Franja visible (con margen): el resto no se redibuja.
@@ -582,33 +587,31 @@ export function Shelter({
           ctx.globalAlpha = 1;
         }
 
-        // Bocadillo de producción que aparece y sube.
+        // Producción sin tablero fijo: cada 5 segundos aparece un
+        // flotante con lo generado en esos 5 s, sube y desaparece.
         const def = ROOMS[room.type];
-        if (def.prod) {
-          const cyc = ((t * 0.00022 + cell * 0.618) % 1 + 1) % 1;
-          if (cyc < 0.55) {
-            const k = cyc / 0.55;
-            const bx = sx(cell, 52);
-            const by = sy(cell, 34) - k * cellH * 0.13;
-            const bw = cellW * 0.17;
-            const bh = bw * 0.82;
-            ctx.globalAlpha = Math.min(1, k * 6) * (1 - Math.max(0, k - 0.75) * 4);
-            ctx.fillStyle = "#fff8e8";
-            ctx.strokeStyle = "#171233";
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.rect(bx - bw / 2, by - bh / 2, bw, bh);
-            ctx.fill();
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.moveTo(bx - bw * 0.18, by + bh / 2);
-            ctx.lineTo(bx - bw * 0.05, by + bh / 2 + bh * 0.32);
-            ctx.lineTo(bx + bw * 0.14, by + bh / 2);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-            ctx.drawImage(iconCanvas(def.prod), bx - bw * 0.32, by - bw * 0.32, bw * 0.64, bw * 0.64);
-            ctx.globalAlpha = 1;
+        if (def.prod && working && poweredSet.has(cell)) {
+          const status = roomStatus(g, cell);
+          const per5 = (status.prod * 5) / 60;
+          if (per5 > 0.005 && !status.block) {
+            const cyc = ((t * 0.0002 + cell * 0.618) % 1 + 1) % 1; // ciclo de 5 s
+            if (cyc < 0.44) { // visible ~2,2 s
+              const k = cyc / 0.44;
+              const bx = sx(cell, 64);
+              const by = sy(cell, 40) - k * cellH * 0.30;
+              const label = `+${per5 >= 1 ? per5.toFixed(1) : per5.toFixed(2)}`;
+              ctx.globalAlpha = k < 0.14 ? k / 0.14 : 1 - Math.max(0, k - 0.62) / 0.38;
+              const iconSize = Math.max(14, cellW * 0.11);
+              ctx.drawImage(iconCanvas(def.prod), bx - iconSize * 1.15, by - iconSize / 2, iconSize, iconSize);
+              ctx.font = `${Math.max(10, Math.round(cellW * 0.075))}px "Press Start 2P", monospace`;
+              ctx.textAlign = "left";
+              ctx.lineWidth = 4;
+              ctx.strokeStyle = "#0b0820";
+              ctx.strokeText(label, bx - iconSize * 0.05, by + iconSize * 0.34);
+              ctx.fillStyle = "#a7f070";
+              ctx.fillText(label, bx - iconSize * 0.05, by + iconSize * 0.34);
+              ctx.globalAlpha = 1;
+            }
           }
         }
       });
@@ -679,7 +682,7 @@ export function Shelter({
             : Math.abs(Math.sin(t * 0.0028 + orc.id * 1.7)) * 1.8;
         const cx = cellX + post.x * cellW + sway;
         const feetY = cellY + post.feet * cellH - bob;
-        const incidentHere = g.incident?.cell === orc.room;
+        const incidentHere = g.incident?.cell === orc.room && g.incident.phase !== "arriving";
         const FRAME_MS: Record<string, number> = {
           forja: 230, taller: 250, entrenamiento: 320, cocina: 380, mina: 240,
           granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
@@ -832,15 +835,55 @@ export function Shelter({
           }
           ctx.globalAlpha = 1;
         }
-        // Barra de salud si está herido.
-        if (orc.health < orc.maxHealth * 0.6) {
+        // Barra de vida: siempre visible para los defensores durante
+        // la invasión (con cifras), y si está herido en general.
+        if (incidentHere || orc.health < orc.maxHealth * 0.6) {
           const bw = cellW * 0.2;
           const bx = cx - bw / 2;
-          const by = feetY - orcH - 7;
+          const by = feetY - orcH - (incidentHere ? 15 : 7);
+          const frac = Math.max(0, Math.min(1, orc.health / orc.maxHealth));
           ctx.fillStyle = "#000000";
           ctx.fillRect(bx - 1, by - 1, bw + 2, 7);
-          ctx.fillStyle = "#c22e2e";
-          ctx.fillRect(bx, by, (bw * orc.health) / orc.maxHealth, 5);
+          ctx.fillStyle = "#3a0d14";
+          ctx.fillRect(bx, by, bw, 5);
+          ctx.fillStyle = frac > 0.5 ? "#38b764" : frac > 0.25 ? "#f2b83b" : "#e03a2e";
+          ctx.fillRect(bx, by, bw * frac, 5);
+          if (incidentHere) {
+            ctx.font = `${Math.max(7, Math.round(cellW * 0.04))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "#0b0820";
+            const hpLabel = `${Math.max(0, Math.ceil(orc.health))}/${orc.maxHealth}`;
+            ctx.strokeText(hpLabel, cx, by - 3);
+            ctx.fillStyle = "#ffffff";
+            ctx.fillText(hpLabel, cx, by - 3);
+            ctx.textAlign = "left";
+          }
+        }
+        // Golpes del enemigo: destello y daño flotante rojo sobre el
+        // orco golpeado.
+        for (const fx of g.enemyFx ?? []) {
+          if (fx.orcId !== orc.id) continue;
+          const age = Date.now() - fx.at;
+          if (age < 0 || age > 1300) continue;
+          const k = age / 1300;
+          if (age < 180) {
+            ctx.globalAlpha = 0.4 * (1 - age / 180);
+            ctx.fillStyle = "#e03a2e";
+            ctx.fillRect(cx - cellW * 0.11, feetY - orcH, cellW * 0.22, orcH);
+            ctx.globalAlpha = 1;
+          }
+          const fxY = feetY - orcH - 22 - k * cellH * 0.20;
+          ctx.globalAlpha = k < 0.15 ? k / 0.15 : 1 - Math.max(0, k - 0.6) / 0.4;
+          ctx.font = `${Math.max(10, Math.round(cellW * 0.075))}px "Press Start 2P", monospace`;
+          ctx.textAlign = "center";
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "#0b0820";
+          ctx.strokeText(`-${fx.dmg}`, cx, fxY);
+          ctx.fillStyle = "#ff5a4e";
+          ctx.fillText(`-${fx.dmg}`, cx, fxY);
+          ctx.globalAlpha = 1;
+          ctx.textAlign = "left";
         }
         // Flotante de mejora de entrenamiento/estudio: +N STAT
         // subiendo sobre el orco durante ~1,8 s.
@@ -881,12 +924,52 @@ export function Shelter({
         const inc = g.incident;
         const enemy = enemyOf(inc);
         const { x: cellX, y: cellY } = cellXY(inc.cell);
-        if (inView(cellY)) {
-          const frame = Math.floor(t / 190) % 4;
+        // Llegada: entra caminando por la fila superior, baja/sube
+        // por el pozo de escaleras de la derecha y camina hasta la
+        // sala que va a atacar. Recién ahí empieza el combate.
+        const arriving = inc.phase === "arriving";
+        let ex = cellX + cellW * 0.80;
+        let feet = cellY + cellH * 0.875;
+        let enemyFlip = false;
+        let enemyClimbing = false;
+        if (arriving && inc.arriveStart && inc.arriveEnd) {
+          const shaftX = W - 9;
+          const entry = { x: cellW * 0.45, y: cellH * 0.875 };
+          const target = { x: ex, y: feet };
+          const points = Math.abs(target.y - entry.y) < 4
+            ? [entry, target]
+            : [entry, { x: shaftX, y: entry.y }, { x: shaftX, y: target.y }, target];
+          const totalLen = points.reduce((acc, pt, i) =>
+            i === 0 ? acc : acc + Math.hypot(pt.x - points[i - 1]!.x, pt.y - points[i - 1]!.y), 0);
+          const k = Math.max(0, Math.min(1,
+            (Date.now() - inc.arriveStart) / Math.max(1, inc.arriveEnd - inc.arriveStart)));
+          let remain = k * totalLen;
+          let pos = points[points.length - 1]!;
+          for (let i = 1; i < points.length; i++) {
+            const p0 = points[i - 1]!;
+            const p1 = points[i]!;
+            const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+            if (remain <= len) {
+              const kk = len > 0 ? remain / len : 1;
+              pos = { x: p0.x + (p1.x - p0.x) * kk, y: p0.y + (p1.y - p0.y) * kk };
+              enemyFlip = p1.x > p0.x + 1;
+              enemyClimbing = Math.abs(p1.y - p0.y) > Math.abs(p1.x - p0.x);
+              break;
+            }
+            remain -= len;
+          }
+          ex = pos.x;
+          feet = pos.y + (enemyClimbing ? Math.sin(t * 0.02) * 1.5 : 0);
+        } else if (!arriving) {
+          // Embiste hacia los defensores en cada golpe (~1,2 s).
+          const phase = (t % 1200) / 1200;
+          const lunge = Math.max(0, Math.sin(phase * Math.PI * 2 - 0.6)) * cellW * 0.05;
+          ex -= lunge;
+        }
+        if (inView(feet - cellH)) {
+          const frame = Math.floor(t / (arriving ? 150 : 190)) % 4;
           const ew = cellW * (enemy === "troll" ? 0.42 : enemy === "murcielago" ? 0.40 : 0.35);
           const eh = (ew * 56) / 64;
-          const ex = cellX + cellW * 0.80;
-          const feet = cellY + cellH * 0.875;
           const hover = enemy === "murcielago" ? Math.sin(t * 0.008) * cellH * 0.05 + cellH * 0.10 : 0;
           // Sombra y resplandor de peligro.
           ctx.globalAlpha = 0.45;
@@ -905,9 +988,29 @@ export function Shelter({
             (fx) => Date.now() - fx.at < 160,
           );
           const img = enemySpriteCanvas(enemy, frame);
-          if (recentHit) ctx.filter = "brightness(1.9) saturate(0.4)";
-          ctx.drawImage(img, ex - ew / 2, feet - eh - hover, ew, eh);
+          if (recentHit && !arriving) ctx.filter = "brightness(1.9) saturate(0.4)";
+          if (enemyFlip) {
+            ctx.save();
+            ctx.translate(ex, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(img, -ew / 2, feet - eh - hover, ew, eh);
+            ctx.restore();
+          } else {
+            ctx.drawImage(img, ex - ew / 2, feet - eh - hover, ew, eh);
+          }
           ctx.filter = "none";
+          if (arriving) {
+            // Aviso de llegada sobre el enemigo en camino.
+            const bounce = Math.abs(Math.sin(t * 0.008)) * cellH * 0.04;
+            ctx.font = `${Math.max(12, Math.round(cellW * 0.09))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = "#0b0820";
+            ctx.strokeText("!", ex, feet - eh - hover - 20 - bounce);
+            ctx.fillStyle = "#ffcd3b";
+            ctx.fillText("!", ex, feet - eh - hover - 20 - bounce);
+            ctx.textAlign = "left";
+          }
           // Nombre + barra de vida con cifras.
           const bw = cellW * 0.46;
           const bx = Math.min(W - bw - 3, Math.max(3, ex - bw / 2));
@@ -1171,7 +1274,7 @@ export function Shelter({
             canvasW: canvas.width,
             canvasH: canvas.height,
             dpr: Math.round(dpr * 100) / 100,
-            quality: qualityRef.current === 2 ? "alta" : qualityRef.current === 1 ? "media" : "baja",
+            quality: qualityRef.current === 2 ? "high" : qualityRef.current === 1 ? "medium" : "low",
           });
           if ((fps < 45 || slowFrames > frames * 0.4) && qualityRef.current > 0 && frames > 20) {
             qualityRef.current -= 1;
@@ -1193,7 +1296,7 @@ export function Shelter({
       draw(0);
       callbacksRef.current.onPerf({
         fps: 0, canvasW: canvas.width, canvasH: canvas.height,
-        dpr: Math.round(dpr * 100) / 100, quality: "sin movimiento",
+        dpr: Math.round(dpr * 100) / 100, quality: "none",
       });
       return () => undefined;
     }
@@ -1223,6 +1326,7 @@ export function Shelter({
       className="relative bg-[#141033]"
       style={{
         width: innerW ? `${innerW}px` : "100%",
+        height: size.h ? `${size.h}px` : undefined,
         boxShadow: "inset 0 0 60px rgba(11,8,32,0.65), 0 0 0 3px #0b0820, 0 0 24px rgba(47,185,255,0.12)",
       }}
     >
@@ -1232,8 +1336,11 @@ export function Shelter({
         aria-hidden
       />
       <div
-        className="relative z-10 grid gap-0"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+        className="relative z-10 grid h-full gap-0"
+        style={{
+          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+        }}
         role="group"
         aria-label={t(lang, "shelterAria")}
       >
@@ -1245,7 +1352,6 @@ export function Shelter({
             roomType={room?.type ?? null}
             level={room?.level ?? 0}
             workers={room ? roomWorkers(game, cell).length : 0}
-            prod={room ? Math.round(roomStatus(game, cell).prod * 10) / 10 : 0}
             block={room ? roomStatus(game, cell).block : null}
             powered={powered.has(cell)}
             incidentType={game.incident?.cell === cell ? game.incident.type : null}
@@ -1274,7 +1380,9 @@ export function Shelter({
           const col = cell % cols;
           const row = Math.floor(cell / cols);
           const post = postFrac(idx);
-          const orcHfrac = (0.225 * 56) / 48 / 0.75; // en celdas
+          const cellWpx = size.w / cols;
+          const cellHpx = size.h / rows;
+          const orcHfrac = cellHpx ? (0.225 * cellWpx * 56) / 48 / cellHpx : 0.35;
           return (
             <button
               key={orc.id}
@@ -1297,7 +1405,7 @@ export function Shelter({
 }
 
 const CellOverlay = memo(function CellOverlay({
-  cell, cols, roomType, level, workers, prod, block, powered,
+  cell, cols, roomType, level, workers, block, powered,
   incidentType, adjacent, candidates, lang, onTap,
 }: {
   cell: number;
@@ -1307,16 +1415,14 @@ const CellOverlay = memo(function CellOverlay({
   roomType: string | null;
   level: number;
   workers: number;
-  prod: number;
   block: RoomBlock;
   powered: boolean;
   incidentType: string | null;
   adjacent: boolean;
   onTap: (cell: number) => void;
 }) {
-  const row = Math.floor(cell / 4) + 1;
-  const col = (cell % 4) + 1;
-  void cols;
+  const row = Math.floor(cell / cols) + 1;
+  const col = (cell % cols) + 1;
 
   if (!roomType) {
     // Sin botón sólido: la pared de roca se ve entera (estratos,
@@ -1324,7 +1430,7 @@ const CellOverlay = memo(function CellOverlay({
     // celda solo insinúa un contorno pulsante y un velo semitrans-
     // parente al pasar el dedo/ratón por encima.
     return (
-      <div className="relative aspect-[4/3]">
+      <div className="relative h-full">
         <button
           type="button"
           onClick={() => onTap(cell)}
@@ -1352,7 +1458,7 @@ const CellOverlay = memo(function CellOverlay({
   const noPower = !powered && def.energy > 0 && workers > 0;
 
   return (
-    <div className="relative aspect-[4/3]">
+    <div className="relative h-full">
       <button
         type="button"
         onClick={() => onTap(cell)}
@@ -1372,21 +1478,6 @@ const CellOverlay = memo(function CellOverlay({
           ))}
         </span>
       </div>
-      {def.prod && (
-        <div className="iron-badge pointer-events-none absolute bottom-[16%] right-1 flex items-center gap-1 px-1.5 py-0.5">
-          <img
-            src={iconSprite(def.prod)}
-            alt=""
-            width={16}
-            height={16}
-            className="pixelated"
-            draggable={false}
-          />
-          <span className={`font-pixel text-[8px] ${noPower || block === "sin_mina" || block === "sin_minerales" ? "text-[#e04a5a]" : block === "sin_agua" ? "text-[#ffcd75]" : "text-[#a7f070]"}`}>
-            {noPower ? "0" : `+${prod.toFixed(1)}`}
-          </span>
-        </div>
-      )}
       {candidates > 0 && (
         <span
           className="font-pixel px-blink pointer-events-none absolute right-1 top-7 z-20 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[10px] text-white"

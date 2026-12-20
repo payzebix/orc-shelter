@@ -53,7 +53,7 @@ validadas, verificación visual en retrato móvil).
 
 ## Cocina-agua, forja-minerales, misiones y enemigos (2026-12-20)
 - Cocina nv3+ consume agua: 0,5 agua/min por trabajador en nv3, 1,0 en nv4, 1,5 en nv5. Sin agua almacenada produce a la mitad; el consumo se refleja en la tasa neta de agua del HUD y se indica «COCINA SIN AGUA» en HUD, celda y panel.
-- Forja: requiere una mina construida para producir oro y consume 0,4 minerales/min por trabajador (además de energía). Sin mina o sin minerales no produce ni consume minerales; se indica «REQUIERE MINA» / «SIN MINERALES». Demoler la única mina con forja avisa.
+- Forja: requiere una mina construida para producir oro y consume minerales por trabajador según su nivel (nv1 0,4/min; nv2 0,6; nv3 0,8; nv4 1,0; nv5 1,2; total = por trabajador x orcos asignados), además de energía. Sin mina o sin minerales no produce ni consume minerales; se indica «REQUIERE MINA» / «SIN MINERALES». Demoler la única mina con forja avisa.
 - Sala sin orcos: consume 0 y se renderiza con las luces apagadas (velo frío, sin halo ni antorchas); el almacén, estructural, se mantiene encendido.
 - Misiones en tres pestañas: diarias (4, renuevan 00:00 UTC, 50-100 oro), semanales (3, lunes 00:00 UTC, 300-500 oro) y únicas (objetivos de progreso). Selección determinista por periodo; progreso = contador menos base guardada al empezar el periodo; se renuevan solas al entrar tras el cambio UTC.
 - Enemigos: incendio, arañas, rata de cueva, goblin saqueador, murciélago gigante y troll, con sprite pixel propio, vida/ataque/recompensa escalando con salas, población y nivel máximo (ver `enemies` en constants.json), barra de vida con cifras y sonido de ataque único por tipo. Los orcos golpean cada ~0,9 s según el equipo (hacha=tajo, amuleto=rayo mágico, botas=patada, collar=grito de guerra, sin equipo=puñetazos) con número de daño flotante por golpe. La música cambia a un tema de invasión a 138 BPM en Re menor durante el ataque y vuelve a la tranquila al terminar.
@@ -80,3 +80,12 @@ validadas, verificación visual en retrato móvil).
   al 50%: máximo 4 h de entrenamiento por ausencia). Al mejorar: flotante
   +N STAT sobre el orco, sonido y línea en el registro. Tabla en `training`
   de constants.json.
+
+## Forja por nivel, entrenamiento bloqueado, rejilla 7x3 y llegada del enemigo (2026-12-20)
+- Forja: minerales/trabajador/min según nivel (0,4/0,6/0,8/1,0/1,2); total = por trabajador x orcos.
+- Entrenamiento/biblioteca: al mandar un orco se cobra el oro de una vez (según nivel de sala) y queda bloqueado 1 hora en la sala (sin reasignar, sacar ni demoler la sala). Al acabar, tirada y libre; otra hora exige mandarlo y pagar de nuevo. Sin oro no se puede mandar. Stat al tope: se devuelve lo pagado. La sesión corre en tiempo real también offline.
+- Rejilla 7x3 = 21 celdas (antes 8x3): salas más grandes. Migración de partidas de 24: las salas de la columna eliminada (7, 15, 23) se reubican en celdas libres o se reembolsa el 100% de lo invertido.
+- Excavar sala: orden taller, mina, forja primero.
+- Producción: sin tablero fijo por sala; flotante cada 5 s con lo generado en esos 5 s.
+- Enemigos: entran caminando y bajan/suben por las escaleras hasta la sala atacada; el combate empieza al llegar. Golpean a un defensor cada ~1,2 s (rotando) con daño flotante sobre el orco y barra de vida con cifras de cada defensor.
+- Avatar superior izquierdo: perfil del jugador con nombre de usuario editable guardado, nivel del refugio, población, salas, reclutados, enemigos derrotados, tiempo jugado y más datos.
