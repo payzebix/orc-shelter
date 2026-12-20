@@ -76,9 +76,21 @@ function colsForAspect(w: number, h: number): number {
   return w / h >= 1.35 ? 7 : 3;
 }
 
-/** Posición del puesto de un orco dentro de su celda (fracciones). */
-function postFrac(index: number): { x: number; feet: number } {
-  return { x: 0.155 + index * 0.23, feet: 0.875 };
+/**
+ * Puesto de un orco dentro de su celda (fracciones) CON PROFUNDIDAD:
+ * cada puesto vive en una capa distinta del suelo (fondo/medio/
+ * frente), con su escala: los del fondo se ven más pequeños y con
+ * los pies más arriba; los del frente, más grandes y abajo.
+ */
+const POST_DEPTH = [
+  { feet: 0.815, scale: 0.84 }, // fondo, junto a los muebles
+  { feet: 0.885, scale: 1.02 }, // frente
+  { feet: 0.845, scale: 0.92 }, // medio-fondo
+  { feet: 0.905, scale: 1.10 }, // primer plano
+];
+function postFrac(index: number): { x: number; feet: number; scale: number } {
+  const depth = POST_DEPTH[Math.max(0, Math.min(3, index))] ?? POST_DEPTH[1]!;
+  return { x: 0.155 + index * 0.23, feet: depth.feet, scale: depth.scale };
 }
 
 export function Shelter({
@@ -630,15 +642,56 @@ export function Shelter({
       }
       ctx.globalAlpha = 1;
 
+      // --- Profundidad de las salas (capa suelo, tras los orcos):
+      // suelo en perspectiva con tablones que convergen, franja de
+      // sombra al fondo junto a los muebles y luz rasante al frente.
+      g.cells.forEach((room, cell) => {
+        if (!room) return;
+        const { x: cellX, y: cellY } = cellXY(cell);
+        if (!inView(cellY)) return;
+        const floorTop = cellY + cellH * 0.74;
+        const floorBot = cellY + cellH * 0.985;
+        // Sombra de fondo (detrás de los orcos del fondo).
+        ctx.fillStyle = "rgba(5,4,24,0.38)";
+        ctx.fillRect(cellX, cellY + cellH * 0.60, cellW, cellH * 0.16);
+        // Suelo trapezoidal: más estrecho y oscuro al fondo.
+        ctx.fillStyle = "rgba(24,16,52,0.30)";
+        ctx.beginPath();
+        ctx.moveTo(cellX + cellW * 0.06, floorTop);
+        ctx.lineTo(cellX + cellW * 0.94, floorTop);
+        ctx.lineTo(cellX + cellW, floorBot);
+        ctx.lineTo(cellX, floorBot);
+        ctx.closePath();
+        ctx.fill();
+        // Tablones en perspectiva (líneas que convergen al fondo).
+        ctx.strokeStyle = "rgba(11,8,32,0.45)";
+        ctx.lineWidth = 1.5;
+        for (let i = 0; i <= 6; i++) {
+          const fx = i / 6;
+          ctx.beginPath();
+          ctx.moveTo(cellX + cellW * (0.06 + fx * 0.88), floorTop);
+          ctx.lineTo(cellX + cellW * fx, floorBot);
+          ctx.stroke();
+        }
+        // Juntas horizontales del suelo, más juntas al fondo.
+        ctx.strokeStyle = "rgba(255,205,117,0.10)";
+        for (const fy of [0.80, 0.865, 0.93]) {
+          ctx.beginPath();
+          ctx.moveTo(cellX, cellY + cellH * fy);
+          ctx.lineTo(cellX + cellW, cellY + cellH * fy);
+          ctx.stroke();
+        }
+      });
+
       // --- Orcos en su puesto
       const walkingIds = new Set(walkerList.map((wk) => wk.id));
       const drawOrcAt = (
         skin: number, hair: number, shirt: string, frame: number,
         tool: RoomType | null,
         variant: number, pose: "work" | "walk",
-        cx: number, feetY: number, flip: boolean,
+        cx: number, feetY: number, flip: boolean, scale = 1,
       ) => {
-        const orcW = cellW * 0.225;
+        const orcW = cellW * 0.225 * scale;
         const orcH = (orcW * 56) / 48;
         // Sombra de contacto.
         ctx.globalAlpha = 0.42;
@@ -660,7 +713,16 @@ export function Shelter({
         return orcH;
       };
 
-      g.orcs.forEach((orc) => {
+      // Orden de pintado por profundidad: primero los del fondo.
+      const sortedOrcs = [...g.orcs].sort((a, b) => {
+        const depthOf = (o: Orc) => {
+          if (o.room === null) return 0;
+          const idx = roomWorkers(g, o.room).findIndex((w) => w.id === o.id);
+          return postFrac(Math.max(0, idx)).feet;
+        };
+        return depthOf(a) - depthOf(b);
+      });
+      sortedOrcs.forEach((orc) => {
         if (orc.room === null || walkingIds.has(orc.id)) return;
         const room = g.cells[orc.room];
         if (!room) return;
@@ -669,31 +731,111 @@ export function Shelter({
         const { x: cellX, y: cellY } = cellXY(orc.room);
         if (!inView(cellY)) return;
         const post = postFrac(Math.max(0, idx));
-        // Idle vivo: balanceo y respiración; cada oficio a su ritmo
-        // (martillazo rápido, remover el caldero lento, guardia en
-        // entrenamiento apoyado que se mece entre golpes).
-        const sway = room.type === "dormitorio" || room.type === "entrenamiento"
-          ? 0
-          : Math.sin(t * 0.0016 + orc.id * 2.1) * 1.6;
-        const bob = room.type === "entrenamiento"
-          ? 0 // la sentadilla/flexión ya mueve el sprite
-          : room.type === "dormitorio"
-            ? Math.sin(t * 0.0011 + orc.id) * 0.8
-            : Math.abs(Math.sin(t * 0.0028 + orc.id * 1.7)) * 1.8;
-        const cx = cellX + post.x * cellW + sway;
-        const feetY = cellY + post.feet * cellH - bob;
         const incidentHere = g.incident?.cell === orc.room && g.incident.phase !== "arriving";
+        // Interacción con la sala: cada orco trabaja en su puesto,
+        // luego camina a un segundo punto (mueble/estantería/barril),
+        // trabaja ahí mirando al otro lado y vuelve. Ciclo de 16 s
+        // desfasado por orco; dormitorio y gym no se desplazan.
+        const canRoam = !incidentHere && !reducedMotion &&
+          room.type !== "dormitorio" && room.type !== "entrenamiento";
+        const roamDir = post.x < 0.5 ? 1 : -1; // hacia el centro/mueble
+        const cycle = canRoam ? ((t / 16000 + orc.id * 0.37) % 1 + 1) % 1 : 0;
+        let roamK = 0; // 0 = puesto, 1 = segundo punto
+        let walkingInRoom = false;
+        if (cycle >= 0.52 && cycle < 0.64) {
+          roamK = (cycle - 0.52) / 0.12;
+          walkingInRoom = true;
+        } else if (cycle >= 0.64 && cycle < 0.88) {
+          roamK = 1;
+        } else if (cycle >= 0.88) {
+          roamK = 1 - (cycle - 0.88) / 0.12;
+          walkingInRoom = true;
+        }
+        const easeK = roamK * roamK * (3 - 2 * roamK);
+        // Mirada: los puestos de la izquierda miran a la derecha y
+        // los de la derecha a la izquierda (hacia los muebles del
+        // centro); al caminar miran hacia donde van y en el segundo
+        // punto se giran. No todos miran para el mismo lado.
+        const baseFlip = post.x >= 0.5;
+        const flip = walkingInRoom
+          ? (cycle < 0.7 ? roamDir < 0 : roamDir > 0)
+          : roamK > 0.5
+            ? !baseFlip
+            : baseFlip;
+        // Movimiento propio de cada acción (además del brazo/herramienta
+        // del sprite): remover en círculo, inclinarse al regar/curar,
+        // cabeceo al leer, golpe seco al picar/forjar, etc.
+        const ph = t * 0.001 + orc.id * 2.1;
+        let sway = 0;
+        let bob = 0;
+        switch (room.type) {
+          case "cocina": // remover el caldero en círculo lento
+            sway = Math.sin(ph * 1.7) * 2.4;
+            bob = Math.cos(ph * 1.7) * 1.2;
+            break;
+          case "destileria": // vigilar el goteo, cabeceo suave
+            sway = Math.sin(ph * 0.9) * 1.2;
+            bob = Math.abs(Math.sin(ph * 1.8)) * 1.0;
+            break;
+          case "generador": // girar la manivela: balanceo marcado
+            sway = Math.sin(ph * 3.2) * 2.6;
+            bob = Math.abs(Math.cos(ph * 3.2)) * 2.0;
+            break;
+          case "granja": // inclinarse a regar y enderezarse
+            sway = Math.sin(ph * 1.3) * 1.6;
+            bob = Math.max(0, Math.sin(ph * 1.3)) * 2.6;
+            break;
+          case "forja":
+          case "mina": // golpe seco: se hunde al impactar
+            sway = Math.sin(ph * 4.4) * 1.4;
+            bob = Math.pow(Math.max(0, Math.sin(ph * 4.4)), 3) * 3.0;
+            break;
+          case "taller": // trabajo fino, casi quieto
+            sway = Math.sin(ph * 2.2) * 0.8;
+            bob = Math.abs(Math.sin(ph * 2.2)) * 0.7;
+            break;
+          case "biblioteca": // leer: balanceo muy lento
+            sway = Math.sin(ph * 0.55) * 1.8;
+            bob = Math.sin(ph * 0.55) * 0.8;
+            break;
+          case "enfermeria": // inclinarse sobre la camilla
+            sway = Math.sin(ph * 1.1) * 2.0;
+            bob = Math.max(0, Math.cos(ph * 1.1)) * 1.8;
+            break;
+          case "radio": // golpear la mesa al ritmo de la señal
+            sway = Math.sin(ph * 2.6) * 1.2;
+            bob = Math.abs(Math.sin(ph * 5.2)) * 1.4;
+            break;
+          case "almacen": // levantar cajas
+            sway = Math.sin(ph * 1.5) * 1.0;
+            bob = Math.abs(Math.sin(ph * 1.5)) * 2.2;
+            break;
+          case "dormitorio": // respirar dormido
+            bob = Math.sin(ph * 0.7) * 0.8;
+            break;
+          default:
+            sway = Math.sin(ph * 1.6) * 1.6;
+            bob = Math.abs(Math.sin(ph * 2.8)) * 1.8;
+        }
+        if (room.type === "entrenamiento") { sway = 0; bob = 0; }
+        if (walkingInRoom) { sway = 0; bob = Math.abs(Math.sin(t * 0.018 + orc.id)) * 2.2; }
+        const depthScale = post.scale + easeK * (roamDir > 0 ? -0.05 : 0.05);
+        const cx = cellX + (post.x + easeK * roamDir * 0.105) * cellW + sway;
+        const feetY = cellY + (post.feet + easeK * 0.018) * cellH - bob;
         const FRAME_MS: Record<string, number> = {
           forja: 230, taller: 250, entrenamiento: 320, cocina: 380, mina: 240,
           granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
+          destileria: 360, generador: 260, enfermeria: 400, almacen: 330,
         };
         // Entrenamiento: ciclo de 8 (sentadillas + flexión con pesa),
         // alternando el ejercicio inicial entre orcos vecinos.
         const frame = incidentHere
           ? Math.floor(t / 150 + orc.id) % 4
-          : room.type === "entrenamiento"
-            ? (Math.floor(t / 300) + orc.id * 4) % 8
-            : Math.floor(t / (FRAME_MS[room.type] ?? 300) + orc.id) % 4;
+          : walkingInRoom
+            ? Math.floor(t / 130 + orc.id) % 4
+            : room.type === "entrenamiento"
+              ? (Math.floor(t / 300) + orc.id * 4) % 8
+              : Math.floor(t / (FRAME_MS[room.type] ?? 300) + orc.id) % 4;
         const jitter = incidentHere ? Math.sin(t * 0.06 + orc.id) * 2.5 : 0;
         // Combate: ciclo de golpe de 0,9 s por orco; embiste hacia el
         // enemigo y ataca según el equipo equipado.
@@ -703,7 +845,9 @@ export function Shelter({
           : 0;
         const orcH = drawOrcAt(
           orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
-          orc.id, "work", cx + jitter + lunge, feetY, false,
+          orc.id, walkingInRoom ? "walk" : "work",
+          cx + jitter + (flip ? -lunge : lunge), feetY,
+          incidentHere ? false : flip, depthScale,
         );
         if (incidentHere && g.incident) {
           const kind = weaponKind(orc);
@@ -915,6 +1059,64 @@ export function Shelter({
           ctx.lineWidth = 3;
           const pad = 3 + Math.sin(t * 0.008) * 2;
           ctx.strokeRect(cx - cellW * 0.12 - pad, feetY - orcH - pad, cellW * 0.24 + pad * 2, orcH + pad * 2);
+        }
+      });
+
+      // --- Primer plano de las salas (delante de los orcos):
+      // estalactitas y cadena colgando arriba, borde frontal del
+      // suelo con rocas/caja en las esquinas. Da la tercera capa de
+      // profundidad sin tapar el centro de la sala.
+      g.cells.forEach((room, cell) => {
+        if (!room) return;
+        const { x: cellX, y: cellY } = cellXY(cell);
+        if (!inView(cellY)) return;
+        // Estalactitas de primer plano en las esquinas superiores.
+        for (const [ox, len, wdt] of [[0.02, 0.20, 0.10], [0.90, 0.15, 0.08]] as const) {
+          const tx = cellX + cellW * ox;
+          ctx.fillStyle = "rgba(10,7,34,0.92)";
+          ctx.beginPath();
+          ctx.moveTo(tx, cellY);
+          ctx.lineTo(tx + cellW * wdt, cellY);
+          ctx.lineTo(tx + cellW * wdt * 0.5, cellY + cellH * len);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "rgba(92,225,255,0.20)";
+          ctx.fillRect(tx + cellW * wdt * 0.5 - 1, cellY + cellH * len - 3, 2, 3);
+        }
+        // Cadena colgante en un lateral (alterna según la celda).
+        const chainX = cellX + cellW * (cell % 2 === 0 ? 0.965 : 0.035);
+        ctx.fillStyle = "rgba(16,12,44,0.9)";
+        for (let y = 0; y < cellH * 0.34; y += 7) {
+          ctx.fillRect(chainX - 2, cellY + y, 4, 4);
+        }
+        ctx.fillStyle = "rgba(168,184,232,0.35)";
+        for (let y = 0; y < cellH * 0.34; y += 7) {
+          ctx.fillRect(chainX - 2, cellY + y, 4, 1);
+        }
+        // Borde frontal del suelo: losa oscura con filo claro.
+        const ledgeY = cellY + cellH * 0.955;
+        ctx.fillStyle = "rgba(8,6,28,0.88)";
+        ctx.fillRect(cellX, ledgeY, cellW, cellH * 0.045);
+        ctx.fillStyle = "rgba(255,205,117,0.16)";
+        ctx.fillRect(cellX, ledgeY, cellW, 2);
+        // Rocas/caja de primer plano en una esquina inferior.
+        const propX = cellX + cellW * (cell % 3 === 0 ? 0.015 : 0.925);
+        const propY = cellY + cellH * 0.90;
+        if (cell % 3 === 1) {
+          ctx.fillStyle = "rgba(58,38,20,0.95)";
+          ctx.fillRect(propX, propY, cellW * 0.07, cellH * 0.075);
+          ctx.fillStyle = "rgba(192,138,68,0.8)";
+          ctx.fillRect(propX, propY, cellW * 0.07, 3);
+          ctx.fillRect(propX + cellW * 0.03, propY, 3, cellH * 0.075);
+        } else {
+          ctx.fillStyle = "rgba(20,16,54,0.95)";
+          ctx.beginPath();
+          ctx.ellipse(propX + cellW * 0.035, propY + cellH * 0.05, cellW * 0.04, cellH * 0.035, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(120,105,190,0.5)";
+          ctx.beginPath();
+          ctx.ellipse(propX + cellW * 0.025, propY + cellH * 0.035, cellW * 0.018, cellH * 0.016, 0, 0, Math.PI * 2);
+          ctx.fill();
         }
       });
 
@@ -1382,7 +1584,7 @@ export function Shelter({
           const post = postFrac(idx);
           const cellWpx = size.w / cols;
           const cellHpx = size.h / rows;
-          const orcHfrac = cellHpx ? (0.225 * cellWpx * 56) / 48 / cellHpx : 0.35;
+          const orcHfrac = cellHpx ? (0.225 * post.scale * cellWpx * 56) / 48 / cellHpx : 0.35;
           return (
             <button
               key={orc.id}
@@ -1391,8 +1593,8 @@ export function Shelter({
               aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") })}
               className="absolute z-20"
               style={{
-                left: `${((col + post.x - 0.1125) / cols) * 100}%`,
-                width: `${(0.225 / cols) * 100}%`,
+                left: `${((col + post.x - 0.1125 * post.scale) / cols) * 100}%`,
+                width: `${((0.225 * post.scale) / cols) * 100}%`,
                 top: `${((row + post.feet - orcHfrac) / rows) * 100}%`,
                 height: `${(orcHfrac / rows) * 100}%`,
               }}
@@ -1442,9 +1644,9 @@ const CellOverlay = memo(function CellOverlay({
             <img
               src={iconSprite("pico")}
               alt=""
-              width={32}
-              height={32}
-              className="pixelated px-pick-pulse opacity-60 transition-opacity duration-150 group-hover:opacity-90 group-focus-visible:opacity-90"
+              width={40}
+              height={40}
+              className="pixelated px-pick-pulse opacity-75 transition-opacity duration-150 group-hover:opacity-90 group-focus-visible:opacity-90"
               style={{ filter: "brightness(1.2) drop-shadow(0 0 6px rgba(255,205,117,0.9)) drop-shadow(2px 2px 0 rgba(11,8,32,0.8))" }}
               draggable={false}
             />

@@ -264,24 +264,26 @@ const ICON_DEFS: Record<string, IconDef> = {
     ],
   },
   pico: {
-    pal: { s: "#9fb4c4", S: "#6b7f8f", h: "#d7e6f2", w: "#9a6530", W: "#7a4a20" },
+    // Pico de minería reconocible: cabeza curva de acero con dos
+    // puntas hacia abajo y mango diagonal de madera que la atraviesa.
+    pal: { s: "#9fb4c4", S: "#5d7183", h: "#e6f2fb", w: "#b07a3a", W: "#7a4a20" },
     rows: [
-      "..ss........ss..",
-      ".shss......sshs.",
-      "..ssssssssssss..",
-      "...ssssssssss...",
-      ".....ssww.......",
-      "......ww........",
+      "................",
+      ".....hhhhhh.....",
+      "...hhsssssshh...",
+      "..hss..wW..ssh..",
+      ".sSS...wW...SSs.",
+      "sSS...wW.....SSs",
+      "SS....wW......SS",
+      ".....wW.........",
       ".....wW.........",
       "....wW..........",
+      "....wW..........",
+      "...wW...........",
       "...wW...........",
       "..wW............",
+      "..wW............",
       ".wW.............",
-      "ww..............",
-      "................",
-      "................",
-      "................",
-      "................",
     ],
   },
   martillo: {
@@ -386,6 +388,27 @@ const ICON_DEFS: Record<string, IconDef> = {
       "................",
       "................",
       "................",
+      "................",
+    ],
+  },
+  megafono: {
+    pal: { o: "#f2760a", W: "#7a2d12", R: "#e02424", r: "#9e2233", y: "#ffcd3b", w: "#7a4a20" },
+    rows: [
+      "...........rr...",
+      "..........rRRr.y",
+      ".....oooooRRRr..",
+      "....ooooooooRR.y",
+      "...oooooooooR...",
+      "..ooooooooooR.y.",
+      "..ooWWooooooR...",
+      "..ooWWooooooR.y.",
+      "...oooooooooR...",
+      "....ooooooooRR.y",
+      ".....oooooRRRr..",
+      "......ww..rRRr..",
+      "......ww...rr...",
+      ".....www........",
+      ".....ww.........",
       "................",
     ],
   },
@@ -2305,7 +2328,7 @@ function crystalVein(c: Ctx, rnd: () => number, x0: number, y0: number) {
  * como excavable. Cada celda varía con su semilla: nada de botones.
  */
 export function rockSceneCanvas(seed: number): HTMLCanvasElement {
-  return cachedCanvas(`rock5-${seed}`, SW, SH, (c) => {
+  return cachedCanvas(`rock6-${seed}`, SW, SH, (c) => {
     const rnd = mulberry(seed * 6151 + 29);
     // Estratos ondulados: bandas con borde irregular, no rectángulos.
     const strata = [
@@ -2374,16 +2397,31 @@ export function rockSceneCanvas(seed: number): HTMLCanvasElement {
       limb(c, x + 1, y + 4, x + 6, y + 7, 1, "#00000077");
       limb(c, x, y - 1, x + 5, y + 2, 1, "#ffffff22");
     }
-    // Pico grabado tenue en el centro: señal de «aquí se excava».
-    c.globalAlpha = 0.30;
-    limb(c, 56, 62, 70, 44, 3, "#0b0820");
-    limb(c, 55, 61, 69, 43, 1, "#a8ecff");
-    for (let i = 0; i <= 10; i++) {
-      const px = 52 + i * 2.4;
-      const py = 40 + Math.abs(i - 5) * 1.3;
-      R(c, px, py, 3, 3, "#0b0820");
-      R(c, px, py - 1, 3, 1, "#a8ecff");
+    // Pico grabado en el centro: señal de «aquí se excava». Cabeza
+    // curva de acero con dos puntas hacia abajo y mango diagonal de
+    // madera que la atraviesa: se reconoce como pico de minería.
+    c.globalAlpha = 0.42;
+    // Mango diagonal (abajo-izquierda -> centro de la cabeza).
+    limb(c, 50, 70, 65, 42, 5, "#0b0820");
+    limb(c, 50, 70, 65, 42, 3, "#9a6530");
+    limb(c, 49, 69, 64, 41, 1, "#d8a860");
+    // Cabeza curva: arco grueso que baja hasta las dos puntas.
+    for (let i = 0; i <= 14; i++) {
+      const px = 42 + i * 3.1;
+      const py = 34 + Math.pow(Math.abs(i - 7) / 7, 1.6) * 13;
+      R(c, px - 1, py - 1, 5, 6, "#0b0820");
+      R(c, px, py, 3, 4, "#9fb4c4");
+      R(c, px, py - 1, 3, 1, "#e6f2fb");
+      R(c, px, py + 3, 3, 1, "#5d7183");
     }
+    // Puntas afiladas en los extremos.
+    tri(c, 40, 45, 5, 8, "#0b0820");
+    tri(c, 41, 45, 3, 7, "#c9d9e6");
+    tri(c, 83, 45, 5, 8, "#0b0820");
+    tri(c, 84, 45, 3, 7, "#c9d9e6");
+    // Ojo central donde el mango atraviesa la cabeza.
+    R(c, 62, 36, 6, 7, "#7a4a20");
+    R(c, 63, 37, 2, 5, "#d8a860");
     c.globalAlpha = 1;
     // Estalactitas de primer plano y suelo de escombros.
     for (let x = -4; x < SW; x += 8 + rnd() * 10) {
@@ -2412,7 +2450,7 @@ export function rockSceneCanvas(seed: number): HTMLCanvasElement {
 }
 
 export function rockScene(seed: number): string {
-  const key = `rock5-${seed}`;
+  const key = `rock6-${seed}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const url = rockSceneCanvas(seed).toDataURL("image/png");

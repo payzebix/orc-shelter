@@ -16,7 +16,7 @@ validadas, verificación visual en retrato móvil).
   dormitorio, entrenamiento, biblioteca, enfermería, radio, almacén, mina. Nivel 1-5.
 - Ítems: equipo por stat, pociones, cajas de recursos, caja sorpresa; rareza por marco.
 - Incidentes: incendio, arañas de cueva, invasión; los orcos de la sala defienden.
-- Objetivos/misiones con recompensa de oro; ganancias offline 8h al 50%.
+- Objetivos/misiones con recompensa de oro; ganancias offline máximo 3h al 50%; tras más de 3h sin abrir, todos los orcos se van a dormir (sin asignar) y no se produce nada hasta reasignarlos.
 
 ## Economía (constants.json = única fuente de verdad)
 - Recursos: comida, agua, energía, oro, minerales. Consumo 0.30 comida y agua por
@@ -76,8 +76,7 @@ validadas, verificación visual en retrato móvil).
 - Tope de 20 por stat: si la tirada cae en un stat al tope no se cobra y se
   avisa; si la cantidad excede el tope se gana solo hasta 20.
 - El progreso de la hora (barra + cuenta atrás) se ve en el panel de la sala y
-  en la ficha del orco, y cuenta offline dentro del límite habitual (tope 8 h
-  al 50%: máximo 4 h de entrenamiento por ausencia). Al mejorar: flotante
+  en la ficha del orco, y la sesión pagada corre en tiempo real también offline (1 h). Al mejorar: flotante
   +N STAT sobre el orco, sonido y línea en el registro. Tabla en `training`
   de constants.json.
 
@@ -85,7 +84,15 @@ validadas, verificación visual en retrato móvil).
 - Forja: minerales/trabajador/min según nivel (0,4/0,6/0,8/1,0/1,2); total = por trabajador x orcos.
 - Entrenamiento/biblioteca: al mandar un orco se cobra el oro de una vez (según nivel de sala) y queda bloqueado 1 hora en la sala (sin reasignar, sacar ni demoler la sala). Al acabar, tirada y libre; otra hora exige mandarlo y pagar de nuevo. Sin oro no se puede mandar. Stat al tope: se devuelve lo pagado. La sesión corre en tiempo real también offline.
 - Rejilla 7x3 = 21 celdas (antes 8x3): salas más grandes. Migración de partidas de 24: las salas de la columna eliminada (7, 15, 23) se reubican en celdas libres o se reembolsa el 100% de lo invertido.
-- Excavar sala: orden taller, mina, forja primero.
+- Excavar sala: orden cocina, destilería, dormitorio, generador, taller, radio, granja, mina, gym, forja, biblioteca, enfermería, almacén.
 - Producción: sin tablero fijo por sala; flotante cada 5 s con lo generado en esos 5 s.
 - Enemigos: entran caminando y bajan/suben por las escaleras hasta la sala atacada; el combate empieza al llegar. Golpean a un defensor cada ~1,2 s (rotando) con daño flotante sobre el orco y barra de vida con cifras de cada defensor.
 - Avatar superior izquierdo: perfil del jugador con nombre de usuario editable guardado, nivel del refugio, población, salas, reclutados, enemigos derrotados, tiempo jugado y más datos.
+
+## Orden, anuncios, destierro, profundidad y offline 3h (2026-12-20)
+- Excavar sala en el orden fijado arriba; pico de minería reconocible (cabeza curva con dos puntas + mango diagonal) en roca y celdas adyacentes.
+- Botones inferiores optimizados (flexibles, táctiles, etiqueta legible); sin botón ENTRENA (se entra tocando el Gym) y ANUNCIOS al final: cada actualización se describe con fecha y hora de lanzamiento (Caracas), también las de hoy; cada actualización futura añade su entrada.
+- Aviso GIRA TU TELEFONO corto: título + una línea.
+- Desterrar orcos desde su ficha con confirmación: se va para siempre, libera cupo, su equipo vuelve al inventario; no se puede si está bloqueado entrenando ni si es el último orco.
+- Profundidad en salas: capas fondo/suelo en perspectiva/primer plano (estalactitas, cadena, borde frontal), orcos a distinta profundidad y escala por puesto, mirando a izquierda o derecha según puesto, caminando entre dos puntos de la sala e interactuando con los muebles; animación y ritmo propios por acción/sala.
+- Offline máximo 3h al 50%: si se vuelve tras más de 3h, la producción se corta a las 3h y todos los orcos quedan dormidos/sin asignar, sin producir nada hasta mandarlos a trabajar de nuevo (aviso al volver).

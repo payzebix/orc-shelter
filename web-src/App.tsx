@@ -24,7 +24,7 @@ function clearSavedGame() {
 }
 import {
 BUILD_ORDER, MAX_WORKERS, OBJECTIVES, ROOMS, TRAIN_HOUR_SEC,
-SHOP, STATS, acceptCandidate, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
+SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
 demolishRefund, demolishRoom, demolishWarnings,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
@@ -55,7 +55,7 @@ type Sheet =
   | { kind: "tienda" }
   | { kind: "mercado" }
   | { kind: "objetivos" }
-  | { kind: "entrenamiento" }
+  | { kind: "anuncios" }
   | { kind: "ajustes" }
   | { kind: "perfil" }
   | null;
@@ -530,7 +530,6 @@ export function App() {
   const nextObjective = OBJECTIVES.find((o) => !game.objectivesClaimed.includes(o.id));
   const nextProgress = nextObjective ? nextObjective.progress(game) : null;
   const firstEmpty = game.cells.findIndex((r) => r === null);
-  const trainingCell = game.cells.findIndex((r) => r?.type === "entrenamiento");
   const roomBlockValues = [...d.roomBlocks.values()];
   const kitchenNoWater = roomBlockValues.includes("sin_agua");
   const forgeBlock = roomBlockValues.includes("sin_mina")
@@ -550,9 +549,8 @@ export function App() {
     if (firstEmpty >= 0) setSheet({ kind: "build", cell: firstEmpty });
     else showToast(t(lang, "noRock"));
   };
-  // ENTRENA abre siempre Entrenamiento, nunca EXCAVAR SALA: si aún no
-  // hay sala, el propio panel lo explica y ofrece construirla allí.
-  const openTraining = () => setSheet({ kind: "entrenamiento" });
+  // Sin botón ENTRENA inferior: al entrenamiento se entra tocando
+  // la sala Gym en el refugio. El último botón es ANUNCIOS.
 
   const doReset = () => {
     clearSavedGame();
@@ -714,16 +712,15 @@ export function App() {
         className="z-30 shrink-0 border-t-4 border-black pb-safe" style={{ background: "linear-gradient(180deg,#241a4d 0%,#171233 40%,#0b0820 100%)", boxShadow: "inset 0 3px 0 rgba(92,225,255,0.35)" }}
         aria-label={t(lang, "sectionsAria")}
       >
-        <div className="flex flex-wrap items-stretch gap-1.5 px-1.5 py-1.5 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:py-1">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-stretch gap-1.5 px-2 py-2 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:gap-2 [@media(orientation:landscape)_and_(max-height:540px)]:py-1.5">
           <NavBtn icon="martillo" label={t(lang, "navBuild")} color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
           <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
-          <NavBtn icon="espadas" label={t(lang, "navTrain")} color="#8b2fc9" active={sheet?.kind === "entrenamiento"} onClick={openTraining} />
           <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
           <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <div
             aria-label={nextObjective ? t(lang, "currentObjectiveAria", { text: objectiveText(lang, nextObjective.id) }) : t(lang, "objectivesDoneAria")}
-            className="order-1 flex h-12 min-w-0 basis-full items-center gap-2 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2.5 min-[640px]:order-none min-[640px]:h-auto min-[640px]:basis-auto min-[640px]:flex-1 [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-1"
+            className="order-7 flex h-11 min-w-0 basis-full items-center gap-2 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2.5 min-[760px]:order-none min-[760px]:h-auto min-[760px]:basis-auto min-[760px]:flex-[1.6] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-[1.6]"
             style={{ boxShadow: "0 0 8px rgba(43,127,212,0.35), inset 0 2px 0 rgba(255,255,255,0.25), inset 0 -3px 0 rgba(0,0,0,0.45)" }}
           >
             <PxIcon name="pergamino" size={22} />
@@ -751,6 +748,7 @@ export function App() {
               </span>
             </span>
           </div>
+          <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" active={sheet?.kind === "anuncios"} onClick={() => setSheet({ kind: "anuncios" })} />
         </div>
       </nav>
 
@@ -797,6 +795,14 @@ export function App() {
                   ? `${Math.floor(offline.minutes / 60)} h ${Math.round(offline.minutes % 60)} min`
                   : `${Math.round(offline.minutes)} min`,
               })}
+            </p>
+            {offline.slept && (
+              <p className="mt-3 border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-2 text-center text-lg leading-5 text-[#ffcd75]" role="alert">
+                {t(lang, "offlineSlept")}
+              </p>
+            )}
+            <p className="mt-1.5 text-center text-base leading-5 text-[#8fa3c9]">
+              {t(lang, "offlineCapNote")}
             </p>
             <ul className="mt-3 space-y-1.5">
               {(Object.keys(offline.gains) as Resource[]).map((r) => (
@@ -875,9 +881,11 @@ export function App() {
             >
               {t(lang, "rotateBtn")}
             </button>
-            <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, "rotateHint")}
-            </p>
+            {t(lang, "rotateHint") && (
+              <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
+                {t(lang, "rotateHint")}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -933,6 +941,11 @@ export function App() {
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
               onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
+              onBanish={() => {
+                update((s) => banishOrc(s, sheet.id, Date.now()), { sfx: "demolish" });
+                if (assigning === sheet.id) setAssigning(null);
+                setSheet(null);
+              }}
             />
           )}
           {sheet.kind === "orcos" && (
@@ -959,34 +972,7 @@ export function App() {
               }
             />
           )}
-          {sheet.kind === "entrenamiento" && (
-            <EntrenamientoSheet
-              game={game}
-              lang={lang}
-              cell={trainingCell}
-              frame={frame}
-              onBuild={() => {
-                if (firstEmpty < 0) return;
-                update((s) => buildRoom(s, firstEmpty, "entrenamiento"), {
-                  burstCell: firstEmpty, burstKind: "build", sfx: "build",
-                });
-              }}
-              onUpgrade={() =>
-                update((s) => upgradeRoom(s, trainingCell), {
-                  burstCell: trainingCell, burstKind: "upgrade", sfx: "upgrade",
-                })
-              }
-              onDemolish={() => {
-                update((s) => demolishRoom(s, trainingCell, Date.now()), {
-                  burstCell: trainingCell, burstKind: "demolish", sfx: "demolish",
-                });
-                setSheet(null);
-              }}
-              onOrc={(id) => setSheet({ kind: "orc", id })}
-              onAssign={(orcId) => update((s) => assignOrc(s, orcId, trainingCell), { sfx: "assign" })}
-              onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
-            />
-          )}
+          {sheet.kind === "anuncios" && <AnunciosSheet lang={lang} />}
           {sheet.kind === "perfil" && (
             <PerfilSheet
               game={game}
@@ -1036,7 +1022,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "tienda": return t(lang, "shop");
     case "mercado": return t(lang, "market");
     case "objetivos": return t(lang, "questsTitle");
-    case "entrenamiento": return t(lang, "training");
+    case "anuncios": return t(lang, "newsTitle");
     case "ajustes": return t(lang, "settingsTitle");
     case "perfil": return t(lang, "profile");
   }
@@ -1117,19 +1103,19 @@ function NavBtn({
       onClick={onClick}
       aria-label={label}
       aria-current={active ? "page" : undefined}
-      className="px-btn relative order-3 flex w-[64px] shrink-0 flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 min-[640px]:order-none min-[640px]:w-[78px] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:w-16 [@media(orientation:landscape)_and_(max-height:540px)]:px-1 [@media(orientation:landscape)_and_(max-height:540px)]:py-1"
+      className="px-btn relative order-6 flex h-16 min-w-[52px] flex-1 basis-0 flex-col items-center justify-center gap-1 px-1 py-1.5 min-[760px]:order-none min-[760px]:max-w-[104px] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-14 [@media(orientation:landscape)_and_(max-height:540px)]:max-w-[96px]"
       style={{
         backgroundColor: color,
         outline: active ? "3px solid #ffcd75" : undefined,
         outlineOffset: -3,
       }}
     >
-      <PxIcon name={icon} size={32} className="[@media(orientation:landscape)_and_(max-height:540px)]:h-6 [@media(orientation:landscape)_and_(max-height:540px)]:w-6" />
-      <span className="font-pixel whitespace-nowrap px-1 text-[7px] leading-3 text-white [@media(orientation:landscape)_and_(max-height:540px)]:text-[6px]" style={{ textShadow: "1px 1px 0 #000" }}>
+      <PxIcon name={icon} size={30} className="[@media(orientation:landscape)_and_(max-height:540px)]:h-7 [@media(orientation:landscape)_and_(max-height:540px)]:w-7" />
+      <span className="font-pixel max-w-full truncate whitespace-nowrap px-0.5 text-[clamp(6px,1.7vw,8px)] leading-3 text-white" style={{ textShadow: "1px 1px 0 #000" }}>
         {pxText(label.toUpperCase())}
       </span>
       {badge !== undefined && (
-        <span className="font-pixel absolute -right-1.5 -top-1.5 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[9px] text-white" style={{ boxShadow: "2px 2px 0 rgba(0,0,0,0.6), inset 0 2px 0 rgba(255,255,255,0.45)" }}>
+        <span className="font-pixel absolute right-0.5 -top-1.5 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[9px] text-white" style={{ boxShadow: "2px 2px 0 rgba(0,0,0,0.6), inset 0 2px 0 rgba(255,255,255,0.45)" }}>
           {badge}
         </span>
       )}
@@ -1749,7 +1735,7 @@ function CandidatesList({
 }
 
 function OrcSheet({
-  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion,
+  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion, onBanish,
 }: {
   game: GameState;
   lang: Lang;
@@ -1760,7 +1746,9 @@ function OrcSheet({
   onUnassign: () => void;
   onEquip: (itemId: string) => void;
   onPotion: () => void;
+  onBanish: () => void;
 }) {
+  const [confirmBanish, setConfirmBanish] = useState(false);
   const orc = game.orcs.find((o) => o.id === orcId);
   if (!orc) return <p className="text-xl">{t(lang, "orcGone")}</p>;
   const room = orc.room !== null ? game.cells[orc.room] : null;
@@ -1896,6 +1884,59 @@ function OrcSheet({
           <PxIcon name="pocion" size={18} /> x{potions}
         </button>
       </div>
+
+      {/* Desterrar: se va para siempre y libera cupo (con confirmación;
+          bloqueado si está en sesión de entrenamiento/estudio) */}
+      {!confirmBanish ? (
+        <>
+          <button
+            type="button"
+            disabled={orcLocked(orc, Date.now())}
+            onClick={() => setConfirmBanish(true)}
+            aria-label={t(lang, "banishAria", { name: orc.name })}
+            className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#7a1e2e] py-3 text-[10px] text-white"
+          >
+            <PxIcon name="espadas" size={18} />
+            {t(lang, "banish")}
+          </button>
+          {orcLocked(orc, Date.now()) && (
+            <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, "banishLocked")}
+            </p>
+          )}
+        </>
+      ) : (
+        <div
+          className="px-frame mt-2.5 bg-[#2c1428] px-3 py-3"
+          style={{ ["--frame" as string]: "#b13e53" }}
+          role="alertdialog"
+          aria-label={t(lang, "banishQ", { name: orc.name.toUpperCase() })}
+        >
+          <p className="font-pixel text-center text-[10px] leading-5 text-white">
+            {pxText(t(lang, "banishQ", { name: orc.name.toUpperCase() }))}
+          </p>
+          <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
+            {t(lang, "banishBody", { name: orc.name })}
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={onBanish}
+              aria-label={t(lang, "banishAria", { name: orc.name })}
+              className="px-btn font-pixel flex-1 bg-[#e02424] py-3 text-[10px] text-white"
+            >
+              {t(lang, "yesBanish")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmBanish(false)}
+              className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-3 text-[10px] text-white"
+            >
+              {t(lang, "cancel")}
+            </button>
+          </div>
+        </div>
+      )}
 
       {gearInBag.length > 0 && (
         <>
@@ -2261,81 +2302,119 @@ function ObjetivosSheet({
   );
 }
 
-// Panel de ENTRENA: nunca es EXCAVAR SALA. Con sala construida muestra
-// la sala de Entrenamiento (asignar/mejorar); sin sala, explica cómo
-// funciona, ordena a los guerreros por FUE y ofrece construirla aquí.
-function EntrenamientoSheet({
-  game, lang, cell, frame, onBuild, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
-}: {
-  game: GameState;
-  lang: Lang;
-  cell: number;
-  frame: number;
-  onBuild: () => void;
-  onUpgrade: () => void;
-  onDemolish: () => void;
-  onOrc: (id: number) => void;
-  onAssign: (orcId: number) => void;
-  onUnassign: (orcId: number) => void;
-}) {
-  if (cell >= 0) {
-    return (
-      <div>
-        <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
-          <PxIcon name="espadas" size={22} />
-          {t(lang, "trainingIntro")}
-        </p>
-        <RoomSheet
-          game={game}
-          lang={lang}
-          cell={cell}
-          frame={frame}
-          onUpgrade={onUpgrade}
-          onDemolish={onDemolish}
-          onOrc={onOrc}
-          onAssign={onAssign}
-          onUnassign={onUnassign}
-        />
-      </div>
-    );
-  }
-  const cost = buildCost(game, "entrenamiento");
-  const afford = game.resources.oro >= cost;
-  const hasRock = game.cells.some((c) => c === null);
-  const warriors = [...game.orcs].sort(
-    (a, b) => effectiveStat(b, "FUE") - effectiveStat(a, "FUE"),
-  );
+
+// ------------------------------------------------------------ anuncios
+// Novedades del juego: cada actualización se describe aquí con su
+// fecha y hora de lanzamiento (hora de Caracas, aproximada en las
+// del primer día). De ahora en adelante, cada actualización añade
+// su entrada al principio de esta lista.
+interface NewsEntry {
+  date: string; // AAAA-MM-DD
+  time: string; // HH:MM Caracas
+  title: Record<Lang, string>;
+  body: Record<Lang, string>;
+}
+const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-20", time: "18:55",
+    title: { es: "Orden, pico, anuncios, destierro y profundidad", en: "Order, pickaxe, news, banishing and depth" },
+    body: {
+      es: "Excavar sala en el orden pedido (cocina → almacén), pico de minería redibujado, botones inferiores optimizados sin ENTRENA y con ANUNCIOS al final, aviso de girar el teléfono corto, desterrar orcos desde su ficha, salas con profundidad (orcos a distinta escala mirando a ambos lados, caminando entre puestos e interactuando con los muebles) y producción offline máxima de 3 h: si vuelves tras más de 3 h, todos los orcos se van a dormir y no se produce nada hasta mandarlos a trabajar.",
+      en: "Dig-a-room in the requested order (kitchen → storage), redrawn mining pickaxe, optimized bottom buttons without TRAIN and with NEWS last, short rotate-phone notice, banish orcs from their card, rooms with depth (orcs at different scales facing both ways, walking between posts and interacting with furniture) and offline production capped at 3 h: return after more than 3 h and every orc has gone to sleep, producing nothing until you send them back to work.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "18:20",
+    title: { es: "Forja, entrenamiento bloqueado, perfil y rejilla 7×3", en: "Forge, locked training, profile and 7×3 grid" },
+    body: {
+      es: "La forja consume más minerales según nivel y orcos; entrenar se cobra por adelantado y el orco queda bloqueado 1 h; daño flotante y vida de defensores en combate; producción en flotante cada 5 s sin tablero fijo; perfil del jugador en el avatar; rejilla 7×3 con salas más grandes y migración segura; el enemigo entra caminando por las escaleras hasta la sala atacada.",
+      en: "The forge uses more minerals by level and orcs; training is charged up front and locks the orc for 1 h; floating damage and defender health in combat; production as a 5-second floater with no fixed board; player profile on the avatar; 7×3 grid with bigger rooms and safe migration; enemies walk in and use the stairs to reach the attacked room.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "17:50",
+    title: { es: "Entrenamiento y biblioteca por nivel", en: "Training and library by level" },
+    body: {
+      es: "Cada hora completada hace una tirada según el nivel de la sala (FUE/AGI/Eficiencia en el gym; INT/CAR/SUE en la biblioteca), con coste en oro por nivel (10/20/35/55/80). Eficiencia es un stat nuevo: +2% de producción por punto. Tope de 20 por stat.",
+      en: "Each completed hour rolls by room level (STR/AGI/Efficiency at the gym; INT/CHA/LCK at the library), costing gold by level (10/20/35/55/80). Efficiency is a new stat: +2% production per point. Cap of 20 per stat.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "17:25",
+    title: { es: "Enemigos, misiones diarias/semanales y cocina con agua", en: "Enemies, daily/weekly quests and kitchen water" },
+    body: {
+      es: "Anuncios de eventos que se van a los 5 s; solo ajustes arriba a la derecha; cocina nv3+ consume agua y sin agua produce a la mitad; forja requiere mina y consume minerales; sala sin orcos con luces apagadas; misiones diarias, semanales y únicas con reinicio 00:00 UTC; enemigos con aspecto, vida, ataque y recompensa propios, golpes según el equipo, daño flotante, música de invasión y sonido único por enemigo.",
+      en: "Event banners fade after 5 s; only settings at top right; kitchen lv3+ uses water and produces at half rate without it; forge requires a mine and uses minerals; empty rooms have their lights off; daily, weekly and one-time quests resetting 00:00 UTC; enemies with their own look, health, attack and reward, gear-based strikes, floating damage, invasion music and a unique attack sound per enemy.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "16:40",
+    title: { es: "Música, sonidos, idioma y candidatos de radio", en: "Music, sounds, language and radio candidates" },
+    body: {
+      es: "Música chiptune, ambiente de cueva y efectos procedurales, con volúmenes en Configuración. Idioma English/Español (inglés por defecto). En el gym los orcos hacen sentadillas y flexión de bíceps. La radio deja candidatos en lista con 6 h para aceptarlos o se van.",
+      en: "Chiptune music, cave ambience and procedural effects, with volumes in Settings. English/Spanish language (English by default). Gym orcs do squats and bicep curls. The radio lists candidates with 6 h to accept them before they leave.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "15:40",
+    title: { es: "Mina de minerales", en: "Mineral mine" },
+    body: {
+      es: "Nueva sala MINA: extrae minerales que se venden en el mercado por oro. Una sala sin orcos no consume recursos ni energía.",
+      en: "New MINE room: extracts minerals to sell at the market for gold. A room with no orcs uses no resources or energy.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "14:50",
+    title: { es: "Demolición de salas (75%)", en: "Room demolition (75%)" },
+    body: {
+      es: "Al tocar una sala construida puedes demolerla y recuperar el 75% de lo gastado en construirla y mejorarla, con confirmación y avisos.",
+      en: "Tap a built room to demolish it and recover 75% of what you spent building and upgrading it, with confirmation and warnings.",
+    },
+  },
+  {
+    date: "2026-12-20", time: "12:00",
+    title: { es: "Lanzamiento de Orc Shelter", en: "Orc Shelter launch" },
+    body: {
+      es: "Refugio subterráneo neo-retro 16-bit en horizontal: excava salas, asigna orcos con habilidades, gestiona comida, agua, energía y oro, con tienda, mercado, incidentes y partida guardada.",
+      en: "Neo-retro 16-bit underground shelter in landscape: dig rooms, assign orcs with abilities, manage food, water, energy and gold, with shop, market, incidents and a saved game.",
+    },
+  },
+];
+
+function AnunciosSheet({ lang }: { lang: Lang }) {
+  const fmtDate = (date: string, time: string) => {
+    const [y = 2026, m = 1, d = 1] = date.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    const label = dt.toLocaleDateString(lang === "es" ? "es-ES" : "en-US", {
+      day: "numeric", month: "short", year: "numeric",
+    });
+    return `${label} · ${time} (Caracas)`;
+  };
   return (
     <div>
-      <p className="mb-3 flex items-start gap-2 text-xl leading-6 text-[#cdbcf5]">
-        <PxIcon name="espadas" size={24} className="mt-0.5" />
-        <span>
-          {t(lang, "trainingNone")}
-        </span>
+      <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
+        <PxIcon name="megafono" size={24} />
+        {t(lang, "newsIntro")}
       </p>
-      <button
-        type="button"
-        disabled={!afford || !hasRock}
-        onClick={onBuild}
-        aria-label={t(lang, "buildTrainingAria", { cost })}
-        className="px-btn font-pixel flex w-full items-center justify-center gap-3 bg-[#8b2fc9] py-3 text-[10px] text-white"
-      >
-        {t(lang, hasRock ? "buildTraining" : "noRockDig")}
-        {hasRock && <GoldCost amount={cost} game={game} lang={lang} />}
-      </button>
-      {!afford && hasRock && (
-        <p className="mt-2 text-center text-lg leading-5 text-[#ef7d57]">
-          {t(lang, "missingGold", { n: fmt(cost - game.resources.oro, lang) })}
-        </p>
-      )}
-      <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-        {t(lang, "warriorsBy")}
-      </h3>
-      <ul className="space-y-2">
-        {warriors.map((orc) => (
-          <OrcRow key={orc.id} game={game} lang={lang} orc={orc} frame={frame} onTap={() => onOrc(orc.id)} />
+      <ol className="space-y-2.5">
+        {NEWS.map((entry) => (
+          <li
+            key={`${entry.date}-${entry.time}-${entry.title.en}`}
+            className="border-[3px] border-black bg-[#100c26] px-3 py-2.5"
+            style={{ boxShadow: "inset 0 0 0 2px rgba(139,47,201,0.45), inset 0 2px 0 rgba(255,255,255,0.12)" }}
+          >
+            <p className="font-pixel text-[8px] leading-4 text-[#5ce1ff]">
+              {fmtDate(entry.date, entry.time)}
+            </p>
+            <h3 className="font-pixel mt-1 text-[10px] leading-5 text-white">
+              {pxText(entry.title[lang].toUpperCase())}
+            </h3>
+            <p className="mt-1 text-lg leading-5 text-[#e6defc]">
+              {entry.body[lang]}
+            </p>
+          </li>
         ))}
-      </ul>
+      </ol>
     </div>
   );
 }

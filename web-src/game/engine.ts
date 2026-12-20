@@ -58,11 +58,13 @@ export const ROOMS: Record<RoomType, RoomDef> = {
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
-/** Orden de la lista EXCAVAR SALA: primero taller, luego mina y
- *  después forja; el resto en su orden habitual. */
+/** Orden de la lista EXCAVAR SALA, fijado por el jugador:
+ *  cocina, destilería, dormitorio, generador, taller, radio, granja,
+ *  mina, gym (entrenamiento), forja, biblioteca, enfermería, almacén. */
 export const BUILD_ORDER: RoomType[] = [
-  "taller", "mina", "forja",
-  ...ROOM_TYPES.filter((type) => type !== "taller" && type !== "mina" && type !== "forja"),
+  "cocina", "destileria", "dormitorio", "generador", "taller", "radio",
+  "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria",
+  "almacen",
 ];
 
 /** Rejilla del refugio: 7 columnas x 3 filas = 21 celdas (antes
@@ -279,6 +281,7 @@ export interface GameState {
     recruited: number;
     built?: number;
     upgraded?: number;
+    banished?: number;
   };
   objectivesClaimed: string[];
   incident: Incident | null;
@@ -1234,20 +1237,35 @@ function clamp(v: number, lo: number, hi: number) {
 // ------------------------------------------------------------- offline
 
 export interface OfflineSummary {
+  /** Minutos de producción offline aplicados (tope 3 h). */
   minutes: number;
+  /** Minutos reales que estuvo fuera el jugador. */
+  awayMinutes: number;
+  /** True si volvió tras más de 3 h: los orcos se fueron a dormir
+   *  (quedan sin asignar) y no se produce nada hasta reasignarlos. */
+  slept: boolean;
   gains: Record<Resource, number>;
   /** Mejoras de entrenamiento/estudio resueltas offline. */
   trained: { name: string; stat: Stat; amount: number; cost: number }[];
 }
 
-/** Ganancias offline: producción neta, tope 8h al 50%. */
+/** Tope de generación offline: 3 horas. */
+export const OFFLINE_CAP_MIN = 3 * 60;
+
+/**
+ * Ganancias offline: producción neta al 50%, máximo 3 h. Si el
+ * jugador vuelve tras más de 3 h sin abrir, la producción se corta
+ * a las 3 h y TODOS los orcos se van a dormir: quedan sin asignar
+ * y no se produce nada más hasta mandarlos a trabajar de nuevo.
+ */
 export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   const awayMin = (now - s.lastSeen) / 60_000;
   if (awayMin < 2) {
     s.lastSeen = now;
     return null;
   }
-  const minutes = Math.min(awayMin, 8 * 60);
+  const slept = awayMin > OFFLINE_CAP_MIN;
+  const minutes = Math.min(awayMin, OFFLINE_CAP_MIN);
   const d = derived(s);
   const gains: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
   (Object.keys(gains) as Resource[]).forEach((r) => {
@@ -1281,6 +1299,18 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       });
     }
   }
+  if (slept) {
+    // Más de 3 h sin abrir: tras las 3 h de producción los orcos se
+    // fueron a dormir. Todos quedan sin asignar y el refugio no
+    // produce nada hasta que el jugador los mande a trabajar.
+    for (const orc of s.orcs) {
+      orc.room = null;
+      orc.train = 0;
+      orc.trainEndsAt = null;
+      orc.trainPaid = 0;
+    }
+    logEvent(s, "Pasaron más de 3 horas: los orcos se fueron a dormir y dejaron de producir. Mándalos a trabajar de nuevo.");
+  }
   s.lastSeen = now;
   ensureMissions(s, now);
   s.combatFx = [];
@@ -1289,7 +1319,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
   if (s.incident) s.incident = null;
-  return { minutes, gains, trained };
+  return { minutes, awayMinutes: awayMin, slept, gains, trained };
 }
 
 // ------------------------------------------------------------- acciones
@@ -1378,6 +1408,32 @@ export function assignOrc(
   orc.room = cell;
   orc.train = 0;
   return { ok: true, msg: `${orc.name} trabaja en ${ROOMS[room.type].name}.` };
+}
+
+/**
+ * Destierra a un orco: se va del refugio para siempre y libera su
+ * cupo. Su equipo vuelve al inventario. No se puede desterrar si
+ * está bloqueado en una sesión de entrenamiento/estudio.
+ */
+export function banishOrc(
+  s: GameState, orcId: number, now: number = Date.now(),
+): ActionResult {
+  const idx = s.orcs.findIndex((o) => o.id === orcId);
+  if (idx < 0) return { ok: false, msg: "Orco no encontrado." };
+  const orc = s.orcs[idx]!;
+  if (orcLocked(orc, now)) {
+    return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
+  }
+  if (s.orcs.length <= 1) {
+    return { ok: false, msg: "No puedes desterrar al último orco de la tribu." };
+  }
+  for (const itemId of Object.values(orc.equip)) {
+    if (itemId) s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
+  }
+  s.orcs.splice(idx, 1);
+  s.counters.banished = (s.counters.banished ?? 0) + 1;
+  logEvent(s, `${orc.name} fue desterrado y abandonó el refugio para siempre.`);
+  return { ok: true, msg: `${orc.name} fue desterrado.` };
 }
 
 /** Acepta un candidato de la radio: entra a la tribu si hay cupo;

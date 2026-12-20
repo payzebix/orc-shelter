@@ -217,7 +217,7 @@
     "minerales": 1.5
   },
   "market_fluctuation": 0.35,
-  "offline_cap_hours": 8,
+  "offline_cap_hours": 3,
   "offline_rate": 0.5,
   "demolish_refund": 0.75,
   "stat_factor": "0.5 + 0.05 * stat",
@@ -488,5 +488,22 @@
     "mina",
     "forja"
   ],
-  "production_display": "sin tablero fijo: flotante cada 5s con lo generado en esos 5s"
+  "production_display": "sin tablero fijo: flotante cada 5s con lo generado en esos 5s",
+  "offline_after_cap": "todos los orcos se van a dormir (sin asignar) y no se produce nada hasta reasignarlos",
+  "build_order": [
+    "cocina",
+    "destileria",
+    "dormitorio",
+    "generador",
+    "taller",
+    "radio",
+    "granja",
+    "mina",
+    "entrenamiento",
+    "forja",
+    "biblioteca",
+    "enfermeria",
+    "almacen"
+  ],
+  "banish_orc": "desde la ficha, con confirmacion; libera cupo, equipo vuelve al inventario; no si esta bloqueado entrenando ni si es el ultimo orco"
 }
