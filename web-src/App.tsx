@@ -23,13 +23,13 @@ function clearSavedGame() {
   }
 }
 import {
-BUILD_ORDER, MAX_WORKERS, OBJECTIVES, ROOMS, TRAIN_HOUR_SEC,
+BUILD_ORDER, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, ROOMS, STORAGE_PER_LEVEL, TRAIN_HOUR_SEC,
 SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
-demolishRefund, demolishRoom, demolishWarnings,
+demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
-rejectCandidate, roomEnergyUse, roomInvested,
+rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
 newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingOutcomes, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -656,7 +656,13 @@ export function App() {
         {game.incident && (
           <div className="border-t-2 border-black bg-[#b13e53] px-3 py-1.5 text-center" role="alert">
             <span className="font-pixel px-blink text-[9px] text-white">
-              {pxText(t(lang, game.incident.phase === "arriving" ? "incidentArriving" : "incidentBanner", {
+              {pxText(t(lang, game.incident.phase === "arriving"
+                ? "incidentArriving"
+                : roomWorkers(game, game.incident.cell).some(
+                      (o) => o.health > 5 && (o.arrivesAt ?? 0) <= Date.now(),
+                    )
+                  ? "incidentBanner"
+                  : "incidentRoomHit", {
                 incident: incidentName(lang, game.incident.type),
                 room: game.cells[game.incident.cell]
                   ? roomName(lang, game.cells[game.incident.cell]!.type).toUpperCase()
@@ -908,6 +914,16 @@ export function App() {
               frame={frame}
               onUpgrade={() =>
                 update((s) => upgradeRoom(s, sheet.cell), {
+                  burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade",
+                })
+              }
+              onRebuild={() =>
+                update((s) => rebuildRoom(s, sheet.cell), {
+                  burstCell: sheet.cell, burstKind: "build", sfx: "build",
+                })
+              }
+              onRepair={() =>
+                update((s) => repairRoom(s, sheet.cell), {
                   burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade",
                 })
               }
@@ -1182,10 +1198,20 @@ function BuildSheet({
   onBuild: (type: RoomType) => void;
 }) {
   void cell;
+  const required = digRequiredLevel(game);
+  const level = playerLevel(game);
+  const locked = level < required;
   return (
     <div>
-      <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
+      <p className="mb-1 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "goldAvailable", { gold: fmt(game.resources.oro, lang) })}
+      </p>
+      <p
+        className={`mb-3 flex items-center gap-1.5 text-xl leading-6 ${locked ? "text-[#ff6b7a]" : "text-[#a7f070]"}`}
+        role={locked ? "alert" : undefined}
+      >
+        <PxIcon name="pergamino" size={18} />
+        {t(lang, locked ? "digLevelReq" : "digLevelOk", { req: required, level })}
       </p>
       <ul className="space-y-2">
         {BUILD_ORDER.map((type) => {
@@ -1208,12 +1234,14 @@ function BuildSheet({
               </div>
               <button
                 type="button"
-                disabled={!afford}
+                disabled={!afford || locked}
                 onClick={() => onBuild(type)}
-                aria-label={t(lang, "buildAria", { room: roomName(lang, type), cost })}
+                aria-label={locked
+                  ? t(lang, "digLevelReq", { req: required, level })
+                  : t(lang, "buildAria", { room: roomName(lang, type), cost })}
                 className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
               >
-                {t(lang, "buildBtn")}
+                {locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
                 <span className="mt-1 flex justify-center">
                   <GoldCost amount={cost} game={game} lang={lang} />
                 </span>
@@ -1268,7 +1296,7 @@ function OrcRow({
 }
 
 function RoomSheet({
-  game, lang, cell, frame, onUpgrade, onDemolish, onOrc, onAssign, onUnassign,
+  game, lang, cell, frame, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
   onAcceptCandidate, onRejectCandidate,
 }: {
   game: GameState;
@@ -1276,6 +1304,8 @@ function RoomSheet({
   cell: number;
   frame: number;
   onUpgrade: () => void;
+  onRebuild: () => void;
+  onRepair: () => void;
   onDemolish: () => void;
   onOrc: (id: number) => void;
   onAssign: (orcId: number) => void;
@@ -1316,7 +1346,7 @@ function RoomSheet({
               )}
             </p>
           )}
-          {workers.length === 0 && room.type !== "almacen" && (
+          {!room.ruined && workers.length === 0 && room.type !== "almacen" && (
             <p className="flex items-center gap-1.5 text-xl leading-6 text-[#8fa3c9]">
               <PxIcon name="silencio" size={18} />
               {t(lang, "lightsOff")}
@@ -1375,7 +1405,7 @@ function RoomSheet({
             <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "capPlus", { n: 4 * room.level })}</p>
           )}
           {room.type === "almacen" && (
-            <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: 200 * room.level })}</p>
+            <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: STORAGE_PER_LEVEL * room.level })}</p>
           )}
           {room.type === "radio" && (
             <div className="mt-1">
@@ -1383,12 +1413,71 @@ function RoomSheet({
                 {t(lang, "recruitSignal")} {game.orcs.length >= d.cap ? t(lang, "noCap") : ""}
               </p>
               <Bar value={game.radioProgress} max={240} color="#5ce1ff" />
+              {(game.candidates?.length ?? 0) >= MAX_CANDIDATES && (
+                <p className="font-pixel mt-1 text-[8px] leading-4 text-[#ffcd75]" role="alert">
+                  {pxText(t(lang, "radioFull"))}
+                </p>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {isTrainingRoom(room.type) && (
+      {/* Vida de la sala: un enemigo sin defensores dentro la golpea */}
+      <div className="mt-3">
+        <p className="flex items-center justify-between text-lg leading-5">
+          <span className={room.ruined ? "font-pixel text-[9px] text-[#ff6b7a]" : "text-[#cdbcf5]"}>
+            {room.ruined
+              ? pxText(t(lang, "roomRuined"))
+              : t(lang, "roomHp", {
+                  hp: Math.ceil(room.hp ?? roomMaxHp(room.level)),
+                  max: roomMaxHp(room.level),
+                })}
+          </span>
+          {!room.ruined && (
+            <span className="font-pixel text-[9px] text-[#ff8fa3]">
+              {Math.ceil(room.hp ?? roomMaxHp(room.level))}/{roomMaxHp(room.level)}
+            </span>
+          )}
+        </p>
+        <Bar
+          value={room.ruined ? 0 : (room.hp ?? roomMaxHp(room.level))}
+          max={roomMaxHp(room.level)}
+          color={room.ruined ? "#b13e53" : "#e04a4a"}
+        />
+        {room.ruined ? (
+          <>
+            <p className="mt-1.5 text-lg leading-5 text-[#ff8fa3]" role="alert">
+              {t(lang, "roomRuinedDesc")}
+            </p>
+            <button
+              type="button"
+              disabled={game.resources.oro < rebuildCost(room.level)}
+              onClick={onRebuild}
+              aria-label={t(lang, "rebuildAria", { room: roomName(lang, room.type), cost: rebuildCost(room.level) })}
+              className="px-btn font-pixel mt-2 flex w-full items-center justify-center gap-3 bg-[#f2760a] py-3 text-[10px] text-[#100c26]"
+            >
+              <PxIcon name="martillo" size={18} />
+              {t(lang, "rebuildBtn")}
+              <GoldCost amount={rebuildCost(room.level)} game={game} lang={lang} />
+            </button>
+          </>
+        ) : repairCost(room) > 0 ? (
+          <button
+            type="button"
+            disabled={game.resources.oro < repairCost(room)}
+            onClick={onRepair}
+            aria-label={t(lang, "repairAria", { room: roomName(lang, room.type), cost: repairCost(room) })}
+            className="px-btn font-pixel mt-2 flex w-full items-center justify-center gap-3 bg-[#f2760a] py-2.5 text-[10px] text-[#100c26]"
+          >
+            <PxIcon name="martillo" size={18} />
+            {t(lang, "repairBtn")}
+            <GoldCost amount={repairCost(room)} game={game} lang={lang} />
+          </button>
+        ) : null}
+      </div>
+
+      {!room.ruined && isTrainingRoom(room.type) && (
         <div
           className="px-frame mt-3 bg-[#100c26] px-3 py-2.5"
           style={{ ["--frame" as string]: def.frame }}
@@ -1450,7 +1539,7 @@ function RoomSheet({
         </div>
       )}
 
-      {room.type === "radio" && (
+      {!room.ruined && room.type === "radio" && (
         <CandidatesList
           game={game}
           lang={lang}
@@ -1462,7 +1551,7 @@ function RoomSheet({
 
       <button
         type="button"
-        disabled={maxed || game.resources.oro < cost}
+        disabled={maxed || room.ruined || game.resources.oro < cost}
         onClick={onUpgrade}
         aria-label={maxed ? t(lang, "maxLevelAria") : t(lang, "upgradeAria", { room: roomName(lang, room.type), level: room.level + 1, cost })}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
@@ -1549,7 +1638,7 @@ function RoomSheet({
         </div>
       )}
 
-      {room.type !== "almacen" && (
+      {!room.ruined && room.type !== "almacen" && (
         <>
           <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
             {t(lang, "working", { n: workers.length, max: MAX_WORKERS })}
@@ -1673,8 +1762,13 @@ function CandidatesList({
   return (
     <div className="mt-4">
       <h3 className="font-pixel mb-2 text-[9px] text-[#ffcd75]">
-        {t(lang, "candidatesTitle", { n: candidates.length })}
+        {t(lang, "candidatesTitle", { n: candidates.length, max: MAX_CANDIDATES })}
       </h3>
+      {candidates.length >= MAX_CANDIDATES && (
+        <p className="mb-2 border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1.5 text-lg leading-5 text-[#ffcd75]" role="alert">
+          {t(lang, "candidatesFull", { max: MAX_CANDIDATES })}
+        </p>
+      )}
       {candidates.length === 0 ? (
         <p className="text-lg leading-5 text-[#cdbcf5]">{t(lang, "noCandidates")}</p>
       ) : (
@@ -1757,7 +1851,7 @@ function OrcSheet({
   const gearInBag = SHOP.filter((i) => i.kind === "equipo" && (game.inventory[i.id] ?? 0) > 0);
   const roomsWithSpace = game.cells
     .map((r, i) => ({ r, i }))
-    .filter(({ r, i }) => r && r.type !== "almacen" && i !== orc.room && roomWorkers(game, i).length < MAX_WORKERS);
+    .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && i !== orc.room && roomWorkers(game, i).length < MAX_WORKERS);
 
   return (
     <div>
@@ -2305,16 +2399,23 @@ function ObjetivosSheet({
 
 // ------------------------------------------------------------ anuncios
 // Novedades del juego: cada actualización se describe aquí con su
-// fecha y hora de lanzamiento (hora de Caracas, aproximada en las
-// del primer día). De ahora en adelante, cada actualización añade
-// su entrada al principio de esta lista.
+// fecha y hora de lanzamiento. De ahora en adelante, cada
+// actualización añade su entrada al principio de esta lista.
 interface NewsEntry {
   date: string; // AAAA-MM-DD
-  time: string; // HH:MM Caracas
+  time: string; // HH:MM
   title: Record<Lang, string>;
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-20", time: "19:40",
+    title: { es: "Balance y salas con vida", en: "Balance and rooms with health" },
+    body: {
+      es: "El Almacén suma +50 de almacenamiento por nivel. La radio admite máximo 5 candidatos en espera. Producción de todas las salas -20% y precios +30% (construir, mejorar, tienda y entrenamiento; la venta en el mercado no cambia). Excavar pide nivel de usuario creciente: hasta 6 salas sin requisito, la 7ª pide nivel 2, la 8ª nivel 3 y así. Enemigos con +15% de vida y +20% de daño. Cada sala tiene vida según su nivel: si un enemigo ataca una sala sin orcos defensores, cada golpe baja la vida de la sala y puede arruinarla; reconstruirla cuesta oro según su nivel (50/100/175/275/400) desde su panel, y una sala dañada se puede reparar. Un orco solo empieza a pegarle al enemigo cuando entra físicamente a la sala, nunca desde fuera.",
+      en: "Storage adds +50 storage per level. The radio holds at most 5 waiting candidates. All room production -20% and prices +30% (building, upgrading, shop and training; market selling is unchanged). Digging requires a growing user level: up to 6 rooms with no extra requirement, the 7th needs level 2, the 8th level 3, and so on. Enemies have +15% health and +20% damage. Every room has health by level: if an enemy attacks a room with no orc defenders inside, each hit lowers the room's health and can ruin it; rebuilding costs gold by level (50/100/175/275/400) from its panel, and a damaged room can be repaired. An orc only starts hitting the enemy once it has physically entered the room, never from outside.",
+    },
+  },
   {
     date: "2026-12-20", time: "19:15",
     title: { es: "Guía completa en /docs", en: "Full guide at /docs" },
@@ -2396,7 +2497,7 @@ function AnunciosSheet({ lang }: { lang: Lang }) {
     const label = dt.toLocaleDateString(lang === "es" ? "es-ES" : "en-US", {
       day: "numeric", month: "short", year: "numeric",
     });
-    return `${label} · ${time} (Caracas)`;
+    return `${label} · ${time}`;
   };
   return (
     <div>

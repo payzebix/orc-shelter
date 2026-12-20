@@ -26,7 +26,7 @@ validadas, verificación visual en retrato móvil).
   mantienen aunque estén vacíos.
 - Producción base/min por trabajador (stat 5): cocina/destilería 1.3, granja 0.9,
   generador 1.0, forja 0.9 oro, taller 0.7 oro, mina 1.0 minerales (FUE, coste
-  base 250, energía 2; almacenamiento de minerales 200, +200 por almacén). Con un
+  base 250, energía 2; almacenamiento de minerales 200, +50 por nivel de almacén). Con un
   minero FUE 5: 0.75 minerales/min ≈ 1.1 oro/min al vender, mejor que la forja
   pero exige pasar por el mercado. Mejora de sala: producción x1.4/nivel,
   coste x1.9/nivel. Construir: coste crece x1.12 por sala ya construida.
@@ -96,3 +96,12 @@ validadas, verificación visual en retrato móvil).
 - Desterrar orcos desde su ficha con confirmación: se va para siempre, libera cupo, su equipo vuelve al inventario; no se puede si está bloqueado entrenando ni si es el último orco.
 - Profundidad en salas: capas fondo/suelo en perspectiva/primer plano (estalactitas, cadena, borde frontal), orcos a distinta profundidad y escala por puesto, mirando a izquierda o derecha según puesto, caminando entre dos puntos de la sala e interactuando con los muebles; animación y ritmo propios por acción/sala.
 - Offline máximo 3h al 50%: si se vuelve tras más de 3h, la producción se corta a las 3h y todos los orcos quedan dormidos/sin asignar, sin producir nada hasta mandarlos a trabajar de nuevo (aviso al volver).
+
+## Balance y salas con vida (2026-12-20)
+- Almacén: +50 de almacenamiento por nivel (antes +200).
+- Radio: lista de espera máxima de 5 candidatos; con 5 esperando no genera más hasta aceptar/rechazar/expirar alguno, y lo indica en el panel.
+- Producción de todas las salas productoras -20% (`production_mult` 0.8) y precios que paga el jugador +30% (`price_mult` 1.3: construir, mejorar, tienda, entrenamiento/biblioteca; venta en mercado sin cambio). Para que el inicio siga viable, los orcos iniciales de cocina/destilería tienen AGI 9/7 e INT 9/7: neto inicial comida/agua +0,07/min y energía +0,54/min (verificado por prueba del motor).
+- Excavar requiere nivel de usuario creciente: hasta 6 salas sin requisito extra, la 7ª pide nivel 2, la 8ª nivel 3, la 9ª nivel 4 (nivel requerido = salas tras excavar − 5, mínimo 1). La lista de excavar muestra el requisito y bloquea si no se cumple.
+- Enemigos: +15% de vida y +20% de daño en todos (ver `enemies` en constants.json).
+- Salas con vida según nivel (100/160/240/340/460). Cada golpe de un enemigo a una sala SIN orcos defensores dentro baja la vida de la sala (x4 el daño a un orco, barra de vida visible durante el ataque y daño flotante). A 0 la sala queda ARRUINADA: no produce ni funciona (sin cupo, almacenamiento ni consumo), se ve destruida con escombros y reconstruirla cuesta oro según su nivel (50/100/175/275/400) desde su panel, conservando tipo y nivel. Una sala dañada sin arruinar se puede reparar a vida completa por un coste proporcional. Con orcos defendiendo dentro, el enemigo golpea a los orcos, no a la sala.
+- Defensa: un orco solo empieza a pegarle al enemigo (y a recibir golpes) cuando ha entrado físicamente a la sala atacada, según el tiempo que tarda caminando hasta ella; nunca desde fuera ni por el camino. Mientras llega, el enemigo golpea la sala.

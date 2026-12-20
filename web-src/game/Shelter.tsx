@@ -11,13 +11,13 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, enemyOf, roomStatus, roomWorkers, weaponKind,
+MAX_WORKERS, ROOMS, enemyOf, roomMaxHp, roomStatus, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { roomName, roomShort, statCode, t, type Lang } from "./i18n";
+import { roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 
 export interface Walker {
   id: number; // id del orco
@@ -286,6 +286,63 @@ export function Shelter({
         const workers = roomWorkers(g, cell);
         const working = workers.length > 0;
         const phase = cell * 1.37;
+
+        // Sala arruinada: escombros, velo de polvo y cartel. No
+        // produce ni se enciende hasta reconstruirla desde su panel.
+        if (room?.ruined) {
+          const { x: cellX } = cellXY(cell);
+          ctx.fillStyle = "rgba(10,6,18,0.72)";
+          ctx.fillRect(cellX, cellY, cellW, cellH);
+          // Grietas y montones de escombro deterministas por celda.
+          ctx.strokeStyle = "rgba(0,0,0,0.8)";
+          ctx.lineWidth = 2;
+          for (let i = 0; i < 4; i++) {
+            const gx = cellX + cellW * (0.14 + ((cell * 31 + i * 23) % 70) / 100);
+            ctx.beginPath();
+            ctx.moveTo(gx, cellY + cellH * 0.08);
+            ctx.lineTo(gx + cellW * 0.05, cellY + cellH * 0.34);
+            ctx.lineTo(gx - cellW * 0.03, cellY + cellH * 0.58);
+            ctx.stroke();
+          }
+          for (let i = 0; i < 9; i++) {
+            const rx = cellX + cellW * (0.06 + ((cell * 17 + i * 29) % 86) / 100);
+            const rw = cellW * (0.07 + ((i * 13) % 8) / 100);
+            const rh = cellH * (0.05 + ((i * 7) % 6) / 100);
+            ctx.fillStyle = i % 2 ? "#3a3350" : "#2a2440";
+            ctx.fillRect(rx, cellY + cellH * 0.9 - rh, rw, rh);
+            ctx.fillStyle = "rgba(201,217,230,0.35)";
+            ctx.fillRect(rx, cellY + cellH * 0.9 - rh, rw, 2);
+          }
+          // Humo tenue subiendo de los escombros.
+          for (let i = 0; i < 4; i++) {
+            const cyc = ((t * 0.00012 + i / 4 + phase * 0.1) % 1 + 1) % 1;
+            ctx.globalAlpha = 0.22 * (1 - cyc);
+            ctx.fillStyle = "#8fa3c9";
+            ctx.beginPath();
+            ctx.arc(
+              cellX + cellW * (0.3 + i * 0.14) + Math.sin(cyc * 5 + i) * 4,
+              cellY + cellH * (0.78 - cyc * 0.4),
+              cellW * (0.03 + cyc * 0.05), 0, Math.PI * 2,
+            );
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+          const label = tr(drawLang, "roomRuined");
+          ctx.font = `${Math.max(9, Math.round(cellW * 0.062))}px "Press Start 2P", monospace`;
+          const tw = ctx.measureText(label).width + 16;
+          const lx = cellX + (cellW - tw) / 2;
+          const ly = cellY + cellH * 0.42;
+          ctx.fillStyle = "#1a0d14";
+          ctx.fillRect(lx, ly, tw, 22);
+          ctx.strokeStyle = "#b13e53";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(lx, ly, tw, 22);
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#ff6b7a";
+          ctx.fillText(label, cellX + cellW / 2, ly + 15);
+          ctx.textAlign = "left";
+          return;
+        }
 
         // Sala sin uso = luces apagadas: velo frío oscuro sobre toda
         // la celda, sin halo cálido ni antorchas. El almacén es
@@ -731,7 +788,8 @@ export function Shelter({
         const { x: cellX, y: cellY } = cellXY(orc.room);
         if (!inView(cellY)) return;
         const post = postFrac(Math.max(0, idx));
-        const incidentHere = g.incident?.cell === orc.room && g.incident.phase !== "arriving";
+        const incidentHere = g.incident?.cell === orc.room && g.incident.phase !== "arriving" &&
+          (orc.arrivesAt ?? 0) <= Date.now();
         // Interacción con la sala: cada orco trabaja en su puesto,
         // luego camina a un segundo punto (mueble/estantería/barril),
         // trabaja ahí mirando al otro lado y vuelve. Ciclo de 16 s
@@ -1258,6 +1316,56 @@ export function Shelter({
           }
           ctx.globalAlpha = 1;
           ctx.textAlign = "left";
+          // Vida de la sala: visible mientras el enemigo la golpea
+          // (sin defensores dentro). Con defensores, golpea orcos.
+          const roomHere = g.cells[inc.cell];
+          const defendersInside = roomWorkers(g, inc.cell).some(
+            (o) => o.health > 5 && (o.arrivesAt ?? 0) <= Date.now(),
+          );
+          if (!arriving && roomHere && !defendersInside) {
+            const maxHp = roomMaxHp(roomHere.level);
+            const hp = Math.max(0, roomHere.hp ?? maxHp);
+            const rbw = cellW * 0.62;
+            const rbx = cellX + (cellW - rbw) / 2;
+            const rby = cellY + cellH * 0.16;
+            ctx.textAlign = "center";
+            ctx.font = `${Math.max(7, Math.round(cellW * 0.04))}px "Press Start 2P", monospace`;
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = "#0b0820";
+            const hpLabel = `${roomShort(drawLang, roomHere.type)} ${Math.ceil(hp)}/${maxHp}`;
+            ctx.strokeText(hpLabel, cellX + cellW / 2, rby - 4);
+            ctx.fillStyle = "#ff8fa3";
+            ctx.fillText(hpLabel, cellX + cellW / 2, rby - 4);
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(rbx - 2, rby - 2, rbw + 4, 13);
+            ctx.fillStyle = "#3a0d14";
+            ctx.fillRect(rbx, rby, rbw, 9);
+            const rfrac = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+            ctx.fillStyle = rfrac > 0.5 ? "#e04a4a" : rfrac > 0.25 ? "#f2760a" : "#ffcd3b";
+            ctx.fillRect(rbx, rby, rbw * rfrac, 9);
+            ctx.fillStyle = "rgba(255,255,255,0.35)";
+            ctx.fillRect(rbx, rby, rbw * rfrac, 3);
+            ctx.textAlign = "left";
+            // Daño flotante sobre la sala en cada golpe.
+            for (const fx of g.roomFx ?? []) {
+              if (fx.cell !== inc.cell) continue;
+              const age = nowMs - fx.at;
+              if (age < 0 || age > 1300) continue;
+              const k = age / 1300;
+              const off = ((fx.id * 37) % 5 - 2) * cellW * 0.06;
+              ctx.globalAlpha = k < 0.15 ? k / 0.15 : 1 - Math.max(0, k - 0.6) / 0.4;
+              ctx.font = `${Math.max(10, Math.round(cellW * 0.075))}px "Press Start 2P", monospace`;
+              ctx.textAlign = "center";
+              ctx.lineWidth = 4;
+              ctx.strokeStyle = "#0b0820";
+              const fxY = cellY + cellH * 0.34 - k * cellH * 0.2;
+              ctx.strokeText(`-${fx.dmg}`, cellX + cellW / 2 + off, fxY);
+              ctx.fillStyle = "#ff6b7a";
+              ctx.fillText(`-${fx.dmg}`, cellX + cellW / 2 + off, fxY);
+            }
+            ctx.globalAlpha = 1;
+            ctx.textAlign = "left";
+          }
         }
       }
 
@@ -1555,6 +1663,7 @@ export function Shelter({
             level={room?.level ?? 0}
             workers={room ? roomWorkers(game, cell).length : 0}
             block={room ? roomStatus(game, cell).block : null}
+            ruined={!!room?.ruined}
             powered={powered.has(cell)}
             incidentType={game.incident?.cell === cell ? game.incident.type : null}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
@@ -1607,7 +1716,7 @@ export function Shelter({
 }
 
 const CellOverlay = memo(function CellOverlay({
-  cell, cols, roomType, level, workers, block, powered,
+  cell, cols, roomType, level, workers, block, ruined, powered,
   incidentType, adjacent, candidates, lang, onTap,
 }: {
   cell: number;
@@ -1618,6 +1727,7 @@ const CellOverlay = memo(function CellOverlay({
   level: number;
   workers: number;
   block: RoomBlock;
+  ruined: boolean;
   powered: boolean;
   incidentType: string | null;
   adjacent: boolean;
@@ -1664,7 +1774,7 @@ const CellOverlay = memo(function CellOverlay({
       <button
         type="button"
         onClick={() => onTap(cell)}
-        aria-label={t(lang, "roomCellAria", { room: roomName(lang, roomType as RoomType), level, workers, max: MAX_WORKERS }) + (noPower ? t(lang, "noEnergySuffix") : "") + (incidentType ? t(lang, "incidentSuffix") : "")}
+        aria-label={t(lang, "roomCellAria", { room: roomName(lang, roomType as RoomType), level, workers, max: MAX_WORKERS }) + (ruined ? `, ${t(lang, "roomRuined").toLowerCase()}` : "") + (noPower ? t(lang, "noEnergySuffix") : "") + (incidentType ? t(lang, "incidentSuffix") : "")}
         className="absolute inset-0"
       />
       <div
@@ -1689,12 +1799,12 @@ const CellOverlay = memo(function CellOverlay({
           {candidates}
         </span>
       )}
-      {workers === 0 && roomType !== "almacen" && (
+      {!ruined && workers === 0 && roomType !== "almacen" && (
         <span className="iron-badge font-pixel pointer-events-none absolute bottom-[16%] left-1 px-1.5 py-0.5 text-[7px] text-[#ffcd75]">
           {t(lang, "noOrcsBadge")}
         </span>
       )}
-      {block && workers > 0 && (
+      {block && block !== "arruinada" && workers > 0 && (
         <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
           <img
             src={iconSprite(block === "sin_agua" ? "agua" : "minerales")}

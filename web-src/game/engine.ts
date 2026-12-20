@@ -1,8 +1,12 @@
 // Orc Shelter — motor del juego.
-// Constantes EXACTAS de ~/workspace/orc-shelter/constants.json (diseño +
-// economía + auditoría 2026-12-20). No cambiar números sin rehacer la
-// auditoría: inicio neto comida/agua +0.15/min, energía +0.45/min, sin
-// arbitraje tienda/mercado (venta máx 0.81 < compra 0.90).
+// Constantes en ~/workspace/orc-shelter/constants.json. Balance
+// 2026-12-20 (pedido del jugador): producción -20% (PROD_MULT 0.8),
+// precios que paga el jugador +30% (PRICE_MULT 1.3 en construir,
+// mejorar, tienda y entrenamiento; la venta en mercado no cambia),
+// almacén +50/nivel, radio máx. 5 candidatos, enemigos +15% vida y
+// +20% daño, salas con vida propia que pueden quedar arruinadas.
+// Inicio neto con los stats iniciales ajustados: comida/agua
+// ≈ +0.07/min, energía ≈ +0.54/min (positivo, verificado por prueba).
 
 export type Stat = "FUE" | "AGI" | "INT" | "CAR" | "SUE" | "EFI";
 export type Resource = "comida" | "agua" | "energia" | "oro" | "minerales";
@@ -52,8 +56,8 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga oro por adelantado y queda bloqueado 1 hora; al acabar, tirada según el nivel: FUE, AGI o Eficiencia." },
   biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Manda un orco: paga oro por adelantado y queda bloqueado 1 hora; al acabar, tirada según el nivel: INT, CAR o SUE." },
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
-  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu. Rinde con CAR." },
-  almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+200 de almacenamiento por nivel. Sin puestos." },
+  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando). Rinde con CAR." },
+  almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+50 de almacenamiento por nivel. Sin puestos." },
   mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.0, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
@@ -91,6 +95,14 @@ export const STORAGE_BASE: Record<"comida" | "agua" | "energia" | "minerales", n
 export const UPGRADE_PROD_MULT = 1.4;
 export const BUILD_COST_GROWTH = 1.12;
 export const UPGRADE_COST_MULT = 1.9;
+/** Balance 2026-12-20: producción de todas las salas productoras
+ *  -20% y precios que paga el jugador +30% (construir, mejorar,
+ *  tienda, entrenamiento/biblioteca). La venta en el mercado y las
+ *  recompensas no cambian. */
+export const PROD_MULT = 0.8;
+export const PRICE_MULT = 1.3;
+/** Almacenamiento extra por nivel de Almacén (antes 200). */
+export const STORAGE_PER_LEVEL = 50;
 /** Fluctuación horaria del mercado: precio base ±35%. */
 export const MARKET_FLUCTUATION = 0.35;
 /** Tasa de producción offline (50% de la neta, tope OFFLINE_CAP_MIN). */
@@ -108,14 +120,14 @@ export interface ShopItem {
 }
 
 export const SHOP: ShopItem[] = [
-  { id: "caja_comida", name: "Caja de comida", price: 45, desc: "+50 de comida al instante", kind: "recurso", resource: "comida", amount: 50 },
-  { id: "caja_agua", name: "Caja de agua", price: 45, desc: "+50 de agua al instante", kind: "recurso", resource: "agua", amount: 50 },
-  { id: "pocion_salud", name: "Poción de salud", price: 60, desc: "+50 de salud a un orco (desde su tarjeta)", kind: "pocion" },
-  { id: "hacha_hierro", name: "Hacha de hierro", price: 150, desc: "+2 FUE al orco que la lleve", kind: "equipo", stat: "FUE" },
-  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 150, desc: "+2 INT al orco que lo lleve", kind: "equipo", stat: "INT" },
-  { id: "botas_rapidas", name: "Botas rápidas", price: 150, desc: "+2 AGI al orco que las lleve", kind: "equipo", stat: "AGI" },
-  { id: "collar_jefe", name: "Collar de jefe", price: 150, desc: "+2 CAR al orco que lo lleve", kind: "equipo", stat: "CAR" },
-  { id: "caja_sorpresa", name: "Caja sorpresa", price: 300, desc: "Equipo, poción, recursos u oro… a la suerte", kind: "sorpresa" },
+  { id: "caja_comida", name: "Caja de comida", price: 59, desc: "+50 de comida al instante", kind: "recurso", resource: "comida", amount: 50 },
+  { id: "caja_agua", name: "Caja de agua", price: 59, desc: "+50 de agua al instante", kind: "recurso", resource: "agua", amount: 50 },
+  { id: "pocion_salud", name: "Poción de salud", price: 78, desc: "+50 de salud a un orco (desde su tarjeta)", kind: "pocion" },
+  { id: "hacha_hierro", name: "Hacha de hierro", price: 195, desc: "+2 FUE al orco que la lleve", kind: "equipo", stat: "FUE" },
+  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 195, desc: "+2 INT al orco que lo lleve", kind: "equipo", stat: "INT" },
+  { id: "botas_rapidas", name: "Botas rápidas", price: 195, desc: "+2 AGI al orco que las lleve", kind: "equipo", stat: "AGI" },
+  { id: "collar_jefe", name: "Collar de jefe", price: 195, desc: "+2 CAR al orco que lo lleve", kind: "equipo", stat: "CAR" },
+  { id: "caja_sorpresa", name: "Caja sorpresa", price: 390, desc: "Equipo, poción, recursos u oro… a la suerte", kind: "sorpresa" },
 ];
 
 export const MARKET_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
@@ -152,6 +164,10 @@ export interface Orc {
   trainEndsAt?: number | null;
   trainPaid?: number; // oro pagado por la sesión (reembolso si stat al tope)
   trainLevel?: number; // nivel de sala al pagar (manda la tirada)
+  /** Momento en que el orco ENTRA físicamente a su sala tras caminar
+   *  hasta ella. Hasta entonces no defiende: un enemigo en esa sala
+   *  golpea la sala, no a él, y él no le pega desde fuera. */
+  arrivesAt?: number | null;
 }
 
 export interface Room {
@@ -160,7 +176,41 @@ export interface Room {
   /** Oro total pagado por esta sala (construcción + mejoras).
    *  Ausente en partidas anteriores a la demolición: se estima. */
   invested?: number;
+  /** Vida actual de la sala. Un enemigo que ataca una sala sin
+   *  orcos defensores la golpea a ella; a 0 queda arruinada.
+   *  Ausente en partidas anteriores = vida completa. */
+  hp?: number;
+  /** Arruinada: no produce ni funciona hasta reconstruirla (oro
+   *  según nivel, desde su panel). */
+  ruined?: boolean;
 }
+
+/** Vida máxima de una sala según su nivel (nv1..nv5). */
+export const ROOM_HP: Record<number, number> = {
+  1: 100, 2: 160, 3: 240, 4: 340, 5: 460,
+};
+export function roomMaxHp(level: number): number {
+  return ROOM_HP[Math.max(1, Math.min(5, level))] ?? 100;
+}
+/** Oro para reconstruir una sala arruinada según su nivel. */
+export const REBUILD_COST: Record<number, number> = {
+  1: 50, 2: 100, 3: 175, 4: 275, 5: 400,
+};
+export function rebuildCost(level: number): number {
+  return REBUILD_COST[Math.max(1, Math.min(5, level))] ?? 50;
+}
+/** Oro para reparar una sala dañada (sin arruinar): proporcional
+ *  al daño, mínimo 5. 0 si está a vida completa. */
+export function repairCost(room: Room): number {
+  const max = roomMaxHp(room.level);
+  const hp = room.hp ?? max;
+  if (room.ruined || hp >= max) return 0;
+  return Math.max(5, Math.ceil(rebuildCost(room.level) * (1 - hp / max)));
+}
+/** Un enemigo golpeando la sala (sin defensores) hace este múltiplo
+ *  del daño que haría a un orco: demoler paredes es más rápido que
+ *  herir orcos, y una sala vacía ignorada todo el plazo puede caer. */
+export const ROOM_DAMAGE_MULT = 4;
 
 /** Candidato captado por la radio: espera en lista hasta ser
  *  aceptado/rechazado o hasta que expira su plazo (6 horas reales). */
@@ -174,7 +224,7 @@ export interface Candidate {
   expiresAt: number;
 }
 export const CANDIDATE_TTL_MS = 6 * 60 * 60_000;
-export const MAX_CANDIDATES = 8;
+export const MAX_CANDIDATES = 5;
 
 export type EnemyType =
   | "incendio" | "aranas" | "rata" | "goblin" | "murcielago" | "troll";
@@ -211,13 +261,15 @@ export interface EnemyDef {
   minPop: number;
   weight: number;
 }
+// Balance 2026-12-20: +15% de vida y +20% de daño en todos
+// (vida redondeada; botín y plazos sin cambio).
 export const ENEMIES: Record<EnemyType, EnemyDef> = {
-  incendio:   { name: "¡Incendio!",             hp: 55,  attack: 0.30, reward: 45,  deadlineSec: 60,  minRooms: 0,  minPop: 4,  weight: 3 },
-  aranas:     { name: "¡Arañas de cueva!",      hp: 70,  attack: 0.45, reward: 65,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 3 },
-  rata:       { name: "¡Rata de cueva!",        hp: 50,  attack: 0.35, reward: 55,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 4 },
-  goblin:     { name: "¡Goblin saqueador!",     hp: 110, attack: 0.65, reward: 120, deadlineSec: 90,  minRooms: 6,  minPop: 8,  weight: 3 },
-  murcielago: { name: "¡Murciélago gigante!",   hp: 85,  attack: 0.55, reward: 110, deadlineSec: 80,  minRooms: 8,  minPop: 8,  weight: 2 },
-  troll:      { name: "¡Troll de las cavernas!",hp: 260, attack: 1.15, reward: 320, deadlineSec: 120, minRooms: 10, minPop: 12, weight: 1 },
+  incendio:   { name: "¡Incendio!",             hp: 63,  attack: 0.36, reward: 45,  deadlineSec: 60,  minRooms: 0,  minPop: 4,  weight: 3 },
+  aranas:     { name: "¡Arañas de cueva!",      hp: 81,  attack: 0.54, reward: 65,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 3 },
+  rata:       { name: "¡Rata de cueva!",        hp: 58,  attack: 0.42, reward: 55,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 4 },
+  goblin:     { name: "¡Goblin saqueador!",     hp: 127, attack: 0.78, reward: 120, deadlineSec: 90,  minRooms: 6,  minPop: 8,  weight: 3 },
+  murcielago: { name: "¡Murciélago gigante!",   hp: 98,  attack: 0.66, reward: 110, deadlineSec: 80,  minRooms: 8,  minPop: 8,  weight: 2 },
+  troll:      { name: "¡Troll de las cavernas!",hp: 299, attack: 1.38, reward: 320, deadlineSec: 120, minRooms: 10, minPop: 12, weight: 1 },
 };
 export const INCIDENT_NAMES: Record<IncidentType, string> = {
   incendio: ENEMIES.incendio.name,
@@ -268,6 +320,15 @@ export interface EnemyFx {
   at: number;
 }
 
+/** Golpe reciente del enemigo a la SALA (sin defensores): daño
+ *  flotante sobre la sala atacada. */
+export interface RoomFx {
+  id: number;
+  cell: number;
+  dmg: number;
+  at: number;
+}
+
 /** Mejora reciente de entrenamiento/estudio para el flotante +N STAT. */
 export interface TrainFx {
   id: number;
@@ -303,6 +364,7 @@ export interface GameState {
   missions?: MissionsState;
   combatFx?: CombatFx[];
   enemyFx?: EnemyFx[];
+  roomFx?: RoomFx[];
   trainFx?: TrainFx[];
   /** Nombre de usuario del jugador (editable en su perfil). */
   playerName?: string;
@@ -356,15 +418,22 @@ export function newGame(now: number): GameState {
     { length: GRID_COLS * GRID_ROWS },
     () => null,
   );
-  cells[0] = { type: "cocina", level: 1, invested: ROOMS.cocina.cost };
-  cells[1] = { type: "destileria", level: 1, invested: ROOMS.destileria.cost };
-  cells[2] = { type: "generador", level: 1, invested: ROOMS.generador.cost };
-  cells[3] = { type: "dormitorio", level: 1, invested: ROOMS.dormitorio.cost };
+  const startRoom = (type: RoomType): Room => ({
+    type, level: 1,
+    invested: Math.round(ROOMS[type].cost * PRICE_MULT),
+    hp: roomMaxHp(1),
+  });
+  cells[0] = startRoom("cocina");
+  cells[1] = startRoom("destileria");
+  cells[2] = startRoom("generador");
+  cells[3] = startRoom("dormitorio");
+  // Stats de cocina/destilería ajustados al bajar la producción un
+  // 20%: sin esto el inicio sería neto negativo en comida y agua.
   const orcs: Orc[] = [
-    makeOrc(1, "Ghorza", { FUE: 5, AGI: 6, INT: 3, CAR: 4, SUE: 5, EFI: 0 }, 0),
-    makeOrc(2, "Brakk", { FUE: 7, AGI: 5, INT: 2, CAR: 3, SUE: 4, EFI: 0 }, 0),
-    makeOrc(3, "Urzog", { FUE: 4, AGI: 3, INT: 6, CAR: 5, SUE: 6, EFI: 0 }, 1),
-    makeOrc(4, "Mokna", { FUE: 3, AGI: 4, INT: 5, CAR: 6, SUE: 5, EFI: 0 }, 1),
+    makeOrc(1, "Ghorza", { FUE: 5, AGI: 9, INT: 3, CAR: 4, SUE: 5, EFI: 0 }, 0),
+    makeOrc(2, "Brakk", { FUE: 7, AGI: 7, INT: 2, CAR: 3, SUE: 4, EFI: 0 }, 0),
+    makeOrc(3, "Urzog", { FUE: 4, AGI: 3, INT: 9, CAR: 5, SUE: 6, EFI: 0 }, 1),
+    makeOrc(4, "Mokna", { FUE: 3, AGI: 4, INT: 7, CAR: 6, SUE: 5, EFI: 0 }, 1),
     makeOrc(5, "Thokk", { FUE: 6, AGI: 4, INT: 3, CAR: 3, SUE: 5, EFI: 0 }, 2),
     makeOrc(6, "Zarga", { FUE: 5, AGI: 5, INT: 4, CAR: 4, SUE: 7, EFI: 0 }, 2),
   ];
@@ -444,6 +513,14 @@ export function ensureState(s: GameState): GameState {
   s.candidates ??= [];
   s.combatFx ??= [];
   s.enemyFx ??= [];
+  s.roomFx ??= [];
+  // Vida de sala (nuevo): partidas anteriores empiezan a vida completa.
+  for (const room of s.cells) {
+    if (!room) continue;
+    room.hp ??= roomMaxHp(room.level);
+    room.ruined ??= room.hp <= 0;
+    if (room.ruined) room.hp = 0;
+  }
   s.trainFx ??= [];
   s.playerName ??= "";
   // Sesiones de entrenamiento legadas: el orco ya llevaba tiempo
@@ -486,6 +563,39 @@ export function playerLevel(s: GameState): number {
   return 1 + Math.floor(Math.max(0, points - 12) / 10);
 }
 
+/** Nivel de usuario requerido para excavar la SIGUIENTE sala:
+ *  hasta 6 salas sin requisito extra (nivel 1), la 7ª pide nivel 2,
+ *  la 8ª nivel 3, la 9ª nivel 4, y así (salas tras excavar − 5). */
+export function digRequiredLevel(s: GameState): number {
+  const built = s.cells.filter(Boolean).length;
+  return Math.max(1, built + 1 - 5);
+}
+
+/** Tiempo (ms) que tarda un orco en caminar de una celda a otra y
+ *  ENTRAR en la sala destino, a la velocidad de la animación del
+ *  lienzo (0,95 celdas/s en horizontal, 0,8 s por fila en la
+ *  escalera de la derecha). Sin sala de origen entra desde la
+ *  izquierda de la fila destino. */
+export function travelMs(fromCell: number | null, toCell: number): number {
+  const toCol = toCell % GRID_COLS;
+  const toRow = Math.floor(toCell / GRID_COLS);
+  const post = 0.4; // puesto medio dentro de la celda
+  const speedCells = 0.95; // celdas por segundo
+  if (fromCell === null) {
+    return Math.round(((toCol + post) / speedCells) * 1000);
+  }
+  if (fromCell === toCell) return 0;
+  const fromCol = fromCell % GRID_COLS;
+  const fromRow = Math.floor(fromCell / GRID_COLS);
+  if (fromRow === toRow) {
+    return Math.round((Math.abs(toCol - fromCol) / speedCells) * 1000);
+  }
+  const toShaft = GRID_COLS - (fromCol + post);
+  const fromShaft = GRID_COLS - (toCol + post);
+  const vertical = Math.abs(toRow - fromRow) * 0.8;
+  return Math.round(((toShaft + fromShaft) / speedCells + vertical) * 1000);
+}
+
 /** ¿Está el orco bloqueado en una sesión de entrenamiento/estudio? */
 export function orcLocked(orc: Orc, now: number): boolean {
   return orc.trainEndsAt != null && orc.trainEndsAt > now;
@@ -526,7 +636,7 @@ export function roomWorkers(s: GameState, cell: number): Orc[] {
 /** Producción/min de una sala si tuviera energía (0 si no produce). */
 export function roomProduction(s: GameState, cell: number): number {
   const room = s.cells[cell];
-  if (!room) return 0;
+  if (!room || room.ruined) return 0;
   const def = ROOMS[room.type];
   if (!def.prod || !def.stat) return 0;
   const workers = roomWorkers(s, cell);
@@ -535,7 +645,7 @@ export function roomProduction(s: GameState, cell: number): number {
       acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)) * efficiencyFactor(o),
     0,
   );
-  return def.base * Math.pow(UPGRADE_PROD_MULT, room.level - 1) * sum;
+  return def.base * PROD_MULT * Math.pow(UPGRADE_PROD_MULT, room.level - 1) * sum;
 }
 
 /** Agua/min por trabajador de una cocina: nv1-2 no consume; nv3
@@ -551,10 +661,10 @@ export function forjaMineralPerWorker(level: number): number {
 }
 
 export function hasMine(s: GameState): boolean {
-  return s.cells.some((r) => r?.type === "mina");
+  return s.cells.some((r) => r?.type === "mina" && !r.ruined);
 }
 
-export type RoomBlock = "sin_mina" | "sin_minerales" | "sin_agua" | null;
+export type RoomBlock = "sin_mina" | "sin_minerales" | "sin_agua" | "arruinada" | null;
 export interface RoomStatus {
   /** Producción efectiva/min (cocina sin agua: mitad; forja
    *  bloqueada: 0). No descuenta la falta de energía. */
@@ -569,6 +679,9 @@ export function roomStatus(s: GameState, cell: number): RoomStatus {
   const room = s.cells[cell];
   const gross = roomProduction(s, cell);
   const workers = room ? roomWorkers(s, cell).length : 0;
+  if (room?.ruined) {
+    return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, block: "arruinada" };
+  }
   if (!room || workers === 0) {
     return { prod: gross, gross, waterUse: 0, mineralUse: 0, block: null };
   }
@@ -598,7 +711,7 @@ export function roomStatus(s: GameState, cell: number): RoomStatus {
  *  y el almacenamiento del almacén son estructurales y se mantienen). */
 export function roomEnergyUse(s: GameState, cell: number): number {
   const room = s.cells[cell];
-  if (!room) return 0;
+  if (!room || room.ruined) return 0;
   if (roomWorkers(s, cell).length === 0) return 0;
   return ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
 }
@@ -621,16 +734,17 @@ export function derived(s: GameState): Derived {
   s.cells.forEach((room, i) => {
     if (!room) return;
     roomsBuilt++;
+    if (room.ruined) return; // arruinada: ni consume ni da bonos
     // Solo consumen energía las salas con al menos un orco trabajando.
     if ((workersByCell.get(i)?.length ?? 0) > 0) {
       energyUse += ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
     }
     if (room.type === "dormitorio") cap += 4 * room.level;
     if (room.type === "almacen") {
-      storage.comida += 200 * room.level;
-      storage.agua += 200 * room.level;
-      storage.energia += 200 * room.level;
-      storage.minerales += 200 * room.level;
+      storage.comida += STORAGE_PER_LEVEL * room.level;
+      storage.agua += STORAGE_PER_LEVEL * room.level;
+      storage.energia += STORAGE_PER_LEVEL * room.level;
+      storage.minerales += STORAGE_PER_LEVEL * room.level;
     }
   });
 
@@ -655,7 +769,7 @@ export function derived(s: GameState): Derived {
     const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
     const status = roomStatus(s, i);
     if (status.block) roomBlocks.set(i, status.block);
-    const isPowered = !(starved && def.energy > 0 && occupied);
+    const isPowered = !room.ruined && !(starved && def.energy > 0 && occupied);
     if (isPowered) {
       powered.add(i);
       if (def.prod) prod[def.prod] += status.prod;
@@ -679,16 +793,19 @@ export function derived(s: GameState): Derived {
   return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, waterUse, mineralUse, roomBlocks, powered, happinessAvg };
 }
 
-/** Coste de construir: base x1.12^(salas-1) — reproduce la auditoría
- *  (granja 112, dormitorio 142, forja 300 en la ruta inicial). */
+/** Coste de construir: base x1.12^(salas-1) x1.3 (precios +30%). */
 export function buildCost(s: GameState, type: RoomType): number {
   const rooms = s.cells.filter(Boolean).length;
-  return Math.round(ROOMS[type].cost * Math.pow(BUILD_COST_GROWTH, Math.max(0, rooms - 1)));
+  return Math.round(
+    ROOMS[type].cost * PRICE_MULT * Math.pow(BUILD_COST_GROWTH, Math.max(0, rooms - 1)),
+  );
 }
 
-/** Coste de mejorar desde el nivel actual: base x1.9^(nivel-1). */
+/** Coste de mejorar desde el nivel actual: base x1.9^(nivel-1) x1.3. */
 export function upgradeCost(room: Room): number {
-  return Math.round(ROOMS[room.type].cost * Math.pow(UPGRADE_COST_MULT, room.level - 1));
+  return Math.round(
+    ROOMS[room.type].cost * PRICE_MULT * Math.pow(UPGRADE_COST_MULT, room.level - 1),
+  );
 }
 
 /** Fracción de lo invertido que se recupera al demoler una sala. */
@@ -699,9 +816,11 @@ export const DEMOLISH_REFUND = 0.75;
  *  nivel (sin el recargo x1.12 de construcción, que no se guardó). */
 export function roomInvested(room: Room): number {
   if (room.invested !== undefined && room.invested > 0) return room.invested;
-  let total = ROOMS[room.type].cost;
+  let total = Math.round(ROOMS[room.type].cost * PRICE_MULT);
   for (let lvl = 1; lvl < room.level; lvl++) {
-    total += Math.round(ROOMS[room.type].cost * Math.pow(UPGRADE_COST_MULT, lvl - 1));
+    total += Math.round(
+      ROOMS[room.type].cost * PRICE_MULT * Math.pow(UPGRADE_COST_MULT, lvl - 1),
+    );
   }
   return total;
 }
@@ -720,7 +839,7 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
   const warnings: string[] = [];
   if (def.prod) {
     const producers = s.cells.filter(
-      (r) => r && ROOMS[r.type].prod === def.prod,
+      (r) => r && !r.ruined && ROOMS[r.type].prod === def.prod,
     ).length;
     if (producers <= 1) {
       warnings.push(
@@ -728,15 +847,15 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
       );
     }
   }
-  if (room.type === "mina" && s.cells.some((r) => r?.type === "forja")) {
-    const mines = s.cells.filter((r) => r?.type === "mina").length;
+  if (room.type === "mina" && !room.ruined && s.cells.some((r) => r?.type === "forja" && !r.ruined)) {
+    const mines = s.cells.filter((r) => r?.type === "mina" && !r.ruined).length;
     if (mines <= 1) {
       warnings.push(
         "Es tu única mina: la forja dejará de producir oro sin ella.",
       );
     }
   }
-  if (room.type === "dormitorio") {
+  if (room.type === "dormitorio" && !room.ruined) {
     const d = derived(s);
     const newCap = d.cap - 4 * room.level;
     if (s.orcs.length > newCap) {
@@ -745,9 +864,9 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
       );
     }
   }
-  if (room.type === "almacen") {
+  if (room.type === "almacen" && !room.ruined) {
     const d = derived(s);
-    const loss = 200 * room.level;
+    const loss = STORAGE_PER_LEVEL * room.level;
     const over = (["comida", "agua", "energia", "minerales"] as const).some(
       (r) => s.resources[r] > d.storage[r] - loss,
     );
@@ -790,7 +909,7 @@ export const TRAIN_HOUR_SEC = 3600;
 export const STAT_CAP = 20;
 /** Oro por mejora según el nivel de la sala (por orco y hora). */
 export const TRAIN_COST: Record<number, number> = {
-  1: 10, 2: 20, 3: 35, 4: 55, 5: 80,
+  1: 13, 2: 26, 3: 46, 4: 72, 5: 104,
 };
 export function trainCost(level: number): number {
   return TRAIN_COST[Math.max(1, Math.min(5, level))] ?? 10;
@@ -949,6 +1068,9 @@ export function startTraining(
   if (!room || !isTrainingRoom(room.type)) {
     return { ok: false, msg: "Esa sala no es de entrenamiento." };
   }
+  if (room.ruined) {
+    return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: reconstrúyela primero.` };
+  }
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
   }
@@ -965,6 +1087,7 @@ export function startTraining(
     };
   }
   s.resources.oro -= cost;
+  orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
   orc.room = cell;
   orc.train = 0;
   orc.trainEndsAt = now + TRAIN_HOUR_SEC * 1000;
@@ -1006,6 +1129,7 @@ export function tick(s: GameState, dt: number, now: number) {
   ensureMissions(s, now);
   s.combatFx = (s.combatFx ?? []).filter((fx) => now - fx.at < 2500);
   s.enemyFx = (s.enemyFx ?? []).filter((fx) => now - fx.at < 2500);
+  s.roomFx = (s.roomFx ?? []).filter((fx) => now - fx.at < 2500);
   s.trainFx = (s.trainFx ?? []).filter((fx) => now - fx.at < 2500);
   const d = derived(s);
   const min = dt / 60;
@@ -1115,7 +1239,7 @@ export function tick(s: GameState, dt: number, now: number) {
   if (!s.incident && now >= s.nextIncidentAt) {
     const built = s.cells
       .map((r, i) => (r ? i : -1))
-      .filter((i) => i >= 0 && s.cells[i]?.type !== "almacen");
+      .filter((i) => i >= 0 && s.cells[i]?.type !== "almacen" && !s.cells[i]?.ruined);
     if (built.length && s.orcs.length >= 4) {
       const cell = built[Math.floor(Math.random() * built.length)] ?? 0;
       const roomsBuilt = s.cells.filter(Boolean).length;
@@ -1163,10 +1287,27 @@ export function tick(s: GameState, dt: number, now: number) {
   if (s.incident && s.incident.phase !== "arriving") {
     const inc = s.incident;
     const enemy = enemyOf(inc);
-    const defenders = roomWorkers(s, inc.cell).filter((o) => o.health > 5);
+    const room = s.cells[inc.cell];
+    // Heridos graves sin bloquear huyen: no defienden ni estorban.
+    for (const o of roomWorkers(s, inc.cell)) {
+      if (o.health <= 5 && !orcLocked(o, now)) {
+        o.room = null;
+        o.arrivesAt = null;
+        logEvent(s, `${o.name} huye herido del incidente.`);
+      }
+    }
+    // Solo defiende quien ya ENTRÓ físicamente a la sala: un orco
+    // caminando hacia ella no pega desde fuera ni recibe golpes.
+    const defenders = roomWorkers(s, inc.cell).filter(
+      (o) => o.health > 5 && (o.arrivesAt ?? 0) <= now,
+    );
     // Golpes por orco cada ~0,9 s: daño según el equipo equipado y
     // número flotante sobre el enemigo (combatFx lo lee el lienzo).
-    inc.hitAcc = Math.min(2.7, (inc.hitAcc ?? 0) + dt);
+    // Sin defensores dentro no se acumula: al entrar, primer golpe
+    // tras su cadencia normal, sin ráfaga instantánea.
+    inc.hitAcc = defenders.length
+      ? Math.min(2.7, (inc.hitAcc ?? 0) + dt)
+      : 0;
     while (inc.hitAcc >= 0.9 && inc.hp > 0 && defenders.length) {
       inc.hitAcc -= 0.9;
       for (const o of defenders) {
@@ -1186,34 +1327,70 @@ export function tick(s: GameState, dt: number, now: number) {
       }
     }
     // Golpes del enemigo: cada ~1,2 s golpea a UN defensor (rota
-    // entre ellos) con daño visible flotante sobre ese orco. El
-    // daño total por segundo es el mismo de antes (attack).
-    if (defenders.length && inc.hp > 0) {
+    // entre ellos) con daño visible flotante sobre ese orco. Si la
+    // sala no tiene defensores dentro, cada golpe baja la VIDA DE
+    // LA SALA; a 0 queda arruinada y el enemigo se marcha.
+    if (inc.hp > 0 && s.incident) {
       inc.enemyHitAcc = Math.min(3.6, (inc.enemyHitAcc ?? 0) + dt);
-      while (inc.enemyHitAcc >= 1.2 && inc.hp > 0) {
+      while (inc.enemyHitAcc >= 1.2 && inc.hp > 0 && s.incident) {
         inc.enemyHitAcc -= 1.2;
-        const idx = (inc.enemyTargetIdx ?? 0) % defenders.length;
-        inc.enemyTargetIdx = idx + 1;
-        const target = defenders[idx]!;
-        const dmg = Math.max(
-          1,
-          Math.round((inc.attack ?? ENEMIES[enemy].attack) * 1.2 * (0.85 + Math.random() * 0.3)),
-        );
-        target.health = Math.max(1, target.health - dmg);
-        s.enemyFx = [
-          ...(s.enemyFx ?? []),
-          {
-            id: now * 100 + target.id + Math.floor(Math.random() * 90),
-            orcId: target.id, dmg, at: now,
-          },
-        ].slice(-24);
-        if (target.health <= 5 && !orcLocked(target, now)) {
-          target.room = null;
-          logEvent(s, `${target.name} huye herido del incidente.`);
+        const baseDmg =
+          (inc.attack ?? ENEMIES[enemy].attack) * 1.2 * (0.85 + Math.random() * 0.3);
+        if (defenders.length) {
+          const idx = (inc.enemyTargetIdx ?? 0) % defenders.length;
+          inc.enemyTargetIdx = idx + 1;
+          const target = defenders[idx]!;
+          const dmg = Math.max(1, Math.round(baseDmg));
+          target.health = Math.max(1, target.health - dmg);
+          s.enemyFx = [
+            ...(s.enemyFx ?? []),
+            {
+              id: now * 100 + target.id + Math.floor(Math.random() * 90),
+              orcId: target.id, dmg, at: now,
+            },
+          ].slice(-24);
+          if (target.health <= 5 && !orcLocked(target, now)) {
+            target.room = null;
+            target.arrivesAt = null;
+            logEvent(s, `${target.name} huye herido del incidente.`);
+          }
+        } else if (room && !room.ruined) {
+          const dmg = Math.max(1, Math.round(baseDmg * ROOM_DAMAGE_MULT));
+          room.hp = Math.max(0, (room.hp ?? roomMaxHp(room.level)) - dmg);
+          s.roomFx = [
+            ...(s.roomFx ?? []),
+            {
+              id: now * 100 + inc.cell + Math.floor(Math.random() * 90),
+              cell: inc.cell, dmg, at: now,
+            },
+          ].slice(-24);
+          if (room.hp <= 0) {
+            room.ruined = true;
+            room.hp = 0;
+            // Quien quedara dentro (herido o bloqueado) sale; la
+            // sesión de entrenamiento interrumpida se reembolsa.
+            for (const o of roomWorkers(s, inc.cell)) {
+              if (o.trainEndsAt != null && (o.trainPaid ?? 0) > 0) {
+                s.resources.oro += o.trainPaid ?? 0;
+              }
+              o.room = null;
+              o.arrivesAt = null;
+              o.trainEndsAt = null;
+              o.trainPaid = 0;
+              o.train = 0;
+            }
+            for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 8);
+            logEvent(
+              s,
+              `${ROOMS[room.type].name} quedó arruinada por el enemigo. Reconstrúyela por ${rebuildCost(room.level)} de oro desde su panel.`,
+            );
+            s.incident = null;
+            s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+          }
         }
       }
     }
-    if (inc.hp <= 0) {
+    if (s.incident && inc.hp <= 0) {
       const luck = defenders.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
       const reward = Math.round(
         (inc.reward ?? ENEMIES[enemy].reward) + luck * 2 + Math.random() * 20,
@@ -1226,7 +1403,7 @@ export function tick(s: GameState, dt: number, now: number) {
       );
       s.incident = null;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
-    } else if (now >= inc.deadline) {
+    } else if (s.incident && now >= inc.deadline) {
       const stolenFood = Math.round(s.resources.comida * 0.15);
       const stolenGold = Math.round(s.resources.oro * 0.1);
       s.resources.comida -= stolenFood;
@@ -1316,6 +1493,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     // produce nada hasta que el jugador los mande a trabajar.
     for (const orc of s.orcs) {
       orc.room = null;
+      orc.arrivesAt = null;
       orc.train = 0;
       orc.trainEndsAt = null;
       orc.trainPaid = 0;
@@ -1326,6 +1504,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   ensureMissions(s, now);
   s.combatFx = [];
   s.enemyFx = [];
+  s.roomFx = [];
   s.trainFx = [];
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
@@ -1339,10 +1518,17 @@ export type ActionResult = { ok: boolean; msg: string };
 
 export function buildRoom(s: GameState, cell: number, type: RoomType): ActionResult {
   if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
+  const required = digRequiredLevel(s);
+  if (playerLevel(s) < required) {
+    return {
+      ok: false,
+      msg: `Excavar otra sala requiere nivel de usuario ${required} (tienes ${playerLevel(s)}). Sube de nivel construyendo, mejorando, reclutando y reclamando objetivos.`,
+    };
+  }
   const cost = buildCost(s, type);
   if (s.resources.oro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro.` };
   s.resources.oro -= cost;
-  s.cells[cell] = { type, level: 1, invested: cost };
+  s.cells[cell] = { type, level: 1, invested: cost, hp: roomMaxHp(1) };
   s.counters.built = (s.counters.built ?? 0) + 1;
   if (!s.counters.builtTypes.includes(type)) s.counters.builtTypes.push(type);
   logEvent(s, `Construida: ${ROOMS[type].name} (-${cost} oro).`);
@@ -1352,15 +1538,58 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
 export function upgradeRoom(s: GameState, cell: number): ActionResult {
   const room = s.cells[cell];
   if (!room) return { ok: false, msg: "No hay sala ahí." };
+  if (room.ruined) {
+    return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: reconstrúyela primero.` };
+  }
   if (room.level >= ROOM_MAX_LEVEL) return { ok: false, msg: "Nivel máximo alcanzado." };
   const cost = upgradeCost(room);
   if (s.resources.oro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro.` };
   s.resources.oro -= cost;
   room.invested = roomInvested(room) + cost;
+  // La mejora suma la vida extra del nuevo nivel (el daño queda).
+  room.hp = (room.hp ?? roomMaxHp(room.level)) +
+    (roomMaxHp(room.level + 1) - roomMaxHp(room.level));
   room.level++;
   s.counters.upgraded = (s.counters.upgraded ?? 0) + 1;
   logEvent(s, `${ROOMS[room.type].name} mejorada a nivel ${room.level}.`);
   return { ok: true, msg: `${ROOMS[room.type].name} nivel ${room.level}.` };
+}
+
+/** Reconstruye una sala arruinada por oro según su nivel: vuelve
+ *  a funcionar a vida completa, conservando tipo y nivel. */
+export function rebuildRoom(s: GameState, cell: number): ActionResult {
+  const room = s.cells[cell];
+  if (!room) return { ok: false, msg: "No hay sala ahí." };
+  if (!room.ruined) return { ok: false, msg: "Esa sala no está arruinada." };
+  const cost = rebuildCost(room.level);
+  if (s.resources.oro < cost) {
+    return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro para reconstruir.` };
+  }
+  s.resources.oro -= cost;
+  room.invested = roomInvested(room) + cost;
+  room.ruined = false;
+  room.hp = roomMaxHp(room.level);
+  logEvent(s, `${ROOMS[room.type].name} reconstruida (-${cost} oro).`);
+  return { ok: true, msg: `${ROOMS[room.type].name} reconstruida.` };
+}
+
+/** Repara una sala dañada (sin arruinar) a vida completa. */
+export function repairRoom(s: GameState, cell: number): ActionResult {
+  const room = s.cells[cell];
+  if (!room) return { ok: false, msg: "No hay sala ahí." };
+  if (room.ruined) {
+    return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: hay que reconstruirla.` };
+  }
+  const cost = repairCost(room);
+  if (cost <= 0) return { ok: false, msg: "La sala ya está a vida completa." };
+  if (s.resources.oro < cost) {
+    return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro para reparar.` };
+  }
+  s.resources.oro -= cost;
+  room.invested = roomInvested(room) + cost;
+  room.hp = roomMaxHp(room.level);
+  logEvent(s, `${ROOMS[room.type].name} reparada (-${cost} oro).`);
+  return { ok: true, msg: `${ROOMS[room.type].name} reparada.` };
 }
 
 /** Demuele la sala: devuelve el 75% de lo invertido, libera a sus
@@ -1377,6 +1606,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   for (const orc of s.orcs) {
     if (orc.room === cell) {
       orc.room = null;
+      orc.arrivesAt = null;
       orc.train = 0;
       freed++;
     }
@@ -1404,11 +1634,15 @@ export function assignOrc(
   }
   if (cell === null) {
     orc.room = null;
+    orc.arrivesAt = null;
     orc.train = 0;
     return { ok: true, msg: `${orc.name} queda sin asignar.` };
   }
   const room = s.cells[cell];
   if (!room) return { ok: false, msg: "Excava una sala primero." };
+  if (room.ruined) {
+    return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: reconstrúyela primero.` };
+  }
   if (room.type === "almacen") return { ok: false, msg: "El almacén no tiene puestos." };
   // Mandarlo a entrenar/estudiar cobra de una vez y lo bloquea 1 h
   // (también si ya estaba en la sala libre tras una sesión anterior).
@@ -1416,6 +1650,8 @@ export function assignOrc(
   if (orc.room !== cell && roomWorkers(s, cell).length >= MAX_WORKERS) {
     return { ok: false, msg: `${ROOMS[room.type].name} está llena (${MAX_WORKERS} orcos).` };
   }
+  // Camina hasta la sala: no defiende (ni le pegan) hasta entrar.
+  orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
   orc.room = cell;
   orc.train = 0;
   return { ok: true, msg: `${orc.name} trabaja en ${ROOMS[room.type].name}.` };
