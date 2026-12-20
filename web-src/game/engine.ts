@@ -78,12 +78,23 @@ export const ROOM_MAX_LEVEL = 5;
 export const ORC_MAX_LEVEL = 50;
 
 // Cupo base 4 + dormitorio inicial (+4) = cupo 8 al empezar (especificación).
-const START = { comida: 60, agua: 60, energia: 40, oro: 600, minerales: 0, cap: 4 };
-const CONSUMPTION = 0.3; // comida y agua por orco/min
-const ENERGY_PER_LEVEL = 0.35;
-const STORAGE_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
+// Exportadas para que /docs (build-web.ts) se genere con los números
+// reales del juego: si cambian aquí, la guía se actualiza al regenerar.
+export const START = { comida: 60, agua: 60, energia: 40, oro: 600, minerales: 0, cap: 4 };
+export const CONSUMPTION = 0.3; // comida y agua por orco/min
+export const ENERGY_PER_LEVEL = 0.35;
+export const STORAGE_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
   comida: 200, agua: 200, energia: 150, minerales: 200,
 };
+/** Multiplicadores de economía (producción por nivel, coste de
+ *  construir según salas ya excavadas y coste de mejorar). */
+export const UPGRADE_PROD_MULT = 1.4;
+export const BUILD_COST_GROWTH = 1.12;
+export const UPGRADE_COST_MULT = 1.9;
+/** Fluctuación horaria del mercado: precio base ±35%. */
+export const MARKET_FLUCTUATION = 0.35;
+/** Tasa de producción offline (50% de la neta, tope OFFLINE_CAP_MIN). */
+export const OFFLINE_RATE = 0.5;
 
 export interface ShopItem {
   id: string;
@@ -524,7 +535,7 @@ export function roomProduction(s: GameState, cell: number): number {
       acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)) * efficiencyFactor(o),
     0,
   );
-  return def.base * Math.pow(1.4, room.level - 1) * sum;
+  return def.base * Math.pow(UPGRADE_PROD_MULT, room.level - 1) * sum;
 }
 
 /** Agua/min por trabajador de una cocina: nv1-2 no consume; nv3
@@ -672,12 +683,12 @@ export function derived(s: GameState): Derived {
  *  (granja 112, dormitorio 142, forja 300 en la ruta inicial). */
 export function buildCost(s: GameState, type: RoomType): number {
   const rooms = s.cells.filter(Boolean).length;
-  return Math.round(ROOMS[type].cost * Math.pow(1.12, Math.max(0, rooms - 1)));
+  return Math.round(ROOMS[type].cost * Math.pow(BUILD_COST_GROWTH, Math.max(0, rooms - 1)));
 }
 
 /** Coste de mejorar desde el nivel actual: base x1.9^(nivel-1). */
 export function upgradeCost(room: Room): number {
-  return Math.round(ROOMS[room.type].cost * Math.pow(1.9, room.level - 1));
+  return Math.round(ROOMS[room.type].cost * Math.pow(UPGRADE_COST_MULT, room.level - 1));
 }
 
 /** Fracción de lo invertido que se recupera al demoler una sala. */
@@ -690,7 +701,7 @@ export function roomInvested(room: Room): number {
   if (room.invested !== undefined && room.invested > 0) return room.invested;
   let total = ROOMS[room.type].cost;
   for (let lvl = 1; lvl < room.level; lvl++) {
-    total += Math.round(ROOMS[room.type].cost * Math.pow(1.9, lvl - 1));
+    total += Math.round(ROOMS[room.type].cost * Math.pow(UPGRADE_COST_MULT, lvl - 1));
   }
   return total;
 }
@@ -758,7 +769,7 @@ export function marketPrice(
   const factor = (hour: number) => {
     const x = Math.sin(hour * 12.9898 + seed * 78.233) * 43758.5453;
     const frac = x - Math.floor(x);
-    return 1 + (frac * 2 - 1) * 0.35;
+    return 1 + (frac * 2 - 1) * MARKET_FLUCTUATION;
   };
   const hour = Math.floor(now / 3_600_000);
   const price = MARKET_BASE[resource] * factor(hour);
@@ -975,7 +986,7 @@ export function startTraining(
 
 // ---------------------------------------------------------------- tick
 
-const RADIO_THRESHOLD = 240;
+export const RADIO_THRESHOLD = 240;
 
 function gainXp(s: GameState, orc: Orc, amount: number) {
   if (orc.level >= ORC_MAX_LEVEL) return;
@@ -1269,12 +1280,12 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   const d = derived(s);
   const gains: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
   (Object.keys(gains) as Resource[]).forEach((r) => {
-    const raw = d.net[r] * minutes * 0.5;
+    const raw = d.net[r] * minutes * OFFLINE_RATE;
     const before = s.resources[r];
     if (r === "oro") s.resources.oro = Math.max(0, before + raw);
     else s.resources[r] = clamp(before + raw, 0, d.storage[r]);
     gains[r] = s.resources[r] - before;
-    s.counters.produced[r] += d.prod[r] * minutes * 0.5;
+    s.counters.produced[r] += d.prod[r] * minutes * OFFLINE_RATE;
   });
   // Entrenamiento/estudio offline: la sesión pagada corre en tiempo
   // real; si la hora se cumplió mientras no estabas, la tirada se

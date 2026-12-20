@@ -23,9 +23,14 @@ else:
 pid = proj['id']
 
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
+docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
+# cleanUrls: /docs sirve docs.html (y / sirve index.html).
+vercel_json = json.dumps({'cleanUrls': True})
 s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
-    'files': [{'file': 'index.html', 'data': html}],
+    'files': [{'file': 'index.html', 'data': html},
+              {'file': 'docs.html', 'data': docs},
+              {'file': 'vercel.json', 'data': vercel_json}],
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
 dep = out['id']

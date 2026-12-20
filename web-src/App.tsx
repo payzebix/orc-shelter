@@ -712,7 +712,7 @@ export function App() {
         className="z-30 shrink-0 border-t-4 border-black pb-safe" style={{ background: "linear-gradient(180deg,#241a4d 0%,#171233 40%,#0b0820 100%)", boxShadow: "inset 0 3px 0 rgba(92,225,255,0.35)" }}
         aria-label={t(lang, "sectionsAria")}
       >
-        <div className="mx-auto flex max-w-6xl flex-wrap items-stretch gap-1.5 px-2 py-2 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:gap-2 [@media(orientation:landscape)_and_(max-height:540px)]:py-1.5">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-stretch gap-1.5 px-2 py-2 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:gap-1.5 [@media(orientation:landscape)_and_(max-height:540px)]:py-1.5">
           <NavBtn icon="martillo" label={t(lang, "navBuild")} color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
           <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
           <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
@@ -720,10 +720,10 @@ export function App() {
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <div
             aria-label={nextObjective ? t(lang, "currentObjectiveAria", { text: objectiveText(lang, nextObjective.id) }) : t(lang, "objectivesDoneAria")}
-            className="order-7 flex h-11 min-w-0 basis-full items-center gap-2 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2.5 min-[760px]:order-none min-[760px]:h-auto min-[760px]:basis-auto min-[760px]:flex-[1.6] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-[1.6]"
+            className="order-7 flex h-11 min-w-0 basis-full items-center gap-1.5 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2 min-[760px]:order-none min-[760px]:h-auto min-[760px]:basis-auto min-[760px]:flex-[1.05] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-[1.05]"
             style={{ boxShadow: "0 0 8px rgba(43,127,212,0.35), inset 0 2px 0 rgba(255,255,255,0.25), inset 0 -3px 0 rgba(0,0,0,0.45)" }}
           >
-            <PxIcon name="pergamino" size={22} />
+            <PxIcon name="pergamino" size={18} />
             <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
               <span className="font-pixel truncate text-left text-[8px] leading-3 text-white">
                 {nextObjective ? pxText(objectiveText(lang, nextObjective.id).toUpperCase()) : t(lang, "allDone")}
@@ -742,8 +742,8 @@ export function App() {
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1">
-              <PxIcon name="oro" size={20} />
-              <span className="font-pixel text-[9px] text-[#ffcd75]">
+              <PxIcon name="oro" size={16} />
+              <span className="font-pixel text-[8px] text-[#ffcd75]">
                 {nextObjective ? `+${nextObjective.reward}` : ""}
               </span>
             </span>
@@ -1103,7 +1103,7 @@ function NavBtn({
       onClick={onClick}
       aria-label={label}
       aria-current={active ? "page" : undefined}
-      className="px-btn relative order-6 flex h-16 min-w-[52px] flex-1 basis-0 flex-col items-center justify-center gap-1 px-1 py-1.5 min-[760px]:order-none min-[760px]:max-w-[104px] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-14 [@media(orientation:landscape)_and_(max-height:540px)]:max-w-[96px]"
+      className="px-btn relative order-6 flex h-16 min-w-[52px] flex-1 basis-0 flex-col items-center justify-center gap-1 px-1 py-1.5 min-[760px]:order-none min-[760px]:max-w-[132px] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-14 [@media(orientation:landscape)_and_(max-height:540px)]:max-w-[124px]"
       style={{
         backgroundColor: color,
         outline: active ? "3px solid #ffcd75" : undefined,
@@ -1111,7 +1111,7 @@ function NavBtn({
       }}
     >
       <PxIcon name={icon} size={30} className="[@media(orientation:landscape)_and_(max-height:540px)]:h-7 [@media(orientation:landscape)_and_(max-height:540px)]:w-7" />
-      <span className="font-pixel max-w-full truncate whitespace-nowrap px-0.5 text-[clamp(6px,1.7vw,8px)] leading-3 text-white" style={{ textShadow: "1px 1px 0 #000" }}>
+      <span className="font-pixel whitespace-nowrap px-0.5 text-[clamp(6px,1.25vw,10px)] leading-3 text-white" style={{ textShadow: "1px 1px 0 #000" }}>
         {pxText(label.toUpperCase())}
       </span>
       {badge !== undefined && (
@@ -2316,6 +2316,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-20", time: "19:15",
+    title: { es: "Guía completa en /docs", en: "Full guide at /docs" },
+    body: {
+      es: "Nueva página /docs con toda la información del juego: guía de inicio, recursos, las 13 salas con costes y producción por nivel, orcos y stats, tablas de entrenamiento y biblioteca, ítems de tienda y mercado, enemigos e invasiones, misiones, producción offline, estrategia y preguntas frecuentes. En español e inglés, con los números reales del juego. Enlace desde Configuración y desde tu perfil. Además, la barra inferior da más ancho a los botones (icono y nombre completo sin cortarse) y menos espacio al objetivo.",
+      en: "New /docs page with everything about the game: quick-start guide, resources, all 13 rooms with costs and production by level, orcs and stats, training and library tables, shop and market items, enemies and invasions, quests, offline production, strategy and FAQ. In English and Spanish, with the game's real numbers. Linked from Settings and from your profile. The bottom bar also gives the buttons more width (full icon and name, nothing clipped) and less space to the objective.",
+    },
+  },
+  {
     date: "2026-12-20", time: "18:55",
     title: { es: "Orden, pico, anuncios, destierro y profundidad", en: "Order, pickaxe, news, banishing and depth" },
     body: {
@@ -2415,6 +2423,29 @@ function AnunciosSheet({ lang }: { lang: Lang }) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+// Enlace a la guía completa /docs (página estática generada desde
+// las constantes del motor en build-web.ts). Se abre en pestaña nueva
+// para no interrumpir la partida.
+function DocsLink({ lang }: { lang: Lang }) {
+  return (
+    <div className="mt-6">
+      <a
+        href="/docs"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={t(lang, "docsBtn")}
+        className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#6b2d8f] py-3 text-[10px] text-white"
+      >
+        <PxIcon name="pergamino" size={20} />
+        {t(lang, "docsBtn")}
+      </a>
+      <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
+        {t(lang, "docsHint")}
+      </p>
     </div>
   );
 }
@@ -2519,6 +2550,8 @@ function AjustesSheet({
           </button>
         ))}
       </div>
+
+      <DocsLink lang={lang} />
 
       {perf && (
         <p className="font-pixel mt-6 border-[3px] border-black bg-[#100c26] px-2 py-2 text-center text-[8px] leading-4 text-[#cdbcf5]">
@@ -2686,6 +2719,8 @@ function PerfilSheet({
         <PxIcon name="orco" size={20} />
         {t(lang, "viewTribe")}
       </button>
+
+      <DocsLink lang={lang} />
     </div>
   );
 }

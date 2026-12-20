@@ -7,13 +7,32 @@
 // dependencias de servidor ni de la plataforma.
 //
 // Uso: bun ~/workspace/orc-shelter/build-web.ts
-// Salida: ~/workspace/orc-shelter/web/index.html
+// Salida: ~/workspace/orc-shelter/web/index.html + web/docs.html
+// (/docs: guía completa generada desde las constantes reales del
+// motor, así los números de la guía son siempre los del juego).
 
 import { cp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 // @ts-expect-error ruta absoluta al plugin ya instalado en el Space
 import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_modules/bun-plugin-tailwind/index.js";
+// Constantes reales del juego para generar /docs sin números a mano.
+// @ts-expect-error ruta absoluta al cliente del Space
+import {
+  BUILD_COST_GROWTH, BUILD_ORDER, CANDIDATE_TTL_MS, CONSUMPTION, DAILY_MISSIONS,
+  DEMOLISH_REFUND, ENEMIES, ENERGY_PER_LEVEL, GRID_COLS, GRID_ROWS, MARKET_BASE,
+  MARKET_FLUCTUATION, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, OFFLINE_CAP_MIN,
+  OFFLINE_RATE, ORC_MAX_LEVEL, RADIO_THRESHOLD, ROOMS, ROOM_MAX_LEVEL, SHOP,
+  START, STATS, STAT_CAP, STORAGE_BASE, TOTAL_CELLS, TRAIN_COST, TRAIN_TABLE,
+  UPGRADE_COST_MULT, UPGRADE_PROD_MULT, WEEKLY_MISSIONS, cocinaWaterPerWorker,
+  derived, forjaMineralPerWorker, newGame, xpForLevel,
+  type EnemyType, type RoomType,
+} from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/engine.ts";
+// @ts-expect-error ruta absoluta al cliente del Space
+import {
+  enemyName, missionText, objectiveText, resourceName, roomDesc, roomName,
+  shopDesc, shopName, statCode, statName, type Lang,
+} from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/i18n.ts";
 
 const HOME = "/home/hatch";
 const SPACE_SRC = join(HOME, "workspace/ts-spaces/orc-shelter/client/src");
@@ -185,11 +204,12 @@ function clearSavedGame() {
   await writeFile(join(STAGE, "App.tsx"), app);
 
   // 3. theme.css: fuera el @import de Google Fonts, dentro @font-face base64.
+  const fontsCss = await embeddedFonts();
   let theme = await readFile(join(STAGE, "theme.css"), "utf8");
   theme = patch(
     theme,
     /^@import url\('https:\/\/fonts\.googleapis\.com[^']+'\);\n/m,
-    await embeddedFonts(),
+    fontsCss,
     "@import de fuentes",
   );
   await writeFile(join(STAGE, "theme.css"), theme);
@@ -270,6 +290,539 @@ createRoot(rootEl).render(
   console.log(
     `OK ${outPath}: ${Buffer.byteLength(html)} bytes (JS ${js.length}, CSS ${css.length})`,
   );
+
+  // 7. /docs: guía completa autocontenida (EN/ES) generada desde las
+  //    constantes del motor importadas arriba.
+  const docsHtml = buildDocsHtml(fontsCss, favicon);
+  const docsPath = join(OUT_DIR, "docs.html");
+  await writeFile(docsPath, docsHtml);
+  console.log(`OK ${docsPath}: ${Buffer.byteLength(docsHtml)} bytes`);
+}
+
+
+// ------------------------------------------------------------------
+// /docs — guía completa del juego, generada desde las constantes
+// reales del motor (engine.ts + i18n.ts). Si cambian los números del
+// juego, regenerar con este script actualiza la guía. EN/ES en el
+// mismo archivo: por defecto el idioma guardado del juego
+// (localStorage orc-shelter-settings-v1) o inglés; selector EN/ES.
+// ------------------------------------------------------------------
+
+const esc = (s: string) =>
+  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+/** Texto bilingüe: T(lang, inglés, español). */
+const T = (lang: Lang, en: string, es: string) => (lang === "es" ? es : en);
+/** Número con formato local (1.5 en EN, 1,5 en ES). */
+const fmt = (lang: Lang, n: number, digits = 2) =>
+  n.toLocaleString(lang === "es" ? "es-ES" : "en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
+const signed = (lang: Lang, n: number, digits = 2) =>
+  `${n >= 0 ? "+" : "−"}${fmt(lang, Math.abs(n), digits)}`;
+
+/** Producción/min de UN trabajador con stat 5 (factor 0,75) sin Eficiencia. */
+const prodPerWorker = (type: RoomType, level: number) =>
+  ROOMS[type].base * Math.pow(UPGRADE_PROD_MULT, level - 1) * (0.5 + 0.05 * 5);
+const energyUseAt = (type: RoomType, level: number) =>
+  ENERGY_PER_LEVEL * ROOMS[type].energy * level;
+const upgradeCostFrom = (type: RoomType, level: number) =>
+  Math.round(ROOMS[type].cost * Math.pow(UPGRADE_COST_MULT, level - 1));
+
+const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
+  { id: "start", en: "Quick start", es: "Inicio rápido" },
+  { id: "resources", en: "Resources", es: "Recursos" },
+  { id: "rooms", en: "Rooms", es: "Salas" },
+  { id: "orcs", en: "Orcs & stats", es: "Orcos y stats" },
+  { id: "training", en: "Training & library", es: "Entrenamiento y biblioteca" },
+  { id: "items", en: "Shop & market", es: "Tienda y mercado" },
+  { id: "enemies", en: "Enemies", es: "Enemigos" },
+  { id: "missions", en: "Quests", es: "Misiones" },
+  { id: "offline", en: "Offline", es: "Sin conexión" },
+  { id: "strategy", en: "Strategy", es: "Estrategia" },
+  { id: "faq", en: "FAQ", es: "Preguntas frecuentes" },
+];
+
+function docsBody(lang: Lang): string {
+  const start = newGame(0);
+  const d0 = derived(start);
+  const startCap = d0.cap;
+  const nextBuildMult = Math.pow(BUILD_COST_GROWTH, 3); // 4 salas iniciales
+  const sec = (id: string, title: string, inner: string) =>
+    `<section id="${id}-${lang}" class="card"><h2>${esc(title)}</h2>${inner}</section>`;
+  const p = (html: string) => `<p>${html}</p>`;
+  const ul = (items: string[]) =>
+    `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`;
+  const table = (head: string[], rows: string[][]) =>
+    `<div class="twrap"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead>` +
+    `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const res = (r: "comida" | "agua" | "energia" | "oro" | "minerales") =>
+    esc(resourceName(lang, r));
+  const stat = (s: (typeof STATS)[number]) => esc(statCode(lang, s));
+
+  // ---------------------------------------------------------- inicio
+  const startSec = sec("start", T(lang, "Quick start", "Inicio rápido"), [
+    p(T(lang,
+      `You lead a tribe of orcs digging an underground shelter on a ${GRID_COLS}×${GRID_ROWS} grid (${TOTAL_CELLS} cells). There is no final boss: the goal is to grow the tribe, keep food, water and energy in the green, earn gold, complete quests and survive invasions. Your shelter level (on your avatar, top left) rises as you build, upgrade, recruit, win fights and claim objectives.`,
+      `Lideras una tribu de orcos que excava un refugio subterráneo en una rejilla de ${GRID_COLS}×${GRID_ROWS} (${TOTAL_CELLS} celdas). No hay jefe final: el objetivo es hacer crecer la tribu, mantener comida, agua y energía en positivo, ganar oro, completar misiones y sobrevivir a las invasiones. Tu nivel de refugio (en tu avatar, arriba a la izquierda) sube al construir, mejorar, reclutar, ganar combates y reclamar objetivos.`)),
+    p(T(lang,
+      `You start with <b>6 orcs</b> (capacity ${startCap}), <b>${fmt(lang, START.oro, 0)} gold</b>, ${fmt(lang, START.comida, 0)} food, ${fmt(lang, START.agua, 0)} water and ${fmt(lang, START.energia, 0)} energy, and four rooms already dug: Kitchen, Distillery, Generator and Dormitory, with two orcs working in each production room. At the start your net rates are about <b>${signed(lang, d0.net.comida)}/min food</b>, <b>${signed(lang, d0.net.agua)}/min water</b> and <b>${signed(lang, d0.net.energia)}/min energy</b> — positive, but tight: every new orc eats and drinks ${fmt(lang, CONSUMPTION)} food and ${fmt(lang, CONSUMPTION)} water per minute.`,
+      `Empiezas con <b>6 orcos</b> (cupo ${startCap}), <b>${fmt(lang, START.oro, 0)} de oro</b>, ${fmt(lang, START.comida, 0)} de comida, ${fmt(lang, START.agua, 0)} de agua y ${fmt(lang, START.energia, 0)} de energía, y cuatro salas ya excavadas: Cocina, Destilería, Generador y Dormitorio, con dos orcos trabajando en cada sala de producción. Al inicio tus tasas netas son de unos <b>${signed(lang, d0.net.comida)}/min de comida</b>, <b>${signed(lang, d0.net.agua)}/min de agua</b> y <b>${signed(lang, d0.net.energia)}/min de energía</b>: positivas, pero justas; cada orco nuevo come y bebe ${fmt(lang, CONSUMPTION)} de comida y ${fmt(lang, CONSUMPTION)} de agua por minuto.`)),
+    `<h3>${T(lang, "Controls", "Controles")}</h3>`,
+    ul([
+      T(lang, "<b>Play in landscape.</b> On a phone held upright the game asks you to rotate it so the whole shelter fits on screen.",
+        "<b>Juega en horizontal.</b> Con el teléfono en vertical el juego te pide girarlo para que todo el refugio quepa en pantalla."),
+      T(lang, "<b>Tap rock</b> (the pickaxe cells) to dig and build a room there. <b>Tap a built room</b> to assign orcs, upgrade it or demolish it.",
+        "<b>Toca la roca</b> (las celdas con pico) para excavar y construir una sala. <b>Toca una sala construida</b> para asignar orcos, mejorarla o demolerla."),
+      T(lang, "<b>Top bar:</b> your avatar (player profile), resource chips with amount and net rate per minute, and the gear (settings: pause, audio, language, this guide, reset).",
+        "<b>Barra superior:</b> tu avatar (perfil del jugador), los recursos con cantidad y tasa neta por minuto, y el engranaje (configuración: pausa, audio, idioma, esta guía, reiniciar)."),
+      T(lang, "<b>Bottom buttons:</b> BUILD, ORCS, QUESTS, SHOP, MARKET and NEWS, plus the current one-time objective and its progress.",
+        "<b>Botones inferiores:</b> CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO y ANUNCIOS, más el objetivo único actual y su progreso."),
+      T(lang, `Each room holds up to <b>${MAX_WORKERS} orcs</b>. Orcs walk to their post; a room with nobody in it has its lights off and uses no energy.`,
+        `Cada sala admite hasta <b>${MAX_WORKERS} orcos</b>. Los orcos caminan hasta su puesto; una sala sin nadie tiene las luces apagadas y no consume energía.`),
+    ]),
+    `<h3>${T(lang, "First steps", "Primeros pasos")}</h3>`,
+    ul([
+      T(lang, "1. Check the net rates in the top bar. If food or water goes red, you have too many mouths for your production: add workers to the Kitchen/Distillery or build a Mushroom Farm before recruiting more orcs.",
+        "1. Vigila las tasas netas de la barra superior. Si comida o agua se ponen en rojo, hay demasiadas bocas para tu producción: añade trabajadores a la Cocina/Destilería o construye una Granja de hongos antes de reclutar más orcos."),
+      T(lang, "2. Spend your first gold on production: a Mushroom Farm (cheap food) and a Workshop (gold) are the classic openers. Follow the one-time objectives — they pay gold for things you wanted to do anyway.",
+        "2. Gasta tu primer oro en producción: una Granja de hongos (comida barata) y un Taller (oro) son la apertura clásica. Sigue los objetivos únicos: pagan oro por cosas que ibas a hacer de todos modos."),
+      T(lang, "3. Match orcs to rooms by their best stat (see Orcs & stats). A stat-7 orc produces far more than a stat-3 one in the same room.",
+        "3. Asigna cada orco a la sala de su mejor stat (ver Orcos y stats). Un orco con stat 7 produce mucho más que uno con stat 3 en la misma sala."),
+      T(lang, "4. When energy goes negative, rooms that use energy stop working (the Generator keeps running). Build or upgrade a Generator, or empty a room to switch it off.",
+        "4. Si la energía entra en negativo, las salas que consumen energía dejan de trabajar (el Generador sigue). Construye o mejora un Generador, o vacía una sala para apagarla."),
+      T(lang, "5. Build a Radio to recruit, a Mine to sell minerals, and only then a Forge — the Forge needs the Mine. Keep some gold in reserve for the shop when food or water runs out.",
+        "5. Construye una Radio para reclutar, una Mina para vender minerales y solo después una Forja: la Forja necesita la Mina. Guarda algo de oro de reserva para la tienda si se acaba la comida o el agua."),
+    ]),
+  ].join(""));
+
+  // -------------------------------------------------------- recursos
+  const marketRows = (Object.keys(MARKET_BASE) as (keyof typeof MARKET_BASE)[]).map((r) => [
+    res(r),
+    `${fmt(lang, MARKET_BASE[r])} ${T(lang, "gold", "oro")}`,
+    `${fmt(lang, MARKET_BASE[r] * (1 - MARKET_FLUCTUATION))} – ${fmt(lang, MARKET_BASE[r] * (1 + MARKET_FLUCTUATION))}`,
+  ]);
+  const resourcesSec = sec("resources", T(lang, "Resources", "Recursos"), [
+    p(T(lang,
+      `Production formula for every producing room, per worker: <b>base × ${fmt(lang, UPGRADE_PROD_MULT)}<sup>level−1</sup> × (0.5 + 0.05 × stat) × (1 + 0.02 × ${stat("EFI")})</b> per minute. A stat-5 worker has factor 0.75; a stat-10 worker, 1.0; a stat-20 worker, 1.5. The floating number over a room every 5 seconds is what it produced in those 5 seconds.`,
+      `Fórmula de producción de toda sala productora, por trabajador: <b>base × ${fmt(lang, UPGRADE_PROD_MULT)}<sup>nivel−1</sup> × (0,5 + 0,05 × stat) × (1 + 0,02 × ${stat("EFI")})</b> por minuto. Un trabajador con stat 5 tiene factor 0,75; con stat 10, 1,0; con stat 20, 1,5. El número flotante sobre una sala cada 5 segundos es lo que produjo en esos 5 segundos.`)),
+    table(
+      [T(lang, "Resource", "Recurso"), T(lang, "Start", "Inicio"), T(lang, "Storage cap", "Almacenamiento"), T(lang, "Produced by", "Lo produce"), T(lang, "Spent on", "Se gasta en")],
+      [
+        [res("comida"), fmt(lang, START.comida, 0), fmt(lang, STORAGE_BASE.comida, 0),
+          T(lang, "Kitchen, Mushroom Farm", "Cocina, Granja de hongos"),
+          T(lang, `${fmt(lang, CONSUMPTION)}/min per orc; stolen in failed invasions; sellable`, `${fmt(lang, CONSUMPTION)}/min por orco; lo roban en invasiones perdidas; vendible`)],
+        [res("agua"), fmt(lang, START.agua, 0), fmt(lang, STORAGE_BASE.agua, 0),
+          T(lang, "Distillery", "Destilería"),
+          T(lang, `${fmt(lang, CONSUMPTION)}/min per orc + Kitchen lv3+; sellable`, `${fmt(lang, CONSUMPTION)}/min por orco + Cocina nv3+; vendible`)],
+        [res("energia"), fmt(lang, START.energia, 0), fmt(lang, STORAGE_BASE.energia, 0),
+          T(lang, "Generator", "Generador"),
+          T(lang, `Occupied rooms: ${fmt(lang, ENERGY_PER_LEVEL)} × room weight × level per min; sellable`, `Salas ocupadas: ${fmt(lang, ENERGY_PER_LEVEL)} × peso de sala × nivel por min; vendible`)],
+        [res("oro"), fmt(lang, START.oro, 0), T(lang, "No cap", "Sin tope"),
+          T(lang, "Workshop, Forge, market sales, quests, enemy loot", "Taller, Forja, ventas en el mercado, misiones, botín de enemigos"),
+          T(lang, "Building, upgrading, training, shop", "Construir, mejorar, entrenar, tienda")],
+        [res("minerales"), fmt(lang, START.minerales, 0), fmt(lang, STORAGE_BASE.minerales, 0),
+          T(lang, "Mine", "Mina"),
+          T(lang, "Forge fuel; sellable (best market price)", "Combustible de la Forja; vendible (mejor precio de mercado)")],
+        [T(lang, "Happiness", "Felicidad"), "75%", "0–100%",
+          T(lang, "Good room fit, dormitories, being fed", "Buen encaje en su sala, dormitorios, estar alimentado"),
+          T(lang, "Hunger, thirst, no room, no power, lost invasions", "Hambre, sed, sin sala, sin energía, invasiones perdidas")],
+      ]),
+    p(T(lang,
+      `Storage caps are base values: each Storage room level adds <b>+200</b> to food, water, energy and minerals. Anything produced over the cap is wasted, so sell the surplus at the market or build Storage. Gold has no cap. If energy hits zero while its net rate is negative, every occupied room that uses energy pauses (lights off, no production, no input use) until the Generator refills it; the Generator itself never pauses.`,
+      `Los topes de almacenamiento son los base: cada nivel de Almacén suma <b>+200</b> a comida, agua, energía y minerales. Lo que se produce por encima del tope se pierde: vende el excedente en el mercado o construye un Almacén. El oro no tiene tope. Si la energía llega a cero con tasa neta negativa, toda sala ocupada que consume energía se pausa (luces apagadas, sin producción ni consumo de insumos) hasta que el Generador la rellene; el Generador nunca se pausa.`)),
+    p(T(lang,
+      `Happiness drifts toward a target: base 65, +2 per Dormitory level (up to +15), +15 if the orc's stat fits its room (7+), −10 if it is a bad fit (3 or less), −15 with no room, −35 hungry and −35 thirsty, −10 in an unpowered room. Above 60% happiness, fed and watered orcs slowly regenerate health.`,
+      `La felicidad se mueve hacia un objetivo: base 65, +2 por nivel de Dormitorio (hasta +15), +15 si el stat del orco encaja con su sala (7+), −10 si encaja mal (3 o menos), −15 sin sala, −35 con hambre y −35 con sed, −10 en sala sin energía. Con felicidad mayor del 60%, los orcos alimentados e hidratados regeneran salud poco a poco.`)),
+    `<h3>${T(lang, "Market prices (per unit)", "Precios de mercado (por unidad)")}</h3>`,
+    table([T(lang, "Resource", "Recurso"), T(lang, "Base price", "Precio base"), T(lang, `Hourly range (±${fmt(lang, MARKET_FLUCTUATION * 100, 0)}%)`, `Rango por hora (±${fmt(lang, MARKET_FLUCTUATION * 100, 0)}%)`)], marketRows),
+  ].join(""));
+
+  // ----------------------------------------------------------- salas
+  const roomNotes: Record<RoomType, { en: string; es: string }> = {
+    cocina: {
+      en: `From lv3 it also drinks water: ${[3, 4, 5].map((l) => `lv${l} ${fmt(lang, cocinaWaterPerWorker(l))}/min per worker`).join(", ")}. With no water it produces at half rate.`,
+      es: `Desde nv3 también bebe agua: ${[3, 4, 5].map((l) => `nv${l} ${fmt(lang, cocinaWaterPerWorker(l))}/min por trabajador`).join(", ")}. Sin agua produce a la mitad.`,
+    },
+    destileria: { en: "Your only water source. Keep its net rate above the Kitchen's thirst.", es: "Tu única fuente de agua. Mantén su tasa neta por encima de la sed de la Cocina." },
+    generador: { en: "Uses no energy itself and never pauses, even at zero energy.", es: "No consume energía y nunca se pausa, ni con la energía a cero." },
+    granja: { en: "Cheaper food than the Kitchen and no water use at any level.", es: "Comida más barata que la Cocina y sin consumo de agua a ningún nivel." },
+    forja: {
+      en: `Requires a built Mine. Burns minerals per worker by level: ${[1, 2, 3, 4, 5].map((l) => `lv${l} ${fmt(lang, forjaMineralPerWorker(l))}/min`).join(", ")} (times assigned orcs). With no mine or no minerals it produces nothing.`,
+      es: `Requiere una Mina construida. Quema minerales por trabajador según nivel: ${[1, 2, 3, 4, 5].map((l) => `nv${l} ${fmt(lang, forjaMineralPerWorker(l))}/min`).join(", ")} (por los orcos asignados). Sin mina o sin minerales no produce nada.`,
+    },
+    taller: { en: "Steady gold with no inputs. The early-game gold engine.", es: "Oro constante sin insumos. El motor de oro del inicio." },
+    dormitorio: { en: "+4 capacity per level. Orcs assigned here rest: +0.8 health/min and happier tribe.", es: "+4 de cupo por nivel. Los orcos asignados descansan: +0,8 de salud/min y tribu más feliz." },
+    entrenamiento: { en: "See Training & library: prepaid 1-hour sessions, locked orc, stat roll by level.", es: "Ver Entrenamiento y biblioteca: sesiones de 1 hora pagadas por adelantado, orco bloqueado, tirada según nivel." },
+    biblioteca: { en: "See Training & library: prepaid 1-hour sessions, locked orc, stat roll by level.", es: "Ver Entrenamiento y biblioteca: sesiones de 1 hora pagadas por adelantado, orco bloqueado, tirada según nivel." },
+    enfermeria: { en: "Heals each assigned orc by 3 × (0.5 + 0.05 × own CHA) × Efficiency factor health/min.", es: "Cura a cada orco asignado 3 × (0,5 + 0,05 × su CAR) × factor de Eficiencia de salud/min." },
+    radio: {
+      en: `Fills a signal bar (${fmt(lang, RADIO_THRESHOLD, 0)} points; each worker adds (0.5 + 0.05 × CHA) × Efficiency per second — one CHA-5 orc needs about ${fmt(lang, RADIO_THRESHOLD / 0.75 / 60, 1)} min). Each full bar brings one candidate (max ${MAX_CANDIDATES} waiting).`,
+      es: `Llena una barra de señal (${fmt(lang, RADIO_THRESHOLD, 0)} puntos; cada trabajador suma (0,5 + 0,05 × CAR) × Eficiencia por segundo: un orco con CAR 5 tarda unos ${fmt(lang, RADIO_THRESHOLD / 0.75 / 60, 1)} min). Cada barra completa trae un candidato (máx. ${MAX_CANDIDATES} esperando).`,
+    },
+    almacen: { en: "+200 storage per level for food, water, energy and minerals. No work posts, no energy use.", es: "+200 de almacenamiento por nivel para comida, agua, energía y minerales. Sin puestos y sin consumo de energía." },
+    mina: { en: "Minerals sell for the best market price and fuel the Forge. Build it before the Forge.", es: "Los minerales se venden al mejor precio de mercado y alimentan la Forja. Constrúyela antes que la Forja." },
+  };
+  const roomCards = BUILD_ORDER.map((type) => {
+    const def = ROOMS[type];
+    const prodTxt = def.prod && def.stat
+      ? `${stat(def.stat)} → ${res(def.prod)}<br>${T(lang, "per worker (stat 5)", "por trabajador (stat 5)")}: lv1 <b>${fmt(lang, prodPerWorker(type, 1))}/min</b> · lv${ROOM_MAX_LEVEL} <b>${fmt(lang, prodPerWorker(type, ROOM_MAX_LEVEL))}/min</b>`
+      : def.stat
+        ? `${T(lang, "Scales with", "Rinde con")} ${stat(def.stat)}`
+        : T(lang, "Structural (works empty)", "Estructural (funciona vacía)");
+    const energyTxt = def.energy === 0
+      ? T(lang, "No energy use", "Sin consumo de energía")
+      : `${T(lang, "Energy", "Energía")} ${fmt(lang, energyUseAt(type, 1))}/min (lv1) – ${fmt(lang, energyUseAt(type, ROOM_MAX_LEVEL))}/min (lv${ROOM_MAX_LEVEL}) ${T(lang, "when occupied", "con orcos")}`;
+    const upgrades = [1, 2, 3, 4].map((l) => fmt(lang, upgradeCostFrom(type, l), 0)).join(" / ");
+    return `<article class="room" style="--frame:${def.frame}">
+      <h3>${esc(roomName(lang, type))}</h3>
+      <p>${esc(roomDesc(lang, type))}</p>
+      <div class="grid">
+        <span>${T(lang, "Base cost", "Coste base")}<b>${fmt(lang, def.cost, 0)} ${T(lang, "gold", "oro")}</b></span>
+        <span>${prodTxt}</span>
+        <span>${energyTxt}</span>
+        <span>${T(lang, "Upgrades to lv2/3/4/5", "Mejoras a nv2/3/4/5")}<b>${upgrades}</b></span>
+      </div>
+      <p class="note">${roomNotes[type][lang]}</p>
+    </article>`;
+  }).join("");
+  const roomsSec = sec("rooms", T(lang, `Rooms (all ${BUILD_ORDER.length})`, `Salas (las ${BUILD_ORDER.length})`), [
+    p(T(lang,
+      `Rooms go from level 1 to ${ROOM_MAX_LEVEL}. Upgrading multiplies production by <b>${fmt(lang, UPGRADE_PROD_MULT)}</b> per level (lv1 ×1, lv2 ×${fmt(lang, UPGRADE_PROD_MULT)}, lv3 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 2))}, lv4 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 3))}, lv5 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 4))}) and also raises energy use, which is ${fmt(lang, ENERGY_PER_LEVEL)} × room weight × level per minute <b>only while at least one orc is assigned</b>. An empty room uses no energy and shows its lights off (Storage and Dormitory keep their structural bonus while empty).`,
+      `Las salas van del nivel 1 al ${ROOM_MAX_LEVEL}. Mejorar multiplica la producción por <b>${fmt(lang, UPGRADE_PROD_MULT)}</b> por nivel (nv1 ×1, nv2 ×${fmt(lang, UPGRADE_PROD_MULT)}, nv3 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 2))}, nv4 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 3))}, nv5 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 4))}) y también sube el consumo de energía, que es ${fmt(lang, ENERGY_PER_LEVEL)} × peso de sala × nivel por minuto <b>solo mientras haya al menos un orco asignado</b>. Una sala vacía no consume energía y se ve con las luces apagadas (Almacén y Dormitorio mantienen su bono estructural vacíos).`)),
+    p(T(lang,
+      `<b>Build cost</b> = base cost × ${fmt(lang, BUILD_COST_GROWTH)}<sup>rooms already built − 1</sup>, rounded. With your 4 starting rooms, the next room costs base × ${fmt(lang, nextBuildMult)}; every extra room makes the next one ${fmt(lang, (BUILD_COST_GROWTH - 1) * 100, 0)}% dearer, so build order matters. <b>Upgrade cost</b> from level L = base × ${fmt(lang, UPGRADE_COST_MULT)}<sup>L−1</sup> (listed per room below). <b>Demolishing</b> any room (tap it → DEMOLISH) refunds <b>${fmt(lang, DEMOLISH_REFUND * 100, 0)}%</b> of everything invested in it (build + upgrades), frees its orcs and returns the cell to diggable rock. It warns you first if it is your only source of a resource, your only mine with a Forge, or if capacity/storage would drop below what you hold. A room with a locked training orc cannot be demolished until the hour ends.`,
+      `<b>Coste de construir</b> = coste base × ${fmt(lang, BUILD_COST_GROWTH)}<sup>salas ya construidas − 1</sup>, redondeado. Con tus 4 salas iniciales, la siguiente cuesta base × ${fmt(lang, nextBuildMult)}; cada sala extra encarece la siguiente un ${fmt(lang, (BUILD_COST_GROWTH - 1) * 100, 0)}%, así que el orden importa. <b>Coste de mejorar</b> desde el nivel N = base × ${fmt(lang, UPGRADE_COST_MULT)}<sup>N−1</sup> (listado en cada sala). <b>Demoler</b> cualquier sala (tócala → DEMOLER) devuelve el <b>${fmt(lang, DEMOLISH_REFUND * 100, 0)}%</b> de todo lo invertido (construcción + mejoras), libera a sus orcos y la celda vuelve a roca excavable. Antes avisa si es tu única fuente de un recurso, tu única mina con una Forja, o si el cupo/almacenamiento bajaría de lo que tienes. Una sala con un orco bloqueado entrenando no se puede demoler hasta que acabe la hora.`)),
+    `<div class="rooms">${roomCards}</div>`,
+  ].join(""));
+
+  // ----------------------------------------------------------- orcos
+  const statUses: Record<(typeof STATS)[number], { en: string; es: string }> = {
+    FUE: { en: "Generator, Forge, Mine; fist/axe damage; Training rolls", es: "Generador, Forja, Mina; daño de puño/hacha; tiradas del Entrenamiento" },
+    AGI: { en: "Kitchen, Mushroom Farm; kick damage; Training rolls", es: "Cocina, Granja de hongos; daño de patada; tiradas del Entrenamiento" },
+    INT: { en: "Distillery, Workshop; magic damage; Library rolls", es: "Destilería, Taller; daño mágico; tiradas de la Biblioteca" },
+    CAR: { en: "Infirmary, Radio; shout damage; Library rolls", es: "Enfermería, Radio; daño de grito; tiradas de la Biblioteca" },
+    SUE: { en: "Enemy loot: +2 gold per point summed over defenders; Library rolls", es: "Botín de enemigos: +2 de oro por punto sumado entre defensores; tiradas de la Biblioteca" },
+    EFI: { en: "+2% production per point in ANY room (also healing and radio speed). Starts at 0; only from Training lv4+", es: "+2% de producción por punto en CUALQUIER sala (también curación y velocidad de radio). Empieza en 0; solo del Entrenamiento nv4+" },
+  };
+  const orcsSec = sec("orcs", T(lang, "Orcs & stats", "Orcos y stats"), [
+    table(
+      [T(lang, "Stat", "Stat"), T(lang, "Used for", "Sirve para")],
+      STATS.map((s) => [`<b>${stat(s)}</b> ${esc(statName(lang, s))}`, statUses[s][lang]])),
+    p(T(lang,
+      `New orcs (radio candidates) roll 2–7 in each of ${stat("FUE")}/${stat("AGI")}/${stat("INT")}/${stat("CAR")}/${stat("SUE")}, with one specialty +2 (max 9); ${stat("EFI")} starts at 0. Stats cap at <b>${STAT_CAP}</b> (gear adds +2 on top). Orcs gain XP working (5 XP/min in a powered room, 1 XP/min unassigned) up to level ${ORC_MAX_LEVEL}; XP to next level = round(60 × level<sup>1.6</sup>) — level 1→2 needs ${fmt(lang, xpForLevel(1), 0)} XP, 5→6 needs ${fmt(lang, xpForLevel(5), 0)}, 10→11 needs ${fmt(lang, xpForLevel(10), 0)}. Each level: +8 max health, +25 health and +10 happiness. Health starts at 100; orcs never die — hunger, thirst and enemy hits floor health at 1, and a defender at 5 health or less flees the fight (unless locked training).`,
+      `Los orcos nuevos (candidatos de radio) tiran 2–7 en cada stat de ${stat("FUE")}/${stat("AGI")}/${stat("INT")}/${stat("CAR")}/${stat("SUE")}, con una especialidad +2 (máx. 9); ${stat("EFI")} empieza en 0. Los stats tienen tope <b>${STAT_CAP}</b> (el equipo suma +2 encima). Los orcos ganan XP trabajando (5 XP/min en sala con energía, 1 XP/min sin asignar) hasta el nivel ${ORC_MAX_LEVEL}; XP al siguiente nivel = redondeo(60 × nivel<sup>1,6</sup>): de 1→2 son ${fmt(lang, xpForLevel(1), 0)} XP, de 5→6 son ${fmt(lang, xpForLevel(5), 0)}, de 10→11 son ${fmt(lang, xpForLevel(10), 0)}. Cada nivel: +8 de salud máxima, +25 de salud y +10 de felicidad. La salud empieza en 100; los orcos nunca mueren: el hambre, la sed y los golpes enemigos dejan la salud como mínimo en 1, y un defensor con 5 de salud o menos huye del combate (salvo si está bloqueado entrenando).`)),
+    `<h3>${T(lang, "Recruiting (Radio)", "Reclutar (Radio)")}</h3>`,
+    p(T(lang,
+      `Assign orcs to the Radio: each full signal bar adds a <b>candidate</b> to the list in the Radio panel (name, level and stats visible before you decide; up to ${MAX_CANDIDATES} waiting). You have <b>${fmt(lang, CANDIDATE_TTL_MS / 3_600_000, 0)} real hours</b> to accept or reject each one — the clock runs offline too, and expired candidates leave. Accepting needs free capacity (base 4 + 4 per Dormitory level); without capacity the candidate keeps waiting until the deadline. Rejecting is free and instant. New orcs arrive unassigned: send them to work or they only eat.`,
+      `Asigna orcos a la Radio: cada barra de señal completa añade un <b>candidato</b> a la lista del panel de la Radio (nombre, nivel y stats visibles antes de decidir; hasta ${MAX_CANDIDATES} esperando). Tienes <b>${fmt(lang, CANDIDATE_TTL_MS / 3_600_000, 0)} horas reales</b> para aceptar o rechazar a cada uno: el plazo corre también sin conexión y los candidatos vencidos se marchan. Aceptar requiere cupo libre (base 4 + 4 por nivel de Dormitorio); sin cupo, el candidato sigue esperando hasta el plazo. Rechazar es gratis e instantáneo. Los orcos nuevos llegan sin asignar: mándalos a trabajar o solo comerán.`)),
+    `<h3>${T(lang, "Gear & banishing", "Equipo y destierro")}</h3>`,
+    p(T(lang,
+      `Gear from the shop gives <b>+2</b> to one stat, one item per stat per orc; equipping a replacement returns the old item to your inventory. Gear also decides how the orc fights (see Enemies). From an orc's card you can <b>banish</b> it forever: it frees capacity and its gear returns to inventory. You cannot banish an orc locked in a training session, nor your last orc. There is no undo.`,
+      `El equipo de la tienda da <b>+2</b> a un stat, un ítem por stat y orco; equipar un reemplazo devuelve el ítem anterior a tu inventario. El equipo también decide cómo pelea el orco (ver Enemigos). Desde la ficha de un orco puedes <b>desterrarlo</b> para siempre: libera cupo y su equipo vuelve al inventario. No puedes desterrar a un orco bloqueado en una sesión de entrenamiento ni a tu último orco. No hay deshacer.`)),
+  ].join(""));
+
+  // --------------------------------------------------- entrenamiento
+  const trainTable = (type: "entrenamiento" | "biblioteca") =>
+    table(
+      [T(lang, "Room level", "Nivel de sala"), T(lang, "Gold / orc / hour", "Oro / orco / hora"), T(lang, "Roll after 1 hour", "Tirada tras 1 hora")],
+      [1, 2, 3, 4, 5].map((l) => [
+        `lv${l}`,
+        fmt(lang, TRAIN_COST[l] ?? 0, 0),
+        (TRAIN_TABLE[type][l] ?? []).map((o) =>
+          `${fmt(lang, o.chance, 0)}% +${o.min}${o.max > o.min ? `–${o.max}` : ""} ${stat(o.stat)}`).join(" · "),
+      ]));
+  const trainingSec = sec("training", T(lang, "Training & library", "Entrenamiento y biblioteca"), [
+    p(T(lang,
+      `Sending an orc to the Training room or the Library <b>charges the gold up front</b> (by room level, per orc) and <b>locks the orc in that room for 1 real hour</b>: it cannot be reassigned, removed, banished, and the room cannot be demolished. When the hour ends, the orc rolls on the table for the room level at payment time and becomes free; another hour means sending (and paying) again. If the roll lands on a stat already at the ${STAT_CAP} cap, the gold is refunded. Without enough gold you cannot send the orc at all. The paid hour runs in real time even while you are away: if it finishes offline, the roll is applied when you return. Up to ${MAX_WORKERS} orcs can train in one room, each paying their own fee.`,
+      `Mandar un orco al Entrenamiento o a la Biblioteca <b>cobra el oro por adelantado</b> (según nivel de sala, por orco) y <b>bloquea al orco en esa sala durante 1 hora real</b>: no se puede reasignar, sacar ni desterrar, y la sala no se puede demoler. Al acabar la hora, el orco tira en la tabla del nivel de sala al pagar y queda libre; otra hora es mandarlo (y pagar) de nuevo. Si la tirada cae en un stat ya al tope ${STAT_CAP}, se devuelve el oro. Sin oro suficiente ni siquiera puedes mandarlo. La hora pagada corre en tiempo real aunque no estés: si termina sin conexión, la tirada se aplica al volver. Hasta ${MAX_WORKERS} orcos pueden entrenar en una sala, cada uno pagando lo suyo.`)),
+    `<h3>${esc(roomName(lang, "entrenamiento"))} (${stat("FUE")} / ${stat("AGI")} / ${stat("EFI")})</h3>`,
+    trainTable("entrenamiento"),
+    `<h3>${esc(roomName(lang, "biblioteca"))} (${stat("INT")} / ${stat("CAR")} / ${stat("SUE")})</h3>`,
+    trainTable("biblioteca"),
+    p(T(lang,
+      `Higher room levels cost more per hour but roll bigger gains and unlock the third stat (${stat("EFI")} at Training lv4+, ${stat("SUE")} at Library lv4+). Training a stat from 5 to 10 roughly raises that orc's output factor from 0.75 to 1.0 (+33%) in every room using it.`,
+      `Los niveles altos de sala cuestan más por hora pero tiran ganancias mayores y desbloquean el tercer stat (${stat("EFI")} en Entrenamiento nv4+, ${stat("SUE")} en Biblioteca nv4+). Subir un stat de 5 a 10 eleva el factor de producción de ese orco de 0,75 a 1,0 (+33%) en toda sala que lo use.`)),
+  ].join(""));
+
+  // ------------------------------------------------------------ ítems
+  const itemsSec = sec("items", T(lang, "Shop & market", "Tienda y mercado"), [
+    `<h3>${T(lang, "Shop", "Tienda")}</h3>`,
+    table(
+      [T(lang, "Item", "Ítem"), T(lang, "Price", "Precio"), T(lang, "Effect", "Efecto")],
+      SHOP.map((i) => [
+        `<b>${esc(shopName(lang, i.id))}</b>`,
+        `${fmt(lang, i.price, 0)} ${T(lang, "gold", "oro")}`,
+        esc(shopDesc(lang, i.id)),
+      ])),
+    p(T(lang,
+      `<b>Mystery Crate</b> (${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 300, 0)} gold) odds: 30% a random gear item, 20% two Health Potions, 30% +100 food or water, 20% 150–400 gold. It is a gamble: the average return is below the price, so buy it for fun or when you specifically want a chance at gear. Food/Water Crates cannot be bought when that storage is already full, and overflow over the cap is lost. Potions and gear go to your inventory and are used/equipped from each orc's card.`,
+      `<b>Caja sorpresa</b> (${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 300, 0)} de oro), probabilidades: 30% un ítem de equipo al azar, 20% dos Pociones de salud, 30% +100 de comida o agua, 20% 150–400 de oro. Es una apuesta: el retorno medio es menor que el precio, así que cómprala por diversión o si buscas específicamente la opción de equipo. Las cajas de comida/agua no se pueden comprar con ese almacenamiento ya lleno, y lo que exceda el tope se pierde. Pociones y equipo van a tu inventario y se usan/equipan desde la ficha de cada orco.`)),
+    `<h3>${T(lang, "Market (selling)", "Mercado (vender)")}</h3>`,
+    p(T(lang,
+      `You can sell food, water, energy and minerals for gold. Each price moves every hour within ±${fmt(lang, MARKET_FLUCTUATION * 100, 0)}% of its base (table in Resources) and the market shows the trend versus last hour: sell minerals on a green hour, not a red one. Selling is instant and there is no fee, but you cannot buy resources back at the market — only shop crates — and selling food/water you still need is the fastest way to starve the tribe. Minerals are the best export: base ${fmt(lang, MARKET_BASE.minerales)} gold each, up to ${fmt(lang, MARKET_BASE.minerales * (1 + MARKET_FLUCTUATION))} on a good hour.`,
+      `Puedes vender comida, agua, energía y minerales por oro. Cada precio se mueve cada hora dentro de ±${fmt(lang, MARKET_FLUCTUATION * 100, 0)}% de su base (tabla en Recursos) y el mercado muestra la tendencia frente a la hora anterior: vende minerales en hora verde, no en roja. Vender es instantáneo y sin comisión, pero no puedes recomprar recursos en el mercado (solo cajas en la tienda) y vender la comida/agua que aún necesitas es la forma más rápida de matar de hambre a la tribu. Los minerales son la mejor exportación: base ${fmt(lang, MARKET_BASE.minerales)} de oro cada uno, hasta ${fmt(lang, MARKET_BASE.minerales * (1 + MARKET_FLUCTUATION))} en una buena hora.`)),
+  ].join(""));
+
+  // ---------------------------------------------------------- enemigos
+  const enemyRows = (Object.keys(ENEMIES) as EnemyType[]).map((type) => {
+    const e = ENEMIES[type];
+    const unlock = e.minRooms === 0 && e.minPop <= 4
+      ? T(lang, "From the start", "Desde el inicio")
+      : `${fmt(lang, e.minRooms, 0)}+ ${T(lang, "rooms", "salas")} · ${fmt(lang, e.minPop, 0)}+ ${T(lang, "orcs", "orcos")}`;
+    return [
+      `<b>${esc(enemyName(lang, type).replaceAll("!", "").replaceAll("¡", ""))}</b>`,
+      fmt(lang, e.hp, 0),
+      `${fmt(lang, e.attack)}/s`,
+      `${fmt(lang, e.reward, 0)}+`,
+      `${fmt(lang, e.deadlineSec, 0)}s`,
+      unlock,
+      fmt(lang, e.weight, 0),
+    ];
+  });
+  const enemiesSec = sec("enemies", T(lang, "Enemies & invasions", "Enemigos e invasiones"), [
+    p(T(lang,
+      `Incidents strike a random built room (never Storage) while you have at least 4 orcs: the first about 4 minutes into a new game, then 3–7 minutes after each victory. The enemy walks in and uses the stairs to reach the room — <b>the fight and its deadline start when it arrives</b>, and the banner tells you where it is heading. Only the orcs assigned to that room defend it (health above 5), so an empty room cannot fight back: quickly assign your strongest orcs there. Each defender hits every ~0.9 s; the enemy hits one defender (rotating) every ~1.2 s. Floating numbers show every hit both ways, with health bars over the enemy and each defender.`,
+      `Los incidentes atacan una sala construida al azar (nunca el Almacén) si tienes al menos 4 orcos: el primero a los ~4 minutos de partida nueva y luego 3–7 minutos después de cada victoria. El enemigo entra caminando y usa las escaleras hasta la sala: <b>el combate y su plazo empiezan al llegar</b>, y el anuncio te dice hacia dónde va. Solo defienden los orcos asignados a esa sala (con salud mayor de 5), así que una sala vacía no puede defenderse: asigna rápido a tus orcos más fuertes. Cada defensor golpea cada ~0,9 s; el enemigo golpea a un defensor (rotando) cada ~1,2 s. Los números flotantes muestran cada golpe en ambos sentidos, con barras de vida sobre el enemigo y cada defensor.`)),
+    table(
+      [T(lang, "Enemy (base stats)", "Enemigo (stats base)"), T(lang, "Health", "Vida"), T(lang, "Attack", "Ataque"), T(lang, "Loot (gold)", "Botín (oro)"), T(lang, "Deadline", "Plazo"), T(lang, "Appears from", "Aparece desde"), T(lang, "Weight", "Peso")],
+      enemyRows),
+    p(T(lang,
+      `Base stats scale with your progress: <b>scale = 1 + 0.07 × rooms + 0.04 × orcs + 0.03 × highest orc level</b>. Health = base × scale; attack = base × (0.8 + 0.25 × scale); loot = base × (0.8 + 0.35 × scale) + 2 × defenders' total ${stat("SUE")} + 0–20 random. The weight is its relative chance among the enemies currently unlocked. If the deadline runs out, the enemy steals 15% of your food and 10% of your gold and the tribe loses 8 happiness.`,
+      `Los stats base escalan con tu progreso: <b>escala = 1 + 0,07 × salas + 0,04 × orcos + 0,03 × nivel del orco más alto</b>. Vida = base × escala; ataque = base × (0,8 + 0,25 × escala); botín = base × (0,8 + 0,35 × escala) + 2 × ${stat("SUE")} total de los defensores + 0–20 al azar. El peso es su probabilidad relativa entre los enemigos desbloqueados. Si vence el plazo, el enemigo roba el 15% de tu comida y el 10% de tu oro y la tribu pierde 8 de felicidad.`)),
+    `<h3>${T(lang, "Damage by gear", "Daño según el equipo")}</h3>`,
+    table(
+      [T(lang, "Equipped", "Equipado"), T(lang, "Attack", "Ataque"), T(lang, "Damage per hit (±15%)", "Daño por golpe (±15%)")],
+      [
+        [T(lang, "Iron Axe", "Hacha de hierro"), T(lang, "Axe slash", "Tajo de hacha"), `4 + 1.3 × ${stat("FUE")}`],
+        [T(lang, "Shaman Amulet", "Amuleto de chamán"), T(lang, "Magic bolt", "Rayo mágico"), `3 + 1.2 × ${stat("INT")}`],
+        [T(lang, "Swift Boots", "Botas rápidas"), T(lang, "Kick", "Patada"), `3 + 1.1 × ${stat("AGI")}`],
+        [T(lang, "Chief's Collar", "Collar de jefe"), T(lang, "War shout", "Grito de guerra"), `2 + 1.0 × ${stat("CAR")}`],
+        [T(lang, "Nothing", "Nada"), T(lang, "Punches", "Puñetazos"), `2 + 0.8 × ${stat("FUE")}`],
+      ]),
+    p(T(lang,
+      `If an orc wears several items, the attack type follows priority: axe &gt; magic &gt; kick &gt; shout &gt; fists. Gear's +2 already counts in the stat used. Four defenders with decent stats melt early enemies; a Troll needs geared, trained defenders and the full deadline. Heal wounded defenders in the Infirmary or with potions before the next invasion, and keep at least one strong orc free to rush to the attacked room.`,
+      `Si un orco lleva varios ítems, el tipo de ataque sigue la prioridad: hacha &gt; magia &gt; patada &gt; grito &gt; puños. El +2 del equipo ya cuenta en el stat usado. Cuatro defensores con stats decentes derriten a los enemigos tempranos; un Troll exige defensores con equipo y entrenamiento y todo el plazo. Cura a los defensores heridos en la Enfermería o con pociones antes de la siguiente invasión y mantén al menos un orco fuerte libre para correr a la sala atacada.`)),
+  ].join(""));
+
+  // ---------------------------------------------------------- misiones
+  const missionRows = (pool: typeof DAILY_MISSIONS) =>
+    pool.map((m) => [esc(missionText(lang, m.id)), fmt(lang, m.target, 0), `+${fmt(lang, m.reward, 0)}`]);
+  const missionsSec = sec("missions", T(lang, "Quests", "Misiones"), [
+    p(T(lang,
+      `Three kinds, all paid in gold and claimed manually from the QUESTS panel (a badge shows how many are ready): <b>daily</b> quests (4 chosen each day from the pool below, reset 00:00 UTC), <b>weekly</b> quests (3 chosen each week, reset Monday 00:00 UTC) and <b>one-time objectives</b> (never reset). Daily/weekly progress counts only what you do inside the current period. Unclaimed rewards are lost when the period resets, so claim before 00:00 UTC.`,
+      `Tres tipos, todos pagan oro y se reclaman a mano desde el panel MISIONES (un badge muestra cuántas están listas): misiones <b>diarias</b> (4 elegidas cada día del repertorio de abajo, reinicio 00:00 UTC), <b>semanales</b> (3 elegidas cada semana, reinicio el lunes 00:00 UTC) y <b>objetivos únicos</b> (nunca se reinician). El progreso diario/semanal cuenta solo lo que haces dentro del periodo actual. Las recompensas sin reclamar se pierden al reiniciar el periodo: reclama antes de las 00:00 UTC.`)),
+    `<h3>${T(lang, "Daily pool (4 per day)", "Repertorio diario (4 al día)")}</h3>`,
+    table([T(lang, "Quest", "Misión"), T(lang, "Target", "Meta"), T(lang, "Gold", "Oro")], missionRows(DAILY_MISSIONS)),
+    `<h3>${T(lang, "Weekly pool (3 per week)", "Repertorio semanal (3 por semana)")}</h3>`,
+    table([T(lang, "Quest", "Misión"), T(lang, "Target", "Meta"), T(lang, "Gold", "Oro")], missionRows(WEEKLY_MISSIONS)),
+    `<h3>${T(lang, "One-time objectives", "Objetivos únicos")}</h3>`,
+    table([T(lang, "Objective", "Objetivo"), T(lang, "Target", "Meta"), T(lang, "Gold", "Oro")],
+      OBJECTIVES.map((o) => [esc(objectiveText(lang, o.id)), fmt(lang, o.progress(newGame(0)).target, 0), `+${fmt(lang, o.reward, 0)}`])),
+  ].join(""));
+
+  // ----------------------------------------------------------- offline
+  const offlineSec = sec("offline", T(lang, "Offline production", "Producción sin conexión"), [
+    p(T(lang,
+      `While you are away the shelter keeps producing at <b>${fmt(lang, OFFLINE_RATE * 100, 0)}% of its net rates for up to ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} hours</b>, respecting storage caps. Return after more than ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} hours and production still stops at the ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)}-hour mark — and <b>every orc has gone to sleep</b>: they wake up unassigned and produce nothing until you send them back to work, room by room. A summary on return shows exactly what was gained. Paid training/library hours still finish in real time and their roll is applied on return (even after the ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)}-hour cap). Radio candidates keep expiring while you are away, and an invasion in progress when you left is gone when you return (no loot, no theft). Short absences under 2 minutes apply no offline gains.`,
+      `Mientras no estás, el refugio sigue produciendo al <b>${fmt(lang, OFFLINE_RATE * 100, 0)}% de sus tasas netas hasta ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} horas</b>, respetando los topes de almacenamiento. Si vuelves tras más de ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} horas, la producción igual se corta a las ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} horas y <b>todos los orcos se fueron a dormir</b>: despiertan sin asignar y no producen nada hasta que los mandes a trabajar de nuevo, sala por sala. Un resumen al volver muestra exactamente lo ganado. Las horas pagadas de entrenamiento/biblioteca terminan en tiempo real y su tirada se aplica al volver (incluso tras el tope de ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} horas). Los candidatos de radio siguen venciendo sin ti, y una invasión en curso al salir ya no está al volver (sin botín ni robo). Las ausencias cortas de menos de 2 minutos no aplican ganancias offline.`)),
+    p(T(lang,
+      `Practical tip: before leaving for hours, make sure net rates are positive and storage has room — offline gains at ${fmt(lang, OFFLINE_RATE * 100, 0)}% of a negative rate still drain your stock, and a full storage wastes the whole absence. If you will be away more than ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} hours, expect to reassign the whole tribe when you return.`,
+      `Consejo práctico: antes de irte por horas, asegúrate de que las tasas netas sean positivas y haya espacio en el almacenamiento: las ganancias offline al ${fmt(lang, OFFLINE_RATE * 100, 0)}% de una tasa negativa igual drenan tus reservas, y un almacenamiento lleno desperdicia toda la ausencia. Si estarás fuera más de ${fmt(lang, OFFLINE_CAP_MIN / 60, 0)} horas, espera reasignar a toda la tribu al volver.`)),
+  ].join(""));
+
+  // -------------------------------------------------------- estrategia
+  const strategySec = sec("strategy", T(lang, "Strategy tips", "Consejos de estrategia"), [
+    ul([
+      T(lang, "<b>Food and water first, always.</b> Each orc costs 0.6/min combined. Never accept a candidate if it pushes food or water negative — build capacity and production first, recruit second.",
+        "<b>Comida y agua primero, siempre.</b> Cada orco cuesta 0,6/min combinados. Nunca aceptes un candidato si pone la comida o el agua en negativo: primero capacidad y producción, después reclutar."),
+      T(lang, "<b>Specialize.</b> A stat-8 orc in the right room beats two stat-3 orcs. Check candidate stats before accepting; reject bad rolls — the radio will bring more.",
+        "<b>Especializa.</b> Un orco con stat 8 en la sala correcta supera a dos con stat 3. Revisa los stats del candidato antes de aceptar; rechaza las tiradas malas: la radio traerá más."),
+      T(lang, "<b>Upgrade vs build:</b> upgrading multiplies one room by 1.4 and raises its energy use; building adds a new room but makes every future room 12% dearer. Early, cheap new rooms (Farm, Workshop) win; later, upgrading your best-staffed rooms wins.",
+        "<b>Mejorar vs construir:</b> mejorar multiplica una sala por 1,4 y sube su consumo de energía; construir añade una sala nueva pero encarece todas las futuras un 12%. Al inicio ganan las salas nuevas baratas (Granja, Taller); después, mejorar tus salas con mejor personal."),
+      T(lang, "<b>Watch energy before upgrading.</b> A lv5 Forge with 4 orcs uses 3.5 energy/min by itself. Pair every big upgrade with Generator capacity, or empty rooms you are not using — empty rooms are free.",
+        "<b>Vigila la energía antes de mejorar.</b> Una Forja nv5 con 4 orcos consume 3,5 de energía/min ella sola. Acompaña cada mejora grande con capacidad de Generador, o vacía las salas que no uses: las salas vacías son gratis."),
+      T(lang, "<b>Mine → sell → Forge.</b> Minerals sold at a good hour often beat feeding them to a low-level Forge. Run the Forge only when mineral stock is high or the market price is low.",
+        "<b>Mina → vender → Forja.</b> Los minerales vendidos en buena hora suelen superar a quemarlos en una Forja de nivel bajo. Enciende la Forja solo con mucho mineral acumulado o precio de mercado bajo."),
+      T(lang, "<b>Kitchen lv3+ drinks.</b> Before upgrading the Kitchen past lv2, secure water surplus: at lv5 with 4 cooks it drinks 6 water/min on top of the tribe's thirst.",
+        "<b>La Cocina nv3+ bebe.</b> Antes de subir la Cocina de nv2, asegura excedente de agua: a nv5 con 4 cocineros bebe 6 de agua/min además de la sed de la tribu."),
+      T(lang, "<b>Train your stars.</b> One hour in a lv5 Training room averages about +1.4 of the main stat. Training your best miner/forger pays back every minute they work; training a bench orc does not.",
+        "<b>Entrena a tus estrellas.</b> Una hora en Entrenamiento nv5 promedia unos +1,4 del stat principal. Entrenar a tu mejor minero/herrero se paga cada minuto que trabaja; entrenar a un orco de banca, no."),
+      T(lang, "<b>Gear is cheap power.</b> +2 stat for 150 gold also upgrades the orc's attack type. Axe for your strongest, amulet for your smartest — and keep defenders healed.",
+        "<b>El equipo es poder barato.</b> +2 de stat por 150 de oro y además mejora el tipo de ataque del orco. Hacha para el más fuerte, amuleto para el más listo, y defensores siempre curados."),
+      T(lang, "<b>Claim everything.</b> Objectives, daily and weekly quests are a large share of early gold. Check QUESTS before the 00:00 UTC reset.",
+        "<b>Reclama todo.</b> Objetivos y misiones diarias/semanales son buena parte del oro inicial. Revisa MISIONES antes del reinicio de las 00:00 UTC."),
+      T(lang, "<b>Demolish without fear.</b> 75% back means a misplaced room is a small tuition fee, not a disaster. Rebuild the layout as your strategy changes.",
+        "<b>Demuele sin miedo.</b> Recuperar el 75% hace que una sala mal puesta sea una pequeña lección, no un desastre. Rehace la distribución cuando cambie tu estrategia."),
+    ]),
+  ].join(""));
+
+  // --------------------------------------------------------------- FAQ
+  const faqItems: [string, string][] = [
+    [T(lang, "Why is a room dark and not producing?", "¿Por qué una sala está oscura y no produce?"),
+     T(lang, "Either it has no orcs assigned (empty rooms switch their lights off and use no energy), or energy hit zero with a negative net rate and every energy-using room paused. Assign orcs and/or raise Generator output; production resumes by itself.",
+        "O no tiene orcos asignados (las salas vacías apagan las luces y no consumen energía), o la energía llegó a cero con tasa neta negativa y toda sala que consume energía se pausó. Asigna orcos y/o sube la producción del Generador; la producción se reanuda sola.")],
+    [T(lang, "Why does my Forge produce 0 gold?", "¿Por qué mi Forja produce 0 de oro?"),
+     T(lang, "The Forge needs a built Mine and a stock of minerals. Without a mine, or with minerals at zero, it produces nothing (the room panel says which). Build a Mine, assign miners, and keep minerals in stock.",
+        "La Forja necesita una Mina construida y reservas de minerales. Sin mina, o con minerales a cero, no produce nada (el panel de la sala dice cuál es el caso). Construye una Mina, asigna mineros y mantén minerales en reserva.")],
+    [T(lang, "Why is my Kitchen only producing half?", "¿Por qué mi Cocina produce solo la mitad?"),
+     T(lang, "From level 3 the Kitchen drinks water per cook. If water is at zero it produces at half rate. Add Distillery workers, upgrade the Distillery, or move a cook out until water recovers.",
+        "Desde el nivel 3 la Cocina bebe agua por cocinero. Si el agua está a cero produce a la mitad. Añade trabajadores a la Destilería, mejórala o saca un cocinero hasta que el agua se recupere.")],
+    [T(lang, "How do I get more orcs?", "¿Cómo consigo más orcos?"),
+     T(lang, "Build a Radio, assign high-CHA orcs, and accept candidates from the Radio panel within 6 hours. You also need free capacity: build or upgrade Dormitories (+4 per level).",
+        "Construye una Radio, asigna orcos con CAR alto y acepta candidatos desde el panel de la Radio dentro de las 6 horas. También necesitas cupo libre: construye o mejora Dormitorios (+4 por nivel).")],
+    [T(lang, "A candidate expired / I cannot accept one. Why?", "Un candidato venció / no puedo aceptar uno. ¿Por qué?"),
+     T(lang, "Candidates wait 6 real hours, including offline time, then leave. If your tribe is at capacity, accepting is blocked but the candidate keeps waiting until the deadline — build a Dormitory quickly or let them go.",
+        "Los candidatos esperan 6 horas reales, incluido el tiempo sin conexión, y luego se van. Si tu tribu está al cupo, aceptar está bloqueado pero el candidato sigue esperando hasta el plazo: construye un Dormitorio rápido o déjalo ir.")],
+    [T(lang, "Why can't I move or banish an orc?", "¿Por qué no puedo mover ni desterrar un orco?"),
+     T(lang, "It is locked in a paid training/library hour. Wait for the countdown to finish; then it is free. The same lock protects its room from demolition.",
+        "Está bloqueado en una hora pagada de entrenamiento/biblioteca. Espera a que acabe la cuenta atrás; luego queda libre. El mismo bloqueo protege su sala de la demolición.")],
+    [T(lang, "What happens if I demolish a room?", "¿Qué pasa si demuelo una sala?"),
+     T(lang, "You recover 75% of all gold invested in it (build + upgrades), its orcs become unassigned and the cell returns to rock you can dig again. Warnings appear first if it is your only source of something or capacity/storage would drop too far.",
+        "Recuperas el 75% de todo el oro invertido en ella (construcción + mejoras), sus orcos quedan sin asignar y la celda vuelve a roca excavable. Antes aparecen avisos si es tu única fuente de algo o si el cupo/almacenamiento bajaría demasiado.")],
+    [T(lang, "Why did all my orcs stop working while I was away?", "¿Por qué todos mis orcos dejaron de trabajar mientras no estaba?"),
+     T(lang, "Offline production caps at 3 hours at 50%. If you return after more than 3 hours, the orcs went to sleep and wake unassigned. Reassign them room by room; the return summary shows what was produced meanwhile.",
+        "La producción offline tiene tope de 3 horas al 50%. Si vuelves tras más de 3 horas, los orcos se fueron a dormir y despiertan sin asignar. Reasígnalos sala por sala; el resumen de vuelta muestra lo producido mientras tanto.")],
+    [T(lang, "When do market prices change?", "¿Cuándo cambian los precios del mercado?"),
+     T(lang, "Every hour, within ±35% of base. The arrow shows the trend versus last hour. Minerals are worth waiting for a green hour; food and water you urgently need are worth selling now.",
+        "Cada hora, dentro de ±35% de la base. La flecha muestra la tendencia frente a la hora anterior. Los minerales vale la pena esperarlos a una hora verde; la comida y el agua urgentes vale la pena venderlas ya.")],
+    [T(lang, "Can orcs die?", "¿Los orcos pueden morir?"),
+     T(lang, "No. Health floors at 1. Starving, thirsty or beaten orcs get weak and flee fights at 5 health or less, but they recover with food, water, rest, the Infirmary or potions.",
+        "No. La salud tiene mínimo 1. Los orcos hambrientos, sedientos o golpeados se debilitan y huyen de los combates con 5 de salud o menos, pero se recuperan con comida, agua, descanso, la Enfermería o pociones.")],
+    [T(lang, "Where is my save? What if I clear my browser?", "¿Dónde está mi partida? ¿Y si limpio el navegador?"),
+     T(lang, "On the web version your game and settings are stored in this browser's local storage on this device. Clearing site data deletes the save; a different browser or device starts fresh. Settings (language, volumes) survive a game reset.",
+        "En la versión web tu partida y ajustes se guardan en el almacenamiento local de este navegador en este dispositivo. Borrar los datos del sitio elimina la partida; otro navegador o dispositivo empieza de cero. Los ajustes (idioma, volúmenes) sobreviven al reinicio de partida.")],
+    [T(lang, "How do I pause, change language or mute?", "¿Cómo pauso, cambio el idioma o silencio?"),
+     T(lang, "The gear at the top right opens Settings: pause/resume, music/sound/ambience volumes, master mute, English/Español, this guide and reset. Your language choice also applies here in /docs.",
+        "El engranaje arriba a la derecha abre Configuración: pausa/reanudar, volúmenes de música/sonidos/ambiente, silencio general, English/Español, esta guía y reiniciar. Tu elección de idioma también se aplica aquí en /docs.")],
+  ];
+  const faqSec = sec("faq", T(lang, "Frequently asked questions", "Preguntas frecuentes"),
+    faqItems.map(([q, a]) =>
+      `<details><summary>${esc(q)}</summary><p>${a}</p></details>`).join(""));
+
+  const nav = `<nav class="index" aria-label="${T(lang, "Guide index", "Índice de la guía")}">${
+    DOC_SECTIONS.map((s) => `<a href="#${s.id}-${lang}">${esc(s[lang])}</a>`).join("")
+  }</nav>`;
+  const hero = `<div class="hero">
+    <h1>ORC SHELTER</h1>
+    <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
+      "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
+  </div>`;
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${roomsSec}${orcsSec}${trainingSec}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${faqSec}
+  <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
+  <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
+    "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;
+}
+
+function buildDocsHtml(fontsCss: string, favicon: string): string {
+  const css = `
+${fontsCss}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+html[data-lang="es"] .lang-en{display:none}
+html:not([data-lang="es"]) .lang-es{display:none}
+body{margin:0;color:#f4f4f4;font-family:"VT323","Courier New",monospace;font-size:21px;line-height:1.35;
+  background:radial-gradient(120% 50% at 50% 0%,#2a1e5e 0%,#171233 45%,#0b0820 100%);background-attachment:fixed}
+header{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:10px;padding:10px 14px;
+  background:linear-gradient(180deg,#3b5dc9 0 34%,#2b4ab0 34% 67%,#1a2a5e 67% 100%);
+  border-bottom:3px solid #0b0820;box-shadow:inset 0 3px 0 rgba(255,255,255,.4),0 4px 0 rgba(0,0,0,.5)}
+header .brand{font-family:"Press Start 2P",monospace;font-size:11px;color:#ffcd75;text-shadow:2px 2px 0 #0b0820;flex:1;min-width:0}
+.btn{font-family:"Press Start 2P",monospace;font-size:10px;color:#fff;text-decoration:none;cursor:pointer;
+  background:#38b764;border:3px solid #0b0820;padding:9px 12px;box-shadow:inset 0 4px 0 rgba(255,255,255,.45),inset 0 -5px 0 rgba(0,0,0,.4),3px 3px 0 rgba(0,0,0,.6)}
+.btn:active{transform:translate(2px,2px);box-shadow:inset 0 4px 0 rgba(0,0,0,.35),1px 1px 0 rgba(0,0,0,.6)}
+.langbtn{background:#1a2a5e;color:#a8b8e8}
+.langbtn[aria-pressed="true"]{background:#ffcd75;color:#100c26}
+main{max-width:880px;margin:0 auto;padding:18px 14px 60px}
+.hero{text-align:center;padding:22px 10px 8px}
+.hero h1{font-family:"Press Start 2P",monospace;font-size:clamp(22px,6vw,40px);margin:0;color:#a7f070;text-shadow:4px 4px 0 #0b0820,0 0 24px rgba(56,183,100,.45)}
+.hero .sub{color:#ffcd75;font-size:23px;margin:12px auto 4px;max-width:640px}
+.index{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:16px 0 22px}
+.index a{font-family:"Press Start 2P",monospace;font-size:9px;line-height:1.5;color:#fff;text-decoration:none;
+  background:#2a1e5e;border:3px solid #0b0820;padding:8px 10px;box-shadow:inset 0 0 0 2px #4a5fc9,3px 3px 0 rgba(0,0,0,.55)}
+.index a:hover{background:#4a2d8f}
+.card{background:rgba(30,24,69,.92);border:3px solid #0b0820;margin:0 0 22px;padding:18px 18px 8px;scroll-margin-top:76px;
+  box-shadow:inset 0 0 0 2px #4a5fc9,inset 0 3px 0 rgba(255,255,255,.18),6px 6px 0 rgba(0,0,0,.55)}
+.card h2{font-family:"Press Start 2P",monospace;font-size:clamp(13px,3.4vw,18px);line-height:1.6;color:#5ce1ff;margin:2px 0 12px;text-shadow:2px 2px 0 #0b0820}
+.card h3{font-family:"Press Start 2P",monospace;font-size:11px;line-height:1.7;color:#ffcd75;margin:20px 0 8px}
+p{margin:0 0 12px;color:#e6defc}
+b{color:#ffcd75}
+ul{margin:0 0 12px;padding-left:22px;color:#e6defc}
+li{margin-bottom:7px}
+.twrap{overflow-x:auto;margin:0 0 14px;border:3px solid #0b0820;background:#100c26}
+table{border-collapse:collapse;width:100%;min-width:520px}
+th{font-family:"Press Start 2P",monospace;font-size:8px;line-height:1.6;text-align:left;color:#5ce1ff;background:#1a2a5e;padding:9px 10px;border-bottom:3px solid #0b0820}
+td{padding:7px 10px;border-bottom:1px solid rgba(74,95,201,.45);color:#e6defc;vertical-align:top}
+tr:last-child td{border-bottom:none}
+.rooms{display:grid;grid-template-columns:1fr;gap:14px;margin-bottom:14px}
+@media(min-width:700px){.rooms{grid-template-columns:1fr 1fr}}
+.room{background:#100c26;border:3px solid #0b0820;padding:12px 14px 4px;box-shadow:inset 0 0 0 2px var(--frame,#566c9e),4px 4px 0 rgba(0,0,0,.5)}
+.room h3{margin:0 0 8px;color:#fff}
+.room .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.room .grid span{background:rgba(42,30,94,.65);border:2px solid #0b0820;padding:7px 9px;font-size:19px;line-height:1.25;color:#cdbcf5}
+.room .grid b{display:block;color:#fff}
+.room .note{color:#a8b8e8;font-size:20px}
+details{border:3px solid #0b0820;background:#100c26;margin-bottom:10px;box-shadow:inset 0 0 0 2px rgba(74,95,201,.6)}
+summary{cursor:pointer;padding:10px 14px;color:#ffcd75;font-size:22px}
+details p{padding:0 14px 6px}
+footer{text-align:center;padding:10px 0 30px;color:#a8b8e8}
+.backfoot{display:inline-block;margin-bottom:14px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+`;
+  // Idioma inicial: ?lang= > idioma guardado del juego > inglés.
+  // Se aplica antes de pintar para no mostrar el idioma equivocado.
+  const headScript = `<script>(function(){try{var q=new URLSearchParams(location.search).get("lang");var s=null;try{s=JSON.parse(localStorage.getItem("orc-shelter-settings-v1")||"null")}catch(e){}var lang=q==="es"||q==="en"?q:(s&&s.lang==="es"?"es":"en");document.documentElement.dataset.lang=lang;document.documentElement.lang=lang;}catch(e){document.documentElement.dataset.lang="en";}})();</` + `script>`;
+  const bodyScript = `<script>(function(){
+function apply(lang){
+  document.documentElement.dataset.lang=lang;
+  document.documentElement.lang=lang;
+  document.title=lang==="es"?"Orc Shelter — Guía completa (/docs)":"Orc Shelter — Complete guide (/docs)";
+  var back=document.getElementById("back-btn");
+  if(back)back.textContent=lang==="es"?"\\u2190 JUEGO":"\\u2190 GAME";
+  ["en","es"].forEach(function(c){
+    var b=document.getElementById("lang-"+c);
+    if(b)b.setAttribute("aria-pressed",c===lang?"true":"false");
+  });
+}
+function choose(lang){
+  apply(lang);
+  try{
+    var s={};try{s=JSON.parse(localStorage.getItem("orc-shelter-settings-v1")||"{}")||{}}catch(e){}
+    s.lang=lang;localStorage.setItem("orc-shelter-settings-v1",JSON.stringify(s));
+  }catch(e){}
+}
+document.getElementById("lang-en").addEventListener("click",function(){choose("en")});
+document.getElementById("lang-es").addEventListener("click",function(){choose("es")});
+apply(document.documentElement.dataset.lang==="es"?"es":"en");
+})();</` + `script>`;
+  return `<!doctype html>
+<html lang="en" data-lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#100c26" />
+    <meta name="description" content="Orc Shelter complete guide / guía completa: rooms, items, enemies, training tables, quests, offline rules and strategy with the game's real numbers. Salas, ítems, enemigos, entrenamiento, misiones y estrategia." />
+    <link rel="icon" href="${favicon}" />
+    <title>Orc Shelter — Complete guide (/docs)</title>
+    ${headScript}
+    <style>${css}</style>
+  </head>
+  <body>
+    <header>
+      <a id="back-btn" class="btn" href="/">← GAME</a>
+      <span class="brand">ORC SHELTER · DOCS</span>
+      <button id="lang-en" class="btn langbtn" type="button" aria-pressed="true" aria-label="English">EN</button>
+      <button id="lang-es" class="btn langbtn" type="button" aria-pressed="false" aria-label="Español">ES</button>
+    </header>
+    <main>
+      ${docsBody("en")}
+      ${docsBody("es")}
+    </main>
+    ${bodyScript}
+  </body>
+</html>
+`;
 }
 
 await main();
