@@ -50,13 +50,15 @@ import {GhorzunGold} from "./GhorzunGold.sol";
 ///   El reparto 60/30/10 suma 100%: ya no hay 5% de referidos en
 ///   cadena en este prototipo (el 5% del oro generado en el juego
 ///   sigue fuera de cadena, como hasta ahora).
-/// @dev SIN DESPLEGAR (v0.172): creado, compilado y probado;
-/// desplegarlo (token + economía + setMinter) requiere
-/// confirmación expresa del dueño. Hasta entonces el juego sigue
-/// cobrando con GhorzunGoldShopV3 y el saldo de oro del juego no
-/// cambia: al desplegar, el oro actual de cada jugador se le
-/// mintea 1:1 como saldo inicial (migración sin perder progreso)
-/// y desde ahí saldo del juego = saldo del token.
+/// @dev DESPLEGADO en Base Sepolia (v0.173, confirmación
+/// expresa del dueño): 0xae37105d3462C615C2139A35638f0A3593357568
+/// (bloque 74836212), token GGOLD
+/// 0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E (bloque 74836185),
+/// setMinter bloque 74836217. La tienda cotiza/compra por la
+/// curva, gastar quema y la Fundición mintea con tope; el saldo
+/// actual de cada jugador se registra una sola vez como derecho
+/// de migración 1:1 que mintea el operador/dueño (este contrato
+/// no tiene mint de migración).
 contract GhorzunGoldEconomyV4 {
     uint256 public constant BPS_DENOMINATOR = 10_000;
     uint256 public constant MAX_PACKAGES = 256;

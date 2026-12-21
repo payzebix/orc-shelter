@@ -1,34 +1,38 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.162, Base Sepolia testnet: paquetes con descuento
-// 20 = 0,1 / 110 = 0,5 / 240 = 1,0 ETH de faucet leídos del
-// contrato configurable GhorzunGoldShopV3 desplegado
-// 0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d; por ahora SIN
-// limitación diaria de compra. El V2 desplegado tiene los
-// precios viejos grabados y ya no se usa para comprar).
+// (v0.173, Base Sepolia testnet: prototipo de economía V4
+// desplegado — GGOLD 0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E
+// + GhorzunGoldEconomyV4
+// 0xae37105d3462C615C2139A35638f0A3593357568 — paquetes
+// 20/110/240 de oro con cotización exacta flotante del pool
+// oro/ETH, mint al comprador y reparto 60/30/10; SIN
+// limitación diaria de compra. El V3/V2 ya no se usan para
+// comprar; compras anteriores sin verificar se acreditan).
 //
-// Flujo seguro: el cliente firma el pago nativo en ETH con la
+// Flujo seguro: el cliente firma buyPackage en el V4 con la
 // wallet de extensión del navegador (directo, sin WalletConnect
-// ni servidor de terceros) y espera el recibo; el oro se
-// acredita SOLO cuando el servidor propio (/api/gold en el
-// despliegue de Vercel, como /api/referrals) verifica la
-// transacción on-chain: recibo exitoso, destino = el
-// contrato V3 con su evento GoldPurchased exacto, monto
-// exacto del paquete
-// en wei y remitente = wallet autenticada por la firma de
-// sesión. Idempotente por hash: el mismo hash nunca acredita
-// dos veces (el servidor guarda la compra y la partida guarda
-// los hashes ya aplicados). Sin límite diario de compra.
+// ni servidor de terceros), con maxCostWei = cotización exacta
+// mostrada, y espera el recibo; el oro se acredita al juego
+// SOLO cuando el servidor propio (/api/gold) verifica la
+// transacción on-chain: recibo exitoso, destino = el V4 con su
+// evento PackagePurchased exacto y remitente = wallet
+// autenticada por la firma de sesión. Idempotente por hash.
 //
-// El oro comprado no se transfiere ni se convierte de vuelta:
-// es saldo del juego, como el ganado jugando.
+// Gastar en ítems/mejoras acumula quema pendiente en la partida
+// y el panel la quema en cadena firmando approve +
+// burnForItem/burnForUpgrade hasta el saldo GGOLD. La
+// Fundición acumula mint pendiente que el servidor acepta con
+// el tope diario y el operador mintea; el saldo actual se
+// registra una sola vez como derecho de migración 1:1.
 
 import {
   confirmLegacyMigration, getWalletToken, legacyClaim,
   sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
-  GET_PACKAGES_SELECTOR, GOLD_PURCHASE_CONFIG, activeGoldContract,
-  buyGoldCalldata, ethAmountWei, explorerTxUrl, type GoldPackage,
+  GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG, V4_SELECTORS,
+  activeGoldContract, approveCalldata, burnCalldata,
+  buyPackageCalldata, ethAmountWei, explorerTxUrl, goldToWei,
+  weiToGold, type GoldPackage,
 } from "./gold-config";
 
 export { explorerTxUrl };
@@ -49,8 +53,22 @@ export interface GoldPurchase {
   applied: boolean;
 }
 
+export interface GoldEconomyServerState {
+  /** Derecho de migración 1:1 registrado una sola vez. */
+  migrationEntitlement: number | null;
+  migrationMinted: number;
+  pendingBurnItem: number;
+  pendingBurnUpgrade: number;
+  /** Mint de Fundición aceptado por el servidor (tope diario)
+   *  y pendiente de que el operador lo mintee en cadena. */
+  pendingSmelteryMint: number;
+  smelteryMintedOnChain: number;
+  burnedOnChain: number;
+}
+
 export interface GoldHistory {
   purchases: GoldPurchase[];
+  economy: GoldEconomyServerState | null;
   /** Saldo autoritativo del servidor (libro mayor v0.134) o
    *  null si la cuenta aún no hizo su primera sincronización. */
   balance: number | null;
@@ -159,14 +177,15 @@ export async function estimateTransferGasWei(
   pkg: GoldPackage,
   referrer = "",
 ): Promise<bigint | null> {
+  void referrer;
   const contract = activeGoldContract();
   try {
     const [gasHex, priceHex] = await Promise.all([
       rpc<string>("eth_estimateGas", [
         {
           from,
-          to: contract || GOLD_PURCHASE_CONFIG.treasury,
-          data: contract ? buyGoldCalldata(pkg, referrer) : "0x",
+          to: contract,
+          data: buyPackageCalldata(pkg),
           value: `0x${ethAmountWei(pkg).toString(16)}`,
         },
       ]),
@@ -181,67 +200,182 @@ export async function estimateTransferGasWei(
   }
 }
 
-/** Paquetes leídos del contrato V3 desplegado (getPackages,
- *  v0.162): el dueño puede cambiar precios, añadir paquetes o
- *  desactivarlos sin actualizar el juego y la tienda muestra
- *  lo que diga la cadena. Null si el V3 no está configurado.
- *  Lanza si la lectura falla: con V3 activo no se vende a
+const ethCallWord = async (
+  to: string,
+  data: string,
+  wordIndex = 0,
+): Promise<bigint> => {
+  const result = await rpc<string>("eth_call", [{ to, data }, "latest"]);
+  const hex = String(result || "0x").replace(/^0x/, "");
+  return BigInt("0x" + (hex.slice(wordIndex * 64, wordIndex * 64 + 64) || "0"));
+};
+const uintArg = (n: number): string => n.toString(16).padStart(64, "0");
+const addressArg = (address: string): string =>
+  address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
+
+/** Paquetes y cotización exacta leídos del V4 desplegado
+ *  (v0.173): packages(i) da el oro y quotePackage(i) el coste
+ *  exacto en wei con el reparto 60/30/10 y el precio resultante.
+ *  Lanza si la lectura falla: con el V4 activo no se vende a
  *  precios locales que podrían estar viejos. */
 export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
   const contract = activeGoldContract();
   if (!contract) return null;
-  const result = await rpc<string>("eth_call", [
-    { to: contract, data: GET_PACKAGES_SELECTOR },
-    "latest",
-  ]);
-  const hex = String(result || "0x").replace(/^0x/, "");
-  const word = (i: number) => BigInt("0x" + (hex.slice(i * 64, i * 64 + 64) || "0"));
-  const readArray = (offsetWord: number): bigint[] => {
-    const start = Number(word(offsetWord)) / 32;
-    const length = Number(word(start));
-    return Array.from({ length }, (_, i) => word(start + 1 + i));
-  };
-  const golds = readArray(0);
-  const prices = readArray(1);
-  const actives = readArray(2);
+  const count = Number(
+    await ethCallWord(contract, V4_SELECTORS.packageCount),
+  );
   const packages: GoldPackage[] = [];
-  golds.forEach((gold, index) => {
-    if (actives[index] !== 1n) return;
-    const priceWei = prices[index] ?? 0n;
-    const eth = Number(priceWei) / 1e18;
-    const baseGold = eth / GOLD_PURCHASE_CONFIG.pricePerGoldEth;
+  for (let index = 0; index < Math.min(count, 256); index++) {
+    const [goldWei, active] = await Promise.all([
+      ethCallWord(contract, V4_SELECTORS.packages + uintArg(index), 0),
+      ethCallWord(contract, V4_SELECTORS.packages + uintArg(index), 1),
+    ]);
+    if (active !== 1n) continue;
+    const quoteHex = await rpc<string>("eth_call", [
+      { to: contract, data: V4_SELECTORS.quotePackage + uintArg(index) },
+      "latest",
+    ]);
+    const hex = String(quoteHex || "0x").replace(/^0x/, "");
+    const word = (i: number) =>
+      BigInt("0x" + (hex.slice(i * 64, i * 64 + 64) || "0"));
+    const costWei = word(1);
     packages.push({
-      id: `contract:${index}`,
-      gold: Number(gold),
-      eth,
-      bonusPct: baseGold > 0
-        ? Math.max(0, Math.round((Number(gold) / baseGold - 1) * 100))
-        : 0,
+      id: `v4:${index}`,
+      gold: weiToGold(goldWei),
+      eth: Number(costWei) / 1e18,
+      bonusPct: 0,
       contractIndex: index,
-      priceWei: priceWei.toString(),
+      priceWei: costWei.toString(),
+      liquidityWei: word(2).toString(),
+      treasuryWei: word(3).toString(),
+      founderWei: word(4).toString(),
+      spotAfterWei: word(5).toString(),
     });
-  });
+  }
   return packages;
 }
 
-/** Firma y envía el pago nativo en ETH Sepolia con la wallet
- *  de extensión del navegador: buyGold en el contrato V3
- *  desplegado (v0.162), que reparte el 5% a quien refirió.
- *  Devuelve el hash. La confirmación
- *  explícita del jugador va antes (vista previa del juego) y
- *  la extensión muestra además la suya. */
+/** Estado real de la economía en cadena (panel v0.173). */
+export interface EconomyChainState {
+  spotEthPerGold: number;
+  reserveEth: number;
+  reserveGold: number;
+  supply: number;
+  totalMinted: number;
+  totalBurned: number;
+  liquidityEth: number;
+  packageMinted: number;
+  smelteryMinted: number;
+  burned: number;
+  splitBps: [number, number, number];
+  /** GGOLD del jugador y allowance al V4 (oro decimal). */
+  playerGgold: number;
+  playerAllowance: number;
+}
+
+export async function fetchEconomyChainState(
+  walletAddress: string,
+): Promise<EconomyChainState> {
+  const v4 = GOLD_PURCHASE_CONFIG.prototypeEconomyAddress;
+  const token = GOLD_PURCHASE_CONFIG.prototypeTokenAddress;
+  const read = (to: string, data: string) => ethCallWord(to, data);
+  const [
+    spot, reserveEth, reserveGold, supply, totalMinted, totalBurned,
+    liquidity, packageMinted, smelteryMinted, burned,
+    liqBps, treBps, fouBps, playerGgold, playerAllowance,
+  ] = await Promise.all([
+    read(v4, V4_SELECTORS.spotPriceWei),
+    read(v4, V4_SELECTORS.reserveEth),
+    read(v4, V4_SELECTORS.reserveGold),
+    read(token, GGOLD_SELECTORS.totalSupply),
+    read(token, GGOLD_SELECTORS.totalMinted),
+    read(token, GGOLD_SELECTORS.totalBurned),
+    read(v4, V4_SELECTORS.liquidityAccumulatedEth),
+    read(v4, V4_SELECTORS.totalPackageGoldMinted),
+    read(v4, V4_SELECTORS.totalSmelteryGoldMinted),
+    read(v4, V4_SELECTORS.totalGoldBurned),
+    read(v4, V4_SELECTORS.liquidityBps),
+    read(v4, V4_SELECTORS.treasuryBps),
+    read(v4, V4_SELECTORS.founderBps),
+    walletAddress
+      ? read(token, GGOLD_SELECTORS.balanceOf + addressArg(walletAddress))
+      : Promise.resolve(0n),
+    walletAddress
+      ? read(
+          token,
+          GGOLD_SELECTORS.allowance +
+            addressArg(walletAddress) +
+            addressArg(v4),
+        )
+      : Promise.resolve(0n),
+  ]);
+  return {
+    spotEthPerGold: Number(spot) / 1e18,
+    reserveEth: Number(reserveEth) / 1e18,
+    reserveGold: weiToGold(reserveGold),
+    supply: weiToGold(supply),
+    totalMinted: weiToGold(totalMinted),
+    totalBurned: weiToGold(totalBurned),
+    liquidityEth: Number(liquidity) / 1e18,
+    packageMinted: weiToGold(packageMinted),
+    smelteryMinted: weiToGold(smelteryMinted),
+    burned: weiToGold(burned),
+    splitBps: [Number(liqBps), Number(treBps), Number(fouBps)],
+    playerGgold: weiToGold(playerGgold),
+    playerAllowance: weiToGold(playerAllowance),
+  };
+}
+
+/** Quema en cadena la quema pendiente (v0.173): approve exacto
+ *  si falta allowance y burnForItem/burnForUpgrade. Devuelve el
+ *  hash de la quema; el llamador espera el recibo y lo registra
+ *  en el servidor (verifyEconomyTx). */
+export async function burnGoldOnChain(
+  kind: "item" | "upgrade",
+  goldAmount: number,
+  walletAddress: string,
+): Promise<string> {
+  const amountWei = goldToWei(goldAmount);
+  if (amountWei <= 0n) throw new Error("bad_burn_amount");
+  const token = GOLD_PURCHASE_CONFIG.prototypeTokenAddress;
+  const v4 = GOLD_PURCHASE_CONFIG.prototypeEconomyAddress;
+  const allowance = await ethCallWord(
+    token,
+    GGOLD_SELECTORS.allowance + addressArg(walletAddress) + addressArg(v4),
+  );
+  const sign = async (to: string, data: string): Promise<string> => {
+    try {
+      return await sendWalletTransaction({ to, data, value: 0n });
+    } catch (error) {
+      const detail = walletErrorDetail(error);
+      if (detail === "user_rejected") throw new Error("signing_rejected");
+      if (detail === "no_wallet_provider" || detail === "request_pending")
+        throw new Error(`signing_unavailable: ${detail}`);
+      throw error;
+    }
+  };
+  if (allowance < amountWei) {
+    const approveHash = await sign(token, approveCalldata(amountWei));
+    await waitForReceipt(approveHash);
+  }
+  return sign(v4, burnCalldata(kind, amountWei));
+}
+
+/** Firma buyPackage en el V4 desplegado (v0.173): mintea el oro
+ *  al comprador y reparte 60/30/10. maxCostWei es la cotización
+ *  exacta mostrada en la vista previa. Devuelve el hash. */
 export async function payGoldPackage(
   pkg: GoldPackage,
   walletAddress: string,
   referrer = "",
 ): Promise<string> {
   void walletAddress;
-  const contract = activeGoldContract();
+  void referrer;
   let hash: string;
   try {
     hash = await sendWalletTransaction({
-      to: contract || GOLD_PURCHASE_CONFIG.treasury,
-      data: contract ? buyGoldCalldata(pkg, referrer) : "0x",
+      to: activeGoldContract(),
+      data: buyPackageCalldata(pkg),
       value: ethAmountWei(pkg),
     });
   } catch (error) {
@@ -346,6 +480,23 @@ function parsePurchases(raw: unknown): GoldPurchase[] {
     .sort((a, b) => b.verifiedAt - a.verifiedAt);
 }
 
+function parseEconomy(raw: unknown): GoldEconomyServerState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const e = raw as Record<string, unknown>;
+  return {
+    migrationEntitlement:
+      typeof e.migrationEntitlement === "number"
+        ? e.migrationEntitlement
+        : null,
+    migrationMinted: Number(e.migrationMinted) || 0,
+    pendingBurnItem: Number(e.pendingBurnItem) || 0,
+    pendingBurnUpgrade: Number(e.pendingBurnUpgrade) || 0,
+    pendingSmelteryMint: Number(e.pendingSmelteryMint) || 0,
+    smelteryMintedOnChain: Number(e.smelteryMintedOnChain) || 0,
+    burnedOnChain: Number(e.burnedOnChain) || 0,
+  };
+}
+
 /** Historial de compras verificadas del jugador (servidor). */
 export async function fetchGoldHistory(): Promise<GoldHistory> {
   const data = await callGoldApi("history");
@@ -353,10 +504,21 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
   const purchases = parsePurchases(data.purchases);
   return {
     purchases,
+    economy: parseEconomy(data.economy),
     balance: typeof data.balance === "number" ? data.balance : null,
     serverNow,
     nextResetAt: Number(data.nextResetAt) || nextUtcResetMs(serverNow),
   };
+}
+
+/** Registra en el servidor una quema (o mint del operador) ya
+ *  confirmada en cadena: verifica el evento y descuenta la
+ *  cola pendiente. Idempotente por hash. */
+export async function verifyEconomyTx(
+  txHash: string,
+): Promise<GoldEconomyServerState | null> {
+  const data = await callGoldApi("verifyEconomyTx", { txHash });
+  return parseEconomy(data.economy);
 }
 
 /** Pide al servidor verificar el pago y acreditar el paquete.
@@ -407,6 +569,10 @@ export interface GoldSyncResult {
   initial: boolean;
   creditedEarned: number;
   appliedSpent: number;
+  /** Mint de Fundición aceptado por el servidor en esta sync
+   *  (tope diario); el resto sigue pendiente en la partida. */
+  acceptedSmelteryMint: number;
+  economy: GoldEconomyServerState | null;
   /** Recortes de plausibilidad de recursos (hierro imposible). */
   clamp: Record<string, number>;
   serverNow: number;
@@ -421,6 +587,10 @@ export async function syncGoldBalance(args: {
   clientBalance: number;
   pendingEarned: number;
   pendingSpent: number;
+  /** Economía V4 (v0.173): colas pendientes de la partida. */
+  pendingBurnItem: number;
+  pendingBurnUpgrade: number;
+  pendingSmelteryMint: number;
   snapshot: Record<string, number>;
 }): Promise<GoldSyncResult> {
   const data = await callGoldApi("syncBalance", { ...args });
@@ -430,6 +600,8 @@ export async function syncGoldBalance(args: {
     initial: data.initial === true,
     creditedEarned: Number(data.creditedEarned) || 0,
     appliedSpent: Number(data.appliedSpent) || 0,
+    acceptedSmelteryMint: Number(data.acceptedSmelteryMint) || 0,
+    economy: parseEconomy(data.economy),
     clamp:
       data.clamp && typeof data.clamp === "object"
         ? (data.clamp as Record<string, number>)

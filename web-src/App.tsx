@@ -97,12 +97,13 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  clearPendingGoldPurchase,
+  burnGoldOnChain, clearPendingGoldPurchase,
   confirmGoldApplied, estimateTransferGasWei, explorerTxUrl,
-  fetchContractPackages, fetchGoldHistory, fetchWalletBalances,
-  loadPendingGoldPurchase, payGoldPackage,
-  registerGoldIntent, syncGoldBalance, verifyGoldPurchase,
-  waitForReceipt,
+  fetchContractPackages, fetchEconomyChainState, fetchGoldHistory,
+  fetchWalletBalances, loadPendingGoldPurchase, payGoldPackage,
+  registerGoldIntent, syncGoldBalance, verifyEconomyTx,
+  verifyGoldPurchase, waitForReceipt,
+  type EconomyChainState, type GoldEconomyServerState,
   type GoldPurchase,
 } from "./game/gold";
 import {
@@ -292,6 +293,8 @@ export function App() {
   // Tienda de oro en ETH Sepolia (v0.123, testnet): historial verificado
   // por el servidor (/api/gold) y su error/carga para la tienda.
   const [goldPurchases, setGoldPurchases] = useState<GoldPurchase[] | null>(null);
+  const [goldEconomy, setGoldEconomy] =
+    useState<GoldEconomyServerState | null>(null);
   // Desfase reloj del servidor − reloj del teléfono (ms): el día
   // UTC del límite diario y su cuenta atrás usan hora de servidor.
   const [goldServerOffsetMs, setGoldServerOffsetMs] = useState(0);
@@ -873,13 +876,20 @@ export function App() {
     goldSyncBusyRef.current = true;
     const sentEarned = g.goldPendingEarned ?? 0;
     const sentSpent = g.goldPendingSpent ?? 0;
+    const sentBurnItem = g.goldPendingBurnItem ?? 0;
+    const sentBurnUpgrade = g.goldPendingBurnUpgrade ?? 0;
+    const sentSmeltery = g.goldPendingSmelteryMint ?? 0;
     try {
       const result = await syncGoldBalance({
         clientBalance: g.resources.oro,
         pendingEarned: sentEarned,
         pendingSpent: sentSpent,
+        pendingBurnItem: sentBurnItem,
+        pendingBurnUpgrade: sentBurnUpgrade,
+        pendingSmelteryMint: sentSmeltery,
         snapshot: { ...g.resources },
       });
+      if (result.economy) setGoldEconomy(result.economy);
       setGoldServerOffsetMs(result.serverNow - Date.now());
       update((state) => {
         // Cambios durante la petición se conservan encima del
@@ -894,6 +904,23 @@ export function App() {
         );
         state.goldPendingEarned = Math.max(0, earnedDuring);
         state.goldPendingSpent = Math.max(0, spentDuring);
+        // Colas V4: la quema reportada ya vive en el servidor
+        // (se conserva lo acumulado durante la petición) y del
+        // mint de Fundición solo sale lo aceptado con el tope.
+        state.goldPendingBurnItem = Math.max(
+          0, (state.goldPendingBurnItem ?? 0) - sentBurnItem,
+        );
+        state.goldPendingBurnUpgrade = Math.max(
+          0, (state.goldPendingBurnUpgrade ?? 0) - sentBurnUpgrade,
+        );
+        state.goldPendingSmelteryMint = Math.max(
+          0,
+          (state.goldPendingSmelteryMint ?? 0) -
+            result.acceptedSmelteryMint,
+        );
+        if (result.economy?.migrationEntitlement != null)
+          state.goldMigrationEntitlement =
+            result.economy.migrationEntitlement;
         state.goldLedgerSynced = true;
         for (const [resource, cap] of Object.entries(result.clamp)) {
           const key = resource as Resource;
@@ -976,6 +1003,7 @@ export function App() {
         }
       }
       const history = await fetchGoldHistory();
+      if (history.economy) setGoldEconomy(history.economy);
       setGoldServerOffsetMs(history.serverNow - Date.now());
       setGoldHistoryError(null);
       applyGoldPurchases(history.purchases);
@@ -2128,6 +2156,21 @@ export function App() {
               historyBusy={goldHistoryBusy}
               onPurchases={applyGoldPurchases}
               onRefreshHistory={() => void refreshGoldHistory()}
+              economy={goldEconomy}
+              onBurned={(kind, amount, economy) => {
+                if (economy) setGoldEconomy(economy);
+                update((state) => {
+                  if (kind === "item") {
+                    state.goldPendingBurnItem = Math.max(
+                      0, (state.goldPendingBurnItem ?? 0) - amount,
+                    );
+                  } else {
+                    state.goldPendingBurnUpgrade = Math.max(
+                      0, (state.goldPendingBurnUpgrade ?? 0) - amount,
+                    );
+                  }
+                });
+              }}
             />
           )}
           {sheet.kind === "mercado" && (
@@ -4350,18 +4393,104 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
-// Panel de economía del prototipo (v0.172): pool oro/ETH con
-// precio flotante, reparto 60% liquidez / 30% tesorería / 10%
-// fundador, mint en compra de paquete y Fundición, burn en
-// ítems/mejoras. Contratos probados SIN DESPLEGAR: el panel
-// muestra el estado inicial del pool y un simulador con la
-// misma matemática del contrato (game/economy.ts); la compra
-// real sigue por el V3 hasta que el dueño confirme desplegar.
-function EconomyPrototypePanel({ game, lang }: { game: GameState; lang: Lang }) {
+// Panel de economía V4 (v0.173, desplegado): datos REALES de la
+// cadena (precio spot, supply, quemado, liquidez, reservas,
+// GGOLD del jugador), quema pendiente firmable, cola de mint de
+// Fundición y migración 1:1 registrada; debajo, el simulador
+// con la misma matemática del contrato (game/economy.ts).
+function EconomyPrototypePanel({
+  game, lang, walletAddress, economy, onBurned,
+}: {
+  game: GameState;
+  lang: Lang;
+  walletAddress: string;
+  economy: GoldEconomyServerState | null;
+  onBurned: (
+    kind: "item" | "upgrade",
+    amount: number,
+    economy: GoldEconomyServerState | null,
+  ) => void;
+}) {
   const [pool, setPool] = useState<EconomyPoolState>(() => initialPoolState());
+  const [chain, setChain] = useState<EconomyChainState | null>(null);
+  const [chainError, setChainError] = useState<string | null>(null);
+  const [burnBusy, setBurnBusy] = useState<"item" | "upgrade" | null>(null);
+  const [burnMsg, setBurnMsg] = useState<string | null>(null);
   const proto = GOLD_ECONOMY_PROTOTYPE;
-  const price = spotPriceEth(pool);
-  const quote = quotePackage(pool, 110);
+  const loadChain = useCallback(async () => {
+    try {
+      setChain(await fetchEconomyChainState(walletAddress));
+      setChainError(null);
+    } catch (e) {
+      setChainError(e instanceof Error ? e.message : String(e));
+    }
+  }, [walletAddress]);
+  useEffect(() => {
+    void loadChain();
+  }, [loadChain]);
+  const price = chain?.spotEthPerGold ?? spotPriceEth(pool);
+  // Cotización con las reservas REALES de la cadena cuando se
+  // leyeron; el pool local solo es respaldo del simulador.
+  const quote = quotePackage(
+    chain
+      ? {
+          ...pool,
+          reserveEth: chain.reserveEth,
+          reserveGold: chain.reserveGold,
+        }
+      : pool,
+    110,
+  );
+  const pendingBurnItem =
+    (game.goldPendingBurnItem ?? 0) + (economy?.pendingBurnItem ?? 0);
+  const pendingBurnUpgrade =
+    (game.goldPendingBurnUpgrade ?? 0) + (economy?.pendingBurnUpgrade ?? 0);
+  const pendingSmeltery =
+    (game.goldPendingSmelteryMint ?? 0) + (economy?.pendingSmelteryMint ?? 0);
+  const migration =
+    economy?.migrationEntitlement ?? game.goldMigrationEntitlement ?? null;
+  const fmtGold = (n: number) =>
+    (Math.round(n * 100) / 100).toLocaleString(
+      lang === "es" ? "es-ES" : "en-US",
+      { maximumFractionDigits: 2 },
+    );
+  const onBurn = async (kind: "item" | "upgrade") => {
+    const pending = kind === "item" ? pendingBurnItem : pendingBurnUpgrade;
+    if (!walletAddress || burnBusy || pending <= 0) return;
+    // Solo se puede quemar GGOLD que la wallet ya tiene.
+    const amount = Math.min(pending, chain?.playerGgold ?? 0);
+    if (amount <= 0.000001) {
+      setBurnMsg(t(lang, "econBurnNoGgold"));
+      return;
+    }
+    setBurnBusy(kind);
+    setBurnMsg(null);
+    try {
+      const hash = await burnGoldOnChain(kind, amount, walletAddress);
+      await waitForReceipt(hash);
+      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      // La cola total suma local + servidor y el servidor ya
+      // descontó su parte al verificar: a la partida solo se le
+      // descuenta lo que excedía la cola del servidor, para no
+      // perder quema pendiente sin quemar (auditoría v0.173).
+      const serverPending =
+        kind === "item"
+          ? (economy?.pendingBurnItem ?? 0)
+          : (economy?.pendingBurnUpgrade ?? 0);
+      onBurned(kind, Math.max(0, amount - serverPending), serverEconomy);
+      setBurnMsg(t(lang, "econBurnDone", { n: fmtGold(amount) }));
+      void loadChain();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setBurnMsg(
+        message.startsWith("signing_rejected")
+          ? t(lang, "buyGoldSigningRejected")
+          : message,
+      );
+    } finally {
+      setBurnBusy(null);
+    }
+  };
   const stat = (label: string, value: string, color: string) => (
     <div className="border-2 border-black bg-[#100c26] px-2 py-1.5 text-center">
       <p className="font-pixel text-[7px] leading-3 text-[#cdbcf5]">
@@ -4390,14 +4519,41 @@ function EconomyPrototypePanel({ game, lang }: { game: GameState; lang: Lang }) 
       <p className="mt-1.5 text-lg leading-5 text-[#e6defc]">
         {t(lang, "econIntro")}
       </p>
+      {!chain && !chainError && (
+        <p className="font-pixel px-blink mt-2 text-[9px] leading-4 text-[#5ce1ff]" role="status">
+          {pxText(t(lang, "econChainLoading"))}
+        </p>
+      )}
+      {chainError && (
+        <p className="mt-2 text-lg leading-5 text-[#ffb3ba]" role="alert">
+          {t(lang, "econChainError", { error: chainError })}
+        </p>
+      )}
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
         {stat(t(lang, "econPrice"), `${fmtEthAmount(price, lang)} ETH`, "#ffcd75")}
-        {stat(t(lang, "econSupply"), fmt(pool.supply, lang), "#a7f070")}
-        {stat(t(lang, "econBurned"), fmt(pool.totalBurned, lang), "#ff8fa3")}
-        {stat(t(lang, "econLiquidity"), `${fmtEthAmount(pool.liquidityEth, lang)} ETH`, "#5ce1ff")}
-        {stat(t(lang, "econSplit"), "60/30/10", "#cdbcf5")}
+        {stat(t(lang, "econSupply"), fmtGold(chain?.supply ?? pool.supply), "#a7f070")}
+        {stat(t(lang, "econBurned"), fmtGold(chain?.totalBurned ?? pool.totalBurned), "#ff8fa3")}
+        {stat(t(lang, "econLiquidity"), `${fmtEthAmount(chain?.liquidityEth ?? pool.liquidityEth, lang)} ETH`, "#5ce1ff")}
+        {stat(
+          t(lang, "econSplit"),
+          chain
+            ? chain.splitBps.map((b) => Math.round(b / 100)).join("/")
+            : "60/30/10",
+          "#cdbcf5",
+        )}
       </div>
-      <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+      {chain && (
+        <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "econReserves", {
+            eth: fmtEthAmount(chain.reserveEth, lang),
+            gold: fmtGold(chain.reserveGold),
+            minted: fmtGold(chain.totalMinted),
+            pkg: fmtGold(chain.packageMinted),
+            sme: fmtGold(chain.smelteryMinted),
+          })}
+        </p>
+      )}
+      <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
         {t(lang, "econQuote", {
           gold: quote.gold,
           eth: fmtEthAmount(quote.costEth, lang),
@@ -4413,6 +4569,87 @@ function EconomyPrototypePanel({ game, lang }: { game: GameState; lang: Lang }) 
           m: fmt(game.goldSmelteryMintedTotal ?? 0, lang),
         })}
       </p>
+      {chain && walletAddress && (
+        <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+          {t(lang, "econYourGgold", { n: fmtGold(chain.playerGgold) })}
+        </p>
+      )}
+      {migration !== null && (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "econMigration", {
+            n: fmtGold(migration),
+            minted: fmtGold(economy?.migrationMinted ?? 0),
+          })}
+        </p>
+      )}
+      {pendingSmeltery > 0.000001 && (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "econPendingMint", { n: fmtGold(pendingSmeltery) })}
+        </p>
+      )}
+      {(pendingBurnItem > 0.000001 || pendingBurnUpgrade > 0.000001) && (
+        <>
+          <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+            {t(lang, "econPendingBurn", {
+              item: fmtGold(pendingBurnItem),
+              upgrade: fmtGold(pendingBurnUpgrade),
+            })}
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {pendingBurnItem > 0.000001 && (
+              <button
+                type="button"
+                className={`${simBtn} bg-[#e04a5a]`}
+                disabled={!walletAddress || burnBusy !== null}
+                aria-label={t(lang, "econBurnItemBtn", { n: fmtGold(pendingBurnItem) })}
+                onClick={() => void onBurn("item")}
+              >
+                {pxText(t(lang, "econBurnItemBtn", { n: fmtGold(pendingBurnItem) }))}
+              </button>
+            )}
+            {pendingBurnUpgrade > 0.000001 && (
+              <button
+                type="button"
+                className={`${simBtn} bg-[#e04a5a]`}
+                disabled={!walletAddress || burnBusy !== null}
+                aria-label={t(lang, "econBurnUpgradeBtn", { n: fmtGold(pendingBurnUpgrade) })}
+                onClick={() => void onBurn("upgrade")}
+              >
+                {pxText(t(lang, "econBurnUpgradeBtn", { n: fmtGold(pendingBurnUpgrade) }))}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {burnMsg && (
+        <p className="mt-1.5 text-lg leading-5 text-[#a7f070]" role="status">
+          {burnMsg}
+        </p>
+      )}
+      <p className="mt-2 break-all text-base leading-5 text-[#8fa3c9]">
+        {t(lang, "econContracts", {
+          token: proto.tokenAddress,
+          economy: proto.economyAddress,
+        })}{" "}
+        <a
+          href={`${GOLD_PURCHASE_CONFIG.explorerUrl}/address/${proto.economyAddress}`}
+          target="_blank"
+          rel="noreferrer"
+          className="text-[#5ce1ff] underline"
+        >
+          {shortAddress(proto.economyAddress)}
+        </a>
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={`${simBtn} bg-[#4a5fc9] text-white`}
+          aria-label={t(lang, "econRefresh")}
+          onClick={() => void loadChain()}
+        >
+          {pxText(t(lang, "econRefresh"))}
+        </button>
+      </div>
       <p className="font-pixel mt-3 text-[8px] leading-4 text-[#ffcd75]">
         {pxText(t(lang, "econSimTitle"))}
       </p>
@@ -4458,7 +4695,7 @@ function GoldShopSheet({
   game, lang, walletAddress, chainId, referrerAddress,
   onConnectWallet, onSwitchChain,
   purchases, serverOffsetMs, historyError, historyBusy,
-  onPurchases, onRefreshHistory,
+  onPurchases, onRefreshHistory, economy, onBurned,
 }: {
   game: GameState;
   lang: Lang;
@@ -4474,26 +4711,30 @@ function GoldShopSheet({
   historyBusy: boolean;
   onPurchases: (purchases: GoldPurchase[]) => GoldPurchase[];
   onRefreshHistory: () => void;
+  economy: GoldEconomyServerState | null;
+  onBurned: (
+    kind: "item" | "upgrade",
+    amount: number,
+    economy: GoldEconomyServerState | null,
+  ) => void;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
-  // Paquetes del contrato V3 cuando esté desplegado y
-  // configurado (precios ajustables por el dueño sin
-  // actualizar el juego): la tienda lee la cadena y, si la
-  // lectura falla, pausa la compra antes que cobrar un
-  // precio viejo. Sin V3, paquetes locales y compra directa.
+  // Paquetes y cotización exacta del V4 desplegado (v0.173):
+  // la tienda lee la cadena y, si la lectura falla, pausa la
+  // compra antes que cobrar un precio viejo.
   const [chainPackages, setChainPackages] = useState<GoldPackage[] | null>(null);
   const [packagesError, setPackagesError] = useState(false);
-  const packagesLoading = Boolean(cfg.contractAddressV3) &&
+  const packagesLoading = Boolean(cfg.prototypeEconomyAddress) &&
     chainPackages === null && !packagesError;
   const packages = chainPackages ?? cfg.packages;
   useEffect(() => {
-    if (!cfg.contractAddressV3) return;
+    if (!cfg.prototypeEconomyAddress) return;
     let alive = true;
     fetchContractPackages()
       .then((loaded) => { if (alive && loaded) setChainPackages(loaded); })
       .catch(() => { if (alive) setPackagesError(true); });
     return () => { alive = false; };
-  }, [cfg.contractAddressV3]);
+  }, [cfg.prototypeEconomyAddress]);
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
   const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
@@ -4546,7 +4787,27 @@ function GoldShopSheet({
 
   const onConfirm = async () => {
     if (!selected || !walletAddress || busy) return;
-    const pkg = selected;
+    let pkg = selected;
+    // Cotización exacta fresca antes de firmar (v0.173): si el
+    // precio flotante se movió, se muestra la nueva y se pide
+    // confirmar otra vez; nunca se cobra un precio no visto.
+    try {
+      const fresh = await fetchContractPackages();
+      const quoted = fresh?.find(
+        (p) => p.contractIndex === pkg.contractIndex,
+      );
+      if (quoted && quoted.priceWei !== pkg.priceWei) {
+        setChainPackages(fresh);
+        setSelected(quoted);
+        setPhase("preview");
+        setError(t(lang, "buyGoldPriceMoved"));
+        return;
+      }
+      if (quoted) pkg = quoted;
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+      return;
+    }
     // Intención registrada en el servidor antes de firmar; sin
     // límite diario, solo valida paquete y sesión.
     try {
@@ -4771,9 +5032,19 @@ function GoldShopSheet({
               eth: fmtEthAmount(selected.eth, lang),
               network: cfg.networkName,
               from: shortAddress(walletAddress),
-              contract: shortAddress(cfg.contractAddressV3 || cfg.treasury),
+              contract: shortAddress(cfg.prototypeEconomyAddress),
             })}
           </p>
+          {selected.liquidityWei && (
+            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, "buyGoldSplitLine", {
+                liq: fmtEthAmount(Number(BigInt(selected.liquidityWei)) / 1e18, lang),
+                tre: fmtEthAmount(Number(BigInt(selected.treasuryWei ?? "0")) / 1e18, lang),
+                fou: fmtEthAmount(Number(BigInt(selected.founderWei ?? "0")) / 1e18, lang),
+                price: fmtEthAmount(Number(BigInt(selected.spotAfterWei ?? "0")) / 1e18, lang),
+              })}
+            </p>
+          )}
           {busy ? (
             <p className="font-pixel px-blink mt-3 text-[10px] leading-5 text-[#5ce1ff]" role="status">
               {pxText(t(lang,
@@ -4874,7 +5145,13 @@ function GoldShopSheet({
         </div>
       )}
 
-      <EconomyPrototypePanel game={game} lang={lang} />
+      <EconomyPrototypePanel
+        game={game}
+        lang={lang}
+        walletAddress={walletAddress}
+        economy={economy}
+        onBurned={onBurned}
+      />
 
       <h4 className="font-pixel mt-4 text-[9px] leading-4 text-[#cdbcf5]">
         {pxText(t(lang, "buyGoldHistoryTitle"))}
@@ -5395,6 +5672,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "17:38",
+    title: { es: "v0.173 — Economía del oro activa en testnet", en: "v0.173 — Gold economy live on testnet" },
+    body: {
+      es: "Comprar paquetes mintea oro y reparte 60/30/10, gastar quema y la Fundición mintea. Tu oro actual se convierte 1:1.",
+      en: "Buying packages mints gold and splits 60/30/10, spending burns and the Smeltery mints. Your current gold converts 1:1.",
+    },
+  },
   {
     date: "2026-12-21", time: "17:33",
     title: { es: "v0.172 — Prototipo de economía del oro", en: "v0.172 — Gold economy prototype" },

@@ -157,16 +157,57 @@ verificar, a los precios viejos).
   aún sin verificar (transferencia directa de la v0.161 o V2
   a precios viejos) también se acredita.
 
-## GhorzunGold + GhorzunGoldEconomyV4 — prototipo de economía del oro (v0.172, SIN DESPLEGAR)
+## GhorzunGold + GhorzunGoldEconomyV4 — prototipo de economía del oro (DESPLEGADO, v0.173)
 
 Diseño del usuario 2026-12-21: precio flotante según compra de
 paquetes, pool de liquidez **oro/ETH**, reparto **60% liquidez /
 30% tesorería / 10% fundador**, mint en cada compra de paquete,
 burn en ítems y mejoras, mint de la Fundición con su tope
 diario. Prototipo en Base Sepolia testnet, sin dinero real ni
-mainnet. **Sin desplegar**: desplegar es una firma y requiere
-confirmación expresa del dueño; hasta entonces el juego sigue
-cobrando con el V3 de arriba.
+mainnet. **Desplegado en la v0.173** con confirmación expresa
+del dueño («Sí, despliega el prototipo V4») y conectado al
+juego: la compra va por el V4 y el V3 ya no se usa para
+comprar (compras anteriores sin verificar se acreditan).
+
+- **GGOLD (Base Sepolia, 84532):**
+  [`0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E`](https://sepolia.basescan.org/address/0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E)
+  — tx de despliegue
+  [`0x3ca64d2de30227989b3bf42b261b2464ddea778fe03276ece4873259da028b8f`](https://sepolia.basescan.org/tx/0x3ca64d2de30227989b3bf42b261b2464ddea778fe03276ece4873259da028b8f),
+  bloque **74836185**.
+- **GhorzunGoldEconomyV4:**
+  [`0xae37105d3462C615C2139A35638f0A3593357568`](https://sepolia.basescan.org/address/0xae37105d3462C615C2139A35638f0A3593357568)
+  — tx de despliegue
+  [`0x496a7456fca880470602af54eff6332c9649bc3e26d0a6eaea9e883094e230f9`](https://sepolia.basescan.org/tx/0x496a7456fca880470602af54eff6332c9649bc3e26d0a6eaea9e883094e230f9),
+  bloque **74836212**. `setMinter` tx
+  [`0x00e4fe2c14558cbc3b71de51ea4efba615566fccaa67cfd25b69e49f0aaec92f`](https://sepolia.basescan.org/tx/0x00e4fe2c14558cbc3b71de51ea4efba615566fccaa67cfd25b69e49f0aaec92f),
+  bloque **74836217**.
+- **Verificado en cadena al activar (v0.173):** reparto
+  6000/3000/1000 bps (60% liquidez en el propio contrato, 30%
+  tesorería `0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77`, 10%
+  fundador `0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924`), owner
+  y operator = tesorería, minter del token = V4, spot
+  0,005 ETH/oro, reservas virtuales 100 ETH / 20.000 oro,
+  paquetes 20/110/240 activos y quote del de 20 =
+  0,100100 ETH.
+- **Conectado al juego en la v0.173:** direcciones en
+  `client/src/game/gold-config.ts` + `game/economy.ts` y en
+  `GOLD_CONFIG` de `api/gold.js`; la tienda lee paquetes y
+  cotización exacta (`packages` + `quotePackage`), compra con
+  `buyPackage(paquete, maxCostWei)` (mint al comprador, reparto
+  60/30/10) y el servidor acredita verificando
+  `PackagePurchased`. Gastar en ítems/mejoras acumula quema
+  pendiente que el jugador firma (`approve` +
+  `burnForItem`/`burnForUpgrade`) y el servidor registra con
+  `verifyEconomyTx`. La Fundición acumula mint pendiente que
+  el servidor acepta con el tope diario (máx. 12/día) para que
+  el operador lo mintee con `mintSmeltery`. El saldo actual de
+  cada jugador se registra **una sola vez** como derecho de
+  migración 1:1 (sin el oro ya minteado por compras V4): el
+  contrato no tiene función de mint de migración y
+  `mintSmeltery` topa a 12/día, así que ese mint lo ejecuta el
+  dueño (p. ej. como minter temporal con reason 2, que
+  `verifyEconomyTx` reconcilia) o una futura V5. El panel de
+  economía muestra datos reales de cadena.
 
 - `src/GhorzunGold.sol`: token ERC-20 (Ghorzun Gold, GGOLD, 18
   decimales, 1 token = 1 moneda de oro). Mint/burn solo desde el
@@ -206,10 +247,5 @@ cobrando con el V3 de arriba.
   solo-owner en toda la configuración, semilla solo antes de
   vivir, ERC-20 transfer/allowance, pausa); suite total
   **51/51** con V1, V2 y V3.
-- Despliegue (cuando el dueño confirme): `script/DeployV4.s.sol`
-  despliega token + economía y hace `setMinter`; después se
-  mintea a cada jugador su oro actual 1:1 como saldo inicial
-  (sin perder progreso) y la tienda pasa a cotizar/comprar por
-  la curva. Vista previa para el dueño antes de firmar: dos
-  contratos nuevos en Base Sepolia, solo gas de testnet, sin
-  tocar el V3 ni los saldos actuales.
+- Despliegue hecho con `script/DeployV4.s.sol` (token +
+  economía + `setMinter`, ver direcciones arriba).

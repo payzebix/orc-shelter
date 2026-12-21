@@ -7,7 +7,7 @@ process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_TESTSTORE_secret";
 const gold = require("./gold.js");
 const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
-  assertTxFresh, syncBalanceDb } =
+  assertTxFresh, syncBalanceDb, verifyV4Tx, v4PackageIndex } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -26,6 +26,12 @@ assert.equal(GOLD_CONFIG.pricePerGoldEth, 0.005);
 assert.equal(GOLD_CONFIG.legacyContractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
 assert.equal(GOLD_CONFIG.contractAddressV2, "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0");
 assert.equal(GOLD_CONFIG.contractAddressV3, "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d");
+// Prototipo V4 desplegado (v0.173): GGOLD + economía.
+assert.equal(GOLD_CONFIG.tokenAddress, "0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E");
+assert.equal(GOLD_CONFIG.economyAddressV4, "0xae37105d3462C615C2139A35638f0A3593357568");
+assert.equal(GOLD_CONFIG.founderWallet, "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924");
+assert.equal(v4PackageIndex("v4:1"), 1);
+assert.equal(v4PackageIndex("contract:1"), null);
 // Montos exactos en wei por paquete con descuento (v0.161):
 // 20 = 0,1, 110 = 0,5 (+10% extra), 240 = 1,0 ETH (+20%).
 assert.equal(ethWei(packageById("oro_20")), 100000000000000000n);
@@ -256,7 +262,10 @@ global.fetch = async (url, opts = {}) => {
     const { method } = JSON.parse(opts.body);
     const result =
       method === "eth_call"
-        ? (JSON.parse(opts.body).params[0].data.startsWith("0xfa7c0d3a")
+        ? (JSON.parse(opts.body).params[0].data.startsWith("0xc216212a")
+            ? "0x" + (20n * 10n ** 18n).toString(16).padStart(64, "0") +
+              (1).toString(16).padStart(64, "0")
+            : JSON.parse(opts.body).params[0].data.startsWith("0xfa7c0d3a")
             ? "0x" + (500).toString(16).padStart(64, "0")
             : "0x" + (1800000000000000000n).toString(16).padStart(64, "0"))
       : method === "eth_chainId" ? "0x14a34"
@@ -463,7 +472,112 @@ global.fetch = async (url, opts = {}) => {
   assert.ok(sync3.creditedEarned <= 26);
   assert.ok(sync3.clamp.hierro < 99999999);
 
-  console.log("OK gold.test.js: sesión por firma, evento GoldPurchased del V3 desplegado (paquete en cadena), transferencia directa anterior y V2 antiguo verificados; compra acreditada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; SIN limite diario de compra en servidor");
+  // ---- V4 desplegado (v0.173): compra con mint y reparto
+  // 60/30/10 verificada por PackagePurchased (quote 20 oro =
+  // 0,100100 ETH al precio inicial), quema registrada y
+  // migración/tope de Fundición en syncBalance.
+  {
+    const V4 = GOLD_CONFIG.economyAddressV4;
+    const word = (n) => BigInt(n).toString(16).padStart(64, "0");
+    const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
+    const cost = 100100100100100101n;
+    const liq = 60060060060060060n;
+    const fou = 10010010010010010n;
+    const tre = cost - liq - fou;
+    const v4Log = {
+      address: V4,
+      topics: [
+        "0x83ca2120cc59c1759ed439e57dc1e4989bd2d65776fd35c7949a7dd6aa53818d",
+        topicAddr(PLAYER), "0x" + word(0),
+      ],
+      data: "0x" + word(20n * 10n ** 18n) + word(cost) + word(liq) +
+        word(tre) + word(fou) + word(5008011014017020n),
+    };
+    const v4Tx = {
+      from: PLAYER, to: V4, value: "0x" + cost.toString(16),
+      input: "0x254b516e",
+    };
+    const v4Receipt = {
+      status: "0x1", to: V4, blockNumber: "0x10", logs: [v4Log],
+    };
+    const v4Pkg = { id: "v4:0", gold: 20, eth: 0, contractIndex: 0, v4: true };
+    const verified = verifyV4Tx({
+      tx: v4Tx, receipt: v4Receipt, pkg: v4Pkg, buyerAddress: PLAYER,
+    });
+    assert.equal(verified.from, PLAYER);
+    assert.ok(Math.abs(verified.paidEth - 0.1001001) < 1e-9);
+    assert.throws(
+      () => verifyV4Tx({
+        tx: { ...v4Tx, from: OTHER }, receipt: v4Receipt,
+        pkg: v4Pkg, buyerAddress: PLAYER,
+      }),
+      /wrong_sender/,
+    );
+    mockTx = v4Tx; mockReceipt = v4Receipt;
+    const HASH_V4 = "0x" + "44".repeat(32);
+    const v4Buy = await handleAction(USER, {
+      action: "verify", txHash: HASH_V4, packageId: "v4:0",
+    });
+    assert.equal(v4Buy.purchase.gold, 20);
+    assert.ok(Math.abs(v4Buy.purchase.eth - 0.1001001) < 1e-9);
+    // Quema de ítems firmada: verifyEconomyTx descuenta la cola.
+    const HASH_BURN = "0x" + "55".repeat(32);
+    mockTx = { from: PLAYER, to: V4, value: "0x0", input: "0x6fafc052" };
+    mockReceipt = {
+      status: "0x1", to: V4, blockNumber: "0x10",
+      logs: [{
+        address: V4,
+        topics: [
+          "0x31127fc9f8e6fba8c6205a760f8f73d3c8e8762f167263735625f338ee41c25e",
+          topicAddr(PLAYER),
+        ],
+        data: "0x" + word(18n * 10n ** 18n) + word(5000000000000000n),
+      }],
+    };
+    const burn = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_BURN,
+    });
+    assert.equal(burn.kind, "burnItem");
+    assert.equal(burn.amount, 18);
+    const burnAgain = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_BURN,
+    });
+    assert.equal(burnAgain.alreadyCredited, true);
+  }
+  // Migración 1:1 una sola vez + tope Fundición 12/día + cola
+  // de quema, sobre un libro limpio.
+  {
+    const ecoDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+    const t = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const first = syncBalanceDb(ecoDb, USER, {
+      clientBalance: 1180, pendingEarned: 0, pendingSpent: 0,
+      pendingBurnItem: 18, pendingBurnUpgrade: 30,
+      pendingSmelteryMint: 20, snapshot: {},
+    }, t);
+    assert.equal(first.economy.migrationEntitlement, 1180);
+    assert.equal(first.acceptedSmelteryMint, 12);
+    assert.equal(first.economy.pendingSmelteryMint, 12);
+    assert.equal(first.economy.pendingBurnItem, 18);
+    assert.equal(first.economy.pendingBurnUpgrade, 30);
+    // Segunda sync el mismo día: migración no cambia y el tope
+    // diario ya no acepta más mint de Fundición.
+    const second = syncBalanceDb(ecoDb, USER, {
+      clientBalance: 2000, pendingEarned: 0, pendingSpent: 0,
+      pendingBurnItem: 0, pendingBurnUpgrade: 0,
+      pendingSmelteryMint: 8, snapshot: {},
+    }, t + 60_000);
+    assert.equal(second.economy.migrationEntitlement, 1180);
+    assert.equal(second.acceptedSmelteryMint, 0);
+    // Al día siguiente vuelve a aceptar hasta 12.
+    const third = syncBalanceDb(ecoDb, USER, {
+      clientBalance: 2000, pendingEarned: 0, pendingSpent: 0,
+      pendingSmelteryMint: 8, snapshot: {},
+    }, t + 24 * 60 * 60_000);
+    assert.equal(third.acceptedSmelteryMint, 8);
+    assert.equal(third.economy.pendingSmelteryMint, 20);
+  }
+
+  console.log("OK gold.test.js: sesión por firma, V4 desplegado (PackagePurchased 60/30/10, quema registrada idempotente, migración 1:1 una vez, tope Fundición 12/día), V3/transferencia/V2 anteriores verificados; SIN limite diario de compra en servidor");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

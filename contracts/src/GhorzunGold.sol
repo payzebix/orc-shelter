@@ -14,9 +14,11 @@ pragma solidity ^0.8.24;
 /// (Transfer desde/hacia la dirección cero, GoldMinted, GoldBurned)
 /// y en totalSupply / totalMinted / totalBurned.
 /// 1 token = 1 moneda de oro del juego (18 decimales estándar).
-/// @dev SIN DESPLEGAR (v0.172): creado, compilado y probado;
-/// desplegarlo requiere confirmación expresa del dueño. Hasta
-/// entonces el juego sigue cobrando con GhorzunGoldShopV3.
+/// @dev DESPLEGADO en Base Sepolia (v0.173, confirmación
+/// expresa del dueño): 0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E
+/// (bloque 74836185), minter = GhorzunGoldEconomyV4
+/// 0xae37105d3462C615C2139A35638f0A3593357568 (setMinter bloque
+/// 74836217). La compra del juego va por el V4.
 /// Sin proxy, sin pausas ocultas, sin impuestos de transferencia.
 contract GhorzunGold {
     string public constant name = "Ghorzun Gold";

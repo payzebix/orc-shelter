@@ -95,6 +95,17 @@
 // simulador en la tienda de oro, contadores de quemado/minteado
 // por jugador sin perder progreso, /docs EN/ES y constants.json
 // con el diseño completo) es GRANDE: +0,01 => 0.172.
+// La ronda de activar el prototipo V4 ya desplegado en Base
+// Sepolia (2026-12-21, confirmación expresa «Sí, despliega el
+// prototipo V4»: GGOLD 0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E
+// bloque 74836185, GhorzunGoldEconomyV4
+// 0xae37105d3462C615C2139A35638f0A3593357568 bloque 74836212,
+// setMinter bloque 74836217; compra por buyPackage con
+// cotización exacta y mint al comprador, reparto 60/30/10,
+// quema de ítems/mejoras firmable desde el panel, mint de
+// Fundición en cola con tope diario, migración 1:1 registrada
+// una sola vez y panel con datos reales de cadena) es normal:
+// +0,001 => 0.173.
 // La ronda de conectar GhorzunGoldShopV3 ya desplegado en Base
 // Sepolia (2026-12-21, confirmación expresa «Sí, despliega el
 // contrato V3»: 0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d,
@@ -120,7 +131,7 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.172";
+export const GAME_VERSION = "0.173";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

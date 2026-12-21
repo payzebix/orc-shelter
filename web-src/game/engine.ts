@@ -437,9 +437,11 @@ export function fundicionToday(s: GameState, now: number = Date.now()): Fundicio
 /** Anota oro producido por la Fundición en el contador diario. */
 export function recordFundicionGold(s: GameState, amount: number, now: number) {
   if (!(amount > 0)) return;
-  // La Fundición mintea el oro que produce (v0.172): contador
-  // histórico del mint, con el tope diario ya aplicado antes.
+  // La Fundición mintea el oro que produce (v0.172/v0.173):
+  // contador histórico y cola de mint pendiente para el
+  // servidor/operador, con el tope diario ya aplicado antes.
   s.goldSmelteryMintedTotal = (s.goldSmelteryMintedTotal ?? 0) + amount;
+  s.goldPendingSmelteryMint = (s.goldPendingSmelteryMint ?? 0) + amount;
   const day = utcDayKey(now);
   if (s.fundicionDay?.day === day) {
     s.fundicionDay.produced += amount;
@@ -1103,15 +1105,27 @@ export interface GameState {
   /** Oro generado por la Fundición en el día UTC guardado
    *  (tope diario). Ausente en partidas anteriores = 0 hoy. */
   fundicionDay?: { day: string; produced: number };
-  /** Economía del oro (v0.172, prototipo testnet sin desplegar):
+  /** Economía del oro (v0.172 diseño, v0.173 desplegada):
    *  oro quemado en total por este jugador (ítems de tienda,
    *  servicios premium y construir/mejorar salas) y oro minteado
-   *  en total por su Fundición. Son los contadores que el panel
-   *  de economía muestra y los que, al desplegar el token, se
-   *  corresponden con burn/mint en cadena. Ausentes en partidas
-   *  anteriores = 0; el saldo y el progreso no cambian. */
+   *  en total por su Fundición. Ausentes en partidas anteriores
+   *  = 0; el saldo y el progreso no cambian. */
   goldBurnedTotal?: number;
   goldSmelteryMintedTotal?: number;
+  /** Quema pendiente de firmar en cadena (v0.173): gastar en
+   *  ítems/mejoras acumula aquí y el panel de economía lo quema
+   *  con burnForItem/burnForUpgrade hasta el saldo GGOLD del
+   *  jugador. El servidor lleva la misma cola (syncBalance). */
+  goldPendingBurnItem?: number;
+  goldPendingBurnUpgrade?: number;
+  /** Mint de Fundición pendiente (v0.173): producción aún sin
+   *  registrar en el servidor; este la acepta con el tope
+   *  diario (máx. 12/día) y el operador la mintea en cadena. */
+  goldPendingSmelteryMint?: number;
+  /** Derecho de migración 1:1 registrado en el servidor una
+   *  sola vez (v0.173): saldo actual convertido a GGOLD
+   *  pendiente de mint del operador, sin perder progreso. */
+  goldMigrationEntitlement?: number;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -1152,10 +1166,21 @@ export function spendGold(s: GameState, amount: number) {
  *  circulación para siempre, igual que burnForItem /
  *  burnForUpgrade del contrato prototipo. El upkeep de salas
  *  nv5 y el robo en incidentes NO queman (siguen spendGold). */
-export function burnGold(s: GameState, amount: number) {
+export function burnGold(
+  s: GameState,
+  amount: number,
+  reason: "item" | "upgrade" = "item",
+) {
   if (!(amount > 0)) return;
   spendGold(s, amount);
   s.goldBurnedTotal = (s.goldBurnedTotal ?? 0) + amount;
+  // v0.173: la quema se acumula para firmarla en cadena desde
+  // el panel de economía (burnForItem / burnForUpgrade).
+  if (reason === "upgrade") {
+    s.goldPendingBurnUpgrade = (s.goldPendingBurnUpgrade ?? 0) + amount;
+  } else {
+    s.goldPendingBurnItem = (s.goldPendingBurnItem ?? 0) + amount;
+  }
 }
 
 /** Devuelve oro pagado (demoler la Fundición): primero cancela
@@ -3982,7 +4007,7 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
-  if (goldCost > 0) burnGold(s, goldCost); // construir la Fundición quema oro
+  if (goldCost > 0) burnGold(s, goldCost, "upgrade"); // construir la Fundición quema oro
   s.cells[cell] = {
     type, level: 1, invested: cost, hp: roomMaxHp(1),
     ...(goldCost > 0 ? { investedGold: goldCost } : {}),
@@ -4010,7 +4035,7 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) {
-    burnGold(s, goldCost); // mejorar la sala quema oro
+    burnGold(s, goldCost, "upgrade"); // mejorar la sala quema oro
     room.investedGold = roomInvestedGold(room) + goldCost;
   }
   room.invested = roomInvested(room) + cost;

@@ -2299,7 +2299,7 @@
   "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
   "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
  },
- "anuncio_24h_vigente": "v0.172 — Prototipo de economía del oro / El oro se prepara como token en testnet: comprar mintea y reparte 60/30/10, gastar quema y la Fundición mintea con tope diario",
+ "anuncio_24h_vigente": "v0.173 — Economía del oro activa en testnet / Comprar paquetes mintea oro y reparte 60/30/10, gastar quema y la Fundición mintea. Tu oro actual se convierte 1:1.",
  "fundicion_0_157": {
   "descripcion": "Sala tardía que genera oro (v0.157, actualización grande). Última en el orden de excavación; solo una construida a la vez (si se demuele puede volver a comprarse).",
   "requisito_jugador": "nivel 15 o más para comprarla/construirla",
@@ -2505,5 +2505,20 @@
    "ejemplo_simulador": "inicio 0,005 ETH/oro; comprar pack 110: supply 110, liquidez +0,3318 ETH aprox., precio ~0,005044; quemar 18: supply 92, precio sube; Fundición +3: supply 95, precio baja un poco"
   },
   "anuncio_24h": "v0.172 — Prototipo de economía del oro / El oro se prepara como token en testnet: comprar mintea y reparte 60/30/10, gastar quema y la Fundición mintea con tope diario"
+ },
+ "actualizacion_0_173": {
+  "version": "0.173 (normal +0,001 desde 0.172, confirmación expresa del dueño 2026-12-21 «Sí, despliega el prototipo V4»)",
+  "despliegue": {
+   "ggold": "0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E, tx 0x3ca64d2de30227989b3bf42b261b2464ddea778fe03276ece4873259da028b8f, bloque 74836185",
+   "economia_v4": "0xae37105d3462C615C2139A35638f0A3593357568, tx 0x496a7456fca880470602af54eff6332c9649bc3e26d0a6eaea9e883094e230f9, bloque 74836212",
+   "set_minter": "tx 0x00e4fe2c14558cbc3b71de51ea4efba615566fccaa67cfd25b69e49f0aaec92f, bloque 74836217",
+   "verificado_en_cadena": "reparto 6000/3000/1000 bps, tesorería 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77, fundador 0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924, owner y operator = tesorería, minter = V4, spot 0,005 ETH/oro, reservas virtuales 100 ETH / 20000 oro, quote paquete 20 = 0,100100 ETH, paquetes 20/110/240 activos"
+  },
+  "compra_actual": "direcciones en client/src/game/gold-config.ts + game/economy.ts, GOLD_CONFIG de api/gold.js y servidor del Space; tienda lee paquetes y cotización exacta (packages + quotePackage), buyPackage(paquete, maxCostWei=cotización mostrada) mintea al comprador y reparte 60/30/10; servidor acredita verificando PackagePurchased, idempotente por hash, sin límite diario; compras V3/V2/directas anteriores sin verificar se acreditan",
+  "quema": "gastar en ítems/mejoras acumula quema pendiente (partida + servidor); el panel la quema firmando approve + burnForItem/burnForUpgrade hasta el GGOLD de la wallet y verifyEconomyTx la registra idempotente por hash",
+  "mint_fundicion": "producción acumula mint pendiente; el servidor lo acepta con tope 12/día UTC y el operador (tesorería) lo mintea con mintSmeltery (tope también en cadena); verifyEconomyTx reconcilia",
+  "migracion_1_1": "saldo actual registrado una sola vez como derecho 1:1 (menos oro ya minteado por compras V4), sin perder progreso; el contrato no tiene mint de migración y mintSmeltery topa a 12/día, así que lo mintea el dueño (minter temporal reason 2, reconciliado por verifyEconomyTx) o una V5",
+  "panel_economia": "datos reales de cadena (spot, supply, quemado, liquidez, reservas, GGOLD del jugador, quema/mint pendientes, migración) + simulador",
+  "anuncio_24h": "v0.173 — Economía del oro activa en testnet / Comprar paquetes mintea oro y reparte 60/30/10, gastar quema y la Fundición mintea. Tu oro actual se convierte 1:1."
  }
 }
