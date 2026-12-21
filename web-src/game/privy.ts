@@ -54,6 +54,30 @@
 // está disponible, el error es «signing_unavailable» y la UI
 // lo muestra en lenguaje simple, sin jerga interna.
 //
+// CAUSA RAÍZ del «Esperando tu firma en Privy…» eterno sin
+// modal (2026-12-21, v0.136): el bundle r2 dejaba los chunks
+// dinámicos del SDK FUERA, como imports externos al CDN
+// jsDelivr — incluida StandardSignAndSendTransactionScreen, la
+// pantalla de confirmación de la firma. Al confirmar la compra,
+// el SDK intentaba descargar esa pantalla (y su cadena de
+// módulos +esm, con copias extra de React) desde el CDN: en el
+// teléfono del usuario esa cadena nunca termina (el mismo fallo
+// que obligó al bundle mismo-dominio) y la promesa de firma
+// quedaba colgada sin modal ni error. NO era configuración del
+// dashboard: verificado contra la API pública de Privy el
+// 2026-12-21, la app tiene enforce_wallet_uis=true (modales de
+// wallet forzados a mostrarse), email activado, dominio del
+// juego permitido y create_on_login=users-without-wallets.
+// Arreglo: el bundle r3 lleva las pantallas de firma DENTRO
+// (build-web.ts las embebe; el resto de chunks sigue externo),
+// el proveedor pide showWalletUIs:true explícito (también en
+// uiOptions de la llamada, según la documentación oficial de
+// Privy: embeddedWallets.showWalletUIs y
+// options.uiOptions.showWalletUIs), el contenedor del SDK va
+// por encima de las hojas del juego y la firma tiene timeout
+// visible de 60 s: si Privy no responde, error claro con
+// reintento y el proveedor se remonta, nunca cargando infinito.
+//
 // CAUSA RAÍZ del «privy_sdk_not_ready (45s)» en el teléfono
 // (2026-12-21, bundle mismo-dominio incluido): el adaptador de
 // almacenamiento del SDK guarda cada valor con JSON.stringify y
@@ -664,8 +688,19 @@ export function shortAddress(address: string): string {
 
 type SendTransactionFn = (
   input: { to: string; data: string; chainId: number; value?: bigint },
-  options?: { address?: string },
+  options?: {
+    address?: string;
+    /** Modal de confirmación de Privy: showWalletUIs:true lo
+     *  fuerza en esta llamada (documentación oficial de Privy,
+     *  «Configuring wallet confirmation modals»). */
+    uiOptions?: { showWalletUIs?: boolean };
+  },
 ) => Promise<{ hash: string }>;
+
+/** Tiempo máximo esperando la firma en Privy (v0.136): si el
+ *  modal no aparece o no se firma en 60 s, la compra avisa con
+ *  reintento en vez de quedarse cargando para siempre. */
+export const SIGNING_TIMEOUT_MS = 60_000;
 
 interface SdkBridge {
   ready: boolean;
@@ -834,6 +869,12 @@ async function mountPrivySdk(): Promise<void> {
         container.id = "ghorzun-privy-root";
         document.body.appendChild(container);
       }
+      // El modal de confirmación de Privy vive dentro de este
+      // contenedor: por encima de las hojas y modales del juego
+      // (z-40/50/60) para que nunca quede tapado e intocable
+      // tras la tienda de oro (v0.136).
+      container.style.position = "relative";
+      container.style.zIndex = "2147483000";
       sdkRoot = privyMod.createRoot(container);
       sdkRoot.render(
         React.createElement(
@@ -847,6 +888,11 @@ async function mountPrivySdk(): Promise<void> {
                 loginMethods: [...PRIVY_CONFIG.loginMethods],
                 appearance: { theme: "dark", accentColor: "#38b764" },
                 embeddedWallets: {
+                  // Modal de confirmación de Privy SIEMPRE visible
+                  // al firmar (v0.136): explícito en el proveedor
+                  // según la documentación oficial; el dashboard
+                  // además lo fuerza (enforce_wallet_uis=true).
+                  showWalletUIs: true,
                   ethereum: { createOnLogin: PRIVY_CONFIG.createOnLogin },
                 },
                 defaultChain: BASE_SEPOLIA,
@@ -1045,6 +1091,11 @@ export async function sendEmbeddedTransaction(input: {
   value?: bigint;
   chainId: number;
   address: string;
+  /** Si la firma llega DESPUÉS del timeout de 60 s (el jugador
+   *  firmó tarde en un modal que sí apareció), el hash se
+   *  entrega aquí para guardarlo como pago pendiente y
+   *  verificarlo: nunca se pierde ni se paga dos veces. */
+  onLateHash?: (hash: string) => void;
 }): Promise<string> {
   const session = await ensureWallet().catch(() => {
     throw new Error("signing_unavailable");
@@ -1070,12 +1121,40 @@ export async function sendEmbeddedTransaction(input: {
   if (!sdkBridge.sendTransaction) throw new Error("signing_unavailable");
   let result: { hash: string };
   try {
-    result = await sdkBridge.sendTransaction(
+    const signing = sdkBridge.sendTransaction(
       { to: input.to, data: input.data, chainId: input.chainId, value: input.value ?? 0n },
-      { address },
+      // uiOptions.showWalletUIs:true fuerza el modal de
+      // confirmación de Privy en esta llamada (docs oficiales).
+      { address, uiOptions: { showWalletUIs: true } },
     );
+    // Timeout visible de 60 s (v0.136): nunca «Esperando tu
+    // firma…» infinito. Si vence, se desmonta el proveedor (el
+    // modal colgado desaparece y el reintento remonta limpio) y
+    // la UI avisa con reintento; un hash que llegue tarde se
+    // entrega por onLateHash para verificarlo sin pagar de nuevo.
+    let timedOut = false;
+    signing.then(
+      (late) => {
+        if (timedOut && typeof late?.hash === "string")
+          input.onLateHash?.(late.hash);
+      },
+      () => undefined,
+    );
+    result = await Promise.race([
+      signing,
+      new Promise<never>((_, reject) => {
+        window.setTimeout(() => {
+          timedOut = true;
+          reject(new Error("signing_timeout"));
+        }, SIGNING_TIMEOUT_MS);
+      }),
+    ]);
   } catch (error) {
     const detail = privyErrorDetail(error);
+    if (detail.startsWith("signing_timeout")) {
+      resetPrivySdk();
+      throw new Error("signing_timeout");
+    }
     if (/reject|denied|cancel/i.test(detail))
       throw new Error("signing_rejected");
     throw error instanceof Error ? error : new Error(detail);

@@ -14,9 +14,14 @@
 // (https://orc-shelter.vercel.app) en los orígenes permitidos y
 // embeddedWallets.ethereum.create_on_login =
 // "users-without-wallets" (verificado contra la API pública de
-// Privy el 2026-12-20). Si appId quedara vacío, el botón se
-// muestra deshabilitado («Privy: pendiente de configurar») y el
-// juego funciona igual.
+// Privy el 2026-12-20; re-verificado el 2026-12-21 en v0.136:
+// enforce_wallet_uis=true, es decir, los modales de confirmación
+// de wallet están FORZADOS a mostrarse —«Disable confirmation
+// modals» apagado—, así que el cobro no necesita tocar nada en
+// el dashboard: el modal no aparecía porque su pantalla se
+// cargaba del CDN al firmar, ver PRIVY_SDK_BUNDLE_REV r3).
+// Si appId quedara vacío, el botón se muestra deshabilitado
+// («Privy: pendiente de configurar») y el juego funciona igual.
 
 export const PRIVY_CONFIG = {
   /** App ID público de la app de Ghorzun en dashboard.privy.io. */
@@ -67,11 +72,16 @@ export const PRIVY_CHAIN_ID = 84532;
 export const PRIVY_SDK_VERSION = "3.54.0";
 // Revisión del bundle propio: sube cuando cambia su contenido
 // sin cambiar la versión del SDK (r2 = añade useSendTransaction
-// para firmar el pago ETH de la compra de oro, v0.123). El
-// archivo se sirve con caché inmutable, así que un contenido
-// nuevo necesita nombre nuevo o los teléfonos seguirían con el
-// bundle viejo sin el hook de firma.
-export const PRIVY_SDK_BUNDLE_REV = "r2";
+// para firmar el pago ETH de la compra de oro, v0.123; r3 =
+// las pantallas de firma del SDK —StandardSignAndSendTransac-
+// tionScreen, SignRequestScreen, ErrorScreen y
+// EmbeddedWalletConnectingScreen— van DENTRO del bundle en vez
+// de cargarse del CDN jsDelivr al firmar, v0.136: esa carga en
+// cadena era el «Esperando tu firma en Privy…» eterno sin modal
+// en el teléfono del usuario). El archivo se sirve con caché
+// inmutable, así que un contenido nuevo necesita nombre nuevo
+// o los teléfonos seguirían con el bundle viejo.
+export const PRIVY_SDK_BUNDLE_REV = "r3";
 export const PRIVY_SDK_BUNDLE_FILE =
   `privy-sdk-${PRIVY_SDK_VERSION}-${PRIVY_SDK_BUNDLE_REV}.js`;
 export const PRIVY_SDK_BUNDLE_PATH = `/${PRIVY_SDK_BUNDLE_FILE}`;

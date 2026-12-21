@@ -85,7 +85,7 @@ import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
 import {
   disconnectPrivy, ensureWallet, getPrivyAccessToken, isPrivyConfigured,
-  prepareEmbeddedSigning, sendPrivyCode,
+  prepareEmbeddedSigning, sendPrivyCode, SIGNING_TIMEOUT_MS,
   shortAddress, startPrivy, storedPrivySession, subscribePrivyAuth,
   verifyPrivyCode, type PrivyAuthState, type PrivySession,
 } from "./game/privy";
@@ -4117,6 +4117,10 @@ function GoldShopSheet({
   const [error, setError] = useState<string | null>(null);
   const [errorHash, setErrorHash] = useState<string | null>(null);
   const [creditedGold, setCreditedGold] = useState(0);
+  // Cuenta atrás visible de la firma (v0.136): 60 s máximo
+  // esperando a Privy, luego aviso claro con reintento.
+  const [signingStartedAt, setSigningStartedAt] = useState(0);
+  const [canRetryBuy, setCanRetryBuy] = useState(false);
   const busy = phase === "signing" || phase === "confirming" || phase === "verifying";
   // Límite diario (v0.124): 1 compra por paquete y día UTC,
   // aplicado en servidor. Aquí se avisa ANTES de firmar con el
@@ -4238,6 +4242,8 @@ function GoldShopSheet({
     }
     let txHash = "";
     try {
+      setCanRetryBuy(false);
+      setSigningStartedAt(Date.now());
       setPhase("signing");
       txHash = await payGoldPackage(pkg, walletAddress);
       setPhase("confirming");
@@ -4247,10 +4253,21 @@ function GoldShopSheet({
       const message = e instanceof Error ? e.message : String(e);
       // Rechazo del servidor por límite diario: aviso claro en el
       // idioma del juego (no se acreditó nada), con el hash.
+      // Timeout de firma / no disponible / cancelada: se puede
+      // reintentar desde la vista previa sin volver a elegir
+      // paquete (v0.136).
+      if (
+        message.startsWith("signing_timeout") ||
+        message.startsWith("signing_unavailable") ||
+        message.startsWith("signing_rejected")
+      )
+        setCanRetryBuy(true);
       fail(
-        // Firma no disponible / cancelada: lenguaje simple,
-        // sin códigos internos (v0.135).
-        message.startsWith("signing_unavailable")
+        // Firma no disponible / cancelada / timeout: lenguaje
+        // simple, sin códigos internos (v0.135/v0.136).
+        message.startsWith("signing_timeout")
+          ? t(lang, "buyGoldSigningTimeout")
+          : message.startsWith("signing_unavailable")
           ? t(lang, "buyGoldSigningUnavailable")
           : message.startsWith("signing_rejected")
             ? t(lang, "buyGoldSigningRejected")
@@ -4428,13 +4445,20 @@ function GoldShopSheet({
           </p>
           {busy ? (
             <p className="font-pixel px-blink mt-3 text-[10px] leading-5 text-[#5ce1ff]" role="status">
-              {pxText(t(lang,
-                phase === "signing"
-                  ? "buyGoldSigning"
-                  : phase === "confirming"
-                    ? "buyGoldConfirming"
-                    : "buyGoldVerifying",
-              ))}
+              {pxText(phase === "signing"
+                ? t(lang, "buyGoldSigning", {
+                    seconds: Math.max(
+                      0,
+                      Math.ceil(
+                        (signingStartedAt + SIGNING_TIMEOUT_MS - tickMs) / 1000,
+                      ),
+                    ),
+                  })
+                : t(lang,
+                    phase === "confirming"
+                      ? "buyGoldConfirming"
+                      : "buyGoldVerifying",
+                  ))}
             </p>
           ) : (
             <div className="mt-3 flex gap-2">
@@ -4491,6 +4515,20 @@ function GoldShopSheet({
             </p>
           )}
           <div className="mt-2 flex flex-wrap gap-2">
+            {canRetryBuy && selected && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setErrorHash(null);
+                  setCanRetryBuy(false);
+                  setPhase("preview");
+                }}
+                className="px-btn font-pixel bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]"
+              >
+                {pxText(t(lang, "retry"))}
+              </button>
+            )}
             {errorHash && (
               <button
                 type="button"
@@ -5031,6 +5069,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "14:39",
+    title: { es: "v0.136 — Firma de Privy sin quedarse cargando", en: "v0.136 — Privy signing no longer hangs" },
+    body: {
+      es: "La ventana de firma de Privy al comprar oro ya no depende de cargar pantallas desde fuera: viene dentro del juego. Si Privy no responde en 60 segundos, verás un aviso claro para reintentar, sin cobro.",
+      en: "Privy's signing window when buying gold no longer depends on loading screens from outside: it ships inside the game. If Privy does not answer within 60 seconds, you will see a clear notice to retry, with no charge.",
+    },
+  },
   {
     date: "2026-12-21", time: "14:25",
     title: { es: "v0.135 — Compra de oro corregida", en: "v0.135 — Gold purchase fixed" },

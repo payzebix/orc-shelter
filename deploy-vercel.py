@@ -43,7 +43,8 @@ sdk_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/pri
                    key=os.path.getmtime)
 assert sdk_files, 'falta web/privy-sdk-*.js: regenera con bun build-web.ts'
 # El mas reciente por mtime (build-web.ts borra los anteriores;
-# el nombre lleva revision: privy-sdk-3.54.0-r2.js en v0.122).
+# el nombre lleva revision: privy-sdk-3.54.0-r3.js en v0.136,
+# con las pantallas de firma dentro del bundle).
 sdk_name = os.path.basename(sdk_files[-1])
 print('privy sdk bundle', sdk_name)
 sdk_js = open(sdk_files[-1], encoding='utf-8').read()
