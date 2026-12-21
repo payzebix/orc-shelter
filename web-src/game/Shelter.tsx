@@ -1989,7 +1989,7 @@ const CellOverlay = memo(function CellOverlay({
             draggable={false}
           />
           <span className="font-pixel cell-badge text-[#ffcd75]">
-            {t(lang, block === "sin_agua" ? "kitchenWaterBadge" : block === "sin_mina" ? "forgeMineBadge" : roomType === "fundicion" ? "smelteryBadge" : "forgeMineralsBadge")}
+            {t(lang, roomType === "fundicion" ? "smelteryBadge" : block === "sin_agua" ? "kitchenWaterBadge" : block === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge")}
           </span>
         </span>
       )}

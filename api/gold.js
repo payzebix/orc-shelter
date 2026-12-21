@@ -1,5 +1,5 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.159).
+// (función serverless de Vercel, v0.161).
 //
 // v0.146 (orden del usuario 2026-12-21): fuera el login por
 // correo con wallet embebida y su límite de usuarios. La
@@ -19,14 +19,18 @@
 //   diario desde v0.158: solo valida paquete y sesión).
 // - verify { txHash, packageId }: verifica el pago ON-CHAIN y
 //   solo entonces registra la compra acreditable. Sin límite
-//   diario (v0.158): el contrato V1 desplegado aplica límites
-//   en cadena y ya no se usa. GhorzunGoldShopV2 (sin límites)
-//   está desplegado en Base Sepolia desde v0.159 en
-//   0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0 (tx 0x4f6d92c9b31841877f4b2a063275de2215f7370c33f91dec0faba823a57c2db0,
-//   bloque 74815013): la tienda llama buyGold(paquete,
-//   referidor) y aquí se acredita verificando el evento
-//   GoldPurchased exacto del V2 y el reparto 95/5.
-//   Idempotente por hash.
+//   diario (v0.158). Paquetes con descuento desde v0.161
+//   (orden del usuario): 20 = 0,1, 110 = 0,5 (+10% extra) y
+//   240 = 1,0 ETH (+20% extra). El V2 desplegado
+//   (0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0, bloque
+//   74815013) tiene los precios viejos (0,55/1,2) grabados y
+//   ya no se usa para comprar; GhorzunGoldShopV3 con los
+//   precios nuevos está creado y probado pero SIN desplegar.
+//   Hasta desplegarlo, la compra es por transferencia directa
+//   verificable a la tesorería a los precios nuevos; una
+//   compra V2 anterior aún sin verificar se acredita a los
+//   precios viejos verificando su evento GoldPurchased y el
+//   reparto 95/5. Idempotente por hash.
 // - confirmApplied { txHash }: la partida ya sumó el oro.
 // - syncBalance: libro mayor de oro en servidor (v0.134):
 //   compras verificadas suman; lo ganado jugando se acredita
@@ -59,16 +63,19 @@ const GOLD_CONFIG = {
   treasury: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
   // Contrato V1 desplegado (límites diarios en cadena): ya no
   // se usa para comprar. V2 sin límites desplegado en Base
-  // Sepolia (v0.159, bloque 74815013): se acredita verificando
-  // su evento GoldPurchased. Mismas direcciones que en
-  // gold-config.ts.
+  // Sepolia (v0.159, bloque 74815013) con los precios viejos:
+  // desde v0.161 solo acredita compras V2 anteriores aún sin
+  // verificar. V3 con precios con descuento creado y probado
+  // pero SIN desplegar: vacía = transferencia directa a la
+  // tesorería. Mismas direcciones que en gold-config.ts.
   legacyContractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
   contractAddressV2: "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0",
+  contractAddressV3: "",
   pricePerGoldEth: 0.005,
   packages: [
-    { id: "oro_20", gold: 20, eth: 0.1 },
-    { id: "oro_110", gold: 110, eth: 0.55 },
-    { id: "oro_240", gold: 240, eth: 1.2 },
+    { id: "oro_20", gold: 20, eth: 0.1, bonusPct: 0 },
+    { id: "oro_110", gold: 110, eth: 0.5, bonusPct: 10 },
+    { id: "oro_240", gold: 240, eth: 1.0, bonusPct: 20 },
   ],
 };
 
@@ -80,9 +87,21 @@ function packageById(id) {
   return GOLD_CONFIG.packages.find((p) => p.id === id) || null;
 }
 
+/** Id de paquete leído del contrato V3: "contract:<índice>".
+ *  El dueño puede añadir paquetes y cambiar precios sin
+ *  actualizar el juego ni este servidor: la compra se
+ *  verifica contra el paquete en cadena. */
+function contractPackageIndex(id) {
+  const match = /^contract:(\d{1,3})$/.exec(String(id || ""));
+  if (!match) return null;
+  const index = Number(match[1]);
+  return index <= 255 ? index : null;
+}
+
 /** Monto exacto del paquete en wei (1 ETH = 10^18 wei), desde
- *  milésimas enteras: 0,55 ETH = 550 x 10^15 wei, sin flotantes. */
+ *  milésimas enteras: 0,5 ETH = 500 x 10^15 wei, sin flotantes. */
 function ethWei(pkg) {
+  if (pkg.priceWei !== undefined) return BigInt(pkg.priceWei);
   return BigInt(Math.round(pkg.eth * 1000)) * 10n ** 15n;
 }
 
@@ -462,12 +481,16 @@ const GOLD_PURCHASED_TOPIC =
   "0x3634e2d8c94c330cef3b53b8b205ef876c5b902e171d6bea8bb6c0faac9a4009";
 // Índices de paquete en el contrato: 20 -> 0, 110 -> 1, 240 -> 2.
 const CONTRACT_PACKAGE_INDEX = { oro_20: 0, oro_110: 1, oro_240: 2 };
+// Precios viejos grabados en el V2 desplegado (antes del
+// descuento v0.161): solo para acreditar compras V2
+// anteriores aún sin verificar.
+const LEGACY_V2_ETH = { oro_20: 0.1, oro_110: 0.55, oro_240: 1.2 };
 
 /** Comprueba tx+recibo contra el contrato de cobro: llamada a
  *  buyGold desde la wallet autenticada, monto exacto y evento
  *  GoldPurchased con comprador, paquete, oro y pago exactos
  *  (el reparto tesorería/referidor debe sumar el pago). */
-function verifyContractTx({ tx, receipt, pkg, buyerAddress }) {
+function verifyContractTx({ tx, receipt, pkg, buyerAddress, contractAddress }) {
   if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
   if (!receipt) throw new Error("tx_pending: la transacción aún no está confirmada");
   if (receipt.status !== "0x1")
@@ -475,7 +498,7 @@ function verifyContractTx({ tx, receipt, pkg, buyerAddress }) {
   const from = lower(tx.from);
   if (from !== lower(buyerAddress))
     throw new Error("wrong_sender: el remitente no es tu wallet conectada");
-  const contract = lower(GOLD_CONFIG.contractAddressV2);
+  const contract = lower(contractAddress || GOLD_CONFIG.contractAddressV2);
   if (lower(tx.to) !== contract)
     throw new Error("wrong_destination: el destino no es el contrato de cobro");
   let value;
@@ -488,7 +511,7 @@ function verifyContractTx({ tx, receipt, pkg, buyerAddress }) {
     throw new Error(
       `wrong_amount: el monto no es el exacto del paquete (${pkg.eth} ETH)`,
     );
-  const index = CONTRACT_PACKAGE_INDEX[pkg.id];
+  const index = pkg.contractIndex ?? CONTRACT_PACKAGE_INDEX[pkg.id];
   const log = (receipt.logs || []).find(
     (entry) =>
       entry &&
@@ -530,6 +553,33 @@ async function rpc(method, params) {
   return data.result;
 }
 
+// Selectores de packageGold(uint8) / packagePrice(uint8) del
+// V3 (keccak256 de la firma, verificados con cast sig).
+const PACKAGE_GOLD_SELECTOR = "0xfa7c0d3a";
+const PACKAGE_PRICE_SELECTOR = "0xd90f64cc";
+
+/** Lee un paquete del contrato V3 (oro y precio exacto en
+ *  wei) para verificar una compra "contract:<índice>". */
+async function fetchChainPackage(index) {
+  const contract = GOLD_CONFIG.contractAddressV3;
+  if (!contract) throw new Error("bad_package");
+  const arg = index.toString(16).padStart(64, "0");
+  const [goldHex, priceHex] = await Promise.all([
+    rpc("eth_call", [{ to: contract, data: PACKAGE_GOLD_SELECTOR + arg }, "latest"]),
+    rpc("eth_call", [{ to: contract, data: PACKAGE_PRICE_SELECTOR + arg }, "latest"]),
+  ]);
+  const gold = Number(BigInt(goldHex || "0x0"));
+  const priceWei = BigInt(priceHex || "0x0");
+  if (!gold || priceWei <= 0n) throw new Error("bad_package");
+  return {
+    id: `contract:${index}`,
+    gold,
+    eth: Number(priceWei) / 1e18,
+    priceWei,
+    contractIndex: index,
+  };
+}
+
 /** Verifica el pago contra la red (Base Sepolia): cadena,
  *  transacción y recibo por RPC público. */
 async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
@@ -540,9 +590,38 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
     rpc("eth_getTransactionByHash", [txHash]),
     rpc("eth_getTransactionReceipt", [txHash]),
   ]);
-  const { from } = GOLD_CONFIG.contractAddressV2
-    ? verifyContractTx({ tx, receipt, pkg, buyerAddress })
-    : verifyTransferTx({ tx, receipt, pkg, walletAddresses: [buyerAddress] });
+  // Destino manda (v0.161): tesorería = transferencia directa
+  // a los precios nuevos; V3 (cuando exista) = buyGold a los
+  // precios nuevos; V2 = compra anterior a los precios viejos
+  // (0,55/1,2) aún sin verificar.
+  if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
+  const dest = lower(tx.to);
+  let from;
+  let paidEth = pkg.eth;
+  if (dest === lower(GOLD_CONFIG.treasury)) {
+    ({ from } = verifyTransferTx({
+      tx, receipt, pkg, walletAddresses: [buyerAddress],
+    }));
+  } else if (
+    GOLD_CONFIG.contractAddressV3 &&
+    dest === lower(GOLD_CONFIG.contractAddressV3)
+  ) {
+    ({ from } = verifyContractTx({
+      tx, receipt, pkg, buyerAddress,
+      contractAddress: GOLD_CONFIG.contractAddressV3,
+    }));
+  } else if (dest === lower(GOLD_CONFIG.contractAddressV2)) {
+    paidEth = LEGACY_V2_ETH[pkg.id] ?? pkg.eth;
+    const legacyPkg = { ...pkg, eth: paidEth };
+    ({ from } = verifyContractTx({
+      tx, receipt, pkg: legacyPkg, buyerAddress,
+      contractAddress: GOLD_CONFIG.contractAddressV2,
+    }));
+  } else {
+    throw new Error(
+      "wrong_destination: el destino no es la tesorería ni el contrato de cobro",
+    );
+  }
   // Anti-acaparamiento: el bloque debe tener menos de 1 hora.
   // Sin límite diario, cruzar el 00:00 UTC ya no importa.
   const block = receipt.blockNumber
@@ -554,7 +633,7 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
   if (!blockTs || !Number.isFinite(blockTs))
     throw new Error("tx_pending: aún no se ve el bloque de la transacción");
   assertTxFresh(blockTs, nowMs);
-  return { from, blockTimestamp: blockTs };
+  return { from, paidEth, blockTimestamp: blockTs };
 }
 
 /** Rechaza pagos viejos: más de 1 hora (o del futuro). */
@@ -891,11 +970,14 @@ async function handleActionInner(userId, body) {
   if (action === "intent") {
     // Intención de compra registrada ANTES de firmar. Sin
     // límite diario (v0.158): solo valida paquete y sesión.
+    // Paquetes del contrato V3: "contract:<índice>".
     const pkg = packageById(body.packageId);
-    if (!pkg) throw new Error("bad_package");
+    const chainIndex = contractPackageIndex(body.packageId);
+    if (!pkg && chainIndex === null) throw new Error("bad_package");
+    const packageId = pkg ? pkg.id : `contract:${chainIndex}`;
     const now = Date.now();
     return mutateDb((db) => {
-      db.intents[`${userId}:${pkg.id}`] = { at: now, dayUtc: utcDayKey(now), packageId: pkg.id };
+      db.intents[`${userId}:${packageId}`] = { at: now, dayUtc: utcDayKey(now), packageId };
       return { intent: true, ...clockFields(now) };
     });
   }
@@ -917,8 +999,12 @@ async function handleActionInner(userId, body) {
   if (action === "verify") {
     const txHash = lower(body.txHash);
     if (!isHash(txHash)) throw new Error("bad_tx_hash");
-    const pkg = packageById(body.packageId);
-    if (!pkg) throw new Error("bad_package");
+    let pkg = packageById(body.packageId);
+    if (!pkg) {
+      const chainIndex = contractPackageIndex(body.packageId);
+      if (chainIndex === null) throw new Error("bad_package");
+      pkg = await fetchChainPackage(chainIndex);
+    }
     // Idempotencia primero: si el hash ya acreditó, se devuelve
     // la compra registrada sin volver a verificar ni acreditar.
     const { db: before } = await blobRead();
@@ -942,7 +1028,7 @@ async function handleActionInner(userId, body) {
     // Sin límite diario: se puede comprar el mismo paquete
     // varias veces el mismo día. Verificación completa antes de registrar nada: el pago
     // debe salir de la wallet autenticada (firma de sesión).
-    const { from } = await verifyOnChain(txHash, pkg, userId);
+    const { from, paidEth } = await verifyOnChain(txHash, pkg, userId);
     const now = Date.now();
     return mutateDb((db) => {
       const raced = db.purchases[txHash];
@@ -971,7 +1057,7 @@ async function handleActionInner(userId, body) {
         from,
         packageId: pkg.id,
         gold: pkg.gold,
-        eth: pkg.eth,
+        eth: paidEth,
         currency: "ETH",
         chainId: GOLD_CONFIG.chainId,
         verifiedAt: now,
@@ -1059,6 +1145,7 @@ module.exports._test = {
   ethWei,
   verifyTransferTx,
   verifyContractTx,
+  contractPackageIndex,
   verifyWalletToken,
   migrateLegacyDb,
   verifyLegacyProof,

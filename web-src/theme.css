@@ -403,6 +403,18 @@ button:focus-visible {
 }
 
 /* ---------------------------------------------------------------
+   Reoptimización de la barra superior (2026-12-21 v0.161,
+   captura del usuario en horizontal: 64/64, «1 SIN SALA», el
+   corazón y 85% se pisaban). Causa: el aviso y la cantidad
+   eran nowrap dentro de chips flex de base 0 sin overflow:
+   el texto desbordaba sobre el chip vecino. Ahora cada chip
+   contiene su texto (overflow hidden + ellipsis como red de
+   seguridad), los anchos se reparten según el contenido
+   (orcos con aviso mucho más ancho que un recurso de 2-3
+   cifras), los avisos de recurso se ocultan bajo 1100px
+   (quedan en la sala y en el detalle al dejar presionado) y
+   el de orcos sin sala se queda siempre, corto y legible.
+   ---------------------------------------------------------------
    Optimización automática por dispositivo (2026-12-20): HUD y
    barra inferior escalan con el ancho REAL disponible usando
    container queries (cqw = 1% del ancho de la barra). Antes los
@@ -419,24 +431,42 @@ button:focus-visible {
 .hud-chip {
   flex: 1 1 0;
   min-width: 0;
-  max-width: 200px;
+  max-width: 220px;
   height: 2.6rem;
-  gap: clamp(4px, 0.8cqw, 9px);
-  padding-inline: clamp(6px, 1.1cqw, 14px);
+  gap: clamp(3px, 0.6cqw, 7px);
+  padding-inline: clamp(3px, 0.7cqw, 10px);
   justify-content: center;
+  overflow: hidden;
+}
+/* El texto del chip nunca invade al vecino (v0.161). */
+.hud-chip > span {
+  min-width: 0;
+}
+.hud-value, .hud-badge, .hud-rate, .hud-rate-always {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .hud-icon {
-  width: clamp(18px, 2.6cqw, 26px);
+  width: clamp(18px, 2.4cqw, 26px);
   height: auto;
+  flex: none;
 }
 .hud-value {
-  font-size: clamp(9px, 1.15cqw, 13px);
+  /* Mínimo 7px: a 667-740px de ancho «1180» a 9px no cabía en
+     su chip y se truncaba (verificado en Chromium, v0.161). */
+  font-size: clamp(7px, 0.95cqw, 12px);
   letter-spacing: -1px;
+}
+.hud-rate {
+  /* La tasa «+0.00/min» debe caber entera desde 1280px. */
+  font-size: clamp(4.5px, 0.38cqw, 6.5px) !important;
 }
 /* Aviso del chip (candidatos, sin agua…): letra que encoge con la
    barra para que nunca se corte («1 CAND» en el teléfono). */
 .hud-badge {
-  font-size: clamp(5px, 0.72cqw, 7px) !important;
+  font-size: clamp(4.5px, 0.5cqw, 7px) !important;
   letter-spacing: -0.5px;
 }
 /* Tasa del oro: siempre visible (es el aviso de generación baja),
@@ -455,20 +485,36 @@ button:focus-visible {
 .hud-chip-compact .hud-icon { width: 22px; }
 .hud-chip-compact .hud-value { font-size: 12px; }
 .hud-avatar img {
-  width: clamp(34px, 5cqw, 44px);
+  width: clamp(32px, 4.4cqw, 44px);
   height: auto;
 }
 .hud-gear {
-  width: clamp(34px, 5cqw, 44px);
-  height: clamp(34px, 5cqw, 44px);
+  width: clamp(32px, 4.4cqw, 44px);
+  height: clamp(32px, 4.4cqw, 44px);
 }
-/* La tasa/min solo cabe en pantallas anchas; el aviso (sin agua,
-   forja bloqueada) se queda siempre. */
+/* El objetivo no aplasta los recursos (v0.161): crece menos
+   que un chip y su texto se trunca con ellipsis. */
+.hud-objective {
+  flex: 0.6 1 150px;
+  min-width: 0;
+  overflow: hidden;
+}
+/* La tasa/min solo cabe en pantallas anchas (desde 1280px);
+   el denominador de capacidad, desde 1440px: antes la
+   cantidad con «/tope» no cabía y se cortaba (v0.161). */
+@media (max-width: 1439px) {
+  .hud-cap { display: none; }
+}
+@media (max-width: 1279px) {
+  .hud-rate { display: none; }
+}
 @media (max-width: 1099px) {
   /* Pantallas pequeñas (incluido el teléfono en horizontal):
-     solo icono y cantidad; el detalle sale al dejar presionado. */
-  .hud-rate { display: none; }
-  .hud-cap { display: none; }
+     icono y cantidad, y solo el aviso de orcos sin sala; los
+     avisos de recurso quedan en la sala y en el detalle al
+     dejar presionado, sin pisarse en la barra (v0.161). */
+  .hud-badge { display: none; }
+  .hud-badge-always { display: block; }
   .capacity-track { display: none; }
 }
 /* En estrecho el denominador de capacidad se oculta (la barra de
@@ -479,15 +525,26 @@ button:focus-visible {
      El detalle (genera/consume) sale al dejar presionado. */
   .hud-cap { display: none; }
   .hud-badge { display: none; }
+  .hud-badge-always { display: block; }
   .capacity-track { display: none; }
   .hud-chip {
     height: 2.4rem;
     padding-inline: 6px;
   }
-  .hud-value { font-size: 12px; }
+  /* Cantidad que encoge con la barra: a 360px en vertical
+     «1180» a 12px se truncaba por 2px (v0.161, verificado). */
+  .hud-value { font-size: clamp(9px, 3.2cqw, 12px); }
   .hud-icon { width: 22px; }
   .hud-avatar img { width: 40px; }
   .hud-gear { width: 40px; height: 40px; }
+}
+/* Horizontal estrecho (667-759px): una sola fila, así que la
+   cantidad y el icono encogen para que «1180» y «85%» quepan
+   enteros en su chip sin truncarse (v0.161, verificado). */
+@media (max-width: 759px) and (orientation: landscape) {
+  .hud-chip { padding-inline: 4px; }
+  .hud-value { font-size: clamp(7px, 1.15cqw, 9px); }
+  .hud-icon { width: clamp(16px, 2.6cqw, 20px); }
 }
 
 .nav-bar {

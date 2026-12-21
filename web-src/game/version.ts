@@ -68,6 +68,21 @@
 // Fundición lista los orcos que cumplen con nivel, habilidades
 // y sala actual, con botón de reasignar aunque trabajen en otra
 // sala) también es normal: +0,001 => 0.160.
+// La ronda de barra superior reoptimizada + Fundición con
+// agua + paquetes de oro con descuento (2026-12-21, orden del
+// usuario con captura: la barra se solapaba en su teléfono en
+// horizontal —64/64, «1 SIN SALA», corazón y 85% pisándose—;
+// la Fundición consume también 50 de agua por oro además de
+// hierro y minerales; 110 de oro baja de 0,55 a 0,5 ETH
+// (+10% extra) y 240 de 1,2 a 1,0 ETH (+20% extra), con
+// contrato GhorzunGoldShopV3 creado y probado sin desplegar y
+// compra por transferencia directa verificable hasta entonces;
+// el V3 es además CONFIGURABLE por el dueño sin redesplegar
+// —precios ajustables, paquetes añadibles/editables/
+// desactivables, reparto y tesorería ajustables, solo-owner
+// con eventos— y la tienda leerá paquetes y precios del
+// contrato cuando esté desplegado)
+// también es normal: +0,001 => 0.161.
 //
 // Por qué el banner no apareció en 0.101 (diagnóstico
 // 2026-12-21): el comprobador nació en la propia 0.101, así que
@@ -86,7 +101,7 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.160";
+export const GAME_VERSION = "0.161";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

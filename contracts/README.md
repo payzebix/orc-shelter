@@ -92,3 +92,56 @@ v0.159 la tienda cobra por este contrato.
   llama `buyGold(paquete, referidor)` sin límite diario y el
   servidor acredita verificando el evento `GoldPurchased`
   del V2.
+
+## GhorzunGoldShopV3 — precios con descuento y configurable (SIN DESPLEGAR, v0.161)
+
+Orden del usuario 2026-12-21: «la compra de oro ejemplo la de
+0.55 debe costar es 0.5 así el usuario recibe un poco más por
+un precio un poco más bajo así como el otro de 1.2». El V2
+desplegado tiene los precios viejos grabados y no se pueden
+cambiar, así que desde la v0.161 la tienda ya no lo usa para
+comprar (solo acredita compras V2 anteriores aún sin
+verificar, a los precios viejos).
+
+- `src/GhorzunGoldShopV3.sol`: paquetes iniciales **20 oro =
+  0,1 ETH**, **110 oro = 0,5 ETH (+10% extra** frente al
+  precio base de 0,005 ETH/oro; antes 0,55) y **240 oro =
+  1,0 ETH (+20% extra**; antes 1,2), **sin límite diario**,
+  reparto inicial **95% tesorería / 5% referidor** en la
+  misma transacción, referidor único, pausa/dueño/tesorería
+  y evento `GoldPurchased` idéntico al V1/V2.
+  `packageBonusPct` calcula el extra desde el precio base.
+- **Configurable por el dueño sin redesplegar** (orden del
+  usuario 2026-12-21: no crear contratos nuevos a cada
+  momento y que acepte varios paquetes): `setPackagePrice`
+  cambia el precio de un paquete, `addPackage` añade paquetes
+  nuevos (hasta 256), `setPackage` edita oro/precio/activo,
+  `setPackageActive` desactiva/reactiva, `setReferralBps`
+  ajusta el reparto (máx. 50%) y `setTreasury` la tesorería;
+  todo **solo-owner** y con **evento de cada cambio**
+  (`PackageAdded`, `PackageUpdated`, `ReferralBpsUpdated`,
+  `TreasuryUpdated`). La tienda lee paquetes y precios del
+  contrato con `getPackages()` cuando está desplegado y el
+  servidor verifica la compra contra el paquete en cadena,
+  así cambiar un precio no exige actualizar el juego.
+- Compilado con solc 0.8.24, optimizador 200: bytecode de
+  creación 5.953 bytes, desplegado 5.411 bytes.
+- Probado: `forge test` **17/17** en
+  `test/GhorzunGoldShopV3.t.sol` (precios y bonus, los
+  precios viejos 0,55/1,2 revierten, cambiar precio y comprar
+  al nuevo, añadir paquete y comprarlo, editar/desactivar/
+  reactivar, solo-owner en toda la configuración, reparto
+  ajustable con tope 50%, reparto 95/5 inicial, mismo paquete
+  5 veces el mismo día, 590 de oro en un día, monto exacto,
+  referidor único, pausa, dueño, tesorería); suite total
+  **39/39** con V1 y V2.
+- **SIN desplegar ni firmar:** desplegarlo es una firma y
+  requiere vista previa y confirmación expresa del dueño
+  (`script/DeployV3.s.sol`, tesorería por defecto la del
+  dueño). Hasta desplegarlo, la compra es por **transferencia
+  directa verificable a la tesorería** a los precios nuevos
+  (el servidor `/api/gold` verifica recibo, remitente,
+  destino y monto exacto, idempotente por hash). Al
+  desplegarlo hay que pegar su dirección en
+  `contractAddressV3` de `client/src/game/gold-config.ts` y
+  en `GOLD_CONFIG` de `api/gold.js`.

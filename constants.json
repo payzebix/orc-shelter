@@ -2299,7 +2299,7 @@
   "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
   "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
  },
- "anuncio_24h_vigente": "v0.160 — Fundición más accesible / Ahora basta nivel 6 y mínimo 5 en 3 habilidades para trabajar en la Fundición. Su panel lista los orcos que cumplen y permite reasignarlos aunque estén en otra sala.",
+ "anuncio_24h_vigente": "v0.161 — Barra arreglada y paquetes con bonus / La barra superior ya no se solapa, la Fundición consume agua, minerales y hierro, y los paquetes grandes salen más baratos: 110 de oro por 0,5 ETH y 240 por 1,0 ETH",
  "fundicion_0_157": {
   "descripcion": "Sala tardía que genera oro (v0.157, actualización grande). Última en el orden de excavación; solo una construida a la vez (si se demuele puede volver a comprarse).",
   "requisito_jugador": "nivel 15 o más para comprarla/construirla",
@@ -2307,7 +2307,7 @@
   "coste_construccion": "hierro según la fórmula genérica de excavar (base 400 ×1,3 ×1,12 por sala ya construida) + 30 de oro fijos",
   "coste_cada_subida": "hierro genérico + oro fijo: nv1→2 520 hierro + 10 oro; nv2→3 988 + 15; nv3→4 1877 + 25; nv4→5 3567 + 40. Oro total invertido a nv5: 120",
   "produccion": "rinde con INT (factor 0,5 + 0,05×INT, por eficiencia/vida/cansancio como el resto); base de sala 0,0026; solo orcos cualificados físicamente presentes; parada bajo ataque; sin orcos no produce ni consume",
-  "insumos": "150 de hierro + 75 minerales por cada 1 de oro realmente producido; sin hierro o sin minerales producción 0 (bloqueos sin_hierro/sin_minerales); al llegar al tope diario se detiene sin consumir",
+  "insumos": "150 de hierro + 75 minerales + 50 de agua por cada 1 de oro realmente producido (el agua desde v0.161, orden del usuario); sin hierro, sin minerales o sin agua producción 0 (bloqueos sin_hierro/sin_minerales/sin_agua) y sin consumir; el panel muestra los tres insumos y cuál falta; al llegar al tope diario se detiene sin consumir",
   "tope_diario": "oro generado por día según nivel de sala: nv1 3, nv2 4,5, nv3 6,5, nv4 9, nv5 12; reinicio 00:00 UTC; visible en el panel (generado hoy / tope); más o mejores orcos no lo superan, solo lo alcanzan antes",
   "offline": "reglas de insumos existentes: 50%, máximo 3 h, respetando insumos, tope diario restante y cambio de día UTC",
   "demolicion": "devuelve el 75% del hierro y del oro invertidos",
@@ -2327,7 +2327,8 @@
     "dias_recuperar_todo_el_oro_invertido_base": 10.0,
     "insumos_dia_base": {
      "hierro": 450,
-     "minerales": 225
+     "minerales": 225,
+     "agua": 150.0
     }
    },
    {
@@ -2343,7 +2344,8 @@
     "dias_recuperar_todo_el_oro_invertido_base": 9.42,
     "insumos_dia_base": {
      "hierro": 637,
-     "minerales": 318
+     "minerales": 318,
+     "agua": 212.3
     }
    },
    {
@@ -2359,7 +2361,8 @@
     "dias_recuperar_todo_el_oro_invertido_base": 9.25,
     "insumos_dia_base": {
      "hierro": 892,
-     "minerales": 446
+     "minerales": 446,
+     "agua": 297.2
     }
    },
    {
@@ -2375,7 +2378,8 @@
     "dias_recuperar_todo_el_oro_invertido_base": 9.61,
     "insumos_dia_base": {
      "hierro": 1248,
-     "minerales": 624
+     "minerales": 624,
+     "agua": 416.1
     }
    },
    {
@@ -2391,7 +2395,8 @@
     "dias_recuperar_todo_el_oro_invertido_base": 10.3,
     "insumos_dia_base": {
      "hierro": 1748,
-     "minerales": 874
+     "minerales": 874,
+     "agua": 582.5
     }
    }
   ],
@@ -2410,5 +2415,13 @@
   "contrato_v2": "GhorzunGoldShopV2 sin límites diarios (paquetes 20/110/240, 0,005 ETH/oro, reparto 95/5, referidor único, pausa/dueño/tesorería) creado, compilado y probado (Foundry 10/10; suite total 22/22), dirección configurable contractAddressV2 vacía, SIN desplegar ni firmar: desplegarlo requiere confirmación expresa del dueño",
   "compra_actual": "hasta desplegar V2, transferencia directa verificable a la tesorería 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77 sin límite diario; el servidor verifica recibo, remitente, destino y monto exacto, idempotente por hash; único rechazo por frescura: pago de más de 1 hora o del futuro (tx_too_old)",
   "secciones_historicas": "compra_oro_eth_sepolia_0_123/0_124 y correcciones_auditoria_0_134 describen el límite diario ya retirado; quedan como historia fechada"
+ },
+ "actualizacion_0_161": {
+  "version": "0.161 (normal +0,001 desde 0.160, órdenes del usuario 2026-12-21 17:00 con captura y 17:04)",
+  "barra_superior": "reoptimizada en todas las resoluciones: en la captura del usuario en horizontal se solapaban 64/64, «1 SIN SALA», el corazón y 85% porque el aviso y la cantidad eran nowrap en chips flex de base 0 sin overflow. Ahora cada chip contiene su texto (overflow hidden + ellipsis de seguridad), anchos repartidos según contenido (orcos con aviso mucho más ancho), avisos de recurso ocultos bajo 1100px (quedan en la sala y en el detalle al dejar presionado) y el de orcos sin sala siempre visible y corto, tasa/min desde 1280px, denominador de capacidad desde 1440px, objetivo sin aplastar recursos; modo ocultar intacto (hierro con +/min, oro y vida %)",
+  "fundicion_agua": "consume también 50 de agua por oro además de 150 de hierro y 75 minerales; sin agua no produce ni consume (bloqueo sin_agua, aviso en panel y sala, insignia en el chip de oro); panel muestra los tres insumos por minuto y por oro y qué falta; tick devuelve el agua si el tope diario corta; offline respeta el agua como insumo; producción y tope diario sin cambios, recuperación base de la compra ~10 días intacta",
+  "paquetes_con_descuento": "20 oro = 0,1 ETH, 110 oro = 0,5 ETH (+10% extra frente al precio base 0,005 ETH/oro; antes 0,55) y 240 oro = 1,0 ETH (+20% extra; antes 1,2), para que el usuario reciba un poco más por un precio un poco más bajo; la tienda muestra el bonus y el ETH por oro con 4 decimales; sin límite diario",
+  "contrato_v3_configurable": "GhorzunGoldShopV3 creado, compilado (solc 0.8.24, creación 5.953 bytes, desplegado 5.411) y probado (Foundry 17/17; suite total 39/39), SIN desplegar ni firmar: precios ajustables por paquete, paquetes añadibles/editables/desactivables (hasta 256, varios paquetes no solo 20/110/240), reparto de referidos ajustable (inicial 5%, máx. 50%) y tesorería ajustable, todo solo-owner con eventos PackageAdded/PackageUpdated/ReferralBpsUpdated/TreasuryUpdated; getPackages() para que la tienda lea paquetes y precios de la cadena cuando esté desplegado y configurado, y el servidor verifica paquetes contract:<índice> contra el paquete en cadena, así cambiar un precio no exige actualizar el juego",
+  "compra_actual": "hasta desplegar el V3, transferencia directa verificable a la tesorería 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77 a los precios nuevos; el V2 desplegado (0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0) tiene los precios viejos grabados y ya no se usa para comprar, pero una compra V2 anterior aún sin verificar se acredita a los precios viejos (0,55/1,2) verificando su evento GoldPurchased y registrando el ETH realmente pagado; servidor idempotente por hash, rechazo solo por pago de más de 1 hora (tx_too_old)"
  }
 }

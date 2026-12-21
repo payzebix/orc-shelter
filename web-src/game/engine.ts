@@ -67,7 +67,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // así que recuperar el oro de compra tarda ~9,9 días de
   // producción base. Subir la sala (x1,4/nivel y tope diario
   // mayor) y mejores orcos aceleran la recuperación.
-  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0026, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro y minerales en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT." },
+  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0026, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -360,8 +360,10 @@ export const GOLD_UPKEEP_LV5_TOTAL_PER_HOUR =
  *  nivel 6+ y mínimo 5 en 3 habilidades (valores base, sin
  *  contar equipo; antes era mínimo 8).
  *  Construir y cada subida cuestan hierro (fórmula normal de
- *  salas) Y oro (tabla fija). Consume hierro y minerales por oro
- *  producido; sin insumos no produce. Tope diario de oro por
+ *  salas) Y oro (tabla fija). Consume hierro, minerales Y agua
+ *  por oro producido (v0.161, orden del usuario: el agua enfría
+ *  la fundición); sin cualquiera de los tres insumos no
+ *  produce. Tope diario de oro por
  *  nivel de sala (día UTC): ni con 4 orcos se pasa del tope. */
 export const FUNDICION_PLAYER_LEVEL = 15;
 export const FUNDICION_ORC_LEVEL = 6;
@@ -376,9 +378,10 @@ export const FUNDICION_GOLD_UPGRADE_COST: Record<number, number> = {
 export const FUNDICION_DAILY_CAP: Record<number, number> = {
   1: 3, 2: 4.5, 3: 6.5, 4: 9, 5: 12,
 };
-/** Insumos por cada oro producido. */
+/** Insumos por cada oro producido (v0.161: también agua). */
 export const FUNDICION_IRON_PER_GOLD = 150;
 export const FUNDICION_MINERALS_PER_GOLD = 75;
+export const FUNDICION_WATER_PER_GOLD = 50;
 export function fundicionDailyCap(level: number): number {
   return FUNDICION_DAILY_CAP[Math.max(1, Math.min(5, level))] ?? 3;
 }
@@ -476,6 +479,7 @@ export function fundicionSimulation() {
       daysToRecoverInvestedCap: goldInvested / capPerDay,
       ironPerDayBase: basePerDay * FUNDICION_IRON_PER_GOLD,
       mineralsPerDayBase: basePerDay * FUNDICION_MINERALS_PER_GOLD,
+      waterPerDayBase: basePerDay * FUNDICION_WATER_PER_GOLD,
     };
   });
 }
@@ -1965,8 +1969,13 @@ export function roomStatus(
     if (s.resources.minerales <= 0.01) {
       return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_minerales" };
     }
+    // v0.161: sin agua tampoco funde (el agua enfría el metal).
+    if (s.resources.agua <= 0.01) {
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_agua" };
+    }
     return {
-      prod: gross, gross, waterUse: 0,
+      prod: gross, gross,
+      waterUse: gross * FUNDICION_WATER_PER_GOLD,
       mineralUse: gross * FUNDICION_MINERALS_PER_GOLD,
       ironUse: gross * FUNDICION_IRON_PER_GOLD,
       block: null,
@@ -2802,7 +2811,7 @@ export function tick(s: GameState, dt: number, now: number) {
   // mercado (con aviso en el registro, máximo uno cada 10 min).
   // Fundición: el oro del tramo no pasa del tope diario que
   // quedaba; si el tope corta, los insumos se devuelven en
-  // proporción (no se consume hierro/minerales por oro no
+  // proporción (no se consume hierro/minerales/agua por oro no
   // producido).
   const goldBefore = s.resources.oro;
   const fundicionGold = Math.min(
@@ -2832,6 +2841,10 @@ export function tick(s: GameState, dt: number, now: number) {
     s.resources.minerales = Math.min(
       d.storage.minerales,
       s.resources.minerales + fundicionCut * FUNDICION_MINERALS_PER_GOLD,
+    );
+    s.resources.agua = Math.min(
+      d.storage.agua,
+      s.resources.agua + fundicionCut * FUNDICION_WATER_PER_GOLD,
     );
   }
   // Oro: entra lo de la Fundición (con tope) y sale el
@@ -3663,7 +3676,9 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       } else if (block === "tope_diario") {
         note("tope_fundicion", `La Fundición llegó a su tope diario de oro a los ${Math.round(elapsed)} min y se paró hasta el día siguiente.`);
       } else if (block === "sin_agua") {
-        note("agua", `La cocina produjo a la mitad desde los ${Math.round(elapsed)} min: sin agua.`);
+        note("agua", s.cells.some((r) => r?.type === "fundicion")
+          ? `Sin agua desde los ${Math.round(elapsed)} min: la cocina produjo a la mitad y la Fundición se paró.`
+          : `La cocina produjo a la mitad desde los ${Math.round(elapsed)} min: sin agua.`);
       }
     }
     if (s.resources.energia <= 0.01 && d.net.energia < 0) {

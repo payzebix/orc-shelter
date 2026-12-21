@@ -1,17 +1,20 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.159, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
-// por ahora SIN limitación diaria de compra, cobro por el
-// contrato GhorzunGoldShopV2 ya desplegado).
+// (v0.161, Base Sepolia testnet: paquetes con descuento
+// 20 = 0,1 / 110 = 0,5 / 240 = 1,0 ETH de faucet; por ahora
+// SIN limitación diaria de compra. El V2 desplegado tiene
+// los precios viejos grabados y ya no se usa; el V3 con los
+// precios nuevos está creado y probado pero sin desplegar,
+// así que el cobro es por transferencia directa verificable
+// a la tesorería).
 //
 // Flujo seguro: el cliente firma el pago nativo en ETH con la
 // wallet de extensión del navegador (directo, sin WalletConnect
 // ni servidor de terceros) y espera el recibo; el oro se
 // acredita SOLO cuando el servidor propio (/api/gold en el
 // despliegue de Vercel, como /api/referrals) verifica la
-// transacción on-chain: recibo exitoso, destino = contrato
-// GhorzunGoldShopV2 desplegado con su evento GoldPurchased
-// exacto (el V1 con límites diarios en cadena ya no se usa),
-// monto exacto del paquete
+// transacción on-chain: recibo exitoso, destino = tesorería
+// (o el contrato V3 con su evento GoldPurchased exacto
+// cuando esté desplegado), monto exacto del paquete
 // en wei y remitente = wallet autenticada por la firma de
 // sesión. Idempotente por hash: el mismo hash nunca acredita
 // dos veces (el servidor guarda la compra y la partida guarda
@@ -25,8 +28,8 @@ import {
   sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
-  GOLD_PURCHASE_CONFIG, buyGoldCalldata, ethAmountWei, explorerTxUrl,
-  type GoldPackage,
+  GET_PACKAGES_SELECTOR, GOLD_PURCHASE_CONFIG, activeGoldContract,
+  buyGoldCalldata, ethAmountWei, explorerTxUrl, type GoldPackage,
 } from "./gold-config";
 
 export { explorerTxUrl };
@@ -157,7 +160,7 @@ export async function estimateTransferGasWei(
   pkg: GoldPackage,
   referrer = "",
 ): Promise<bigint | null> {
-  const contract = GOLD_PURCHASE_CONFIG.contractAddressV2;
+  const contract = activeGoldContract();
   try {
     const [gasHex, priceHex] = await Promise.all([
       rpc<string>("eth_estimateGas", [
@@ -179,10 +182,55 @@ export async function estimateTransferGasWei(
   }
 }
 
+/** Paquetes leídos del contrato V3 (getPackages) cuando está
+ *  desplegado y configurado: el dueño puede cambiar precios,
+ *  añadir paquetes o desactivarlos sin actualizar el juego y
+ *  la tienda muestra lo que diga la cadena. Null si el V3 no
+ *  está configurado (compra directa a los precios locales).
+ *  Lanza si la lectura falla: con V3 activo no se vende a
+ *  precios locales que podrían estar viejos. */
+export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
+  const contract = activeGoldContract();
+  if (!contract) return null;
+  const result = await rpc<string>("eth_call", [
+    { to: contract, data: GET_PACKAGES_SELECTOR },
+    "latest",
+  ]);
+  const hex = String(result || "0x").replace(/^0x/, "");
+  const word = (i: number) => BigInt("0x" + (hex.slice(i * 64, i * 64 + 64) || "0"));
+  const readArray = (offsetWord: number): bigint[] => {
+    const start = Number(word(offsetWord)) / 32;
+    const length = Number(word(start));
+    return Array.from({ length }, (_, i) => word(start + 1 + i));
+  };
+  const golds = readArray(0);
+  const prices = readArray(1);
+  const actives = readArray(2);
+  const packages: GoldPackage[] = [];
+  golds.forEach((gold, index) => {
+    if (actives[index] !== 1n) return;
+    const priceWei = prices[index] ?? 0n;
+    const eth = Number(priceWei) / 1e18;
+    const baseGold = eth / GOLD_PURCHASE_CONFIG.pricePerGoldEth;
+    packages.push({
+      id: `contract:${index}`,
+      gold: Number(gold),
+      eth,
+      bonusPct: baseGold > 0
+        ? Math.max(0, Math.round((Number(gold) / baseGold - 1) * 100))
+        : 0,
+      contractIndex: index,
+      priceWei: priceWei.toString(),
+    });
+  });
+  return packages;
+}
+
 /** Firma y envía el pago nativo en ETH Sepolia con la wallet
- *  de extensión del navegador: buyGold(paquete, referidor) en
- *  GhorzunGoldShopV2 (sin límites diarios, v0.159), que
- *  reparte el 5% a quien refirió. Devuelve el hash. La confirmación
+ *  de extensión del navegador: transferencia directa a la
+ *  tesorería a los precios con descuento (v0.161; buyGold en
+ *  el V3 cuando esté desplegado, que repartirá el 5% a quien
+ *  refirió). Devuelve el hash. La confirmación
  *  explícita del jugador va antes (vista previa del juego) y
  *  la extensión muestra además la suya. */
 export async function payGoldPackage(
@@ -191,7 +239,7 @@ export async function payGoldPackage(
   referrer = "",
 ): Promise<string> {
   void walletAddress;
-  const contract = GOLD_PURCHASE_CONFIG.contractAddressV2;
+  const contract = activeGoldContract();
   let hash: string;
   try {
     hash = await sendWalletTransaction({

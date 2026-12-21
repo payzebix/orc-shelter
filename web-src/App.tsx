@@ -52,7 +52,7 @@ function persistGame(state: string) {
 }
 import {
 BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
-FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
 REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
 RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
 SHOP, STATS, acceptCandidate, addGold, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
@@ -99,7 +99,7 @@ import {
 import {
   clearPendingGoldPurchase,
   confirmGoldApplied, estimateTransferGasWei, explorerTxUrl,
-  fetchGoldHistory, fetchWalletBalances,
+  fetchContractPackages, fetchGoldHistory, fetchWalletBalances,
   loadPendingGoldPurchase, payGoldPackage,
   registerGoldIntent, syncGoldBalance, verifyGoldPurchase,
   waitForReceipt,
@@ -1491,7 +1491,7 @@ export function App() {
   const kitchenNoWater = roomBlockValues.includes("sin_agua");
   const fundicionBlocked = game.cells.some(
     (room, i) => room?.type === "fundicion" &&
-      ["sin_hierro", "sin_minerales", "tope_diario"].includes(d.roomBlocks.get(i) ?? ""),
+      ["sin_hierro", "sin_minerales", "sin_agua", "tope_diario"].includes(d.roomBlocks.get(i) ?? ""),
   );
   const forgeBlock = roomBlockValues.includes("sin_mina")
     ? "sin_mina"
@@ -1587,18 +1587,18 @@ export function App() {
               al dejar presionado el chip. Hierro en rojo si genera
               poco (<0,25/min neto); oro en rojo solo si las salas
               nv5 consumen y no queda oro. */}
-          <HudChip grow={0.85} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
-          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : fundicionBlocked ? t(lang, "smelteryBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
+          <HudChip grow={0.9} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
+          <HudChip grow={0.9} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : fundicionBlocked ? t(lang, "smelteryBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
-          <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
-          <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
-          <HudChip grow={1.25} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} onDetail={() => openRateDetail("energia")} />
-          <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} onDetail={() => openRateDetail("minerales")} />
+          <HudChip grow={0.8} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
+          <HudChip grow={0.8} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
+          <HudChip grow={0.8} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} onDetail={() => openRateDetail("energia")} />
+          <HudChip grow={0.8} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} onDetail={() => openRateDetail("minerales")} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
-          <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={downCount ? (downCount === 1 ? t(lang, "downBadge") : t(lang, "downBadgeN", { n: downCount })) : candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} onDetail={() => openRateDetail("poblacion")} />
-          <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} onDetail={() => openRateDetail("felicidad")} />
+          <HudChip grow={1.55} badgeAlways icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={downCount ? (downCount === 1 ? t(lang, "downBadge") : t(lang, "downBadgeN", { n: downCount })) : candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} onDetail={() => openRateDetail("poblacion")} />
+          <HudChip grow={0.85} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} onDetail={() => openRateDetail("felicidad")} />
           {/* Objetivo actual integrado en la misma fila (pantallas anchas) */}
-          <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 border-l-2 border-white/15 pl-3 min-[1100px]:flex">
+          <div className="hud-objective mx-1 hidden min-w-0 flex-1 items-center gap-2 border-l-2 border-white/15 pl-3 min-[1100px]:flex">
             <PxIcon name="pergamino" size={18} />
             <div className="min-w-0 flex-1">
               <p className="font-pixel truncate text-[8px] leading-3 text-[#cdbcf5]">
@@ -2238,7 +2238,7 @@ function EyeIcon({ hidden }: { hidden: boolean }) {
 
 function HudChip({
   icon, label, value, rate, danger, badge, accent, capacity, raw, grow = 1,
-  rateAlways, valueColor, ariaExtra, compact, onDetail,
+  rateAlways, badgeAlways, valueColor, ariaExtra, compact, onDetail,
 }: {
   grow?: number;
   icon: string;
@@ -2251,6 +2251,10 @@ function HudChip({
   capacity?: [number, number];
   raw?: number;
   rateAlways?: boolean;
+  /** Aviso que se queda también en pantallas pequeñas
+   *  (orcos sin sala): los demás avisos se ocultan bajo
+   *  1100px para que nunca se pisen (v0.161). */
+  badgeAlways?: boolean;
   valueColor?: string;
   ariaExtra?: string;
   /** Chip del modo ocultar: ancho a medida, sin barra de capacidad. */
@@ -2313,13 +2317,13 @@ function HudChip({
       <PxIcon name={icon} size={24} className="hud-icon" />
       <span className="flex min-w-0 flex-col justify-center">
         <span className={`hud-value font-pixel whitespace-nowrap leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"} ${pop ? "px-chip-pop" : ""}`} style={{ textShadow: "2px 2px 0 #0b0820", color: danger ? undefined : valueColor }}>
-          {value.includes("/") && value.length >= 6 ? (
+          {capacity && value.includes("/") ? (
             <>{value.split("/")[0]}<span className="hud-cap">/{value.split("/")[1]}</span></>
           ) : value}
         </span>
         {(rate !== undefined || badge) && (
           <span
-            className={`font-pixel whitespace-nowrap text-[7px] leading-3 ${badge ? "hud-badge px-blink text-[#ffcd75]" : `${rateAlways ? "hud-rate-always" : "hud-rate"} ${rate !== undefined && rate >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}`}`}
+            className={`font-pixel whitespace-nowrap text-[7px] leading-3 ${badge ? `hud-badge ${badgeAlways ? "hud-badge-always" : ""} px-blink text-[#ffcd75]` : `${rateAlways ? "hud-rate-always" : "hud-rate"} ${rate !== undefined && rate >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}`}`}
             style={!badge && valueColor ? { color: valueColor } : undefined}
           >
             {badge ?? (rate !== undefined ? fmtRate(rate) : "")}
@@ -2967,14 +2971,21 @@ function RoomSheet({
                 <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#ff6b7a]" role="alert">
                   {pxText(t(lang, "fundicionNoMinerals"))}
                 </p>
-              ) : workers.length > 0 ? (
-                <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-                  {t(lang, "fundicionUse", {
-                    iron: status.ironUse.toFixed(2),
-                    minerals: status.mineralUse.toFixed(2),
-                  })}
+              ) : status.block === "sin_agua" ? (
+                <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#ff6b7a]" role="alert">
+                  {pxText(t(lang, "fundicionNoWater"))}
                 </p>
               ) : null}
+              {/* Los tres insumos siempre visibles (v0.161):
+                  hierro, minerales y agua por oro y por minuto
+                  al ritmo actual, también cuando está parada. */}
+              <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+                {t(lang, "fundicionUse", {
+                  iron: (status.gross * FUNDICION_IRON_PER_GOLD).toFixed(2),
+                  minerals: (status.gross * FUNDICION_MINERALS_PER_GOLD).toFixed(2),
+                  water: (status.gross * FUNDICION_WATER_PER_GOLD).toFixed(2),
+                })}
+              </p>
               <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
                 {t(lang, "fundicionReqOrc", {
                   level: FUNDICION_ORC_LEVEL, min: FUNDICION_SKILL_MIN,
@@ -4304,10 +4315,12 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 // TIENDA DE ORO aparte (v0.124, orden del usuario): solo oro,
 // se abre tocando el icono de oro de la barra superior (también
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
-// en ETH de Base Sepolia testnet (1 oro = 0,005 ETH), SIN
-// limitación diaria por ahora (v0.158), pagados con la wallet
-// de extensión del navegador llamando buyGold en el contrato
-// GhorzunGoldShopV2 desplegado (v0.159).
+// en ETH de Base Sepolia testnet con descuento (v0.161:
+// 20 = 0,1, 110 = 0,5 con +10% extra, 240 = 1,0 con +20%
+// extra), SIN limitación diaria por ahora (v0.158), pagados
+// con la wallet de extensión del navegador por transferencia
+// directa verificable a la tesorería hasta desplegar el V3
+// (el V2 desplegado tiene los precios viejos grabados).
 // Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
@@ -4317,9 +4330,11 @@ type GoldBuyPhase =
   | "idle" | "preview" | "signing" | "confirming" | "verifying" | "done" | "error";
 
 /** ETH con decimal según idioma: 0.005 en EN, 0,005 en ES
- *  (hasta 3 decimales exactos: 0,1 / 0,55 / 1,2 / 3,25). */
+ *  (hasta 3 decimales exactos: 0,1 / 0,5 / 1). */
 function fmtEthAmount(eth: number, lang: Lang): string {
-  const text = eth.toFixed(3).replace(/\.?0+$/, "");
+  // Hasta 6 decimales: un precio ajustado en el contrato
+  // (p. ej. 0,1234) se muestra tal cual, sin redondear.
+  const text = eth.toFixed(6).replace(/\.?0+$/, "");
   return lang === "es" ? text.replace(".", ",") : text;
 }
 
@@ -4351,6 +4366,24 @@ function GoldShopSheet({
   onRefreshHistory: () => void;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
+  // Paquetes del contrato V3 cuando esté desplegado y
+  // configurado (precios ajustables por el dueño sin
+  // actualizar el juego): la tienda lee la cadena y, si la
+  // lectura falla, pausa la compra antes que cobrar un
+  // precio viejo. Sin V3, paquetes locales y compra directa.
+  const [chainPackages, setChainPackages] = useState<GoldPackage[] | null>(null);
+  const [packagesError, setPackagesError] = useState(false);
+  const packagesLoading = Boolean(cfg.contractAddressV3) &&
+    chainPackages === null && !packagesError;
+  const packages = chainPackages ?? cfg.packages;
+  useEffect(() => {
+    if (!cfg.contractAddressV3) return;
+    let alive = true;
+    fetchContractPackages()
+      .then((loaded) => { if (alive && loaded) setChainPackages(loaded); })
+      .catch(() => { if (alive) setPackagesError(true); });
+    return () => { alive = false; };
+  }, [cfg.contractAddressV3]);
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
   const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
@@ -4476,8 +4509,8 @@ function GoldShopSheet({
     const pending = loadPendingGoldPurchase();
     const pkg =
       selected ??
-      cfg.packages.find((p) => p.id === pending?.packageId) ??
-      cfg.packages[0];
+      packages.find((p) => p.id === pending?.packageId) ??
+      packages[0];
     if (!pkg) return;
     setError(null);
     try {
@@ -4488,8 +4521,12 @@ function GoldShopSheet({
     }
   };
 
-  const perGold = (pkg: GoldPackage) =>
-    fmtEthAmount(pkg.eth / pkg.gold, lang);
+  // ETH por oro con 4 decimales: con descuento sale 0,0045
+  // (110) y 0,0042 (240), no el 0,005 base redondeado.
+  const perGold = (pkg: GoldPackage) => {
+    const text = (pkg.eth / pkg.gold).toFixed(4).replace(/\.?0+$/, "");
+    return lang === "es" ? text.replace(".", ",") : text;
+  };
 
   return (
     <section
@@ -4556,13 +4593,23 @@ function GoldShopSheet({
       <p className="mt-2 text-lg leading-5 text-[#5ce1ff]" role="status">
         {t(lang, "buyGoldNoDailyLimit")}
       </p>
+      {packagesLoading && (
+        <p className="font-pixel px-blink mt-2 text-[9px] leading-4 text-[#5ce1ff]" role="status">
+          {pxText(t(lang, "buyGoldPackagesLoading"))}
+        </p>
+      )}
+      {packagesError && (
+        <p className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5 text-lg leading-5 text-[#ffcd75]" role="alert">
+          {t(lang, "buyGoldPackagesError")}
+        </p>
+      )}
       <ul className="mt-2 grid grid-cols-3 gap-2">
-        {cfg.packages.map((pkg) => {
+        {packages.map((pkg) => {
           return (
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={!walletAddress || wrongChain || busy}
+              disabled={!walletAddress || wrongChain || busy || packagesLoading || packagesError}
               onClick={() => {
                 setSelected(pkg);
                 setPhase("preview");
@@ -4614,7 +4661,7 @@ function GoldShopSheet({
               eth: fmtEthAmount(selected.eth, lang),
               network: cfg.networkName,
               from: shortAddress(walletAddress),
-              contract: shortAddress(cfg.contractAddressV2 || cfg.treasury),
+              contract: shortAddress(cfg.contractAddressV3 || cfg.treasury),
             })}
           </p>
           {busy ? (
@@ -5236,6 +5283,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "17:03",
+    title: { es: "v0.161 — Barra arreglada y paquetes con bonus", en: "v0.161 — Top bar fixed and bonus packages" },
+    body: {
+      es: "La barra superior ya no se solapa, la Fundición consume agua, minerales y hierro, y los paquetes grandes salen más baratos: 110 de oro por 0,5 ETH y 240 por 1,0 ETH",
+      en: "The top bar no longer overlaps, the Smeltery uses water, minerals and iron, and the big packages are cheaper: 110 gold for 0.5 ETH and 240 for 1.0 ETH",
+    },
+  },
   {
     date: "2026-12-21", time: "16:48",
     title: { es: "v0.160 — Fundición más accesible", en: "v0.160 — Smeltery requirement lowered" },

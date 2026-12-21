@@ -4,10 +4,15 @@ Juego de refugio estilo Fallout Shelter con orcos, pixel art neo-retro 16-bit.
 Wallet de extensión del navegador (EIP-1193/EIP-6963, sin WalletConnect
 ni servidor de terceros; Base Sepolia testnet): conectar la wallet es
 obligatorio para jugar y es la identidad del jugador (partida, saldo de
-oro y referidos por dirección). Contrato de cobro y distribución
-GhorzunGoldShop en `contracts/`, desplegado en Base Sepolia
-en `0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06` (v0.147; la tienda de oro cobra por el contrato
-y reparte el 5% de referidos en la misma transacción).
+oro y referidos por dirección). Contratos de cobro y distribución en `contracts/` (Base
+Sepolia): V1 y V2 desplegados con precios viejos (ya no se
+usan para comprar) y GhorzunGoldShopV3 configurable por el
+dueño (precios ajustables, paquetes añadibles/editables/
+desactivables, reparto y tesorería ajustables) creado y
+probado sin desplegar (v0.161); hasta desplegarlo, la tienda
+de oro cobra por transferencia directa verificable a la
+tesorería con paquetes con descuento (20 = 0,1, 110 = 0,5,
+240 = 1,0 ETH).
 
 **Jugar:** https://orc-shelter.vercel.app (en teléfono, orientación horizontal)
 
