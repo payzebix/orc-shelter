@@ -120,6 +120,10 @@ export const GOLD_PURCHASE_CONFIG = {
   prototypeSetMinterTx:
     "0x00e4fe2c14558cbc3b71de51ea4efba615566fccaa67cfd25b69e49f0aaec92f" as string,
   prototypeSetMinterBlock: 74836217,
+  /** Contrato V5 v0.183: creado/probado SIN desplegar. */
+  v5Deployed: false,
+  v5TokenAddress: "" as string,
+  v5EconomyAddress: "" as string,
   /** Wallet del fundador (10% de cada paquete en el prototipo,
    *  configurable por el dueño en el contrato). */
   founderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924",

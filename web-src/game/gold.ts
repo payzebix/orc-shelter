@@ -1,5 +1,12 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.173, Base Sepolia testnet: prototipo de economía V4
+// (v0.183: modo prototipo sin doble gasto hasta desplegar el
+// contrato V5 — creado y probado SIN desplegar. Una sola
+// fuente de verdad: saldo del juego = GGOLD en wallet +
+// derecho sin mintear - quema pendiente; gastar con quema
+// pendiente y GGOLD en wallet queda bloqueado hasta quemar,
+// y mover GGOLD fuera recorta el saldo al sincronizar.
+// Rutas V3/directa cerradas tras el corte 2026-12-21T22:00Z.
+// v0.173, Base Sepolia testnet: prototipo de economía V4
 // desplegado — GGOLD 0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E
 // + GhorzunGoldEconomyV4
 // 0xae37105d3462C615C2139A35638f0A3593357568 — paquetes
@@ -64,6 +71,14 @@ export interface GoldEconomyServerState {
   pendingSmelteryMint: number;
   smelteryMintedOnChain: number;
   burnedOnChain: number;
+  /** Derecho de mint del oro ganado (v0.183) y quema neteada
+   *  contra derecho sin mintear. */
+  earnedEntitlement: number;
+  earnedMinted: number;
+  nettedBurn: number;
+  /** GGOLD real en wallet según el servidor (null si no leyó). */
+  ggoldBalance: number | null;
+  burnGate: boolean;
 }
 
 export interface GoldHistory {
@@ -271,6 +286,11 @@ export interface EconomyChainState {
   /** GGOLD del jugador y allowance al V4 (oro decimal). */
   playerGgold: number;
   playerAllowance: number;
+  /** ETH REAL en el contrato (balance) y cobertura real:
+   *  ETH real / (supply x spot). La reserva de precio es un
+   *  índice virtual, no ETH depositado (A1, v0.183). */
+  contractEthBalance: number;
+  coverageRatio: number | null;
 }
 
 export async function fetchEconomyChainState(
@@ -283,6 +303,7 @@ export async function fetchEconomyChainState(
     spot, reserveEth, reserveGold, supply, totalMinted, totalBurned,
     liquidity, packageMinted, smelteryMinted, burned,
     liqBps, treBps, fouBps, playerGgold, playerAllowance,
+    contractEthHex,
   ] = await Promise.all([
     read(v4, V4_SELECTORS.spotPriceWei),
     read(v4, V4_SELECTORS.reserveEth),
@@ -308,12 +329,16 @@ export async function fetchEconomyChainState(
             addressArg(v4),
         )
       : Promise.resolve(0n),
+    rpc<string>("eth_getBalance", [v4, "latest"]).catch(() => "0x0"),
   ]);
+  const contractEthBalance = Number(BigInt(contractEthHex || "0x0")) / 1e18;
+  const spotEthPerGold = Number(spot) / 1e18;
+  const supplyGold = weiToGold(supply);
   return {
-    spotEthPerGold: Number(spot) / 1e18,
+    spotEthPerGold,
     reserveEth: Number(reserveEth) / 1e18,
     reserveGold: weiToGold(reserveGold),
-    supply: weiToGold(supply),
+    supply: supplyGold,
     totalMinted: weiToGold(totalMinted),
     totalBurned: weiToGold(totalBurned),
     liquidityEth: Number(liquidity) / 1e18,
@@ -323,6 +348,11 @@ export async function fetchEconomyChainState(
     splitBps: [Number(liqBps), Number(treBps), Number(fouBps)],
     playerGgold: weiToGold(playerGgold),
     playerAllowance: weiToGold(playerAllowance),
+    contractEthBalance,
+    coverageRatio:
+      supplyGold > 0 && spotEthPerGold > 0
+        ? contractEthBalance / (supplyGold * spotEthPerGold)
+        : null,
   };
 }
 
@@ -494,6 +524,12 @@ function parseEconomy(raw: unknown): GoldEconomyServerState | null {
     pendingSmelteryMint: Number(e.pendingSmelteryMint) || 0,
     smelteryMintedOnChain: Number(e.smelteryMintedOnChain) || 0,
     burnedOnChain: Number(e.burnedOnChain) || 0,
+    earnedEntitlement: Number(e.earnedEntitlement) || 0,
+    earnedMinted: Number(e.earnedMinted) || 0,
+    nettedBurn: Number(e.nettedBurn) || 0,
+    ggoldBalance:
+      typeof e.ggoldBalance === "number" ? e.ggoldBalance : null,
+    burnGate: e.burnGate === true,
   };
 }
 
@@ -572,6 +608,11 @@ export interface GoldSyncResult {
   /** Mint de Fundición aceptado por el servidor en esta sync
    *  (tope diario); el resto sigue pendiente en la partida. */
   acceptedSmelteryMint: number;
+  /** Quema neteada contra derecho sin mintear en esta sync. */
+  nettedBurn: number;
+  /** Reclamo calculado (GGOLD + derecho - quema) y GGOLD real. */
+  claimBalance: number | null;
+  ggoldBalance: number | null;
   economy: GoldEconomyServerState | null;
   /** Recortes de plausibilidad de recursos (hierro imposible). */
   clamp: Record<string, number>;
@@ -591,7 +632,7 @@ export async function syncGoldBalance(args: {
   pendingBurnItem: number;
   pendingBurnUpgrade: number;
   pendingSmelteryMint: number;
-  snapshot: Record<string, number>;
+  snapshot: Record<string, unknown>;
 }): Promise<GoldSyncResult> {
   const data = await callGoldApi("syncBalance", { ...args });
   const serverNow = Number(data.serverNow) || Date.now();
@@ -601,6 +642,11 @@ export async function syncGoldBalance(args: {
     creditedEarned: Number(data.creditedEarned) || 0,
     appliedSpent: Number(data.appliedSpent) || 0,
     acceptedSmelteryMint: Number(data.acceptedSmelteryMint) || 0,
+    nettedBurn: Number(data.nettedBurn) || 0,
+    claimBalance:
+      typeof data.claimBalance === "number" ? data.claimBalance : null,
+    ggoldBalance:
+      typeof data.ggoldBalance === "number" ? data.ggoldBalance : null,
     economy: parseEconomy(data.economy),
     clamp:
       data.clamp && typeof data.clamp === "object"

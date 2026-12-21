@@ -1126,6 +1126,10 @@ export interface GameState {
    *  sola vez (v0.173): saldo actual convertido a GGOLD
    *  pendiente de mint del operador, sin perder progreso. */
   goldMigrationEntitlement?: number;
+  /** GGOLD real en la wallet según la última sincronización
+   *  (v0.183, fuente única): con quema pendiente y GGOLD en
+   *  wallet, gastar más oro queda bloqueado hasta quemar. */
+  ggoldBalance?: number;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -1148,11 +1152,20 @@ function logEvent(s: GameState, msg: string) {
 
 /** Suma oro ganado jugando y lo anota para el libro mayor del
  *  servidor (v0.134). Todo el oro que entra por jugar pasa por
- *  aquí; el comprado lo acredita el servidor directamente. */
-export function addGold(s: GameState, amount: number) {
+ *  aquí; el comprado lo acredita el servidor directamente.
+ *  v0.183: la Fundición NO pasa por pendingEarned (su oro es
+ *  derecho de mint validado aparte, goldPendingSmelteryMint);
+ *  contar ambos duplicaba el derecho. */
+export function addGold(
+  s: GameState,
+  amount: number,
+  source: "earned" | "smeltery" = "earned",
+) {
   if (!(amount > 0)) return;
   s.resources.oro += amount;
-  s.goldPendingEarned = (s.goldPendingEarned ?? 0) + amount;
+  if (source === "earned") {
+    s.goldPendingEarned = (s.goldPendingEarned ?? 0) + amount;
+  }
 }
 /** Gasta oro (tienda, premium, upkeep, robo) y lo anota para
  *  el libro mayor: el servidor lo descuenta de su saldo. */
@@ -1164,8 +1177,11 @@ export function spendGold(s: GameState, amount: number) {
 /** Quema oro (v0.172): comprar ítems, servicios premium y
  *  construir/mejorar salas quema el oro gastado — sale de
  *  circulación para siempre, igual que burnForItem /
- *  burnForUpgrade del contrato prototipo. El upkeep de salas
- *  nv5 y el robo en incidentes NO queman (siguen spendGold). */
+ *  burnForUpgrade del contrato prototipo. v0.183 (C3): el
+ *  upkeep de salas nv5 y el robo del goblin TAMBIÉN queman
+ *  (upkeep como mejora, robo como ítem en V4; razones propias
+ *  en el contrato V5). La cola se netea en servidor contra el
+ *  derecho sin mintear y el resto exige quema real firmada. */
 export function burnGold(
   s: GameState,
   amount: number,
@@ -1184,11 +1200,19 @@ export function burnGold(
 }
 
 /** Devuelve oro pagado (demoler la Fundición): primero cancela
- *  gasto aún sin sincronizar y el resto cuenta como ganado para
- *  el libro mayor, para que el saldo del servidor cuadre. */
+ *  la quema pendiente y el gasto sin sincronizar; el resto
+ *  cuenta como ganado para el libro mayor (v0.183: antes la
+ *  cola de quema quedaba viva tras el reembolso). */
 export function refundGold(s: GameState, amount: number) {
   if (!(amount > 0)) return;
   s.resources.oro += amount;
+  let left = amount;
+  const cancelBurnUpgrade = Math.min(s.goldPendingBurnUpgrade ?? 0, left);
+  s.goldPendingBurnUpgrade = (s.goldPendingBurnUpgrade ?? 0) - cancelBurnUpgrade;
+  left -= cancelBurnUpgrade;
+  const cancelBurnItem = Math.min(s.goldPendingBurnItem ?? 0, left);
+  s.goldPendingBurnItem = (s.goldPendingBurnItem ?? 0) - cancelBurnItem;
+  left -= cancelBurnItem;
   const pendingSpent = s.goldPendingSpent ?? 0;
   const cancel = Math.min(pendingSpent, amount);
   s.goldPendingSpent = pendingSpent - cancel;
@@ -1196,6 +1220,22 @@ export function refundGold(s: GameState, amount: number) {
     s.goldPendingEarned = (s.goldPendingEarned ?? 0) + (amount - cancel);
   }
 }
+
+/** Quema pendiente total (ítems + mejoras/upkeep/robo). */
+export function pendingBurnTotal(s: GameState): number {
+  return (s.goldPendingBurnItem ?? 0) + (s.goldPendingBurnUpgrade ?? 0);
+}
+
+/** Gate de quema forzada (C3, v0.183): con quema pendiente y
+ *  GGOLD en la wallet no se puede gastar más oro hasta quemar
+ *  primero en el panel de economía. Sin GGOLD conocido (o 0)
+ *  no bloquea: el servidor netea contra el derecho sin
+ *  mintear y recorta por balanceOf. */
+export function burnGateBlocked(s: GameState): boolean {
+  return pendingBurnTotal(s) > 0.01 && (s.ggoldBalance ?? 0) > 0.01;
+}
+export const BURN_GATE_MSG =
+  "Quema primero el oro pendiente en el panel de economía (tienda) para seguir gastando oro.";
 
 function makeOrc(
   id: number,
@@ -1557,21 +1597,29 @@ function legacyPlayerLevel(s: GameState): number {
   return 1 + Math.floor(Math.max(0, playerPoints(s) - 12) / 10);
 }
 
-/** Curva nueva (2026-12-20): cada nivel pide más puntos que el
- *  anterior — llegar al nivel L cuesta 14 + 2·(L−2) puntos sobre
- *  el nivel anterior (L2: +14, L3: +16, L4: +18, L5: +20,
- *  L10: +30, L15: +40, L20: +50, L25: +60). Puntos acumulados:
- *  L5 = 80 (antes 52), L10 = 210 (antes 102), L15 = 390
- *  (antes 152), L20 = 620, L25 = 900. Simulación de juego
- *  activo (incidente/5 min, sala/25 min, mejora/20 min,
- *  recluta/30 min, objetivo/35 min): L5 ≈ 2,3 h (antes 1,4 h),
- *  L10 ≈ 6,4 h (antes 3,0 h), L15 ≈ 14,6 h (antes 4,6 h),
- *  L20 ≈ 28,5 h, L25 ≈ 51,8 h. */
+/** Curva de nivel (v0.183, C5 auditoría 2026-12-21): llegar
+ *  al nivel L cuesta 12 + (L−2) puntos sobre el anterior
+ *  (L2: +12, L5: +15, L10: +20, L15: +25, L20: +30).
+ *  Acumulados: L5 = 66, L10 = 156, L15 = 271, L20 = 411,
+ *  L26 = 612. La curva anterior pedía L15 = 390, pero el
+ *  máximo finito sin incidentes es 317 (21 salas nv5 = 147,
+ *  58 reclutas = 116, 18 objetivos = 54): un jugador nuevo con
+ *  el refugio completo se quedaba en ~L13 y la Fundición
+ *  (nivel 15) era inalcanzable. Ahora el refugio completo
+ *  supera L15 sin farmear incidentes. levelFloor conserva el
+ *  nivel ya alcanzado (el 26 del dueño no baja).
+ *  Simulación de horas activas (sala/25 min, mejora/20 min,
+ *  recluta/30 min, objetivo/35 min, incidente/5 min tras
+ *  resolver; ver tests/engine-0.183.test.ts): L5 ≈ 1,7 h,
+ *  L10 ≈ 4,6 h, L15 ≈ 8,6 h de juego activo repartido en
+ *  sesiones; sin contar incidentes, L15 ≈ 22 h de progreso
+ *  finito (la producción offline ayuda al hierro, no a los
+ *  puntos). */
 export const LEVEL_POINTS_BASE = 12;
 export function levelPointsRequired(level: number): number {
   if (level <= 1) return LEVEL_POINTS_BASE;
   let total = LEVEL_POINTS_BASE;
-  for (let l = 2; l <= level; l++) total += 14 + 2 * (l - 2);
+  for (let l = 2; l <= level; l++) total += 12 + (l - 2);
   return total;
 }
 
@@ -1775,8 +1823,18 @@ export function orcOnBreak(orc: Orc): boolean {
   return orc.onBreak === true && !orc.down && !orc.medical;
 }
 
+/** XP para subir del nivel `level` al siguiente (v0.183, A9):
+ *  40·nivel^1,2. Trabajando se ganan 5 XP/min (300/h) y
+ *  entrenando/estudiando 0,5/min. Horas acumuladas trabajando
+ *  (ver tests/engine-0.183.test.ts): nivel 6 ≈ 2,6 h, nivel 10
+ *  ≈ 8,6 h, nivel 20 ≈ 41,7 h, nivel 50 ≈ 324 h. Antes
+ *  (60·nivel^1,6): nivel 20 ≈ 174 h y nivel 50 ≈ 1.959 h,
+ *  decorativo; la habilidad 20 exige orco nivel 20 y ahora es
+ *  alcanzable en semanas de juego. Los niveles ya ganados no
+ *  bajan; la XP parcial guardada puede subir de nivel al
+ *  entrar con la curva nueva. */
 export function xpForLevel(level: number): number {
-  return Math.round(60 * Math.pow(level, 1.6));
+  return Math.round(40 * Math.pow(level, 1.2));
 }
 
 export interface Derived {
@@ -2897,11 +2955,11 @@ export function tick(s: GameState, dt: number, now: number) {
   // Oro: entra lo de la Fundición (con tope) y sale el
   // mantenimiento nivel 5 si había oro.
   if (fundicionGold > 0) {
-    addGold(s, fundicionGold);
+    addGold(s, fundicionGold, "smeltery");
     recordFundicionGold(s, fundicionGold, now);
   }
   if (goldBefore > 0.01 && d.goldUpkeep > 0) {
-    spendGold(s, d.goldUpkeep * min);
+    burnGold(s, d.goldUpkeep * min, "upgrade"); // upkeep quema (C3)
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
@@ -3495,7 +3553,7 @@ export function tick(s: GameState, dt: number, now: number) {
               Math.max(1, Math.round(1 + (inc.attack ?? ENEMIES[enemy].attack) * 0.25)),
             );
             if (stolen > 0) {
-              spendGold(s, stolen);
+              burnGold(s, stolen, "item"); // el robo quema (C3)
               inc.stolenGold = (inc.stolenGold ?? 0) + stolen;
               logEvent(s, `El goblin roba ${stolen} de oro. Recupéralo derrotándolo.`);
             }
@@ -3617,9 +3675,12 @@ export interface OfflineSummary {
   minutes: number;
   /** Minutos reales que estuvo fuera el jugador. */
   awayMinutes: number;
-  /** True si volvió tras más de 3 h: los orcos se fueron a dormir
-   *  (quedan sin asignar) y no se produce nada hasta reasignarlos. */
+  /** True si volvió tras más de 3 h: la producción se cortó a
+   *  las 3 h y los orcos durmieron; al volver se reasignan
+   *  solos a sus puestos anteriores (v0.183, A8). */
   slept: boolean;
+  /** Orcos reasignados automáticamente a su puesto anterior. */
+  reassigned: number;
   gains: Record<Resource, number>;
   /** Mejoras de entrenamiento/estudio resueltas offline. */
   trained: { name: string; stat: Stat; amount: number; cost: number }[];
@@ -3651,8 +3712,10 @@ export const OFFLINE_CAP_MIN = 3 * 60;
  * Los orcos que trabajan ganan XP offline al 50% (2,5/min, tope
  * 3 h) y hambre/felicidad/salud se simulan con las mismas reglas
  * simples del tick. Si el jugador vuelve tras más de 3 h, la
- * producción se corta a las 3 h y TODOS los orcos se van a
- * dormir: quedan sin asignar hasta mandarlos a trabajar.
+ * producción se corta a las 3 h y los orcos duermen; al volver
+ * se reasignan SOLOS a sus puestos anteriores (v0.183, A8:
+ * antes 64 asignaciones manuales), si la sala sigue válida y
+ * hay cupo. La producción offline sigue capada a 3 h al 50%.
  */
 export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   const awayMin = (now - s.lastSeen) / 60_000;
@@ -3751,11 +3814,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     }
     s.resources.hierro = Math.max(0, s.resources.hierro + d.net.hierro * step * OFFLINE_RATE);
     if (fundicionGoldStep > 0) {
-      addGold(s, fundicionGoldStep);
+      addGold(s, fundicionGoldStep, "smeltery");
       recordFundicionGold(s, fundicionGoldStep, simStart);
     }
     if (goldBeforeStep > 0.01 && d.goldUpkeep > 0) {
-      spendGold(s, d.goldUpkeep * step * OFFLINE_RATE);
+      burnGold(s, d.goldUpkeep * step * OFFLINE_RATE, "upgrade");
     }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
     addEarnedIron(s, d.prod.hierro * step * OFFLINE_RATE);
@@ -3938,7 +4001,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       });
     }
   }
+  let reassigned = 0;
   if (slept) {
+    // Puestos anteriores a la ausencia larga (A8): se guardan
+    // antes de dormir a nadie y se restauran al volver.
+    const previousRoom = new Map(s.orcs.map((o) => [o.id, o.room]));
     for (const orc of s.orcs) {
       // El caído sigue tirado en su sala tras la ausencia larga:
       // solo lo levanta una poción de vida.
@@ -3955,7 +4022,21 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       orc.breakUntil = null;
       orc.workProgress = 0;
     }
-    logEvent(s, "Pasaron más de 3 horas: los orcos se fueron a dormir y dejaron de producir. Mándalos a trabajar de nuevo.");
+    for (const orc of s.orcs) {
+      if (orc.down) continue;
+      const back = previousRoom.get(orc.id);
+      if (back === null || back === undefined) continue;
+      const room = s.cells[back];
+      if (!room || room.ruined || room.type === "almacen") continue;
+      if (room.type === "fundicion" && !fundicionOrcCheck(orc).ok) continue;
+      if (roomOrcs(s, back).length >= MAX_WORKERS) continue;
+      orc.room = back;
+      orc.arrivesAt = null;
+      reassigned++;
+    }
+    logEvent(s, reassigned > 0
+      ? `Pasaron más de 3 horas: los orcos durmieron y al volver ${reassigned} regresaron solos a sus puestos.`
+      : "Pasaron más de 3 horas: los orcos se fueron a dormir y dejaron de producir.");
   }
   refreshLevelFloor(s);
   s.lastSeen = now;
@@ -3970,7 +4051,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
   if (s.incident) s.incident = null;
   return {
-    minutes, awayMinutes: awayMin, slept, gains, trained,
+    minutes, awayMinutes: awayMin, slept, reassigned, gains, trained,
     xpGained: Math.round(xpGained), levelUps,
     overflowIron: Math.floor(overflowGold), notes,
   };
@@ -4003,6 +4084,9 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
   const cost = buildCost(s, type);
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = buildGoldCost(type);
+  if (goldCost > 0 && burnGateBlocked(s)) {
+    return { ok: false, msg: BURN_GATE_MSG };
+  }
   if (s.resources.oro < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
@@ -4030,6 +4114,9 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   const cost = upgradeCost(room);
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = upgradeGoldCost(room);
+  if (goldCost > 0 && burnGateBlocked(s)) {
+    return { ok: false, msg: BURN_GATE_MSG };
+  }
   if (s.resources.oro < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para subir la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
@@ -4363,6 +4450,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
   ensureState(s);
   // Precio real: las mejoras tardías encarecen cada compra.
   const price = shopPrice(s, item);
+  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < price) {
     return { ok: false, msg: `Faltan ${price - Math.floor(s.resources.oro)} de oro.` };
   }
@@ -4662,6 +4750,7 @@ export function reviveWithGold(
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
   if (!orc.down) return { ok: false, msg: `${orc.name} no está caído.` };
+  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < REVIVE_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REVIVE_GOLD_COST - Math.floor(s.resources.oro)} de oro para revivir a ${orc.name}.` };
   }
@@ -4694,6 +4783,7 @@ export function finishTrainingWithGold(
   if (!orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} no está entrenando ahora.` };
   }
+  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < FINISH_TRAIN_GOLD_COST) {
     return { ok: false, msg: `Faltan ${FINISH_TRAIN_GOLD_COST - Math.floor(s.resources.oro)} de oro para terminar la sesión de ${orc.name}.` };
   }
@@ -4730,6 +4820,7 @@ export function rerollCandidates(
   if (count === 0) {
     return { ok: false, msg: "No hay candidatos en espera para re-tirar." };
   }
+  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < REROLL_CANDIDATES_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REROLL_CANDIDATES_GOLD_COST - Math.floor(s.resources.oro)} de oro para re-tirar candidatos.` };
   }
@@ -4761,6 +4852,7 @@ export function rerollMissions(
   if (pending.length === 0) {
     return { ok: false, msg: "No quedan misiones sin reclamar para re-tirar." };
   }
+  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < cost) {
     return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro para re-tirar las misiones.` };
   }
@@ -4936,15 +5028,15 @@ export interface MissionDef {
 }
 
 export const MISSION_POOL: MissionDef[] = [
-  { type: "comida", textDaily: "Produce {n} de comida hoy", textWeekly: "Produce {n} de comida esta semana", baseTarget: 70, growth: 1.42, weeklyMult: 5, baseReward: 30 },
-  { type: "agua", textDaily: "Produce {n} de agua hoy", textWeekly: "Produce {n} de agua esta semana", baseTarget: 70, growth: 1.42, weeklyMult: 5, baseReward: 30 },
-  { type: "energia", textDaily: "Produce {n} de energía hoy", textWeekly: "Produce {n} de energía esta semana", baseTarget: 45, growth: 1.42, weeklyMult: 5, baseReward: 30 },
-  { type: "minerales", textDaily: "Extrae {n} minerales hoy", textWeekly: "Extrae {n} minerales esta semana", baseTarget: 28, growth: 1.42, weeklyMult: 5, baseReward: 38 },
-  { type: "oro_prod", textDaily: "Produce {n} de hierro (forja/taller) hoy", textWeekly: "Produce {n} de hierro (forja/taller) esta semana", baseTarget: 30, growth: 1.42, weeklyMult: 5, baseReward: 36 },
-  { type: "oro_ganado", textDaily: "Gana {n} de hierro (producción, mercado y botín) hoy", textWeekly: "Gana {n} de hierro (producción, mercado y botín) esta semana", baseTarget: 320, growth: 1.42, weeklyMult: 5, baseReward: 38 },
-  { type: "vendido", textDaily: "Vende {n} unidades en el mercado hoy", textWeekly: "Vende {n} unidades en el mercado esta semana", baseTarget: 45, growth: 1.35, weeklyMult: 5, baseReward: 28 },
-  { type: "enemigos", textDaily: "Derrota {n} enemigo{s} hoy", textWeekly: "Derrota {n} enemigo{s} esta semana", baseTarget: 2, growth: 0, weeklyMult: 5, baseReward: 40 },
-  { type: "elite", textDaily: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 hoy", textWeekly: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 esta semana", baseTarget: 2, growth: 0, weeklyMult: 5, baseReward: 55 },
+  { type: "comida", textDaily: "Produce {n} de comida hoy", textWeekly: "Produce {n} de comida esta semana", baseTarget: 70, growth: 1.28, weeklyMult: 5, baseReward: 30 },
+  { type: "agua", textDaily: "Produce {n} de agua hoy", textWeekly: "Produce {n} de agua esta semana", baseTarget: 70, growth: 1.28, weeklyMult: 5, baseReward: 30 },
+  { type: "energia", textDaily: "Produce {n} de energía hoy", textWeekly: "Produce {n} de energía esta semana", baseTarget: 45, growth: 1.28, weeklyMult: 5, baseReward: 30 },
+  { type: "minerales", textDaily: "Extrae {n} minerales hoy", textWeekly: "Extrae {n} minerales esta semana", baseTarget: 28, growth: 1.28, weeklyMult: 5, baseReward: 38 },
+  { type: "oro_prod", textDaily: "Produce {n} de hierro (forja/taller) hoy", textWeekly: "Produce {n} de hierro (forja/taller) esta semana", baseTarget: 30, growth: 1.28, weeklyMult: 5, baseReward: 36 },
+  { type: "oro_ganado", textDaily: "Gana {n} de hierro (producción, mercado y botín) hoy", textWeekly: "Gana {n} de hierro (producción, mercado y botín) esta semana", baseTarget: 220, growth: 1.28, weeklyMult: 5, baseReward: 38 },
+  { type: "vendido", textDaily: "Vende {n} unidades en el mercado hoy", textWeekly: "Vende {n} unidades en el mercado esta semana", baseTarget: 45, growth: 1.20, weeklyMult: 5, baseReward: 28 },
+  { type: "enemigos", textDaily: "Derrota {n} enemigo{s} hoy", textWeekly: "Derrota {n} enemigo{s} esta semana", baseTarget: 2, growth: 0, weeklyMult: 4, baseReward: 40 },
+  { type: "elite", textDaily: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 hoy", textWeekly: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 esta semana", baseTarget: 2, growth: 0, weeklyMult: 4, baseReward: 55 },
   { type: "jefe", textDaily: "Derrota {n} jefe{s} NV3 hoy", textWeekly: "Derrota {n} jefe{s} NV3 esta semana", baseTarget: 1, growth: 0, weeklyMult: 4, baseReward: 70 },
   { type: "entrenar", textDaily: "Termina {n} entrenamiento{s} o estudio{s} hoy", textWeekly: "Termina {n} entrenamiento{s} o estudio{s} esta semana", baseTarget: 1, growth: 0, weeklyMult: 4, baseReward: 40 },
   { type: "reclutar", textDaily: "Acepta {n} candidato{s} de la radio hoy", textWeekly: "Acepta {n} candidato{s} de la radio esta semana", baseTarget: 1, growth: 0, weeklyMult: 3, baseReward: 50 },
@@ -4989,6 +5081,9 @@ export interface MissionCaps {
   emptyCells: number;
   possibleUpgrades: number;
   capHeadroom: number;
+  /** Capacidad total de almacén (comida+agua+energía+minerales):
+   *  la meta de vendido nunca exige vaciar varios almacenes. */
+  storageTotal: number;
 }
 export function missionCaps(s: GameState): MissionCaps {
   const cap =
@@ -5004,6 +5099,10 @@ export function missionCaps(s: GameState): MissionCaps {
       0,
     ),
     capHeadroom: Math.max(0, cap - s.orcs.length),
+    storageTotal: (() => {
+      const st = derived(s).storage;
+      return st.comida + st.agua + st.energia + st.minerales;
+    })(),
   };
 }
 
@@ -5025,28 +5124,34 @@ export function missionTarget(
   const S = Math.max(1, strength);
   const weekly = period === "weekly";
   switch (def.type) {
+    // A7 (v0.183): metas de acción escaladas al ritmo real de
+    // spawns (incidente cada 3-7 min, media ~5 min tras
+    // resolver) y de sesiones, con techos. A S≈20 (nivel 26,
+    // 61 orcos, 19 salas): enemigos 8/día ≈ 40 min de spawns
+    // (antes 15 ≈ 75 min de espera pasiva), élites 5/día,
+    // jefe 1/día, entrenar 4/día, reclutar 2/día.
     case "enemigos": {
-      const daily = Math.max(2, Math.round(1.5 + 0.65 * S));
+      const daily = Math.min(8, Math.max(2, Math.round(1.5 + 0.45 * S)));
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "elite": {
-      const daily = Math.max(2, Math.round(1 + 0.4 * S));
+      const daily = Math.min(5, Math.max(2, Math.round(1 + 0.25 * S)));
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "jefe": {
-      const daily = S >= 14 ? 2 : 1;
+      const daily = 1;
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "entrenar": {
-      const daily = Math.max(1, Math.round(0.6 + 0.28 * S));
+      const daily = Math.min(4, Math.max(1, Math.round(0.6 + 0.28 * S)));
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "reclutar": {
-      const daily = Math.max(1, Math.round(0.5 + 0.12 * S));
+      const daily = Math.min(2, Math.max(1, Math.round(0.5 + 0.12 * S)));
       if (!weekly) {
         return caps ? Math.max(1, Math.min(daily, caps.capHeadroom + 2)) : daily;
       }
-      const wanted = Math.min(8, daily * def.weeklyMult);
+      const wanted = Math.min(6, daily * def.weeklyMult);
       return caps ? Math.max(1, Math.min(wanted, caps.capHeadroom + 6)) : wanted;
     }
     case "construir": {
@@ -5063,7 +5168,17 @@ export function missionTarget(
       return weekly ? (S >= 12 ? 3 : 2) : 1;
     default: {
       const daily = def.baseTarget * Math.pow(S, def.growth);
-      return roundMissionTarget(weekly ? daily * def.weeklyMult : daily);
+      let target = roundMissionTarget(weekly ? daily * def.weeklyMult : daily);
+      if (def.type === "vendido") {
+        // Nunca vender más de lo que cabe en el almacén x1,5 al
+        // día (x6 a la semana): antes 2.690 unidades exigían
+        // vaciar varios almacenes (A7).
+        const storageCap = caps && caps.storageTotal > 0
+          ? caps.storageTotal * (weekly ? 6 : 1.5)
+          : weekly ? 6000 : 1200;
+        target = Math.max(1, Math.min(target, Math.floor(storageCap)));
+      }
+      return target;
     }
   }
 }
@@ -5448,7 +5563,7 @@ const ALL_MISSION_TYPES = MISSION_POOL.map((d) => d.type);
 export const MISSION_ARCHETYPES: MissionArchetype[] = [
   {
     level: 1, orcs: 6, rooms: 4,
-    caps: { emptyCells: 17, possibleUpgrades: 16, capHeadroom: 2 },
+    caps: { emptyCells: 17, possibleUpgrades: 16, capHeadroom: 2, storageTotal: 750 },
     available: ["comida", "agua", "energia", "oro_ganado", "vendido", "enemigos", "construir", "mejorar", "equipar"],
     ratesPerHour: {
       comida: 127, agua: 127, energia: 81, oro_ganado: 420, vendido: 90,
@@ -5461,7 +5576,7 @@ export const MISSION_ARCHETYPES: MissionArchetype[] = [
   },
   {
     level: 10, orcs: 24, rooms: 12,
-    caps: { emptyCells: 9, possibleUpgrades: 24, capHeadroom: 4 },
+    caps: { emptyCells: 9, possibleUpgrades: 24, capHeadroom: 4, storageTotal: 1350 },
     available: ALL_MISSION_TYPES,
     ratesPerHour: {
       comida: 558, agua: 540, energia: 480, minerales: 300, oro_prod: 210,
@@ -5476,7 +5591,7 @@ export const MISSION_ARCHETYPES: MissionArchetype[] = [
   },
   {
     level: 26, orcs: 61, rooms: 19,
-    caps: { emptyCells: 2, possibleUpgrades: 20, capHeadroom: 3 },
+    caps: { emptyCells: 2, possibleUpgrades: 20, capHeadroom: 3, storageTotal: 2750 },
     available: ALL_MISSION_TYPES,
     ratesPerHour: {
       comida: 1800, agua: 1800, energia: 1440, minerales: 740, oro_prod: 720,

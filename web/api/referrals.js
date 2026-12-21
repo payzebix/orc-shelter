@@ -72,6 +72,21 @@
 //   perder saldo: total ganado/reclamado/por reclamar se
 //   conservan y se reclaman 1:1 en hierro (v0.112).
 
+// v0.183 (auditoría 2026-12-21, altos A4/A5/A6 + C2):
+// - Reporte de hierro generado con allowance acumulativo
+//   prorrateado (4000/h, banco máx. 8000, sin suelo de 500 por
+//   llamada: repetir reportes no acredita más), tope diario
+//   por referido (2000) Y global por referidor (10000 de
+//   hierro generado/día = 500 de saldo/día entre todos sus
+//   referidos) y tope global de cajas de bienvenida (50/día
+//   entre todos, además de 3/referidor/día).
+// - Bienvenida y reclamos se ENTREGAN una sola vez desde el
+//   servidor: al devolverlos quedan marcados entregados
+//   (released/applied) en la misma escritura, así borrar los
+//   ids locales de la partida no reaplica recompensas (A6).
+// - Blob sin reescritura incondicional (A5): blob_conflict y
+//   el cliente reintenta. Rate-limit por wallet e IP (C2).
+
 "use strict";
 
 const crypto = require("node:crypto");
@@ -105,6 +120,15 @@ const MAX_GENERATED_ALLOWANCE = 500;
 // saldos ya ganados se conservan intactos.
 const MAX_WELCOMES_PER_REFERRER_DAY = 3;
 const MAX_CREDITED_PER_REFERRAL_DAY = 2000;
+// v0.183 anti-alt global (A4): topes entre TODOS los referidos
+// de un referidor y de cajas en todo el juego por día UTC.
+const MAX_CREDITED_PER_REFERRER_DAY = 10000;
+const MAX_WELCOMES_GLOBAL_DAY = 50;
+// Allowance de hierro generado acreditable (C2/A4): prorrateado
+// por tiempo sin suelo por llamada.
+const GENERATED_RATE_PER_HOUR = 4000;
+const GENERATED_ALLOWANCE_MAX = 8000;
+const GENERATED_ALLOWANCE_INITIAL = 2000;
 
 // ------------------------------------------------------------------
 // Identidad por wallet (v0.146): la sesión es un mensaje firmado
@@ -488,19 +512,15 @@ async function blobWrite(db, etag) {
 }
 
 /** Lee, aplica la mutación (pura sobre db) y escribe con
- *  concurrencia optimista. Reintentos acotados con espera
- *  aleatoria (peticiones concurrentes del mismo usuario: reporte
- *  de oro + abrir el panel); prueba también el etag sin comillas
- *  por si el formato difiere entre lectura y escritura; y como
- *  último recurso reescribe sin condición sobre la lectura más
- *  fresca, para no devolver blob_conflict al cliente jamás. */
+ *  concurrencia optimista (A5, v0.183): SIN reescritura
+ *  incondicional. Si el etag no casa tras los reintentos se
+ *  lanza blob_conflict y el cliente reintenta la acción; nunca
+ *  se pisa el saldo de otra petición ni se duplica un reclamo. */
 async function mutateDb(mutator) {
-  let lastResult = null;
-  for (let attempt = 0; attempt < 12; attempt++) {
+  for (let attempt = 0; attempt < 20; attempt++) {
     const { db, etag } = await blobRead();
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
-    lastResult = result;
     for (const variant of etagVariants(etag)) {
       if (await blobWrite(db, variant)) return result;
     }
@@ -508,13 +528,7 @@ async function mutateDb(mutator) {
       setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
     );
   }
-  // Último recurso: relectura fresca + reaplicar + escritura sin
-  // x-if-match. La ventana de carrera es mínima y el panel carga.
-  const { db } = await blobRead();
-  const result = mutator(db);
-  if (result && result.__noWrite) return result.value;
-  if (await blobWrite(db, null)) return result;
-  return lastResult;
+  throw new Error("blob_conflict: reintenta la acción");
 }
 
 // ------------------------------------------------------------------
@@ -774,7 +788,8 @@ async function supabaseAction(userId, action, body) {
     if (action === "report" && row) {
       // Anti-alt también contra la función SQL antigua: se
       // recorta el total reportado a lo acreditable por tiempo
-      // (500 + 1000/h) antes del RPC, que acreditaría 3000/h.
+      // prorrateado SIN suelo por llamada (4000/h + 25 de
+      // holgura, v0.183) antes del RPC.
       try {
         const rows = await supabaseGet(
           cfg,
@@ -787,7 +802,7 @@ async function supabaseAction(userId, action, body) {
             0,
             (Date.now() - Date.parse(r.gold_reported_at || new Date().toISOString())) / 3_600_000,
           );
-          const cap = MAX_GENERATED_ALLOWANCE + MAX_GENERATED_PER_HOUR * hours;
+          const cap = 25 + GENERATED_RATE_PER_HOUR * hours;
           if (total - Number(r.gold_reported) > cap)
             body = { ...body, goldGeneratedTotal: Number(r.gold_reported) + cap };
         }
@@ -828,6 +843,17 @@ async function supabaseAction(userId, action, body) {
           delete body.refCode;
           refErrorOverride = "ref_daily_cap";
         }
+        // Tope global de bienvenidas/día (A4, v0.183).
+        if (!refErrorOverride) {
+          const globalToday = await supabaseGet(
+            cfg,
+            `ghorzun_users?created_at=gte.${encodeURIComponent(todayIso)}&referred_by=not.is.null&select=user_id`,
+          );
+          if (globalToday.length >= MAX_WELCOMES_GLOBAL_DAY) {
+            delete body.refCode;
+            refErrorOverride = "ref_daily_cap";
+          }
+        }
       }
       if (ownerId && ownerId !== userId && !refErrorOverride) {
         const welcome = await supabaseGet(
@@ -866,6 +892,30 @@ async function supabaseAction(userId, action, body) {
     const state = normalizeState(
       await supabaseRpc(cfg, userId, action, body),
     );
+    // Entrega única en servidor (A6, v0.183): lo que se devuelve
+    // al cliente (tramo de bienvenida y reclamos) queda marcado
+    // entregado ANTES de responder; borrar ids locales no lo
+    // reaplica. Si marcar falla, se retiene la entrega.
+    if (state && !state.error) {
+      try {
+        if (state.welcome && state.welcome.id) {
+          await supabaseRpc(cfg, userId, "welcomeClaimed", {
+            ...body,
+            welcomeId: state.welcome.id,
+          });
+        }
+        for (const claim of state.claims || []) {
+          await supabaseRpc(cfg, userId, "claimApplied", {
+            ...body,
+            claimId: claim.id,
+          });
+        }
+      } catch {
+        state.welcome = null;
+        state.claims = [];
+        state.lastClaim = null;
+      }
+    }
     if (refErrorOverride && state && !state.error)
       state.refError = refErrorOverride;
     // Dirección de quien refirió para el contrato de cobro: la
@@ -1056,6 +1106,55 @@ function welcomesTodayFor(db, referrerId, now) {
   return count;
 }
 
+/** Cajas de bienvenida creadas hoy (UTC) en todo el juego. */
+function welcomesTodayGlobal(db, now) {
+  const today = utcDayKey(now);
+  let count = 0;
+  for (const u of Object.values(db.users)) {
+    if (!u || !u.welcome) continue;
+    const at = u.welcome.createdAt || u.createdAt || 0;
+    if (utcDayKey(at) === today) count++;
+  }
+  return count;
+}
+
+/** Entrega única en servidor (A6, v0.183): el tramo de
+ *  bienvenida y los reclamos que se devuelven al cliente quedan
+ *  marcados entregados en esta misma mutación. Borrar los ids
+ *  locales de la partida ya no reaplica nada: el servidor no
+ *  vuelve a entregar lo entregado. */
+function deliverPending(user, now) {
+  let welcome = null;
+  const available = welcomeAvailable(user, now);
+  if (user.welcome && available > 0) {
+    const firstRelease = !(user.welcome.released > 0);
+    const releasedBefore = user.welcome.released || 0;
+    user.welcome.released = releasedBefore + available;
+    if (user.welcome.released >= user.welcome.gold)
+      user.welcome.claimed = true;
+    welcome = {
+      id: user.welcome.id,
+      gold: available,
+      itemId: firstRelease ? user.welcome.itemId : "",
+      firstRelease,
+      released: releasedBefore,
+      locked: Math.max(
+        0,
+        user.welcome.gold - user.welcome.released,
+      ),
+    };
+  }
+  const claims = unappliedClaims(user);
+  if (claims.length) {
+    const ids = new Set(claims.map((c) => c.id));
+    for (const claim of Array.isArray(user.claims) ? user.claims : [])
+      if (ids.has(claim.id)) claim.applied = true;
+    if (user.lastClaim && ids.has(user.lastClaim.id))
+      user.lastClaim.applied = true;
+  }
+  return { welcome, claims };
+}
+
 /** Fracción de la caja desbloqueada por progreso real: edad
  *  del registro + hierro generado acreditado a su referidor. Las
  *  cajas anteriores a v0.134 (sin tramos) van enteras. */
@@ -1082,7 +1181,7 @@ function welcomeAvailable(user, now) {
   return Math.max(0, Math.min(w.gold - released, unlocked - released));
 }
 
-function publicState(db, userId, now = Date.now()) {
+function publicState(db, userId, now = Date.now(), delivered = null) {
   const user = db.users[userId];
   const referrals = Object.entries(db.users)
     .filter(([, u]) => u.referredBy === userId)
@@ -1104,30 +1203,18 @@ function publicState(db, userId, now = Date.now()) {
       user.referredBy && /^0x[0-9a-fA-F]{40}$/.test(user.referredBy)
         ? user.referredBy.toLowerCase()
         : null,
-    welcome: (() => {
-      const available = welcomeAvailable(user, now);
-      if (!user.welcome || available <= 0) return null;
-      const firstRelease = !(user.welcome.released > 0);
-      return {
-        id: user.welcome.id,
-        gold: available,
-        // El ítem raro va solo en el primer tramo.
-        itemId: firstRelease ? user.welcome.itemId : "",
-        firstRelease,
-        released: user.welcome.released || 0,
-        locked: Math.max(
-          0,
-          user.welcome.gold - (user.welcome.released || 0) - available,
-        ),
-      };
-    })(),
+    // Solo lo entregado en esta acción (entrega única A6): sin
+    // delivered no se anuncia nada reaplicable.
+    welcome: delivered ? delivered.welcome : null,
     welcomeClaimed: !!(user.welcome && user.welcome.claimed),
     referrals,
     pending: round2(user.pending || 0),
     totalEarned: round2(user.totalEarned || 0),
     totalClaimed: round2(user.totalClaimed || 0),
-    claims: unappliedClaims(user),
-    lastClaim: unappliedClaims(user)[0] || null,
+    claims: delivered ? delivered.claims : [],
+    lastClaim: delivered && delivered.claims.length
+      ? delivered.claims[0]
+      : null,
   };
 }
 
@@ -1184,7 +1271,10 @@ const actions = {
     // Bienvenida diferida por el tope diario del referidor: en
     // cuanto haya hueco otro día, la caja se crea sola.
     if (user.welcomeDeferred && user.referredBy && !user.welcome) {
-      if (welcomesTodayFor(db, user.referredBy, now) < MAX_WELCOMES_PER_REFERRER_DAY) {
+      if (
+        welcomesTodayFor(db, user.referredBy, now) < MAX_WELCOMES_PER_REFERRER_DAY &&
+        welcomesTodayGlobal(db, now) < MAX_WELCOMES_GLOBAL_DAY
+      ) {
         user.welcome = newWelcome(now);
         user.welcomeDeferred = false;
       }
@@ -1203,9 +1293,12 @@ const actions = {
         refError = "ref_existing_account";
       } else {
         user.referredBy = referrerId;
-        if (welcomesTodayFor(db, referrerId, now) >= MAX_WELCOMES_PER_REFERRER_DAY) {
-          // Tope anti-alt: máximo 3 bienvenidas por referidor y
-          // día. La caja queda diferida, no perdida.
+        if (
+          welcomesTodayFor(db, referrerId, now) >= MAX_WELCOMES_PER_REFERRER_DAY ||
+          welcomesTodayGlobal(db, now) >= MAX_WELCOMES_GLOBAL_DAY
+        ) {
+          // Tope anti-alt: 3 bienvenidas por referidor y día y
+          // 50 en todo el juego. La caja queda diferida.
           user.welcomeDeferred = true;
           refError = "ref_daily_cap";
         } else {
@@ -1213,23 +1306,24 @@ const actions = {
         }
       }
     }
-    return { ...publicState(db, userId, now), refError };
+    return {
+      ...publicState(db, userId, now, deliverPending(user, now)),
+      refError,
+    };
   },
 
-  /** El cliente aplicó la caja de bienvenida a su partida. */
+  /** Confirmación de bienvenida (compatibilidad): la entrega
+   *  ya quedó marcada en servidor al devolverla (A6); aquí solo
+   *  se entrega el siguiente tramo si ya se desbloqueó. */
   welcomeClaimed(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
-    if (user.welcome && user.welcome.id === body.welcomeId) {
-      const available = welcomeAvailable(user, now);
-      user.welcome.released = (user.welcome.released || 0) + available;
-      if (user.welcome.released >= user.welcome.gold)
-        user.welcome.claimed = true;
-    }
-    return publicState(db, userId, now);
+    return publicState(db, userId, now, deliverPending(user, now));
   },
 
   /** Reporte del contador acumulado de hierro generado: acredita el
-   *  5% del incremento al referidor (con tope por tiempo). */
+   *  5% del incremento al referidor con allowance acumulativo
+   *  prorrateado sin suelo por llamada (C2/A4), tope diario por
+   *  referido y tope global por referidor. */
   report(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     const total = Number(body.goldGeneratedTotal);
@@ -1240,27 +1334,54 @@ const actions = {
       // Primer reporte: fija la base, no acredita el pasado.
       user.goldReported = total;
       user.goldReportedAt = now;
-      return publicState(db, userId);
+      user.generatedAllowance = GENERATED_ALLOWANCE_INITIAL;
+      return publicState(db, userId, now, deliverPending(user, now));
     }
     const delta = total - user.goldReported;
     const hours = Math.max(0, (now - (user.goldReportedAt || now)) / 3_600_000);
     user.goldReported = total;
     user.goldReportedAt = now;
+    user.generatedAllowance = Math.min(
+      GENERATED_ALLOWANCE_MAX,
+      (typeof user.generatedAllowance === "number"
+        ? user.generatedAllowance
+        : GENERATED_ALLOWANCE_INITIAL) +
+        GENERATED_RATE_PER_HOUR * hours,
+    );
     if (delta > 0 && user.referredBy) {
       const today = utcDayKey(now);
       if (user.creditedDayKey !== today) {
         user.creditedDayKey = today;
         user.creditedToday = 0;
       }
+      const referrer = db.users[user.referredBy];
+      let globalRemaining = MAX_CREDITED_PER_REFERRER_DAY;
+      if (referrer) {
+        if (referrer.creditedGlobalDayKey !== today) {
+          referrer.creditedGlobalDayKey = today;
+          referrer.creditedGlobalToday = 0;
+        }
+        globalRemaining = Math.max(
+          0,
+          MAX_CREDITED_PER_REFERRER_DAY -
+            (referrer.creditedGlobalToday || 0),
+        );
+      }
       const cap = Math.min(
-        MAX_GENERATED_ALLOWANCE + MAX_GENERATED_PER_HOUR * hours,
+        Math.max(0, user.generatedAllowance || 0),
         Math.max(0, MAX_CREDITED_PER_REFERRAL_DAY - (user.creditedToday || 0)),
+        globalRemaining,
       );
       const credited = Math.min(delta, cap);
+      user.generatedAllowance = round2(
+        Math.max(0, (user.generatedAllowance || 0) - credited),
+      );
       user.creditedToday = round2((user.creditedToday || 0) + credited);
       const earn = credited * REFERRAL_RATE;
-      const referrer = db.users[user.referredBy];
-      if (referrer) {
+      if (referrer && credited > 0) {
+        referrer.creditedGlobalToday = round2(
+          (referrer.creditedGlobalToday || 0) + credited,
+        );
         referrer.pending = round2((referrer.pending || 0) + earn);
         referrer.totalEarned = round2((referrer.totalEarned || 0) + earn);
         user.generatedCredited = round2(
@@ -1271,7 +1392,7 @@ const actions = {
         );
       }
     }
-    return publicState(db, userId);
+    return publicState(db, userId, now, deliverPending(user, now));
   },
 
   /** Reclamar el saldo: mueve pending a un reclamo nuevo con id
@@ -1295,14 +1416,16 @@ const actions = {
       user.claims = [...list, claim];
       user.lastClaim = claim;
     }
-    return publicState(db, userId);
+    // El reclamo creado se entrega en esta respuesta y queda
+    // marcado entregado (A6): no se vuelve a entregar.
+    return publicState(db, userId, now, deliverPending(user, now));
   },
 
   /** El cliente aplicó el reclamo a su hierro. */
   claimApplied(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     markClaimsApplied(user, [body.claimId]);
-    return publicState(db, userId);
+    return publicState(db, userId, now, deliverPending(user, now));
   },
 };
 
@@ -1314,6 +1437,38 @@ function markClaimsApplied(user, ids) {
     if (wanted.has(claim.id)) claim.applied = true;
   if (user.lastClaim && wanted.has(user.lastClaim.id))
     user.lastClaim.applied = true;
+}
+
+// Rate-limit por wallet e IP (C2, v0.183), ventana deslizante
+// en memoria de la instancia. El cliente legítimo reporta
+// 1/min: 30/min por wallet y 90/min por IP sobran.
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_PER_WALLET = 30;
+const RATE_MAX_PER_IP = 90;
+const rateBuckets = new Map();
+function rateLimited(key, max, nowMs = Date.now()) {
+  const bucket = (rateBuckets.get(key) || []).filter(
+    (at) => nowMs - at < RATE_WINDOW_MS,
+  );
+  if (bucket.length >= max) {
+    rateBuckets.set(key, bucket);
+    return true;
+  }
+  bucket.push(nowMs);
+  rateBuckets.set(key, bucket);
+  if (rateBuckets.size > 5000) {
+    for (const [k, v] of rateBuckets) {
+      if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS)
+        rateBuckets.delete(k);
+    }
+  }
+  return false;
+}
+function clientIp(req) {
+  const forwarded = String(
+    (req.headers && req.headers["x-forwarded-for"]) || "",
+  );
+  return forwarded.split(",")[0].trim() || "unknown";
 }
 
 // ------------------------------------------------------------------
@@ -1360,6 +1515,12 @@ module.exports = async (req, res) => {
   } catch (error) {
     return send(res, 401, { error: String(error.message || "unauthorized") });
   }
+  if (
+    rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET) ||
+    rateLimited(`ip:${clientIp(req)}`, RATE_MAX_PER_IP)
+  ) {
+    return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+  }
   try {
     const now = Date.now();
     const legacyMigrated = await migrateLegacy(userId, body);
@@ -1383,5 +1544,7 @@ module.exports._test = {
   migrateLegacyDb, migrateLegacy, verifyLegacyProof,
   supabaseAction, etagVariants, maskedId, WELCOME_GRACE_MS,
   MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
-  welcomeAvailable, welcomesTodayFor,
+  MAX_CREDITED_PER_REFERRER_DAY, MAX_WELCOMES_GLOBAL_DAY,
+  welcomeAvailable, welcomesTodayFor, welcomesTodayGlobal,
+  deliverPending, rateLimited,
 };

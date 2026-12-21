@@ -131,7 +131,16 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.173";
+// La ronda de corregir críticos y altos de la auditoría
+// 2026-12-21 (oro gratis cerrado, syncBalance sin saldo
+// declarado ni suelo por llamada, fuente única sin doble gasto
+// en modo prototipo, contrato V5 creado/probado SIN desplegar,
+// techo de nivel arreglado con Fundición alcanzable, liquidez/
+// pool/descuento en V5, bypass legacy cerrado, anti-alt con
+// topes globales y entrega única, Blob sin reescritura
+// incondicional, misiones al ritmo real, reasignación offline
+// automática y XP de orco alcanzable) es GRANDE: +0,01 => 0.183.
+export const GAME_VERSION = "0.183";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

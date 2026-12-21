@@ -186,3 +186,49 @@ validadas, verificación visual en retrato móvil).
 - **Fundición con agua**: consume también 50 de agua por oro además de 150 de hierro y 75 minerales; sin agua no produce ni consume (bloqueo sin_agua en panel, sala y chip de oro); el panel muestra los tres insumos y qué falta; tick y offline respetan el agua; producción, tope diario y recuperación base ~10 días intactos.
 - **Paquetes con descuento**: 20 oro = 0,1 ETH, 110 = 0,5 ETH (+10% extra; antes 0,55) y 240 = 1,0 ETH (+20% extra; antes 1,2); la tienda muestra el bonus. El V2 desplegado tiene los precios viejos grabados y ya no se usa para comprar (una compra V2 anterior sin verificar se acredita al precio viejo); hasta desplegar el V3, compra por transferencia directa verificable a la tesorería a los precios nuevos.
 - **GhorzunGoldShopV3 configurable** (orden 17:04: precios ajustables y varios paquetes, sin crear contratos nuevos a cada momento): precios ajustables por paquete, paquetes añadibles/editables/desactivables (hasta 256), reparto de referidos ajustable (inicial 5%, máx. 50%) y tesorería ajustable, todo solo-owner con eventos; compilado y probado (Foundry 17/17, suite 39/39), SIN desplegar ni firmar. Cuando esté desplegado y configurado, la tienda lee paquetes y precios del contrato (`getPackages()`) y el servidor verifica paquetes `contract:<índice>` contra la cadena: cambiar un precio no exige actualizar el juego.
+
+## v0.183 — Auditoría 2026-12-21: críticos y altos corregidos (grande, +0,01)
+
+- **C1 Oro gratis cerrado**: la verificación enruta por tipo de paquete (v4:<i> solo
+  buyPackage al V4 con evento PackagePurchased exacto); eth=0 se rechaza siempre.
+  Regresión: transferencia de 0 ETH a tesorería declarando v4:2 acredita 0.
+- **C2 syncBalance**: saldo inicial = 10 + compras verificadas (nunca saldo declarado);
+  oro ganado con allowance acumulativo 3/h (banco 60, inicial 30, sin suelo por
+  llamada); hierro 4000/h (banco 10000); rate-limit 30/min wallet y 90/min IP.
+  Repetir llamadas no fabrica oro ni hierro (regresiones en api/gold.test.js).
+- **C3 Fuente única sin doble gasto (modo prototipo hasta desplegar V5)**: saldo del
+  juego = GGOLD en wallet + derecho sin mintear (migración/ganado/Fundición aceptada)
+  − quema pendiente. Gastar netea contra el derecho sin mintear; con quema pendiente
+  y GGOLD en wallet no se puede gastar más hasta quemar (gate). Mover GGOLD fuera
+  recorta el saldo al sincronizar (balanceOf por RPC). Upkeep y robo queman.
+- **C4/A1/A2 Contrato V5 creado, compilado y probado SIN desplegar** (contracts/src/
+  GhorzunGoldV5.sol + GhorzunGoldEconomyV5.sol, 59 tests forge en verde): cap de
+  supply 10M, minter con timelock 7 días, migración acotada al derecho registrado
+  (10000/jugador, 1M total), venta/redención con ETH real (comisión 1%, tope
+  240/día), quema sin doble reducción de la reserva de precio, ancla 500 ETH /
+  100.000 oro, descuento de paquete grande restaurado (110 −909 bps, 240 −1667 bps;
+  cotizaciones al ancla ≈0,10002 / 0,50055 / 1,00237 ETH), referido 5% desde
+  tesorería (60/25/10/5), retirada de liquidez con timelock 7 días, máx. 10% del
+  balance real y cobertura ≥50% tras retirar, config con timelock 2 días, pausa que
+  deja vender/quemar/reclamar abiertos. Desplegar exige confirmación expresa.
+- **A1 Panel**: la reserva V4 se renombra reserva de precio (índice virtual); el
+  panel muestra ETH real del contrato, cobertura real y el reclamo del jugador.
+- **A3 Bypass cerrado**: rutas V3/directa/V2 no acreditan pagos posteriores a
+  2026-12-21T22:00:00Z; intent solo acepta paquetes v4.
+- **A4/A6 Anti-alt**: referidos con allowance 4000/h sin suelo, tope global por
+  referidor (10000 generado/día) y global de bienvenidas (50/día); Fundición
+  validada en servidor (sala/nivel/orcos/tope por nivel); bienvenida y reclamos con
+  entrega única en servidor (borrar ids locales no reaplica).
+- **A5 Blob**: sin reescritura incondicional; blob_conflict tras reintentos.
+- **C5 Nivel jugador**: incremento 12+(L−2); L15 = 271 puntos (antes 390), máximo
+  finito sin incidentes 317, así el refugio completo alcanza la Fundición.
+  Simulación: L15 ≈ 8,6 h activas (22 h sin incidentes). El nivel 26 no baja.
+- **A7 Misiones**: a S≈20 enemigos 8/día, élite 5, jefe 1, entrenar 4, reclutar
+  2/día y 6/semana; vendido capado por capacidad de almacén; producción S^1,28.
+- **A8 Offline**: producción capada 3 h al 50%; al volver tras >3 h los orcos se
+  reasignan solos a sus puestos anteriores.
+- **A9 XP de orco**: 40·nivel^1,2; trabajando (300 XP/h) L6 ≈ 2,6 h, L20 ≈ 41,7 h,
+  L50 ≈ 324 h (antes L50 ≈ 1.959 h). Habilidad 20 alcanzable.
+- Pruebas: forge 59/59, api/gold.test.js y api/referrals.test.js con regresiones de
+  cada exploit, tests/engine-0.183.test.ts con simulaciones. /docs EN/ES y
+  constants.json (actualizacion_0_183) actualizados.

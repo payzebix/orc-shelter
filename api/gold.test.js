@@ -1,4 +1,9 @@
-// Pruebas de verificación de pago ETH y sesión por wallet (v0.162, contrato V3 desplegado, transferencia directa anterior y V2 antiguo).
+// Pruebas de verificación de pago ETH y sesión por wallet.
+// v0.183: regresiones de la auditoría 2026-12-21 (C1 oro
+// gratis 0 ETH declarando v4:2, C2 syncBalance sin saldo
+// declarado ni suelo por llamada, C3 fuente única con recorte
+// por GGOLD, A3 rutas legacy cerradas tras el corte, A4
+// fundición validada, A5 Blob sin reescritura incondicional).
 // Uso: node api/gold.test.js  (sin red: fetch simulado)
 "use strict";
 const assert = require("node:assert");
@@ -7,7 +12,8 @@ process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_TESTSTORE_secret";
 const gold = require("./gold.js");
 const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
-  assertTxFresh, syncBalanceDb, verifyV4Tx, v4PackageIndex } =
+  assertTxFresh, syncBalanceDb, verifyV4Tx, v4PackageIndex,
+  verifyOnChain, LEGACY_CREDIT_CUTOFF_MS, mutateDb, rateLimited } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -247,6 +253,8 @@ function directPurchase(p) {
 let mock = directPurchase(pkg);
 let mockTx = mock.tx;
 let mockReceipt = mock.receipt;
+let mockBlockSec = null; // null = ahora
+let mockGgoldWei = 0n;
 global.fetch = async (url, opts = {}) => {
   const u = String(url);
   if (u.includes("private.blob.vercel-storage.com")) {
@@ -262,7 +270,9 @@ global.fetch = async (url, opts = {}) => {
     const { method } = JSON.parse(opts.body);
     const result =
       method === "eth_call"
-        ? (JSON.parse(opts.body).params[0].data.startsWith("0xc216212a")
+        ? (JSON.parse(opts.body).params[0].data.startsWith("0x70a08231")
+            ? "0x" + mockGgoldWei.toString(16).padStart(64, "0")
+            : JSON.parse(opts.body).params[0].data.startsWith("0xc216212a")
             ? "0x" + (20n * 10n ** 18n).toString(16).padStart(64, "0") +
               (1).toString(16).padStart(64, "0")
             : JSON.parse(opts.body).params[0].data.startsWith("0xfa7c0d3a")
@@ -272,7 +282,7 @@ global.fetch = async (url, opts = {}) => {
       : method === "eth_getTransactionByHash" ? mockTx
       : method === "eth_getTransactionReceipt" ? mockReceipt
       : method === "eth_getBlockByNumber"
-        ? { timestamp: "0x" + Math.floor(Date.now() / 1000).toString(16) }
+        ? { timestamp: "0x" + (mockBlockSec ?? Math.floor(Date.now() / 1000)).toString(16) }
       : null;
     return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), {
       status: 200,
@@ -290,140 +300,80 @@ global.fetch = async (url, opts = {}) => {
   assert.equal(hist.purchases[0].legacy, true);
   assert.equal(hist.purchases[0].currency, "USDC");
 
-  // Verify correcto acredita una vez.
-  const first = await handleAction(USER, {
-    action: "verify", txHash: HASH, packageId: "oro_110",
-  });
-  assert.equal(first.purchase.gold, 110);
-  assert.equal(first.purchase.eth, 0.5);
-  assert.equal(first.purchase.currency, "ETH");
-  assert.equal(first.purchase.legacy, false);
-  assert.equal(Object.keys(db.purchases).length, 2);
+  // C1 REGRESIÓN (v0.183): transferencia de 0 ETH a la
+  // tesorería declarando paquete v4:2 acredita 0. Antes el
+  // enrutado por destino caía en transferencia directa con
+  // eth=0 y regalaba 240 de oro repetibles.
+  {
+    mockTx = { from: PLAYER, to: TREASURY, value: "0x0", input: "0x" };
+    mockReceipt = { status: "0x1", to: TREASURY, blockNumber: "0x10", logs: [] };
+    const before = Object.keys(db.purchases).length;
+    await assert.rejects(
+      handleAction(USER, {
+        action: "verify", txHash: "0x" + "00".repeat(32), packageId: "v4:2",
+      }),
+      /wrong_destination/,
+    );
+    assert.equal(Object.keys(db.purchases).length, before);
+    // eth=0 también se rechaza en la verificación directa.
+    assert.throws(
+      () => verifyTransferTx({
+        tx: mockTx, receipt: mockReceipt,
+        pkg: { id: "v4:2", gold: 240, eth: 0 }, walletAddresses: wallets,
+      }),
+      /wrong_amount/,
+    );
+    // Intent solo acepta paquetes v4 (rutas legacy cerradas).
+    await assert.rejects(
+      handleAction(USER, { action: "intent", packageId: "oro_240" }),
+      /bad_package/,
+    );
+    const intentOk = await handleAction(USER, {
+      action: "intent", packageId: "v4:2",
+    });
+    assert.equal(intentOk.intent, true);
+  }
 
-  // Hash repetido: no acredita dos veces (alreadyCredited, sin fila nueva).
+  // A3: rutas legacy (directa/V2/V3) con bloque POSTERIOR al
+  // corte ya no acreditan a precio fijo.
+  {
+    mock = directPurchase(pkg);
+    mockTx = mock.tx; mockReceipt = mock.receipt;
+    mockBlockSec = Math.floor(LEGACY_CREDIT_CUTOFF_MS / 1000) + 60;
+    await assert.rejects(
+      handleAction(USER, { action: "verify", txHash: HASH, packageId: "oro_110" }),
+      /legacy_route_closed/,
+    );
+    mockBlockSec = null;
+  }
+  // La misma compra legacy ANTES del corte (y dentro de la
+  // frescura de 1 h) sí se honra: verifyOnChain con reloj
+  // inyectado de entonces.
+  {
+    mock = directPurchase(pkg);
+    mockTx = mock.tx; mockReceipt = mock.receipt;
+    mockBlockSec = Math.floor(LEGACY_CREDIT_CUTOFF_MS / 1000) - 600;
+    const ok = await verifyOnChain(
+      HASH, pkg, USER, LEGACY_CREDIT_CUTOFF_MS - 300_000,
+    );
+    assert.equal(ok.from, PLAYER);
+    assert.equal(ok.paidEth, 0.5);
+    mockBlockSec = null;
+  }
+  // Hash ya acreditado de antes sigue idempotente sin re-verificar.
+  db.purchases[HASH] = {
+    txHash: HASH, userId: USER, from: PLAYER, packageId: "oro_110",
+    gold: 110, eth: 0.5, chainId: 84532,
+    verifiedAt: Date.now(), applied: true,
+  };
   const repeat = await handleAction(USER, {
     action: "verify", txHash: HASH, packageId: "oro_110",
   });
   assert.equal(repeat.alreadyCredited, true);
-  assert.equal(repeat.purchase.txHash, HASH);
-  assert.equal(Object.keys(db.purchases).length, 2);
-
-  // Hash repetido en otra wallet u otro paquete: rechazado.
   await assert.rejects(
-    handleAction(OTHER, {
-      action: "verify", txHash: HASH, packageId: "oro_110",
-    }),
+    handleAction(OTHER, { action: "verify", txHash: HASH, packageId: "oro_110" }),
     /hash_already_credited/,
   );
-  await assert.rejects(
-    handleAction(USER, {
-      action: "verify", txHash: HASH, packageId: "oro_20",
-    }),
-    /hash_already_credited/,
-  );
-  assert.equal(Object.keys(db.purchases).length, 2);
-
-  // SIN LÍMITE DIARIO (v0.158): segunda compra del MISMO
-  // paquete hoy (otro hash, pago válido) acredita igual.
-  const HASH2 = "0x" + "ef".repeat(32);
-  const secondSame = await handleAction(USER, {
-    action: "verify", txHash: HASH2, packageId: "oro_110",
-  });
-  assert.equal(secondSame.purchase.gold, 110);
-  assert.equal(Object.keys(db.purchases).length, 3);
-
-  // Y un oro_240 el mismo día también: hoy van 460 comprados,
-  // por encima del antiguo tope de 240/día.
-  const HASH_CAP = "0x" + "78".repeat(32);
-  const pkg240cap = packageById("oro_240");
-  mock = directPurchase(pkg240cap);
-  mockTx = mock.tx; mockReceipt = mock.receipt;
-  const overOldCap = await handleAction(USER, {
-    action: "verify", txHash: HASH_CAP, packageId: "oro_240",
-  });
-  assert.equal(overOldCap.purchase.gold, 240);
-  assert.equal(Object.keys(db.purchases).length, 4);
-  // La intención de compra ya no avisa de ningún tope.
-  const intentOk = await handleAction(USER, {
-    action: "intent", packageId: "oro_240",
-  });
-  assert.equal(intentOk.intent, true);
-  assert.equal(intentOk.error, undefined);
-
-  // Compra de AYER (UTC) tampoco bloquea: se siembra oro_240
-  // de ayer, se retiran las de hoy y la compra acredita.
-  const HASH3 = "0x" + "12".repeat(32);
-  const HASH_YDAY = "0x" + "34".repeat(32);
-  db.purchases[HASH_YDAY] = {
-    txHash: HASH_YDAY, userId: USER, from: PLAYER, packageId: "oro_240",
-    gold: 240, eth: 1.2, chainId: 84532,
-    verifiedAt: Date.now() - 24 * 60 * 60 * 1000, applied: true,
-  };
-  delete db.purchases[HASH];
-  delete db.purchases[HASH2];
-  delete db.purchases[HASH_CAP];
-  const pkg240 = packageById("oro_240");
-  mock = directPurchase(pkg240);
-  mockTx = mock.tx; mockReceipt = mock.receipt;
-  const today240 = await handleAction(USER, {
-    action: "verify", txHash: HASH3, packageId: "oro_240",
-  });
-  assert.equal(today240.purchase.gold, 240);
-  assert.equal(today240.purchase.eth, 1.0);
-
-  // Compra V2 antigua (precios viejos 0,55) aún sin verificar:
-  // acredita igual y registra el ETH realmente pagado.
-  const HASH_LEGACY = "0x" + "9a".repeat(32);
-  mock = contractPurchase(pkg, 550000000000000000n);
-  mockTx = mock.tx; mockReceipt = mock.receipt;
-  const legacyV2 = await handleAction(USER, {
-    action: "verify", txHash: HASH_LEGACY, packageId: "oro_110",
-  });
-  assert.equal(legacyV2.purchase.gold, 110);
-  assert.equal(legacyV2.purchase.eth, 0.55);
-
-  // Paquete del contrato V3 configurable desplegado (v0.162):
-  // el dueño añadió el paquete 3 (500 oro = 1,8 ETH) sin
-  // actualizar el juego; el servidor lo lee de la cadena y
-  // acredita verificando el evento GoldPurchased del V3.
-  const CONTRACT_V3 = "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d";
-  assert.equal(GOLD_CONFIG.contractAddressV3, CONTRACT_V3);
-  const word3 = (n) => BigInt(n).toString(16).padStart(64, "0");
-  const topicAddr3 = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
-  const paid3 = 1800000000000000000n;
-  const referral3 = (paid3 * 500n) / 10000n;
-  mockTx = {
-    from: PLAYER, to: CONTRACT_V3,
-    value: "0x" + paid3.toString(16), input: "0x70a55c20",
-  };
-  mockReceipt = {
-    status: "0x1", to: CONTRACT_V3, blockNumber: "0x10",
-    logs: [{
-      address: CONTRACT_V3,
-      topics: [
-        "0x3634e2d8c94c330cef3b53b8b205ef876c5b902e171d6bea8bb6c0faac9a4009",
-        topicAddr3(PLAYER), "0x" + word3(3), topicAddr3(OTHER),
-      ],
-      data: "0x" + word3(500) + word3(paid3) + word3(referral3) +
-        word3(paid3 - referral3),
-    }],
-  };
-  const HASH_CHAIN = "0x" + "77".repeat(32);
-  const chainPkg = await handleAction(USER, {
-    action: "verify", txHash: HASH_CHAIN, packageId: "contract:3",
-  });
-  assert.equal(chainPkg.purchase.gold, 500);
-  assert.equal(chainPkg.purchase.eth, 1.8);
-  assert.equal(GOLD_CONFIG.contractAddressV3, "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d");
-
-  // Otra wallet: el pago simulado sale de USER.
-  const HASH4 = "0x" + "56".repeat(32);
-  mock = directPurchase(pkg);
-  mockTx = mock.tx; mockReceipt = mock.receipt;
-  const otherUser = await handleAction(OTHER, {
-    action: "verify", txHash: HASH4, packageId: "oro_110",
-  }).catch((e) => e);
-  assert.match(String(otherUser.message || otherUser), /wrong_sender/);
 
   // Historial con reloj del servidor.
   const hist2 = await handleAction(USER, { action: "history" });
@@ -440,10 +390,9 @@ global.fetch = async (url, opts = {}) => {
   );
   assertTxFresh(Date.now() - 5 * 60_000, Date.now());
 
-  // LIBRO MAYOR (v0.134): primera sincronización registra el
-  // saldo actual como inicial verificado + compras sin aplicar;
-  // después lo ganado se acredita con tope por tiempo y editar
-  // la partida (saldo cliente inflado) no da oro.
+  // LIBRO MAYOR (v0.183, C2): el saldo inicial NO acepta lo
+  // declarado (ni 100000): 10 de partida + compras verificadas
+  // sin aplicar + ganado dentro del allowance inicial (30).
   const ledgerDb = {
     version: 2, balances: {}, intents: {},
     purchases: {
@@ -455,22 +404,38 @@ global.fetch = async (url, opts = {}) => {
   };
   const t0 = Date.now();
   const mig = syncBalanceDb(ledgerDb, USER,
-    { clientBalance: 37, pendingEarned: 0, pendingSpent: 0, snapshot: { hierro: 100 } }, t0);
+    { clientBalance: 100000, pendingEarned: 0, pendingSpent: 0, snapshot: { hierro: 100 } }, t0);
   assert.equal(mig.initial, true);
-  assert.equal(mig.balance, 57);
+  assert.equal(mig.balance, 30); // 10 + 20 verificados, no 100000
   assert.equal(ledgerDb.purchases[HASH_OLD].applied, true);
-  // Una hora después: gana 10 (cabe), gasta 5, y el cliente
-  // dice tener 99999 (editado): el saldo manda el servidor.
-  const sync2 = syncBalanceDb(ledgerDb, USER,
-    { clientBalance: 99999, pendingEarned: 10, pendingSpent: 5, snapshot: { hierro: 200 } },
+  // REGRESIÓN C2: repetir sync en el mismo instante no fabrica
+  // oro. Allowance inicial 30; después 3/h prorrateado.
+  let repeatedCredited = 0;
+  for (let i = 0; i < 50; i++) {
+    const r = syncBalanceDb(ledgerDb, USER,
+      { clientBalance: 99999, pendingEarned: 25, pendingSpent: 0, snapshot: { hierro: 999999 } }, t0);
+    repeatedCredited += r.creditedEarned;
+    assert.ok(r.clamp.hierro === undefined || r.clamp.hierro <= 3600);
+  }
+  assert.equal(repeatedCredited, 30);
+  assert.equal(ledgerDb.balances[USER].balance, 60);
+  // Una hora después solo hay 3 más de allowance.
+  const syncHour = syncBalanceDb(ledgerDb, USER,
+    { clientBalance: 99999, pendingEarned: 100, pendingSpent: 5, snapshot: { hierro: 200 } },
     t0 + 60 * 60_000);
-  assert.equal(sync2.balance, 62);
-  // Salto imposible de ganado en 1 minuto: tope 25+12/h.
-  const sync3 = syncBalanceDb(ledgerDb, USER,
-    { clientBalance: 99999, pendingEarned: 5000, pendingSpent: 0, snapshot: { hierro: 99999999 } },
-    t0 + 61 * 60_000);
-  assert.ok(sync3.creditedEarned <= 26);
-  assert.ok(sync3.clamp.hierro < 99999999);
+  assert.equal(syncHour.creditedEarned, 3);
+  assert.equal(syncHour.balance, 58);
+  // Hierro: repetir el snapshot inflado no sube el tope sin
+  // que pase tiempo (allowance acumulativo, sin suelo).
+  const ironDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+  syncBalanceDb(ironDb, USER, { snapshot: { hierro: 600 } }, t0);
+  for (let i = 0; i < 20; i++) {
+    const r = syncBalanceDb(ironDb, USER, { snapshot: { hierro: 999999 } }, t0);
+    assert.ok(r.clamp.hierro <= 3600);
+  }
+  const ironLater = syncBalanceDb(ironDb, USER,
+    { snapshot: { hierro: 999999 } }, t0 + 60 * 60_000);
+  assert.ok(ironLater.clamp.hierro <= 3600 + 4000);
 
   // ---- V4 desplegado (v0.173): compra con mint y reparto
   // 60/30/10 verificada por PackagePurchased (quote 20 oro =
@@ -544,40 +509,112 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(burnAgain.alreadyCredited, true);
   }
-  // Migración 1:1 una sola vez + tope Fundición 12/día + cola
-  // de quema, sobre un libro limpio.
+  // C3/C4/A4 (v0.183): migración capada y una sola vez,
+  // fundición validada en servidor (sala/nivel/orcos) con tope
+  // diario por nivel, neteo de quema contra derecho sin
+  // mintear y recorte por GGOLD real (doble gasto cerrado).
   {
     const ecoDb = { version: 2, balances: {}, intents: {}, purchases: {} };
     const t = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const fundSnap = { fundicion: { level: 5, playerLevel: 26, qualifiedOrcs: 4 } };
+    // Saldo declarado 1180 ya no registra migración de 1180:
+    // inicial = 10 + fundición aceptada (12, tope nivel 5).
     const first = syncBalanceDb(ecoDb, USER, {
       clientBalance: 1180, pendingEarned: 0, pendingSpent: 0,
-      pendingBurnItem: 18, pendingBurnUpgrade: 30,
-      pendingSmelteryMint: 20, snapshot: {},
+      pendingSmelteryMint: 20, snapshot: fundSnap,
     }, t);
-    assert.equal(first.economy.migrationEntitlement, 1180);
     assert.equal(first.acceptedSmelteryMint, 12);
+    assert.equal(first.balance, 22);
+    assert.equal(first.economy.migrationEntitlement, 10);
     assert.equal(first.economy.pendingSmelteryMint, 12);
-    assert.equal(first.economy.pendingBurnItem, 18);
-    assert.equal(first.economy.pendingBurnUpgrade, 30);
-    // Segunda sync el mismo día: migración no cambia y el tope
-    // diario ya no acepta más mint de Fundición.
+    // Mismo día: tope diario agotado; migración no cambia.
     const second = syncBalanceDb(ecoDb, USER, {
       clientBalance: 2000, pendingEarned: 0, pendingSpent: 0,
-      pendingBurnItem: 0, pendingBurnUpgrade: 0,
-      pendingSmelteryMint: 8, snapshot: {},
+      pendingSmelteryMint: 8, snapshot: fundSnap,
     }, t + 60_000);
-    assert.equal(second.economy.migrationEntitlement, 1180);
     assert.equal(second.acceptedSmelteryMint, 0);
-    // Al día siguiente vuelve a aceptar hasta 12.
-    const third = syncBalanceDb(ecoDb, USER, {
-      clientBalance: 2000, pendingEarned: 0, pendingSpent: 0,
-      pendingSmelteryMint: 8, snapshot: {},
-    }, t + 24 * 60 * 60_000);
-    assert.equal(third.acceptedSmelteryMint, 8);
-    assert.equal(third.economy.pendingSmelteryMint, 20);
+    assert.equal(second.economy.migrationEntitlement, 10);
+    // Sin requisitos (sin sala/nivel/orcos) acepta 0 (A4).
+    const noReq = syncBalanceDb(ecoDb, OTHER, {
+      pendingSmelteryMint: 12, snapshot: {},
+    }, t);
+    assert.equal(noReq.acceptedSmelteryMint, 0);
+    const lowLevel = syncBalanceDb(ecoDb, OTHER, {
+      pendingSmelteryMint: 12,
+      snapshot: { fundicion: { level: 5, playerLevel: 14, qualifiedOrcs: 4 } },
+    }, t + 1000);
+    assert.equal(lowLevel.acceptedSmelteryMint, 0);
+    // Gastar netea contra derecho sin mintear: gastar 15 con
+    // quema reportada cancela fundición (12) + migración (3),
+    // sin exigir firma y sin dejar quema pendiente.
+    const spend = syncBalanceDb(ecoDb, USER, {
+      pendingEarned: 0, pendingSpent: 15,
+      pendingBurnItem: 15, pendingBurnUpgrade: 0, snapshot: fundSnap,
+    }, t + 120_000);
+    assert.equal(spend.balance, 7);
+    assert.equal(spend.nettedBurn, 15);
+    assert.equal(spend.economy.pendingBurnItem, 0);
+    assert.equal(spend.economy.pendingSmelteryMint, 0);
+    assert.equal(spend.economy.migrationEntitlement, 7);
+    // Doble gasto: si el jugador mueve GGOLD fuera, el saldo
+    // del juego se recorta al reclamo (GGOLD + derecho - quema).
+    const claimDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+    syncBalanceDb(claimDb, USER, { snapshot: {} }, t, { ggoldBalance: 0 });
+    // Compra V4 ya minteada entra en saldo y en GGOLD: sin recorte.
+    claimDb.balances[USER].balance = 250;
+    const claimOk = syncBalanceDb(claimDb, USER, { snapshot: {} }, t + 1000,
+      { ggoldBalance: 240 });
+    assert.equal(claimOk.balance, 250); // 240 GGOLD + 10 migración
+    const claimCut = syncBalanceDb(claimDb, USER, { snapshot: {} }, t + 2000,
+      { ggoldBalance: 0 });
+    assert.equal(claimCut.balance, 10); // vendió/movió los GGOLD
+    assert.equal(claimCut.claimBalance, 10);
+    // Migración capada a 10000 aunque el libro venga inflado.
+    const capDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+    capDb.balances[USER] = {
+      balance: 500000, lastSyncAt: t, totalEarned: 0, totalSpent: 0,
+      totalPurchased: 0, earnAllowance: 0, ironAllowance: 0,
+      lastSnapshot: null, economy: {},
+    };
+    const capped = syncBalanceDb(capDb, USER, { snapshot: {} }, t,
+      { ggoldBalance: 0 });
+    assert.equal(capped.economy.migrationEntitlement, 10000);
+    assert.equal(capped.balance, 10000);
+  }
+  // A5: Blob que siempre responde 412 -> blob_conflict y
+  // NUNCA una escritura sin x-if-match.
+  {
+    const realFetch = global.fetch;
+    let unconditionalWrites = 0;
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes("private.blob.vercel-storage.com")) {
+        return new Response(JSON.stringify({ version: 2, balances: {}, purchases: {}, intents: {} }), {
+          status: 200, headers: { etag: '"e1"' },
+        });
+      }
+      if (u.includes("vercel.com/api/blob")) {
+        if (!opts.headers || !opts.headers["x-if-match"])
+          unconditionalWrites++;
+        return new Response("conflict", { status: 412 });
+      }
+      throw new Error("fetch no simulado: " + u);
+    };
+    await assert.rejects(mutateDb((db) => { db.x = 1; return {}; }),
+      /blob_conflict/);
+    assert.equal(unconditionalWrites, 0);
+    global.fetch = realFetch;
+  }
+  // Rate-limit: la llamada 31 en un minuto se corta.
+  {
+    let limitedAt = null;
+    for (let i = 0; i < 40; i++) {
+      if (rateLimited("test:wallet", 30, 1_000_000)) { limitedAt = i; break; }
+    }
+    assert.equal(limitedAt, 30);
   }
 
-  console.log("OK gold.test.js: sesión por firma, V4 desplegado (PackagePurchased 60/30/10, quema registrada idempotente, migración 1:1 una vez, tope Fundición 12/día), V3/transferencia/V2 anteriores verificados; SIN limite diario de compra en servidor");
+  console.log("OK gold.test.js v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

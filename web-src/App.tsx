@@ -860,13 +860,12 @@ export function App() {
   // que aún no estén anotadas por hash (idempotencia doble: el
   // servidor guarda la compra por hash y la partida anota los
   // hashes ya sumados; el mismo pago nunca acredita dos veces).
-  // Libro mayor de oro en servidor (v0.134, crítico 1): el
-  // saldo autoritativo vive en /api/gold. Se sincroniza al
-  // entrar, cada minuto y tras comprar: envía lo ganado/
-  // gastado desde la última vez y la partida adopta el saldo
-  // del servidor (editar la partida ya no da oro gratis). La
-  // primera vez el servidor registra el saldo actual como
-  // inicial verificado, sin castigar.
+  // Libro mayor de oro en servidor (v0.134; v0.183 fuente
+  // única sin doble gasto): saldo = GGOLD en wallet + derecho
+  // sin mintear - quema pendiente. Lo ganado se acredita con
+  // allowance prorrateado (lo no acreditado queda pendiente,
+  // no gastable, hasta acreditarse), la quema netea contra el
+  // derecho sin mintear y mover GGOLD fuera recorta el saldo.
   const goldSyncBusyRef = useRef(false);
   const syncGoldLedger = useCallback(async () => {
     const g = gameRef.current;
@@ -887,7 +886,24 @@ export function App() {
         pendingBurnItem: sentBurnItem,
         pendingBurnUpgrade: sentBurnUpgrade,
         pendingSmelteryMint: sentSmeltery,
-        snapshot: { ...g.resources },
+        snapshot: {
+          ...g.resources,
+          // Validación de Fundición en servidor (A4): sala,
+          // nivel de jugador y orcos cualificados/trabajando.
+          fundicion: (() => {
+            const idx = g.cells.findIndex((r) => r?.type === "fundicion");
+            const room = idx >= 0 ? g.cells[idx] : null;
+            const workers = idx >= 0 ? roomOrcs(g, idx) : [];
+            return {
+              level: room?.level ?? 0,
+              playerLevel: playerLevel(g),
+              qualifiedOrcs: workers.filter(
+                (o) => fundicionOrcCheck(o).ok && !o.down,
+              ).length,
+              workers: workers.length,
+            };
+          })(),
+        },
       });
       if (result.economy) setGoldEconomy(result.economy);
       setGoldServerOffsetMs(result.serverNow - Date.now());
@@ -902,17 +918,29 @@ export function App() {
           0,
           result.balance + earnedDuring - spentDuring,
         );
-        state.goldPendingEarned = Math.max(0, earnedDuring);
+        // Lo ganado no acreditado por el allowance queda
+        // pendiente (no gastable) para la siguiente sync.
+        state.goldPendingEarned = Math.max(
+          0,
+          (state.goldPendingEarned ?? 0) - result.creditedEarned,
+        );
         state.goldPendingSpent = Math.max(0, spentDuring);
-        // Colas V4: la quema reportada ya vive en el servidor
-        // (se conserva lo acumulado durante la petición) y del
-        // mint de Fundición solo sale lo aceptado con el tope.
-        state.goldPendingBurnItem = Math.max(
+        // Quema pendiente autoritativa del servidor (tras
+        // netear contra derecho sin mintear) + lo acumulado
+        // durante la petición. Del mint de Fundición solo sale
+        // lo aceptado con el tope diario validado.
+        const burnItemDuring = Math.max(
           0, (state.goldPendingBurnItem ?? 0) - sentBurnItem,
         );
-        state.goldPendingBurnUpgrade = Math.max(
+        const burnUpgradeDuring = Math.max(
           0, (state.goldPendingBurnUpgrade ?? 0) - sentBurnUpgrade,
         );
+        state.goldPendingBurnItem =
+          (result.economy?.pendingBurnItem ?? 0) + burnItemDuring;
+        state.goldPendingBurnUpgrade =
+          (result.economy?.pendingBurnUpgrade ?? 0) + burnUpgradeDuring;
+        const ggold = result.ggoldBalance ?? result.economy?.ggoldBalance;
+        if (typeof ggold === "number") state.ggoldBalance = ggold;
         state.goldPendingSmelteryMint = Math.max(
           0,
           (state.goldPendingSmelteryMint ?? 0) -
@@ -1854,7 +1882,7 @@ export function App() {
             </p>
             {offline.slept && (
               <p className="mt-3 border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-2 text-center text-lg leading-5 text-[#ffcd75]" role="alert">
-                {t(lang, "offlineSlept")}
+                {t(lang, "offlineSlept", { n: offline.reassigned ?? 0 })}
               </p>
             )}
             <p className="mt-1.5 text-center text-base leading-5 text-[#8fa3c9]">
@@ -4441,12 +4469,24 @@ function EconomyPrototypePanel({
       : pool,
     110,
   );
-  const pendingBurnItem =
-    (game.goldPendingBurnItem ?? 0) + (economy?.pendingBurnItem ?? 0);
-  const pendingBurnUpgrade =
-    (game.goldPendingBurnUpgrade ?? 0) + (economy?.pendingBurnUpgrade ?? 0);
-  const pendingSmeltery =
-    (game.goldPendingSmelteryMint ?? 0) + (economy?.pendingSmelteryMint ?? 0);
+  // La cola local ya incluye la del servidor tras sincronizar
+  // (v0.183): se muestra el máximo, nunca la suma.
+  const pendingBurnItem = Math.max(
+    game.goldPendingBurnItem ?? 0, economy?.pendingBurnItem ?? 0,
+  );
+  const pendingBurnUpgrade = Math.max(
+    game.goldPendingBurnUpgrade ?? 0, economy?.pendingBurnUpgrade ?? 0,
+  );
+  const pendingSmeltery = Math.max(
+    game.goldPendingSmelteryMint ?? 0, economy?.pendingSmelteryMint ?? 0,
+  );
+  const unmintedEntitlement = Math.max(
+    0,
+    ((economy?.migrationEntitlement ?? game.goldMigrationEntitlement ?? 0) -
+      (economy?.migrationMinted ?? 0)) +
+      Math.max(0, (economy?.earnedEntitlement ?? 0) - (economy?.earnedMinted ?? 0)) +
+      (economy?.pendingSmelteryMint ?? 0),
+  );
   const migration =
     economy?.migrationEntitlement ?? game.goldMigrationEntitlement ?? null;
   const fmtGold = (n: number) =>
@@ -4469,15 +4509,9 @@ function EconomyPrototypePanel({
       const hash = await burnGoldOnChain(kind, amount, walletAddress);
       await waitForReceipt(hash);
       const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
-      // La cola total suma local + servidor y el servidor ya
-      // descontó su parte al verificar: a la partida solo se le
-      // descuenta lo que excedía la cola del servidor, para no
-      // perder quema pendiente sin quemar (auditoría v0.173).
-      const serverPending =
-        kind === "item"
-          ? (economy?.pendingBurnItem ?? 0)
-          : (economy?.pendingBurnUpgrade ?? 0);
-      onBurned(kind, Math.max(0, amount - serverPending), serverEconomy);
+      // La cola local incluye la del servidor (v0.183): lo
+      // quemado sale entero de la cola local.
+      onBurned(kind, amount, serverEconomy);
       setBurnMsg(t(lang, "econBurnDone", { n: fmtGold(amount) }));
       void loadChain();
     } catch (e) {
@@ -4550,6 +4584,30 @@ function EconomyPrototypePanel({
             minted: fmtGold(chain.totalMinted),
             pkg: fmtGold(chain.packageMinted),
             sme: fmtGold(chain.smelteryMinted),
+          })}
+        </p>
+      )}
+      {chain && (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "econCoverage", {
+            eth: fmtEthAmount(chain.contractEthBalance, lang),
+            pct: chain.coverageRatio === null
+              ? "—"
+              : fmtGold(chain.coverageRatio * 100),
+          })}
+        </p>
+      )}
+      {chain && walletAddress && (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "econClaim", {
+            ggold: fmtGold(chain.playerGgold),
+            unminted: fmtGold(unmintedEntitlement),
+            burn: fmtGold(pendingBurnItem + pendingBurnUpgrade),
+            claim: fmtGold(Math.max(
+              0,
+              chain.playerGgold + unmintedEntitlement -
+                pendingBurnItem - pendingBurnUpgrade,
+            )),
           })}
         </p>
       )}
@@ -5672,6 +5730,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "18:01",
+    title: { es: "v0.183 — Auditoría corregida", en: "v0.183 — Audit fixed" },
+    body: {
+      es: "Cerrados los exploits de oro gratis y el doble gasto, nivel 15 alcanzable, pool con venta y descuento, misiones y XP reescaladas.",
+      en: "Free-gold exploits and double spending closed, level 15 reachable, pool with selling and discount, missions and XP rescaled.",
+    },
+  },
   {
     date: "2026-12-21", time: "17:38",
     title: { es: "v0.173 — Economía del oro activa en testnet", en: "v0.173 — Gold economy live on testnet" },

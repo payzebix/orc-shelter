@@ -35,6 +35,16 @@
 -- misma capa, sin re-pegar SQL. Re-pegar este archivo es
 -- OPCIONAL: solo actualiza comentarios y el nombre enmascarado.
 --
+-- v0.183 (auditoría 2026-12-21, A4/A6/C2): reporte con
+-- allowance acumulativo prorrateado (4000/h, banco máx. 8000,
+-- sin suelo por llamada), tope global por referidor (10000 de
+-- hierro generado/día entre todos sus referidos) y tope global
+-- de bienvenidas (50/día). La entrega única de bienvenida y
+-- reclamos la marca api/referrals.js antes de responder
+-- (welcomeClaimed/claimApplied), así borrar ids locales no
+-- reaplica recompensas. Re-pegar este archivo actualiza la vía
+-- Supabase; la vía Blob ya lo aplica sin re-pegar.
+--
 -- Seguridad: RLS activado en las tres tablas y SIN políticas
 -- públicas: nadie puede leer ni escribir con la clave anon. Solo
 -- el servidor (función /api/referrals de Vercel) accede, con la
@@ -79,7 +89,10 @@ alter table public.ghorzun_welcome
 alter table public.ghorzun_users
   add column if not exists credited_day date,
   add column if not exists credited_today numeric not null default 0,
-  add column if not exists welcome_deferred boolean not null default false;
+  add column if not exists welcome_deferred boolean not null default false,
+  add column if not exists generated_allowance numeric,
+  add column if not exists credited_global_day date,
+  add column if not exists credited_global_today numeric not null default 0;
 
 create table if not exists public.ghorzun_claims (
   id uuid primary key,
@@ -285,7 +298,9 @@ begin
        and (select count(*) from public.ghorzun_users r
             join public.ghorzun_welcome rw on rw.user_id = r.user_id
             where r.referred_by = u.referred_by
-              and rw.created_at >= date_trunc('day', now() at time zone 'utc')) < 3 then
+              and rw.created_at >= date_trunc('day', now() at time zone 'utc')) < 3
+       and (select count(*) from public.ghorzun_welcome
+            where created_at >= date_trunc('day', now() at time zone 'utc')) < 50 then
       insert into public.ghorzun_welcome (user_id, id, gold, item_id, tranches)
       values (p_user_id, gen_random_uuid(),
         100 + floor(random() * 2401)::integer,
@@ -314,7 +329,9 @@ begin
         if (select count(*) from public.ghorzun_users r
             join public.ghorzun_welcome rw on rw.user_id = r.user_id
             where r.referred_by = referrer_id
-              and rw.created_at >= date_trunc('day', now() at time zone 'utc')) >= 3 then
+              and rw.created_at >= date_trunc('day', now() at time zone 'utc')) >= 3
+           or (select count(*) from public.ghorzun_welcome
+               where created_at >= date_trunc('day', now() at time zone 'utc')) >= 50 then
           update public.ghorzun_users set welcome_deferred = true
             where user_id = p_user_id;
           ref_error := 'ref_daily_cap';
@@ -335,7 +352,8 @@ begin
     end if;
     if u.gold_reported is null then
       update public.ghorzun_users
-        set gold_reported = total, gold_reported_at = now()
+        set gold_reported = total, gold_reported_at = now(),
+            generated_allowance = 2000
         where user_id = p_user_id;
     else
       delta := total - u.gold_reported;
@@ -352,15 +370,33 @@ begin
             where user_id = p_user_id;
           u.credited_today := 0;
         end if;
-        credited := least(delta, 500 + 1000 * hours,
-                          greatest(0, 2000 - u.credited_today));
+        -- Allowance acumulativo sin suelo por llamada (v0.183)
+        -- + tope global por referidor entre todos sus referidos.
+        u.generated_allowance := least(8000,
+          coalesce(u.generated_allowance, 2000) + 4000 * hours);
+        select credited_global_day, credited_global_today
+          into u.credited_global_day, u.credited_global_today
+          from public.ghorzun_users
+          where user_id = u.referred_by for update;
+        if u.credited_global_day is distinct from
+             (now() at time zone 'utc')::date then
+          u.credited_global_today := 0;
+        end if;
+        credited := least(delta, greatest(0, u.generated_allowance),
+                          greatest(0, 2000 - u.credited_today),
+                          greatest(0, 10000 - coalesce(u.credited_global_today, 0)));
         update public.ghorzun_users
-          set credited_today = credited_today + credited
+          set credited_today = credited_today + credited,
+              generated_allowance = greatest(0, least(8000,
+                coalesce(generated_allowance, 2000) + 4000 * hours) - credited)
           where user_id = p_user_id;
         earn := credited * 0.05;
         update public.ghorzun_users set
           pending = round(pending + earn, 2),
-          total_earned = round(total_earned + earn, 2)
+          total_earned = round(total_earned + earn, 2),
+          credited_global_day = (now() at time zone 'utc')::date,
+          credited_global_today =
+            coalesce(u.credited_global_today, 0) + credited
           where user_id = u.referred_by;
         if found then
           update public.ghorzun_users set
