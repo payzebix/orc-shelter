@@ -97,11 +97,12 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  burnGoldOnChain, clearPendingGoldPurchase,
+  burnGoldOnChain, claimMigrationOnChain, clearPendingGoldPurchase,
   confirmGoldApplied, estimateTransferGasWei, explorerTxUrl,
   fetchContractPackages, fetchEconomyChainState, fetchGoldHistory,
   fetchWalletBalances, loadPendingGoldPurchase, payGoldPackage,
-  registerGoldIntent, syncGoldBalance, verifyEconomyTx,
+  quoteSellGold, registerGoldIntent, sellGoldOnChain,
+  syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
   type EconomyChainState, type GoldEconomyServerState,
   type GoldPurchase,
@@ -110,7 +111,8 @@ import {
   GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
 } from "./game/gold-config";
 import {
-  GOLD_ECONOMY_PROTOTYPE, initialPoolState, quotePackage, simulateBurn,
+  GOLD_ECONOMY_PROTOTYPE, GOLD_ECONOMY_V5, initialPoolState,
+  quotePackage, simulateBurn,
   simulateBuyPackage, simulateSmelteryMint, spotPriceEth,
   type EconomyPoolState,
 } from "./game/economy";
@@ -1868,76 +1870,122 @@ export function App() {
       )}
 
       {offline && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-4">
-          <div className="px-frame px-rise w-full max-w-sm bg-[#1e1845] p-4" style={{ ["--frame" as string]: "#ffcd75" }}>
-            <h2 className="font-pixel text-center text-[11px] leading-5 text-[#ffcd75]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-3 py-3">
+          {/* Anuncio offline compacto (v0.184, captura del
+              usuario: el panel ocupaba casi toda la pantalla y
+              la lista de subidas de nivel se salía por abajo).
+              Panel centrado con altura máxima de la pantalla,
+              contenido con scroll interno y botón de cerrar
+              siempre visible; recursos en filas cortas de dos
+              columnas y subidas resumidas por nivel. */}
+          <div
+            className="px-frame px-rise flex max-h-full w-full max-w-md flex-col bg-[#1e1845] p-3 sm:p-4"
+            style={{ ["--frame" as string]: "#ffcd75" }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, "whileAway")}
+          >
+            <h2 className="font-pixel shrink-0 text-center text-[11px] leading-5 text-[#ffcd75]">
               {t(lang, "whileAway")}
             </h2>
-            <p className="mt-2 text-center text-xl leading-6 text-[#cdbcf5]">
+            <p className="mt-1 shrink-0 text-center text-lg leading-5 text-[#cdbcf5]">
               {t(lang, "awayWork", {
                 time: offline.minutes >= 60
                   ? `${Math.floor(offline.minutes / 60)} h ${Math.round(offline.minutes % 60)} min`
                   : `${Math.round(offline.minutes)} min`,
               })}
             </p>
-            {offline.slept && (
-              <p className="mt-3 border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-2 text-center text-lg leading-5 text-[#ffcd75]" role="alert">
-                {t(lang, "offlineSlept", { n: offline.reassigned ?? 0 })}
+            <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1">
+              {offline.slept && (
+                <p className="border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1.5 text-center text-base leading-5 text-[#ffcd75]" role="alert">
+                  {t(lang, "offlineSlept", { n: offline.reassigned ?? 0 })}
+                </p>
+              )}
+              <p className="mt-1 text-center text-sm leading-4 text-[#8fa3c9]">
+                {t(lang, "offlineCapNote")}
               </p>
-            )}
-            <p className="mt-1.5 text-center text-base leading-5 text-[#8fa3c9]">
-              {t(lang, "offlineCapNote")}
-            </p>
-            <ul className="mt-3 space-y-1.5">
-              {(Object.keys(offline.gains) as Resource[]).map((r) => (
-                <li key={r} className="flex items-center justify-between text-xl">
-                  <span className="flex items-center gap-2">
-                    <PxIcon name={r} size={20} /> {resourceName(lang, r)}
-                  </span>
-                  <span className={offline.gains[r] >= 0 ? "text-[#a7f070]" : "text-[#b13e53]"}>
-                    {offline.gains[r] >= 0 ? "+" : "−"}{fmt(Math.abs(offline.gains[r]), lang)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            {offline.xpGained > 0 && (
-              <p className="mt-2 text-center text-lg leading-5 text-[#cdbcf5]">
-                {t(lang, "offlineXp", { xp: fmt(offline.xpGained, lang) })}
-                {offline.levelUps.length > 0 &&
-                  ` · ${offline.levelUps.map((u) => `${u.name} → ${t(lang, "levelShort")} ${u.level}`).join(", ")}`}
-              </p>
-            )}
-            {offline.notes.length > 0 && (
-              <ul className="mt-2 space-y-1">
-                {offline.notes.map((note, i) => (
-                  <li key={i} className="border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1.5 text-lg leading-5 text-[#ffcd75]">
-                    {engineText(lang, note)}
+              <ul className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1">
+                {(Object.keys(offline.gains) as Resource[]).map((r) => (
+                  <li key={r} className="flex items-center justify-between gap-2 text-lg leading-5">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <PxIcon name={r} size={18} />
+                      <span className="truncate">{resourceName(lang, r)}</span>
+                    </span>
+                    <span className={offline.gains[r] >= 0 ? "text-[#a7f070]" : "text-[#ff8fa3]"}>
+                      {offline.gains[r] >= 0 ? "+" : "−"}{fmt(Math.abs(offline.gains[r]), lang)}
+                    </span>
                   </li>
                 ))}
               </ul>
-            )}
-            {offline.trained.length > 0 && (
-              <div className="mt-3 border-t-2 border-[#4a5fc9] pt-2">
-                <p className="text-center text-lg leading-5 text-[#cdbcf5]">
-                  {t(lang, "offlineTrained")}
-                </p>
-                <ul className="mt-1 space-y-0.5">
-                  {offline.trained.map((tr, i) => (
-                    <li key={i} className="flex items-center justify-between text-xl">
-                      <span>{tr.name}</span>
-                      <span className="text-[#a7f070]">
-                        +{tr.amount} {statCode(lang, tr.stat)}
-                        {tr.cost > 0 && <span className="text-[#ffcd75]"> −{tr.cost}</span>}
-                      </span>
+              {offline.xpGained > 0 && (
+                <div className="mt-2 text-center">
+                  <p className="text-lg leading-5 text-[#cdbcf5]">
+                    {t(lang, "offlineXp", { xp: fmt(offline.xpGained, lang) })}
+                  </p>
+                  {offline.levelUps.length > 0 && (
+                    <>
+                      <p className="mt-0.5 text-lg leading-5 text-[#ffcd75]">
+                        {t(lang, "offlineLevelUps", { n: offline.levelUps.length })}
+                        {" · "}
+                        {[...offline.levelUps.reduce(
+                          (byLevel, u) => byLevel.set(
+                            u.level, (byLevel.get(u.level) ?? 0) + 1,
+                          ),
+                          new Map<number, number>(),
+                        ).entries()]
+                          .sort((a, b) => b[0] - a[0])
+                          .map(([level, count]) =>
+                            `${t(lang, "levelShort")} ${level} ×${count}`)
+                          .join(" · ")}
+                      </p>
+                      <p className="mt-0.5 text-base leading-5 text-[#8fa3c9]">
+                        {offline.levelUps.slice(0, 3)
+                          .map((u) => `${u.name} → ${t(lang, "levelShort")} ${u.level}`)
+                          .join(", ")}
+                        {offline.levelUps.length > 3 &&
+                          `, ${t(lang, "offlineAndMore", { n: offline.levelUps.length - 3 })}`}
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+              {offline.notes.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {offline.notes.map((note, i) => (
+                    <li key={i} className="border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1 text-base leading-5 text-[#ffcd75]">
+                      {engineText(lang, note)}
                     </li>
                   ))}
                 </ul>
-              </div>
-            )}
+              )}
+              {offline.trained.length > 0 && (
+                <div className="mt-2 border-t-2 border-[#4a5fc9] pt-1.5">
+                  <p className="text-center text-base leading-5 text-[#cdbcf5]">
+                    {t(lang, "offlineTrained")}
+                  </p>
+                  <ul className="mt-0.5 grid grid-cols-2 gap-x-4">
+                    {offline.trained.slice(0, 6).map((tr, i) => (
+                      <li key={i} className="flex items-center justify-between gap-2 text-lg leading-5">
+                        <span className="truncate">{tr.name}</span>
+                        <span className="text-[#a7f070]">
+                          +{tr.amount} {statCode(lang, tr.stat)}
+                          {tr.cost > 0 && <span className="text-[#ffcd75]"> −{tr.cost}</span>}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {offline.trained.length > 6 && (
+                    <p className="text-center text-base leading-5 text-[#8fa3c9]">
+                      {t(lang, "offlineAndMore", { n: offline.trained.length - 6 })}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setOffline(null)}
-              className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+              className="px-btn font-pixel mt-3 w-full shrink-0 bg-[#38b764] py-2.5 text-[10px] text-[#100c26]"
             >
               {t(lang, "workBtn")}
             </button>
@@ -2185,6 +2233,17 @@ export function App() {
               onPurchases={applyGoldPurchases}
               onRefreshHistory={() => void refreshGoldHistory()}
               economy={goldEconomy}
+              onSold={(amount, economy) => {
+                if (economy) setGoldEconomy(economy);
+                update((state) => {
+                  state.resources.oro = Math.max(
+                    0, state.resources.oro - amount,
+                  );
+                  state.ggoldBalance = Math.max(
+                    0, (state.ggoldBalance ?? 0) - amount,
+                  );
+                });
+              }}
               onBurned={(kind, amount, economy) => {
                 if (economy) setGoldEconomy(economy);
                 update((state) => {
@@ -4421,13 +4480,15 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
-// Panel de economía V4 (v0.173, desplegado): datos REALES de la
-// cadena (precio spot, supply, quemado, liquidez, reservas,
-// GGOLD del jugador), quema pendiente firmable, cola de mint de
-// Fundición y migración 1:1 registrada; debajo, el simulador
-// con la misma matemática del contrato (game/economy.ts).
+// Panel de economía V5 (v0.184, desplegado y activo): datos
+// REALES de la cadena (precio spot, supply con cap, quemado,
+// liquidez, reservas de precio, cobertura real, GGOLD del
+// jugador), quema forzada pendiente firmable, venta/redención
+// al pool, reclamo de migración registrada en cadena, cola de
+// mint de Fundición y migración 1:1; debajo, el simulador con
+// la misma matemática del contrato (game/economy.ts).
 function EconomyPrototypePanel({
-  game, lang, walletAddress, economy, onBurned,
+  game, lang, walletAddress, economy, onBurned, onSold,
 }: {
   game: GameState;
   lang: Lang;
@@ -4438,13 +4499,22 @@ function EconomyPrototypePanel({
     amount: number,
     economy: GoldEconomyServerState | null,
   ) => void;
+  onSold: (
+    amount: number,
+    economy: GoldEconomyServerState | null,
+  ) => void;
 }) {
   const [pool, setPool] = useState<EconomyPoolState>(() => initialPoolState());
   const [chain, setChain] = useState<EconomyChainState | null>(null);
   const [chainError, setChainError] = useState<string | null>(null);
   const [burnBusy, setBurnBusy] = useState<"item" | "upgrade" | null>(null);
   const [burnMsg, setBurnMsg] = useState<string | null>(null);
+  const [sellAmount, setSellAmount] = useState("20");
+  const [sellQuoteEth, setSellQuoteEth] = useState<number | null>(null);
+  const [sellBusy, setSellBusy] = useState(false);
+  const [claimBusy, setClaimBusy] = useState(false);
   const proto = GOLD_ECONOMY_PROTOTYPE;
+  const v5 = GOLD_ECONOMY_V5;
   const loadChain = useCallback(async () => {
     try {
       setChain(await fetchEconomyChainState(walletAddress));
@@ -4523,6 +4593,80 @@ function EconomyPrototypePanel({
       );
     } finally {
       setBurnBusy(null);
+    }
+  };
+  const sellGoldAmount = Math.min(
+    Math.max(0, Number(sellAmount.replace(",", ".")) || 0),
+    240,
+  );
+  useEffect(() => {
+    if (!(sellGoldAmount > 0)) {
+      setSellQuoteEth(null);
+      return;
+    }
+    let alive = true;
+    quoteSellGold(sellGoldAmount)
+      .then((eth) => { if (alive) setSellQuoteEth(eth); })
+      .catch(() => { if (alive) setSellQuoteEth(null); });
+    return () => { alive = false; };
+  }, [sellGoldAmount]);
+  const onSell = async () => {
+    if (!walletAddress || sellBusy || !(sellGoldAmount > 0)) return;
+    const amount = Math.min(sellGoldAmount, chain?.playerGgold ?? 0);
+    if (amount <= 0.000001) {
+      setBurnMsg(t(lang, "econSellNoGgold"));
+      return;
+    }
+    setSellBusy(true);
+    setBurnMsg(null);
+    try {
+      const { hash, ethOut } = await sellGoldOnChain(amount, walletAddress);
+      await waitForReceipt(hash);
+      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      onSold(amount, serverEconomy);
+      setBurnMsg(t(lang, "econSellDone", {
+        n: fmtGold(amount), eth: fmtEthAmount(ethOut, lang),
+      }));
+      void loadChain();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setBurnMsg(
+        message.startsWith("signing_rejected")
+          ? t(lang, "buyGoldSigningRejected")
+          : message,
+      );
+    } finally {
+      setSellBusy(false);
+    }
+  };
+  const migrationClaimable = chain
+    ? Math.max(
+        0,
+        chain.migrationEntitlementOnChain - chain.migrationClaimedOnChain,
+      )
+    : 0;
+  const onClaimMigration = async () => {
+    if (!walletAddress || claimBusy || migrationClaimable <= 0.000001) return;
+    setClaimBusy(true);
+    setBurnMsg(null);
+    try {
+      const hash = await claimMigrationOnChain(migrationClaimable);
+      await waitForReceipt(hash);
+      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      if (serverEconomy) onSold(0, serverEconomy);
+      setBurnMsg(t(lang, "econClaimMigrationDone", {
+        n: fmtGold(migrationClaimable),
+      }));
+      void loadChain();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setBurnMsg(
+        message.startsWith("signing_rejected")
+          ? t(lang, "buyGoldSigningRejected")
+          : message,
+      );
+    } finally {
+      setClaimBusy(false);
     }
   };
   const stat = (label: string, value: string, color: string) => (
@@ -4679,6 +4823,69 @@ function EconomyPrototypePanel({
           </div>
         </>
       )}
+      {chain && chain.migrationRegisteredOnChain && (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "econMigrationOnChain", {
+            n: fmtGold(chain.migrationEntitlementOnChain),
+            claimed: fmtGold(chain.migrationClaimedOnChain),
+          })}
+        </p>
+      )}
+      {migrationClaimable > 0.000001 && (
+        <div className="mt-1.5 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={`${simBtn} bg-[#38b764]`}
+            disabled={!walletAddress || claimBusy}
+            aria-label={t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) })}
+            onClick={() => void onClaimMigration()}
+          >
+            {pxText(t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) }))}
+          </button>
+        </div>
+      )}
+      {chain && chain.playerLegacyGgold > 0.000001 && (
+        <p className="mt-1 text-lg leading-5 text-[#8fa3c9]">
+          {t(lang, "econLegacyGgold", { n: fmtGold(chain.playerLegacyGgold) })}
+        </p>
+      )}
+      <p className="font-pixel mt-3 text-[8px] leading-4 text-[#ffcd75]">
+        {pxText(t(lang, "econSellTitle"))}
+      </p>
+      <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+        {t(lang, "econSellBody")}
+      </p>
+      {sellQuoteEth !== null && sellGoldAmount > 0 && (
+        <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+          {t(lang, "econSellQuote", {
+            gold: fmtGold(sellGoldAmount),
+            eth: fmtEthAmount(sellQuoteEth, lang),
+            pool: fmtEthAmount(chain?.contractEthBalance ?? 0, lang),
+          })}
+        </p>
+      )}
+      <div className="mt-1.5 flex flex-wrap items-stretch gap-2">
+        <input
+          type="number"
+          inputMode="decimal"
+          min="0"
+          max="240"
+          step="1"
+          value={sellAmount}
+          onChange={(e) => setSellAmount(e.target.value)}
+          aria-label={t(lang, "econSellAmountAria")}
+          className="font-pixel w-24 border-[3px] border-black bg-[#100c26] px-2 py-2 text-center text-[10px] text-[#ffcd75]"
+        />
+        <button
+          type="button"
+          className={`${simBtn} bg-[#f2b83b]`}
+          disabled={!walletAddress || sellBusy || !(sellGoldAmount > 0)}
+          aria-label={t(lang, "econSellBtn", { n: fmtGold(sellGoldAmount) })}
+          onClick={() => void onSell()}
+        >
+          {pxText(t(lang, "econSellBtn", { n: fmtGold(sellGoldAmount) }))}
+        </button>
+      </div>
       {burnMsg && (
         <p className="mt-1.5 text-lg leading-5 text-[#a7f070]" role="status">
           {burnMsg}
@@ -4686,16 +4893,16 @@ function EconomyPrototypePanel({
       )}
       <p className="mt-2 break-all text-base leading-5 text-[#8fa3c9]">
         {t(lang, "econContracts", {
-          token: proto.tokenAddress,
-          economy: proto.economyAddress,
+          token: v5.tokenAddress,
+          economy: v5.economyAddress,
         })}{" "}
         <a
-          href={`${GOLD_PURCHASE_CONFIG.explorerUrl}/address/${proto.economyAddress}`}
+          href={`${GOLD_PURCHASE_CONFIG.explorerUrl}/address/${v5.economyAddress}`}
           target="_blank"
           rel="noreferrer"
           className="text-[#5ce1ff] underline"
         >
-          {shortAddress(proto.economyAddress)}
+          {shortAddress(v5.economyAddress)}
         </a>
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -4753,7 +4960,7 @@ function GoldShopSheet({
   game, lang, walletAddress, chainId, referrerAddress,
   onConnectWallet, onSwitchChain,
   purchases, serverOffsetMs, historyError, historyBusy,
-  onPurchases, onRefreshHistory, economy, onBurned,
+  onPurchases, onRefreshHistory, economy, onBurned, onSold,
 }: {
   game: GameState;
   lang: Lang;
@@ -4775,24 +4982,28 @@ function GoldShopSheet({
     amount: number,
     economy: GoldEconomyServerState | null,
   ) => void;
+  onSold: (
+    amount: number,
+    economy: GoldEconomyServerState | null,
+  ) => void;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
-  // Paquetes y cotización exacta del V4 desplegado (v0.173):
+  // Paquetes y cotización exacta del V5 desplegado (v0.184):
   // la tienda lee la cadena y, si la lectura falla, pausa la
   // compra antes que cobrar un precio viejo.
   const [chainPackages, setChainPackages] = useState<GoldPackage[] | null>(null);
   const [packagesError, setPackagesError] = useState(false);
-  const packagesLoading = Boolean(cfg.prototypeEconomyAddress) &&
+  const packagesLoading = Boolean(cfg.v5EconomyAddress) &&
     chainPackages === null && !packagesError;
   const packages = chainPackages ?? cfg.packages;
   useEffect(() => {
-    if (!cfg.prototypeEconomyAddress) return;
+    if (!cfg.v5EconomyAddress) return;
     let alive = true;
     fetchContractPackages()
       .then((loaded) => { if (alive && loaded) setChainPackages(loaded); })
       .catch(() => { if (alive) setPackagesError(true); });
     return () => { alive = false; };
-  }, [cfg.prototypeEconomyAddress]);
+  }, [cfg.v5EconomyAddress]);
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
   const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
@@ -5090,7 +5301,7 @@ function GoldShopSheet({
               eth: fmtEthAmount(selected.eth, lang),
               network: cfg.networkName,
               from: shortAddress(walletAddress),
-              contract: shortAddress(cfg.prototypeEconomyAddress),
+              contract: shortAddress(cfg.v5EconomyAddress),
             })}
           </p>
           {selected.liquidityWei && (
@@ -5209,6 +5420,7 @@ function GoldShopSheet({
         walletAddress={walletAddress}
         economy={economy}
         onBurned={onBurned}
+        onSold={onSold}
       />
 
       <h4 className="font-pixel mt-4 text-[9px] leading-4 text-[#cdbcf5]">
@@ -5730,6 +5942,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "18:06",
+    title: { es: "v0.184 — Contrato V5 activo", en: "v0.184 — V5 contract live" },
+    body: {
+      es: "La economía pasa al V5: cap de supply, venta de oro, descuento en paquetes grandes y quema forzada al gastar.",
+      en: "The economy moves to V5: supply cap, gold selling, big-package discount and forced burn when spending.",
+    },
+  },
   {
     date: "2026-12-21", time: "18:01",
     title: { es: "v0.183 — Auditoría corregida", en: "v0.183 — Audit fixed" },

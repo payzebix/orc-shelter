@@ -1,5 +1,7 @@
 // Pruebas de verificación de pago ETH y sesión por wallet.
-// v0.183: regresiones de la auditoría 2026-12-21 (C1 oro
+// v0.184: V5 activo (compra con descuento, venta, quema
+// forzada, mint acotado, V4 legacy con corte y conversión sin
+// doble derecho). v0.183: regresiones de la auditoría (C1 oro
 // gratis 0 ETH declarando v4:2, C2 syncBalance sin saldo
 // declarado ni suelo por llamada, C3 fuente única con recorte
 // por GGOLD, A3 rutas legacy cerradas tras el corte, A4
@@ -13,6 +15,7 @@ const gold = require("./gold.js");
 const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
   assertTxFresh, syncBalanceDb, verifyV4Tx, v4PackageIndex,
+  verifyV5Tx, v5PackageIndex, V4_CREDIT_CUTOFF_MS, V5_DEPLOYED,
   verifyOnChain, LEGACY_CREDIT_CUTOFF_MS, mutateDb, rateLimited } =
   gold._test;
 
@@ -32,9 +35,18 @@ assert.equal(GOLD_CONFIG.pricePerGoldEth, 0.005);
 assert.equal(GOLD_CONFIG.legacyContractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
 assert.equal(GOLD_CONFIG.contractAddressV2, "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0");
 assert.equal(GOLD_CONFIG.contractAddressV3, "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d");
-// Prototipo V4 desplegado (v0.173): GGOLD + economía.
+// Prototipo V4 desplegado (v0.173, legacy) y V5 DESPLEGADO y
+// activo (v0.184): GGOLD V5 + economía V5.
 assert.equal(GOLD_CONFIG.tokenAddress, "0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E");
 assert.equal(GOLD_CONFIG.economyAddressV4, "0xae37105d3462C615C2139A35638f0A3593357568");
+assert.equal(GOLD_CONFIG.tokenAddressV5, "0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D");
+assert.equal(GOLD_CONFIG.economyAddressV5, "0x3Cf20d904715E64d1d76286a984BB8E756736d10");
+assert.equal(GOLD_CONFIG.tokenV5DeployBlock, 74844514);
+assert.equal(GOLD_CONFIG.economyV5DeployBlock, 74844519);
+assert.equal(GOLD_CONFIG.setMinterV5Block, 74844544);
+assert.equal(V5_DEPLOYED, true);
+assert.equal(v5PackageIndex("v5:2"), 2);
+assert.equal(v5PackageIndex("v4:2"), null);
 assert.equal(GOLD_CONFIG.founderWallet, "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924");
 assert.equal(v4PackageIndex("v4:1"), 1);
 assert.equal(v4PackageIndex("contract:1"), null);
@@ -273,8 +285,22 @@ global.fetch = async (url, opts = {}) => {
         ? (JSON.parse(opts.body).params[0].data.startsWith("0x70a08231")
             ? "0x" + mockGgoldWei.toString(16).padStart(64, "0")
             : JSON.parse(opts.body).params[0].data.startsWith("0xc216212a")
-            ? "0x" + (20n * 10n ** 18n).toString(16).padStart(64, "0") +
-              (1).toString(16).padStart(64, "0")
+            ? (() => {
+                const idx = Number(BigInt(
+                  "0x" + JSON.parse(opts.body).params[0].data.slice(10),
+                ));
+                const pkgs = [[20n, 0n], [110n, 909n], [240n, 1667n]];
+                const [g, d] = pkgs[idx] || [20n, 0n];
+                const w = (n) => n.toString(16).padStart(64, "0");
+                // V4 legacy: packages = (oro, activo); V5:
+                // (oro, descuentoBps, activo).
+                const to = String(
+                  JSON.parse(opts.body).params[0].to || "",
+                ).toLowerCase();
+                return to === GOLD_CONFIG.economyAddressV4.toLowerCase()
+                  ? "0x" + w(g * 10n ** 18n) + w(1n)
+                  : "0x" + w(g * 10n ** 18n) + w(d) + w(1n);
+              })()
             : JSON.parse(opts.body).params[0].data.startsWith("0xfa7c0d3a")
             ? "0x" + (500).toString(16).padStart(64, "0")
             : "0x" + (1800000000000000000n).toString(16).padStart(64, "0"))
@@ -300,17 +326,21 @@ global.fetch = async (url, opts = {}) => {
   assert.equal(hist.purchases[0].legacy, true);
   assert.equal(hist.purchases[0].currency, "USDC");
 
-  // C1 REGRESIÓN (v0.183): transferencia de 0 ETH a la
-  // tesorería declarando paquete v4:2 acredita 0. Antes el
-  // enrutado por destino caía en transferencia directa con
-  // eth=0 y regalaba 240 de oro repetibles.
+  // C1 REGRESIÓN (v0.183 + v0.184): transferencia de 0 ETH a
+  // la tesorería declarando paquete v5:2 (o v4:2) acredita 0.
   {
     mockTx = { from: PLAYER, to: TREASURY, value: "0x0", input: "0x" };
     mockReceipt = { status: "0x1", to: TREASURY, blockNumber: "0x10", logs: [] };
     const before = Object.keys(db.purchases).length;
     await assert.rejects(
       handleAction(USER, {
-        action: "verify", txHash: "0x" + "00".repeat(32), packageId: "v4:2",
+        action: "verify", txHash: "0x" + "00".repeat(32), packageId: "v5:2",
+      }),
+      /wrong_destination/,
+    );
+    await assert.rejects(
+      handleAction(USER, {
+        action: "verify", txHash: "0x" + "01".repeat(32), packageId: "v4:2",
       }),
       /wrong_destination/,
     );
@@ -319,17 +349,21 @@ global.fetch = async (url, opts = {}) => {
     assert.throws(
       () => verifyTransferTx({
         tx: mockTx, receipt: mockReceipt,
-        pkg: { id: "v4:2", gold: 240, eth: 0 }, walletAddresses: wallets,
+        pkg: { id: "v5:2", gold: 240, eth: 0 }, walletAddresses: wallets,
       }),
       /wrong_amount/,
     );
-    // Intent solo acepta paquetes v4 (rutas legacy cerradas).
+    // Intent solo acepta paquetes v5 (V4 y legacy cerradas).
     await assert.rejects(
       handleAction(USER, { action: "intent", packageId: "oro_240" }),
       /bad_package/,
     );
+    await assert.rejects(
+      handleAction(USER, { action: "intent", packageId: "v4:2" }),
+      /bad_package/,
+    );
     const intentOk = await handleAction(USER, {
-      action: "intent", packageId: "v4:2",
+      action: "intent", packageId: "v5:2",
     });
     assert.equal(intentOk.intent, true);
   }
@@ -437,66 +471,86 @@ global.fetch = async (url, opts = {}) => {
     { snapshot: { hierro: 999999 } }, t0 + 60 * 60_000);
   assert.ok(ironLater.clamp.hierro <= 3600 + 4000);
 
-  // ---- V4 desplegado (v0.173): compra con mint y reparto
-  // 60/30/10 verificada por PackagePurchased (quote 20 oro =
-  // 0,100100 ETH al precio inicial), quema registrada y
-  // migración/tope de Fundición en syncBalance.
+  // ---- V5 DESPLEGADO y activo (v0.184): compra con
+  // descuento verificada por PackagePurchased V5 (110 oro al
+  // ancla = 0,5005556 ETH, paga como 100), quema forzada y
+  // venta registradas, reclamo de migración acotado; el V4
+  // legacy solo honra bloques anteriores al corte.
   {
+    const V5 = GOLD_CONFIG.economyAddressV5;
     const V4 = GOLD_CONFIG.economyAddressV4;
     const word = (n) => BigInt(n).toString(16).padStart(64, "0");
     const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
-    const cost = 100100100100100101n;
-    const liq = 60060060060060060n;
-    const fou = 10010010010010010n;
+    // Cotización V5 al ancla para 110 con descuento 909 bps.
+    const cost = 500555611172289519n;
+    const liq = (cost * 6000n) / 10000n;
+    const fou = (cost * 1000n) / 10000n;
     const tre = cost - liq - fou;
-    const v4Log = {
-      address: V4,
+    const v5Log = {
+      address: V5,
       topics: [
-        "0x83ca2120cc59c1759ed439e57dc1e4989bd2d65776fd35c7949a7dd6aa53818d",
-        topicAddr(PLAYER), "0x" + word(0),
+        "0x24bcf35801492deaaffe02d2f0b29bb969a344dc941a5896bceb646cd3060e86",
+        topicAddr(PLAYER), "0x" + word(1), topicAddr("0x" + "0".repeat(40)),
       ],
-      data: "0x" + word(20n * 10n ** 18n) + word(cost) + word(liq) +
-        word(tre) + word(fou) + word(5008011014017020n),
+      data: "0x" + word(110n * 10n ** 18n) + word(cost) + word(liq) +
+        word(tre) + word(fou) + word(0n) + word(5000000000000000n),
     };
-    const v4Tx = {
-      from: PLAYER, to: V4, value: "0x" + cost.toString(16),
-      input: "0x254b516e",
+    const v5Tx = {
+      from: PLAYER, to: V5, value: "0x" + cost.toString(16),
+      input: "0x8734af1a",
     };
-    const v4Receipt = {
-      status: "0x1", to: V4, blockNumber: "0x10", logs: [v4Log],
+    const v5Receipt = {
+      status: "0x1", to: V5, blockNumber: "0x10", logs: [v5Log],
     };
-    const v4Pkg = { id: "v4:0", gold: 20, eth: 0, contractIndex: 0, v4: true };
-    const verified = verifyV4Tx({
-      tx: v4Tx, receipt: v4Receipt, pkg: v4Pkg, buyerAddress: PLAYER,
+    const v5Pkg = {
+      id: "v5:1", gold: 110, eth: 0, contractIndex: 1, v5: true,
+      discountBps: 909,
+    };
+    const verified = verifyV5Tx({
+      tx: v5Tx, receipt: v5Receipt, pkg: v5Pkg, buyerAddress: PLAYER,
     });
     assert.equal(verified.from, PLAYER);
-    assert.ok(Math.abs(verified.paidEth - 0.1001001) < 1e-9);
+    assert.ok(Math.abs(verified.paidEth - 0.5005556) < 1e-6);
     assert.throws(
-      () => verifyV4Tx({
-        tx: { ...v4Tx, from: OTHER }, receipt: v4Receipt,
-        pkg: v4Pkg, buyerAddress: PLAYER,
+      () => verifyV5Tx({
+        tx: { ...v5Tx, from: OTHER }, receipt: v5Receipt,
+        pkg: v5Pkg, buyerAddress: PLAYER,
       }),
       /wrong_sender/,
     );
-    mockTx = v4Tx; mockReceipt = v4Receipt;
-    const HASH_V4 = "0x" + "44".repeat(32);
-    const v4Buy = await handleAction(USER, {
-      action: "verify", txHash: HASH_V4, packageId: "v4:0",
+    // Reparto que no suma el coste: rechazado.
+    assert.throws(
+      () => verifyV5Tx({
+        tx: v5Tx,
+        receipt: {
+          ...v5Receipt,
+          logs: [{ ...v5Log, data: "0x" + word(110n * 10n ** 18n) +
+            word(cost) + word(liq) + word(tre) + word(fou) +
+            word(1n) + word(0n) }],
+        },
+        pkg: v5Pkg, buyerAddress: PLAYER,
+      }),
+      /wrong_event/,
+    );
+    mockTx = v5Tx; mockReceipt = v5Receipt;
+    const HASH_V5 = "0x" + "44".repeat(32);
+    const v5Buy = await handleAction(USER, {
+      action: "verify", txHash: HASH_V5, packageId: "v5:1",
     });
-    assert.equal(v4Buy.purchase.gold, 20);
-    assert.ok(Math.abs(v4Buy.purchase.eth - 0.1001001) < 1e-9);
-    // Quema de ítems firmada: verifyEconomyTx descuenta la cola.
+    assert.equal(v5Buy.purchase.gold, 110);
+    assert.ok(Math.abs(v5Buy.purchase.eth - 0.5005556) < 1e-6);
+    // Quema de ítems firmada en el V5: descuenta la cola.
     const HASH_BURN = "0x" + "55".repeat(32);
-    mockTx = { from: PLAYER, to: V4, value: "0x0", input: "0x6fafc052" };
+    mockTx = { from: PLAYER, to: V5, value: "0x0", input: "0x6fafc052" };
     mockReceipt = {
-      status: "0x1", to: V4, blockNumber: "0x10",
+      status: "0x1", to: V5, blockNumber: "0x10",
       logs: [{
-        address: V4,
+        address: V5,
         topics: [
-          "0x31127fc9f8e6fba8c6205a760f8f73d3c8e8762f167263735625f338ee41c25e",
+          "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928",
           topicAddr(PLAYER),
         ],
-        data: "0x" + word(18n * 10n ** 18n) + word(5000000000000000n),
+        data: "0x" + word(18n * 10n ** 18n),
       }],
     };
     const burn = await handleAction(USER, {
@@ -508,6 +562,134 @@ global.fetch = async (url, opts = {}) => {
       action: "verifyEconomyTx", txHash: HASH_BURN,
     });
     assert.equal(burnAgain.alreadyCredited, true);
+    // Quemar GGOLD legacy V4 ya no salda la cola (doble derecho).
+    const HASH_BURN_V4 = "0x" + "56".repeat(32);
+    mockTx = { from: PLAYER, to: V4, value: "0x0", input: "0x6fafc052" };
+    mockReceipt = {
+      status: "0x1", to: V4, blockNumber: "0x10",
+      logs: [{
+        address: V4,
+        topics: [
+          "0x31127fc9f8e6fba8c6205a760f8f73d3c8e8762f167263735625f338ee41c25e",
+          topicAddr(PLAYER),
+        ],
+        data: "0x" + word(18n * 10n ** 18n),
+      }],
+    };
+    await assert.rejects(
+      handleAction(USER, { action: "verifyEconomyTx", txHash: HASH_BURN_V4 }),
+      /wrong_event/,
+    );
+    // Venta/redención V5: GoldSold descuenta el saldo del juego.
+    db.balances = db.balances || {};
+    db.balances[USER] = {
+      balance: 110, lastSyncAt: Date.now(), totalEarned: 0,
+      totalSpent: 0, totalPurchased: 110, earnAllowance: 0,
+      ironAllowance: 0, lastSnapshot: null,
+      economy: { migrationEntitlement: 10, migrationMinted: 0 },
+    };
+    const HASH_SELL = "0x" + "57".repeat(32);
+    mockTx = { from: PLAYER, to: V5, value: "0x0", input: "0xbde7f64f" };
+    mockReceipt = {
+      status: "0x1", to: V5, blockNumber: "0x10",
+      logs: [{
+        address: V5,
+        topics: [
+          "0x90e95ce8f311b71e262a84727f7d03aea76594213202e4c1d47d281f001db71a",
+          topicAddr(PLAYER),
+        ],
+        data: "0x" + word(20n * 10n ** 18n) +
+          word(98990000000000000n) + word(5000000000000000n),
+      }],
+    };
+    const sell = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_SELL,
+    });
+    assert.equal(sell.kind, "sellGold");
+    assert.equal(sell.amount, 20);
+    assert.equal(db.balances[USER].balance, 90);
+    assert.equal(sell.economy.soldOnChain, 20);
+    // Reclamo de migración acotado al derecho (10): reclamar
+    // 50 en cadena solo registra 10 en el servidor.
+    const HASH_CLAIM = "0x" + "58".repeat(32);
+    mockTx = { from: PLAYER, to: V5, value: "0x0", input: "0xdecb690c" };
+    mockReceipt = {
+      status: "0x1", to: V5, blockNumber: "0x10",
+      logs: [{
+        address: V5,
+        topics: [
+          "0xdc119af32a8db82f48d6cf3d8347399c4253fb47b8313c43afd4af6243b4a54c",
+          topicAddr(PLAYER),
+        ],
+        data: "0x" + word(50n * 10n ** 18n) + word(50n * 10n ** 18n),
+      }],
+    };
+    const claim = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_CLAIM,
+    });
+    assert.equal(claim.kind, "migrationMint");
+    assert.equal(claim.economy.migrationMinted, 10);
+    // V4 legacy: compra anterior al corte se honra; posterior
+    // al corte ya no acredita (comprar va por el V5).
+    const v4Cost = 100100100100100101n;
+    const v4Liq = 60060060060060060n;
+    const v4Fou = 10010010010010010n;
+    const v4Tre = v4Cost - v4Liq - v4Fou;
+    mockTx = {
+      from: PLAYER, to: V4, value: "0x" + v4Cost.toString(16),
+      input: "0x254b516e",
+    };
+    mockReceipt = {
+      status: "0x1", to: V4, blockNumber: "0x10",
+      logs: [{
+        address: V4,
+        topics: [
+          "0x83ca2120cc59c1759ed439e57dc1e4989bd2d65776fd35c7949a7dd6aa53818d",
+          topicAddr(PLAYER), "0x" + word(0),
+        ],
+        data: "0x" + word(20n * 10n ** 18n) + word(v4Cost) +
+          word(v4Liq) + word(v4Tre) + word(v4Fou) + word(0n),
+      }],
+    };
+    const v4Pkg = { id: "v4:0", gold: 20, eth: 0, contractIndex: 0, v4: true };
+    mockBlockSec = Math.floor(V4_CREDIT_CUTOFF_MS / 1000) - 600;
+    const v4Ok = await verifyOnChain(
+      "0x" + "59".repeat(32), v4Pkg, USER, V4_CREDIT_CUTOFF_MS - 300_000,
+    );
+    assert.equal(v4Ok.from, PLAYER);
+    mockBlockSec = Math.floor(V4_CREDIT_CUTOFF_MS / 1000) + 60;
+    await assert.rejects(
+      verifyOnChain(
+        "0x" + "5a".repeat(32), v4Pkg, USER, V4_CREDIT_CUTOFF_MS + 120_000,
+      ),
+      /legacy_route_closed/,
+    );
+    mockBlockSec = null;
+    // Conversión única V4 -> derecho (sin doble derecho):
+    // saldo 250 con 240 GGOLD V4 y 0 V5 cuadra tras convertir;
+    // repetir la sync no convierte otra vez.
+    const convDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+    const tc = Date.UTC(2026, 11, 21, 18, 10, 0);
+    // Libro v0.183 existente: saldo 250 = 240 GGOLD V4 + 10 de
+    // migración registrada; GGOLD V5 aún 0.
+    convDb.balances[USER] = {
+      balance: 250, lastSyncAt: tc, totalEarned: 0, totalSpent: 0,
+      totalPurchased: 240, earnAllowance: 0, ironAllowance: 0,
+      lastSnapshot: null,
+      economy: {
+        migrationEntitlement: 10, migrationMinted: 0,
+        reconciledV183: true, v4PurchasedGold: 240,
+      },
+    };
+    const conv = syncBalanceDb(convDb, USER, { snapshot: {} }, tc + 1000,
+      { ggoldBalance: 0, legacyGgoldBalance: 240 });
+    assert.equal(conv.balance, 250); // 10 migración + 240 convertidos
+    assert.equal(conv.economy.migrationEntitlement, 250);
+    assert.equal(conv.economy.legacyGgoldBalance, 240);
+    const convAgain = syncBalanceDb(convDb, USER, { snapshot: {} }, tc + 2000,
+      { ggoldBalance: 0, legacyGgoldBalance: 240 });
+    assert.equal(convAgain.economy.migrationEntitlement, 250);
+    assert.equal(convAgain.balance, 250);
   }
   // C3/C4/A4 (v0.183): migración capada y una sola vez,
   // fundición validada en servidor (sala/nivel/orcos) con tope
@@ -614,7 +796,7 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(limitedAt, 30);
   }
 
-  console.log("OK gold.test.js v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  console.log("OK gold.test.js v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

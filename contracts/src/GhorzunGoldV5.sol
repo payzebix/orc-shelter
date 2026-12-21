@@ -18,10 +18,10 @@ pragma solidity ^0.8.24;
 ///   mint 0=paquete, 1=fundición, 2=migración 1:1 acotada,
 ///   3=ganado en juego validado; burn 0=ítem, 1=mejora,
 ///   2=upkeep, 3=robo, 4=venta/redención.
-/// @dev SIN DESPLEGAR (v0.183): creado, compilado y probado;
-/// desplegar requiere confirmación expresa del dueño con vista
-/// previa. Hasta entonces el juego sigue en el prototipo V4 con
-/// la ruta insegura cerrada en servidor (ver api/gold.js).
+/// @dev DESPLEGADO y activo en la v0.184
+/// (0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D, bloque 74844514)
+/// con confirmación expresa del dueño («Sí, despliega el
+/// contrato V5»); el token V4 queda legacy sin doble derecho.
 contract GhorzunGoldV5 {
     string public constant name = "Ghorzun Gold";
     string public constant symbol = "GGOLD";

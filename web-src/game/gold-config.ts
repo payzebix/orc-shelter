@@ -1,5 +1,6 @@
-// Ghorzun — configuración de la tienda de oro (v0.173: el
-// prototipo de economía V4 ya está desplegado y activo;
+// Ghorzun — configuración de la tienda de oro (v0.184: el
+// contrato V5 ya está desplegado y activo; el V4 queda legacy
+// solo para honrar compras anteriores sin doble derecho;
 // paquetes con descuento de la v0.161, orden
 // del usuario 2026-12-21: paquetes con descuento para que el
 // usuario reciba un poco más por un precio un poco más bajo:
@@ -15,27 +16,35 @@
 // aparte de la tienda de ítems y se abre tocando el icono de
 // oro de la barra superior.
 //
-// Cobro y distribución: GhorzunGoldEconomyV4
-// (0xae37105d3462C615C2139A35638f0A3593357568, bloque
-// 74836212) + token GhorzunGold GGOLD
-// (0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E, bloque
-// 74836185), desplegados en la v0.173 con confirmación expresa
-// del dueño «Sí, despliega el prototipo V4» y setMinter en el
-// bloque 74836217. Es el contrato activo: la tienda lee los
-// paquetes y la cotización exacta de la cadena (packages +
-// quotePackage, precio flotante del pool oro/ETH), compra con
-// buyPackage(paquete, maxCostWei) sin límite diario, el oro se
-// MINTEA al comprador y el pago se reparte 60% liquidez del
-// pool / 30% tesorería / 10% fundador en la misma transacción.
-// El V3 configurable (v0.162) ya no se usa para comprar; una
-// compra anterior aún sin verificar (V3, transferencia directa
-// de la v0.161 o V2 a precios viejos) también se acredita. El
-// servidor propio (/api/gold) acredita solo tras verificar en
-// cadena recibo exitoso, destino = el V4 con su evento
-// PackagePurchased exacto (comprador, paquete, oro minteado,
-// coste y reparto que suma el coste) y remitente = wallet
-// autenticada por firma. Idempotente por hash; el cliente
-// nunca acredita por su cuenta.
+// Cobro y distribución: GhorzunGoldEconomyV5
+// (0x3Cf20d904715E64d1d76286a984BB8E756736d10, bloque
+// 74844519, reservas de precio iniciales 500 ETH virtuales /
+// 100.000 oro) + token GhorzunGoldV5 GGOLD
+// (0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D, bloque
+// 74844514, cap de supply 10M), desplegados en la v0.184 con
+// confirmación expresa del dueño «Sí, despliega el contrato
+// V5» y setMinter en el bloque 74844544. Es el contrato
+// activo: la tienda lee los paquetes (con descuento de
+// paquete grande: 110 con 9,09% y 240 con 16,67%) y la
+// cotización exacta de la cadena (packages + quotePackage,
+// precio flotante del pool oro/ETH), compra con
+// buyPackage(paquete, maxCostWei, referidor) sin límite
+// diario, el oro se MINTEA al comprador y el pago se reparte
+// 60% liquidez del pool / 30% tesorería / 10% fundador (con
+// referidor válido, 5% sale de tesorería) en la misma
+// transacción. Venta/redención disponible (sellGold quema
+// GGOLD y paga ETH real del pool, comisión 1%, tope 240/día),
+// quema forzada al gastar y mint de Fundición/migración
+// acotado por derecho registrado. El V4 (v0.173) queda legacy:
+// solo se honran compras V4 anteriores al corte, convertidas
+// a derecho de migración 1:1 sin doble derecho (su GGOLD ya
+// no es el saldo del juego). El servidor propio (/api/gold)
+// acredita solo tras verificar en cadena recibo exitoso,
+// destino = el V5 con su evento PackagePurchased exacto
+// (comprador, paquete, oro minteado, coste y reparto que suma
+// el coste) y remitente = wallet autenticada por firma.
+// Idempotente por hash; el cliente nunca acredita por su
+// cuenta.
 
 export interface GoldPackage {
   id: string;
@@ -57,6 +66,9 @@ export interface GoldPackage {
   treasuryWei?: string;
   founderWei?: string;
   spotAfterWei?: string;
+  /** Descuento de paquete grande en bps leído del V5
+   *  (110: 909, 240: 1667; 0 en el de 20). */
+  discountBps?: number;
 }
 
 export const GOLD_PURCHASE_CONFIG = {
@@ -101,7 +113,8 @@ export const GOLD_PURCHASE_CONFIG = {
   /** Precio base: 1 moneda de oro = 0,005 ETH Sepolia. Los
    *  paquetes grandes salen más baratos por oro (bonus). */
   pricePerGoldEth: 0.005,
-  /** Prototipo de economía del oro DESPLEGADO (v0.173):
+  /** Prototipo de economía del oro V4 (v0.173, LEGACY desde
+   *  la v0.184: solo honra compras anteriores al corte):
    *  token ERC-20 GhorzunGold + GhorzunGoldEconomyV4 con pool
    *  oro/ETH, precio flotante, reparto 60% liquidez / 30%
    *  tesorería / 10% fundador, mint en compra y Fundición,
@@ -120,10 +133,26 @@ export const GOLD_PURCHASE_CONFIG = {
   prototypeSetMinterTx:
     "0x00e4fe2c14558cbc3b71de51ea4efba615566fccaa67cfd25b69e49f0aaec92f" as string,
   prototypeSetMinterBlock: 74836217,
-  /** Contrato V5 v0.183: creado/probado SIN desplegar. */
-  v5Deployed: false,
-  v5TokenAddress: "" as string,
-  v5EconomyAddress: "" as string,
+  /** Contrato V5 DESPLEGADO y activo (v0.184, confirmación
+   *  expresa «Sí, despliega el contrato V5»): token con cap
+   *  de supply 10M y minter con timelock, economía con venta/
+   *  redención, descuento de paquete grande, migración
+   *  acotada al derecho registrado y cobertura real visible.
+   *  Reservas de precio iniciales 500 ETH virtuales /
+   *  100.000 oro (spot 0,005 ETH/oro). La misma dirección va
+   *  en GOLD_CONFIG de api/gold.js. */
+  v5Deployed: true,
+  v5TokenAddress: "0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D" as string,
+  v5EconomyAddress: "0x3Cf20d904715E64d1d76286a984BB8E756736d10" as string,
+  v5TokenDeployTx:
+    "0x287d9862fe6afb511b02331a727304b52441a6f497908723a48e23054b8915c0" as string,
+  v5TokenDeployBlock: 74844514,
+  v5EconomyDeployTx:
+    "0x57bb32a1fb9452ba810331ccce299d9717af721379b9faff8b8d6e75e01eea22" as string,
+  v5EconomyDeployBlock: 74844519,
+  v5SetMinterTx:
+    "0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf" as string,
+  v5SetMinterBlock: 74844544,
   /** Wallet del fundador (10% de cada paquete en el prototipo,
    *  configurable por el dueño en el contrato). */
   founderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924",
@@ -160,9 +189,14 @@ export function explorerTxUrl(txHash: string): string {
   return `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`;
 }
 
-/** Contrato de cobro activo: el V4 desplegado (v0.173). */
+/** Contrato de cobro activo: el V5 desplegado (v0.184). */
 export function activeGoldContract(): string {
-  return GOLD_PURCHASE_CONFIG.prototypeEconomyAddress;
+  return GOLD_PURCHASE_CONFIG.v5EconomyAddress;
+}
+
+/** Token GGOLD activo: el V5 (v0.184). El del V4 es legacy. */
+export function activeGoldToken(): string {
+  return GOLD_PURCHASE_CONFIG.v5TokenAddress;
 }
 
 /** Selector de buyGold(uint8,address) del contrato V3
@@ -219,6 +253,43 @@ export const V4_SELECTORS = {
   burnForUpgrade: "0xbc2dc7a4", // burnForUpgrade(uint256)
 } as const;
 
+// ------------------------------------------------------------ V5
+// Selectores del contrato V5 activo (v0.184, keccak256 de la
+// firma, verificados contra el artefacto compilado y la
+// cadena). buyPackage lleva referidor (5% desde tesorería),
+// packages(i) devuelve (oro, descuentoBps, activo) y hay
+// venta/redención, cobertura real y reclamo de migración.
+export const V5_SELECTORS = {
+  buyPackage: "0x8734af1a", // buyPackage(uint8,uint256,address)
+  quotePackage: "0xb4325c33", // quotePackage(uint8)
+  quoteSell: "0xa64190c4", // quoteSell(uint256)
+  sellGold: "0xbde7f64f", // sellGold(uint256,uint256)
+  packageCount: "0xee0ebe0c", // packageCount()
+  packages: "0xc216212a", // packages(uint256)
+  spotPriceWei: "0x6de1311d",
+  pricingReserveEth: "0xe3bf9017",
+  pricingReserveGold: "0x4b8dbfe5",
+  coverageBps: "0x48ebfe9c",
+  liquidityAccumulatedEth: "0x9f11c4d7",
+  totalPackageGoldMinted: "0xaba938c3",
+  totalSmelteryGoldMinted: "0x2eea72c0",
+  totalEarnedGoldMinted: "0xd0404597",
+  totalMigrationGoldMinted: "0x3448d8e7",
+  totalGoldBurned: "0xbce64f5d",
+  totalGoldSold: "0xe049b0e0",
+  liquidityBps: "0xc9f62af2",
+  treasuryBps: "0x4dc10ea1",
+  founderBps: "0xfc1037f1",
+  burnForItem: "0x6fafc052", // burnForItem(uint256)
+  burnForUpgrade: "0xbc2dc7a4", // burnForUpgrade(uint256)
+  burnForUpkeep: "0x959dceaf", // burnForUpkeep(uint256)
+  burnForSteal: "0xb0ea4d2b", // burnForSteal(uint256)
+  claimMigration: "0xdecb690c", // claimMigration(uint256)
+  migrationEntitlement: "0x7a1ff9e7", // migrationEntitlement(address)
+  migrationClaimed: "0x809c06ce", // migrationClaimed(address)
+  migrationRegistered: "0x46b6d196", // migrationRegistered(address)
+} as const;
+
 export const GGOLD_SELECTORS = {
   balanceOf: "0x70a08231", // balanceOf(address)
   allowance: "0xdd62ed3e", // allowance(address,address)
@@ -226,6 +297,7 @@ export const GGOLD_SELECTORS = {
   totalSupply: "0x18160ddd",
   totalMinted: "0xa2309ff8",
   totalBurned: "0xd89135cd",
+  maxSupply: "0x32cb6b0c", // MAX_SUPPLY() del token V5
 } as const;
 
 const word256 = (value: bigint): string =>
@@ -233,37 +305,60 @@ const word256 = (value: bigint): string =>
 const addressWord = (address: string): string =>
   address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
 
-/** Calldata de buyPackage(paquete, maxCostWei): el tope es la
- *  cotización exacta mostrada; si el precio se mueve por
- *  encima, el contrato revierte y no se cobra nada. */
-export function buyPackageCalldata(pkg: GoldPackage): string {
+/** Calldata de buyPackage(paquete, maxCostWei, referidor)
+ *  del V5: el tope es la cotización exacta mostrada; si el
+ *  precio se mueve por encima, el contrato revierte y no se
+ *  cobra nada. Referidor inválido o propio = sin referido. */
+export function buyPackageCalldata(
+  pkg: GoldPackage,
+  referrer = "",
+): string {
   const index = contractPackageIndex(pkg);
   if (index < 0) throw new Error("bad_package");
+  const ref = /^0x[0-9a-fA-F]{40}$/.test(referrer)
+    ? referrer
+    : "0x" + "0".repeat(40);
   return (
-    V4_SELECTORS.buyPackage +
+    V5_SELECTORS.buyPackage +
     word256(BigInt(index)) +
-    word256(ethAmountWei(pkg))
+    word256(ethAmountWei(pkg)) +
+    addressWord(ref)
   );
 }
 
-/** Calldata de approve(V4, cantidad) en el token GGOLD. */
+/** Calldata de approve(V5, cantidad) en el token GGOLD V5. */
 export function approveCalldata(amountWei: bigint): string {
   return (
     GGOLD_SELECTORS.approve +
-    addressWord(GOLD_PURCHASE_CONFIG.prototypeEconomyAddress) +
+    addressWord(GOLD_PURCHASE_CONFIG.v5EconomyAddress) +
     word256(amountWei)
   );
 }
 
-/** Calldata de burnForItem/burnForUpgrade(cantidadWei). */
+/** Calldata de burnForItem/burnForUpgrade(cantidadWei) V5. */
 export function burnCalldata(
   kind: "item" | "upgrade",
   amountWei: bigint,
 ): string {
   return (
-    (kind === "item" ? V4_SELECTORS.burnForItem : V4_SELECTORS.burnForUpgrade) +
+    (kind === "item" ? V5_SELECTORS.burnForItem : V5_SELECTORS.burnForUpgrade) +
     word256(amountWei)
   );
+}
+
+/** Calldata de sellGold(cantidadWei, minEthOutWei): quema
+ *  GGOLD V5 y paga ETH real del pool (comisión 1%). */
+export function sellGoldCalldata(
+  amountWei: bigint,
+  minEthOutWei: bigint,
+): string {
+  return V5_SELECTORS.sellGold + word256(amountWei) + word256(minEthOutWei);
+}
+
+/** Calldata de claimMigration(cantidadWei): mintea solo
+ *  hasta el derecho de migración registrado en cadena. */
+export function claimMigrationCalldata(amountWei: bigint): string {
+  return V5_SELECTORS.claimMigration + word256(amountWei);
 }
 
 /** Oro del juego (decimal) a wei del token (18 decimales),

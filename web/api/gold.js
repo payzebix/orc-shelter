@@ -1,10 +1,25 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.183).
+// (función serverless de Vercel, v0.184).
 //
-// v0.183 (auditoría 2026-12-21, críticos y altos): la ruta
-// insegura queda cerrada hasta desplegar el contrato V5
-// (creado, compilado y probado SIN desplegar; desplegar exige
-// confirmación expresa con vista previa):
+// v0.184: contrato V5 DESPLEGADO y activo con confirmación
+// expresa del dueño («Sí, despliega el contrato V5»): GGOLD V5
+// 0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D (bloque 74844514)
+// + GhorzunGoldEconomyV5 0x3Cf20d904715E64d1d76286a984BB8E756736d10
+// (bloque 74844519, reservas de precio 500 ETH virtuales /
+// 100.000 oro), setMinter bloque 74844544. Compra de paquetes
+// por el V5 con descuento de paquete grande y cotización
+// exacta (paquete v5:<i> solo acredita buyPackage al V5 con su
+// evento exacto), venta/redención verificada (GoldSold
+// descuenta el saldo), quema forzada al gastar firmada en el
+// V5 y mint de Fundición/migración/ganado acotado al derecho
+// registrado (verifyEconomyTx capa cada mint a su derecho).
+// El V4 queda legacy: solo se honran compras V4 con bloque
+// anterior al corte V4_CREDIT_CUTOFF_MS y su GGOLD se
+// convierte a derecho de migración 1:1 una sola vez
+// (reconciliación v0.184 acotada a lo que falta para cuadrar
+// el saldo), sin doble derecho.
+//
+// v0.183 (auditoría 2026-12-21, críticos y altos):
 // - C1/A3: la verificación enruta por TIPO de paquete, no por
 //   destino. Un paquete v4:<i> solo acredita con buyPackage al
 //   V4 y su evento PackagePurchased exacto; una transferencia
@@ -22,8 +37,8 @@
 //   llamada: repetir llamadas no acredita más). Igual para el
 //   hierro del snapshot (4000/h, banco máx. 10000). Rate-limit
 //   por wallet e IP en todos los endpoints.
-// - C3: una sola fuente de verdad en modo prototipo sin doble
-//   gasto: saldo del juego = GGOLD en wallet + derecho sin
+// - C3: una sola fuente de verdad sin doble gasto: saldo del
+//   juego = GGOLD V5 en wallet + derecho sin
 //   mintear (migración/ganado/fundición aceptados) - quema
 //   pendiente. Gastar netea primero contra el derecho sin
 //   mintear; el resto exige quema real firmada y el cliente
@@ -33,9 +48,8 @@
 //   (balanceOf leído por RPC). Upkeep y robo también queman.
 //   El oro ganado/fundición entra como derecho de mint con
 //   topes y estado validado (fundición: sala/nivel/orcos), no
-//   como token libre; su mint espera al V5 (sin ventana de
-//   minter temporal: el mint de migración por minter temporal
-//   ya no se registra).
+//   como token libre; su mint lo ejecuta el operador en el V5
+//   acotado en cadena (sin ventana de minter temporal).
 // - C4: derecho de migración capado en servidor (10000) y
 //   registrado una sola vez; reconciliación v0.183 única
 //   contra balanceOf para que la invariante cuadre sin bajar
@@ -49,7 +63,7 @@
 // con la firma de sesión (personal_sign), sin servidor de
 // terceros (v0.146). POST /api/gold { action, ... } con
 // Authorization: Bearer <token firmado por la wallet>.
-// Acciones: history, intent (solo paquetes v4), verify,
+// Acciones: history, intent (solo paquetes v5), verify,
 // confirmApplied, syncBalance y verifyEconomyTx. Sin límite
 // diario de compra; solo se rechazan pagos de más de 1 hora.
 // Testnet sin dinero real. Almacenamiento: Vercel Blob privado,
@@ -79,8 +93,9 @@ const GOLD_CONFIG = {
   legacyContractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
   contractAddressV2: "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0",
   contractAddressV3: "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d",
-  // Prototipo V4 desplegado (v0.173): contrato activo de
-  // compra. Mismas direcciones que en gold-config.ts.
+  // Prototipo V4 desplegado (v0.173): LEGACY desde la v0.184,
+  // solo honra compras anteriores al corte. Mismas direcciones
+  // que en gold-config.ts.
   tokenAddress: "0x381B1f12566ce3C429Ca3369f16991A0b0a9EA7E",
   economyAddressV4: "0xae37105d3462C615C2139A35638f0A3593357568",
   founderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924",
@@ -90,6 +105,16 @@ const GOLD_CONFIG = {
   economyDeployBlock: 74836212,
   setMinterTx: "0x00e4fe2c14558cbc3b71de51ea4efba615566fccaa67cfd25b69e49f0aaec92f",
   setMinterBlock: 74836217,
+  // Contrato V5 DESPLEGADO y activo (v0.184): compra con
+  // descuento, venta/redención, quema forzada y mint acotado.
+  tokenAddressV5: "0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D",
+  economyAddressV5: "0x3Cf20d904715E64d1d76286a984BB8E756736d10",
+  tokenV5DeployTx: "0x287d9862fe6afb511b02331a727304b52441a6f497908723a48e23054b8915c0",
+  tokenV5DeployBlock: 74844514,
+  economyV5DeployTx: "0x57bb32a1fb9452ba810331ccce299d9717af721379b9faff8b8d6e75e01eea22",
+  economyV5DeployBlock: 74844519,
+  setMinterV5Tx: "0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf",
+  setMinterV5Block: 74844544,
   pricePerGoldEth: 0.005,
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1, bonusPct: 0 },
@@ -100,9 +125,14 @@ const GOLD_CONFIG = {
 
 // v0.183: corte de las rutas legacy a precio fijo (V3,
 // transferencia directa, V2). Pagos con bloque posterior ya no
-// acreditan: comprar oro va solo por el V4 (cotización
-// flotante, mint y reparto 60/30/10) hasta desplegar el V5.
+// acreditan: comprar oro va solo por la curva (cotización
+// flotante, mint y reparto 60/30/10).
 const LEGACY_CREDIT_CUTOFF_MS = Date.parse("2026-12-21T22:00:00Z");
+// v0.184: corte del V4 legacy. Solo se honran compras V4 con
+// bloque anterior a la activación del V5 (su GGOLD se
+// convierte a derecho de migración 1:1 una sola vez, sin
+// doble derecho); comprar va solo por el V5.
+const V4_CREDIT_CUTOFF_MS = Date.parse("2026-12-21T22:06:00Z");
 // Saldo inicial de una wallet nueva: el oro de partida del
 // juego (START.oro) + compras verificadas. Nunca el declarado.
 const START_GOLD = 10;
@@ -125,10 +155,9 @@ const MIGRATION_CAP = 10000;
 // de jugador y orcos cualificados antes de aceptar mint (A4).
 const FUNDICION_DAILY_CAP = { 1: 3, 2: 4.5, 3: 6.5, 4: 9, 5: 12 };
 const FUNDICION_PLAYER_LEVEL = 15;
-// Contrato V5 creado/probado SIN desplegar (v0.183): mientras
-// no esté desplegado, el mint de migración/ganado no se
-// registra (sin ventana de minter temporal).
-const V5_DEPLOYED = false;
+// Contrato V5 DESPLEGADO y activo (v0.184): el mint de
+// migración/ganado/fundición se registra acotado al derecho.
+const V5_DEPLOYED = true;
 
 const lower = (s) => String(s || "").toLowerCase();
 const isHash = (s) => /^0x[0-9a-fA-F]{64}$/.test(String(s || ""));
@@ -149,9 +178,18 @@ function contractPackageIndex(id) {
   return index <= 255 ? index : null;
 }
 
-/** Id de paquete del V4: "v4:<índice>" (precio flotante). */
+/** Id de paquete del V4 legacy: "v4:<índice>". */
 function v4PackageIndex(id) {
   const match = /^v4:(\d{1,3})$/.exec(String(id || ""));
+  if (!match) return null;
+  const index = Number(match[1]);
+  return index <= 255 ? index : null;
+}
+
+/** Id de paquete del V5 activo: "v5:<índice>" (precio
+ *  flotante con descuento de paquete grande). */
+function v5PackageIndex(id) {
+  const match = /^v5:(\d{1,3})$/.exec(String(id || ""));
   if (!match) return null;
   const index = Number(match[1]);
   return index <= 255 ? index : null;
@@ -651,6 +689,23 @@ const SMELTERY_MINTED_TOPIC =
   "0x57d2340f8ce345f35336c52d6d8171c4d91d678ecaec46faf1ccbb5fa1ee0c00";
 const GOLD_MINTED_TOPIC =
   "0xdb3afa843be15594016ef9e8b59dee2391602b675f3aeab0d50d03ba69d7ade1";
+// Eventos del contrato V5 activo (v0.184, keccak256 de la firma).
+const PACKAGE_PURCHASED_V5_TOPIC =
+  "0x24bcf35801492deaaffe02d2f0b29bb969a344dc941a5896bceb646cd3060e86";
+const GOLD_SOLD_V5_TOPIC =
+  "0x90e95ce8f311b71e262a84727f7d03aea76594213202e4c1d47d281f001db71a";
+const GOLD_BURNED_ITEM_V5_TOPIC =
+  "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928";
+const GOLD_BURNED_UPGRADE_V5_TOPIC =
+  "0x477fe202426d048cf4f1aabd9a49a4a35b9ca16eb78675ede09409002e0c339d";
+const GOLD_BURNED_UPKEEP_V5_TOPIC =
+  "0x4c32dfcd5a149658cf4cce2cf786b22c38c2df730cff9c890c6a218f1ccd9bdd";
+const GOLD_BURNED_STEAL_V5_TOPIC =
+  "0x6cd4f6e5804bf883864fccb792f0f186dfd194e6afacc3f8a519e41c208e4fdd";
+const EARNED_MINTED_V5_TOPIC =
+  "0x4f490ea9142bafb1a73353af77657b0d35f52f3184487fa177b2de15ccb76ab3";
+const MIGRATION_CLAIMED_V5_TOPIC =
+  "0xdc119af32a8db82f48d6cf3d8347399c4253fb47b8313c43afd4af6243b4a54c";
 
 /** Comprueba una compra V4: buyPackage desde la wallet
  *  autenticada y evento PackagePurchased exacto (comprador,
@@ -703,6 +758,66 @@ function verifyV4Tx({ tx, receipt, pkg, buyerAddress }) {
   if (liquidityWei + treasuryWei + founderWei !== costWei)
     throw new Error("wrong_event: el reparto 60/30/10 no suma el coste");
   return { from, paidEth: Number(costWei) / 1e18, costWei };
+}
+
+/** Comprueba una compra V5 (v0.184): buyPackage desde la
+ *  wallet autenticada y evento PackagePurchased exacto
+ *  (comprador, paquete, oro minteado = paquete, coste <=
+ *  pagado y reparto liquidez+tesorería+fundador+referido que
+ *  suma el coste, con el descuento ya aplicado en cadena).
+ *  El precio flota: manda el evento, no un monto fijo. */
+function verifyV5Tx({ tx, receipt, pkg, buyerAddress }) {
+  if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
+  if (!receipt) throw new Error("tx_pending: la transacción aún no está confirmada");
+  if (receipt.status !== "0x1")
+    throw new Error("tx_reverted: la transacción falló on-chain");
+  const from = lower(tx.from);
+  if (from !== lower(buyerAddress))
+    throw new Error("wrong_sender: el remitente no es tu wallet conectada");
+  const contract = lower(GOLD_CONFIG.economyAddressV5);
+  if (lower(tx.to) !== contract)
+    throw new Error("wrong_destination: el destino no es el contrato V5");
+  let value;
+  try {
+    value = BigInt(tx.value || "0x0");
+  } catch {
+    throw new Error("wrong_amount: monto ilegible en la transacción");
+  }
+  const index = pkg.contractIndex ?? CONTRACT_PACKAGE_INDEX[pkg.id];
+  const log = (receipt.logs || []).find(
+    (entry) =>
+      entry &&
+      lower(entry.address) === contract &&
+      Array.isArray(entry.topics) &&
+      lower(entry.topics[0]) === PACKAGE_PURCHASED_V5_TOPIC,
+  );
+  if (!log)
+    throw new Error("wrong_event: no se ve la compra V5 en el recibo");
+  const topicAddress = (topic) => "0x" + lower(topic).slice(-40);
+  if (topicAddress(log.topics[1]) !== from)
+    throw new Error("wrong_event: el comprador del evento no es tu wallet");
+  if (BigInt(log.topics[2] || "0x0") !== BigInt(index))
+    throw new Error("wrong_event: el paquete del evento no coincide");
+  const words = String(log.data || "0x").replace(/^0x/, "");
+  const word = (i) => BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+  const goldMinted = word(0);
+  const costWei = word(1);
+  const liquidityWei = word(2);
+  const treasuryWei = word(3);
+  const founderWei = word(4);
+  const referralWei = word(5);
+  if (goldMinted !== BigInt(Math.round(pkg.gold * 1_000_000)) * 10n ** 12n)
+    throw new Error("wrong_event: el oro minteado no coincide con el paquete");
+  if (value <= 0n || costWei <= 0n || costWei > value)
+    throw new Error("wrong_amount: el coste del evento supera lo pagado");
+  if (liquidityWei + treasuryWei + founderWei + referralWei !== costWei)
+    throw new Error("wrong_event: el reparto 60/30/10 no suma el coste");
+  return {
+    from,
+    paidEth: Number(costWei) / 1e18,
+    costWei,
+    referrer: topicAddress(log.topics[3]),
+  };
 }
 
 async function rpc(method, params) {
@@ -764,14 +879,39 @@ async function fetchV4Package(index) {
   return { id: `v4:${index}`, gold, eth: 0, contractIndex: index, v4: true };
 }
 
+const V5_PACKAGES_SELECTOR = "0xc216212a"; // packages(uint256)
+
+/** Lee un paquete del V5 (oro en wei, descuento bps, activo)
+ *  para verificar una compra "v5:<índice>"; el coste exacto
+ *  con descuento lo da el evento PackagePurchased. */
+async function fetchV5Package(index) {
+  const arg = index.toString(16).padStart(64, "0");
+  const hex = await rpc("eth_call", [
+    { to: GOLD_CONFIG.economyAddressV5, data: V5_PACKAGES_SELECTOR + arg },
+    "latest",
+  ]);
+  const words = String(hex || "0x").replace(/^0x/, "");
+  const word = (i) => BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+  const gold = Number(word(0)) / 1e18;
+  const discountBps = Number(word(1));
+  if (!(gold > 0) || gold > 100000 || discountBps > 3000 || word(2) !== 1n)
+    throw new Error("bad_package");
+  return {
+    id: `v5:${index}`, gold, eth: 0, contractIndex: index,
+    v5: true, discountBps,
+  };
+}
+
 /** Verifica el pago contra la red (Base Sepolia): cadena,
  *  transacción y recibo por RPC público.
- *  C1/A3 (v0.183): enruta por TIPO de paquete, nunca por
- *  destino. v4:<i> solo acredita buyPackage al V4 con su
- *  evento exacto (una transferencia de 0 ETH a la tesorería
- *  declarando v4:2 acredita 0). contract:<i> solo buyGold al
- *  V3 y oro_* solo tesorería/V3/V2, y únicamente para pagos
- *  anteriores al corte legacy con monto/evento exactos. */
+ *  C1/A3 (v0.183) + v0.184: enruta por TIPO de paquete,
+ *  nunca por destino. v5:<i> solo acredita buyPackage al V5
+ *  con su evento exacto (una transferencia de 0 ETH a la
+ *  tesorería declarando v5:2 acredita 0). v4:<i> es legacy:
+ *  solo buyPackage al V4 con bloque anterior al corte V4.
+ *  contract:<i> solo buyGold al V3 y oro_* solo
+ *  tesorería/V3/V2, y únicamente para pagos anteriores al
+ *  corte legacy con monto/evento exactos. */
 async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
   const chainHex = await rpc("eth_chainId", []);
   if (parseInt(chainHex, 16) !== GOLD_CONFIG.chainId)
@@ -782,12 +922,21 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
   ]);
   if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
   const dest = lower(tx.to);
+  const isV5 = pkg.v5 === true || /^v5:/.test(String(pkg.id || ""));
   const isV4 = pkg.v4 === true || /^v4:/.test(String(pkg.id || ""));
   const isChainPkg = /^contract:/.test(String(pkg.id || ""));
   let from;
   let paidEth = pkg.eth;
   let legacyRoute = false;
-  if (isV4) {
+  let v4LegacyRoute = false;
+  if (isV5) {
+    if (dest !== lower(GOLD_CONFIG.economyAddressV5))
+      throw new Error(
+        "wrong_destination: un paquete v5 solo acredita con buyPackage al contrato V5",
+      );
+    ({ from, paidEth } = verifyV5Tx({ tx, receipt, pkg, buyerAddress }));
+  } else if (isV4) {
+    v4LegacyRoute = true;
     if (dest !== lower(GOLD_CONFIG.economyAddressV4))
       throw new Error(
         "wrong_destination: un paquete v4 solo acredita con buyPackage al contrato V4",
@@ -827,7 +976,7 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
     }));
   } else {
     throw new Error(
-      "wrong_destination: el destino no es el contrato V4 ni una ruta anterior válida",
+      "wrong_destination: el destino no es el contrato V5 ni una ruta anterior válida",
     );
   }
   // Anti-acaparamiento: el bloque debe tener menos de 1 hora.
@@ -843,26 +992,39 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
   // obligatorio, sin bypass a precio fijo).
   if (legacyRoute && blockTs > LEGACY_CREDIT_CUTOFF_MS)
     throw new Error(
-      "legacy_route_closed: las compras V3/directas a precio fijo ya no acreditan; compra el paquete por el contrato V4",
+      "legacy_route_closed: las compras V3/directas a precio fijo ya no acreditan; compra el paquete por el contrato V5",
+    );
+  // v0.184: el V4 es legacy; solo se honran compras con
+  // bloque anterior a la activación del V5.
+  if (v4LegacyRoute && blockTs > V4_CREDIT_CUTOFF_MS)
+    throw new Error(
+      "legacy_route_closed: el contrato V4 ya no acredita compras nuevas; compra el paquete por el contrato V5",
     );
   assertTxFresh(blockTs, nowMs);
   return { from, paidEth, blockTimestamp: blockTs };
 }
 
 /** GGOLD real en la wallet (balanceOf por RPC) para la
- *  invariante de fuente única (C3). Null si el RPC falla: la
- *  sincronización sigue sin recorte, nunca inventa saldo. */
-async function fetchGgoldBalance(address) {
+ *  invariante de fuente única (C3): el saldo es el GGOLD V5
+ *  (v0.184). Null si el RPC falla: la sincronización sigue
+ *  sin recorte, nunca inventa saldo. */
+async function fetchGgoldBalance(address, tokenAddress) {
   try {
     const arg = lower(address).replace(/^0x/, "").padStart(64, "0");
     const hex = await rpc("eth_call", [
-      { to: GOLD_CONFIG.tokenAddress, data: "0x70a08231" + arg },
+      { to: tokenAddress || GOLD_CONFIG.tokenAddressV5, data: "0x70a08231" + arg },
       "latest",
     ]);
     return Number(BigInt(hex || "0x0")) / 1e18;
   } catch {
     return null;
   }
+}
+
+/** GGOLD legacy V4 en la wallet: solo para la conversión
+ *  única a derecho de migración (v0.184, sin doble derecho). */
+async function fetchLegacyGgoldBalance(address) {
+  return fetchGgoldBalance(address, GOLD_CONFIG.tokenAddress);
 }
 
 /** Rechaza pagos viejos: más de 1 hora (o del futuro). */
@@ -965,7 +1127,7 @@ function normalizeDb(db) {
   return db;
 }
 
-/** Estado de economía V4 del jugador para el panel (v0.173). */
+/** Estado de economía V5 del jugador para el panel (v0.184). */
 function publicEconomy(ledger) {
   if (!ledger) return null;
   const eco = ledger.economy || {};
@@ -987,6 +1149,11 @@ function publicEconomy(ledger) {
     nettedBurn: eco.nettedBurn || 0,
     ggoldBalance:
       typeof eco.lastGgoldBalance === "number" ? eco.lastGgoldBalance : null,
+    legacyGgoldBalance:
+      typeof eco.lastLegacyGgoldBalance === "number"
+        ? eco.lastLegacyGgoldBalance
+        : null,
+    soldOnChain: eco.soldOnChain || 0,
     burnGate:
       (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0) > 0.01,
   };
@@ -1046,6 +1213,11 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     typeof opts.ggoldBalance === "number" && Number.isFinite(opts.ggoldBalance)
       ? Math.max(0, opts.ggoldBalance)
       : null;
+  const legacyGgoldBalance =
+    typeof opts.legacyGgoldBalance === "number" &&
+    Number.isFinite(opts.legacyGgoldBalance)
+      ? Math.max(0, opts.legacyGgoldBalance)
+      : null;
   const pendingEarned = Math.max(0, Number(body.pendingEarned) || 0);
   const pendingSpent = Math.max(0, Number(body.pendingSpent) || 0);
   const snapshot = body.snapshot && typeof body.snapshot === "object" ? body.snapshot : {};
@@ -1055,11 +1227,14 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     initial = true;
     let unapplied = 0;
     let unappliedV4 = 0;
+    let unappliedV5 = 0;
     for (const p of Object.values(db.purchases)) {
       if (p && p.userId === userId && !p.applied) {
         unapplied += Number(p.gold) || 0;
         if (/^v4:/.test(String(p.packageId || "")))
           unappliedV4 += Number(p.gold) || 0;
+        if (/^v5:/.test(String(p.packageId || "")))
+          unappliedV5 += Number(p.gold) || 0;
         p.applied = true;
       }
     }
@@ -1073,7 +1248,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       earnAllowance: EARN_ALLOWANCE_INITIAL,
       ironAllowance: IRON_ALLOWANCE_INITIAL,
       lastSnapshot: null,
-      economy: { v4PurchasedGold: round2(unappliedV4) },
+      economy: {
+        v4PurchasedGold: round2(unappliedV4),
+        v5PurchasedGold: round2(unappliedV5),
+      },
     };
     db.balances[userId] = ledger;
   } else {
@@ -1163,9 +1341,11 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0);
   if (typeof eco.migrationEntitlement !== "number") {
     const unminted = unmintedEntitlement(eco);
+    // GGOLD en wallet: V5 activo + legacy V4 aún sin convertir
+    // (su oro entra como derecho, no como saldo token V5).
     const ggoldProxy = ggoldBalance !== null
-      ? ggoldBalance
-      : (eco.v4PurchasedGold || 0);
+      ? ggoldBalance + (legacyGgoldBalance || 0)
+      : (eco.v5PurchasedGold || 0) + (eco.v4PurchasedGold || 0);
     eco.migrationEntitlement = round2(Math.min(
       MIGRATION_CAP,
       Math.max(
@@ -1194,6 +1374,38 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     ));
     eco.reconciledV183 = true;
   }
+  // Conversión única v0.184 (V4 legacy -> V5): el GGOLD V4 en
+  // wallet ya no es el saldo del juego; se convierte a derecho
+  // de migración 1:1 UNA sola vez, acotado a lo que falta para
+  // cuadrar saldo + quema pendiente - GGOLD V5 - demás
+  // derechos, y nunca por encima del GGOLD V4 real ni del cap.
+  // Así honrar el V4 no crea doble derecho: si el jugador ya
+  // gastó/vendió ese oro, lo que falta es menor y se convierte
+  // solo eso.
+  if (!eco.reconciledV184 && ggoldBalance !== null &&
+      legacyGgoldBalance !== null) {
+    const unminted = unmintedEntitlement(eco);
+    const needed =
+      ledger.balance + pendingBurnTotal - ggoldBalance - unminted.total;
+    const convert = round2(Math.min(
+      Math.max(0, needed),
+      legacyGgoldBalance,
+    ));
+    if (convert > 0) {
+      eco.migrationEntitlement = round2(Math.min(
+        MIGRATION_CAP,
+        (typeof eco.migrationEntitlement === "number"
+          ? eco.migrationEntitlement
+          : 0) + convert,
+      ));
+      eco.legacyConvertedGold = round2(
+        (eco.legacyConvertedGold || 0) + convert,
+      );
+    }
+    eco.reconciledV184 = true;
+  }
+  if (legacyGgoldBalance !== null)
+    eco.lastLegacyGgoldBalance = round2(legacyGgoldBalance);
   // Neteo de quema contra derecho sin mintear (ganado, luego
   // fundición, luego migración): gastar oro aún no minteado
   // cancela el derecho en vez de exigir quema en cadena.
@@ -1429,10 +1641,11 @@ async function handleActionInner(userId, body) {
   if (action === "intent") {
     // Intención de compra registrada ANTES de firmar. Sin
     // límite diario: solo valida paquete y sesión. Desde
-    // v0.183 solo paquetes v4:<índice> (rutas legacy cerradas).
-    const v4Index = v4PackageIndex(body.packageId);
-    if (v4Index === null) throw new Error("bad_package");
-    const packageId = `v4:${v4Index}`;
+    // v0.184 solo paquetes v5:<índice> (V4 y rutas legacy
+    // cerradas para compras nuevas).
+    const v5Index = v5PackageIndex(body.packageId);
+    if (v5Index === null) throw new Error("bad_package");
+    const packageId = `v5:${v5Index}`;
     const now = Date.now();
     return mutateDb((db) => {
       db.intents[`${userId}:${packageId}`] = { at: now, dayUtc: utcDayKey(now), packageId };
@@ -1441,9 +1654,14 @@ async function handleActionInner(userId, body) {
   }
   if (action === "syncBalance") {
     const now = Date.now();
-    const ggoldBalance = await fetchGgoldBalance(userId);
+    const [ggoldBalance, legacyGgoldBalance] = await Promise.all([
+      fetchGgoldBalance(userId),
+      fetchLegacyGgoldBalance(userId),
+    ]);
     return mutateDb((db) =>
-      syncBalanceDb(db, userId, body, now, { ggoldBalance }),
+      syncBalanceDb(db, userId, body, now, {
+        ggoldBalance, legacyGgoldBalance,
+      }),
     );
   }
   if (action === "confirmApplied") {
@@ -1462,9 +1680,11 @@ async function handleActionInner(userId, body) {
     if (!isHash(txHash)) throw new Error("bad_tx_hash");
     let pkg = packageById(body.packageId);
     if (!pkg) {
+      const v5Index = v5PackageIndex(body.packageId);
       const v4Index = v4PackageIndex(body.packageId);
       const chainIndex = contractPackageIndex(body.packageId);
-      if (v4Index !== null) pkg = await fetchV4Package(v4Index);
+      if (v5Index !== null) pkg = await fetchV5Package(v5Index);
+      else if (v4Index !== null) pkg = await fetchV4Package(v4Index);
       else if (chainIndex !== null) pkg = await fetchChainPackage(chainIndex);
       else throw new Error("bad_package");
     }
@@ -1539,8 +1759,21 @@ async function handleActionInner(userId, body) {
         // Oro ya minteado a la wallet por el V4: no entra en
         // el derecho de migración 1:1 (sería doble mint).
         const eco = ensureEconomy(ledger);
-        if (pkg.v4) {
+        if (pkg.v5) {
+          // Oro ya minteado a la wallet por el V5: no entra en
+          // el derecho de migración 1:1 (sería doble mint).
+          eco.v5PurchasedGold = round2((eco.v5PurchasedGold || 0) + pkg.gold);
+        } else if (pkg.v4) {
+          // Compra V4 legacy anterior al corte: su GGOLD no es
+          // el saldo V5; entra como derecho de migración 1:1
+          // acotado (sin doble derecho).
           eco.v4PurchasedGold = round2((eco.v4PurchasedGold || 0) + pkg.gold);
+          if (typeof eco.migrationEntitlement === "number") {
+            eco.migrationEntitlement = round2(Math.min(
+              MIGRATION_CAP,
+              eco.migrationEntitlement + pkg.gold,
+            ));
+          }
         } else if (typeof eco.migrationEntitlement === "number") {
           // Compra legacy anterior al corte: el oro entra como
           // derecho sin mintear (no hay GGOLD) para que la
@@ -1585,8 +1818,7 @@ async function handleActionInner(userId, body) {
     if (!receipt) throw new Error("tx_pending: la transacción aún no está confirmada");
     if (receipt.status !== "0x1")
       throw new Error("tx_reverted: la transacción falló on-chain");
-    const v4 = lower(GOLD_CONFIG.economyAddressV4);
-    const token = lower(GOLD_CONFIG.tokenAddress);
+    const v5 = lower(GOLD_CONFIG.economyAddressV5);
     const topicAddress = (topic) => "0x" + lower(topic).slice(-40);
     const wordOf = (log, i) => {
       const words = String(log.data || "0x").replace(/^0x/, "");
@@ -1594,40 +1826,39 @@ async function handleActionInner(userId, body) {
     };
     let kind = null;
     let amount = 0;
+    // Solo eventos del V5 activo (v0.184): quemar GGOLD legacy
+    // V4 ya no salda la quema pendiente (ese oro se convirtió a
+    // derecho una sola vez; aceptarlo sería doble derecho).
     for (const log of receipt.logs || []) {
       if (!log || !Array.isArray(log.topics)) continue;
       const topic = lower(log.topics[0]);
       const from = lower(log.address);
-      if (from === v4 && topic === GOLD_BURNED_ITEM_TOPIC &&
-          topicAddress(log.topics[1]) === userId) {
+      if (from !== v5 || topicAddress(log.topics[1]) !== userId) continue;
+      if (topic === GOLD_BURNED_ITEM_V5_TOPIC ||
+          topic === GOLD_BURNED_STEAL_V5_TOPIC) {
         kind = "burnItem";
         amount = Number(wordOf(log, 0)) / 1e18;
-      } else if (from === v4 && topic === GOLD_BURNED_UPGRADE_TOPIC &&
-          topicAddress(log.topics[1]) === userId) {
+      } else if (topic === GOLD_BURNED_UPGRADE_V5_TOPIC ||
+          topic === GOLD_BURNED_UPKEEP_V5_TOPIC) {
         kind = "burnUpgrade";
         amount = Number(wordOf(log, 0)) / 1e18;
-      } else if (from === v4 && topic === SMELTERY_MINTED_TOPIC &&
-          topicAddress(log.topics[1]) === userId) {
+      } else if (topic === GOLD_SOLD_V5_TOPIC) {
+        kind = "sellGold";
+        amount = Number(wordOf(log, 0)) / 1e18;
+      } else if (topic === SMELTERY_MINTED_TOPIC) {
         kind = "smelteryMint";
         amount = Number(wordOf(log, 0)) / 1e18;
-      } else if (from === token && topic === GOLD_MINTED_TOPIC &&
-          topicAddress(log.topics[1]) === userId &&
-          (wordOf(log, 1) === 2n || wordOf(log, 1) === 3n)) {
-        // Mint de migración (reason 2) o ganado (reason 3):
-        // solo con el V5 desplegado y acotado al derecho
-        // registrado. Sin V5 no hay ventana de minter temporal
-        // que valga (C4): no se registra.
-        if (!V5_DEPLOYED)
-          throw new Error(
-            "mint_closed_until_v5: el mint de migración/ganado espera al contrato V5",
-          );
-        kind = wordOf(log, 1) === 2n ? "migrationMint" : "earnedMint";
+      } else if (topic === MIGRATION_CLAIMED_V5_TOPIC) {
+        kind = "migrationMint";
+        amount = Number(wordOf(log, 0)) / 1e18;
+      } else if (topic === EARNED_MINTED_V5_TOPIC) {
+        kind = "earnedMint";
         amount = Number(wordOf(log, 0)) / 1e18;
       }
       if (kind) break;
     }
     if (!kind || !(amount > 0))
-      throw new Error("wrong_event: no se ve quema ni mint de tu wallet en el recibo");
+      throw new Error("wrong_event: no se ve quema, venta ni mint V5 de tu wallet en el recibo");
     const now = Date.now();
     return mutateDb((db) => {
       if (db.economyTxs[txHash]) {
@@ -1654,6 +1885,12 @@ async function handleActionInner(userId, body) {
             Math.max(0, (eco.pendingBurnUpgrade || 0) - amount),
           );
           eco.burnedOnChain = round2((eco.burnedOnChain || 0) + amount);
+        } else if (kind === "sellGold") {
+          // Venta/redención V5: el GGOLD quemado sale del saldo
+          // del juego (nunca por debajo de 0) y queda registrado.
+          const counted = Math.min(amount, Math.max(0, ledger.balance));
+          ledger.balance = round2(ledger.balance - counted);
+          eco.soldOnChain = round2((eco.soldOnChain || 0) + amount);
         } else if (kind === "smelteryMint") {
           // Capado a lo aceptado en servidor: mintear de más en
           // cadena no crea derecho ni saldo (C3/A4).
@@ -1777,6 +2014,12 @@ module.exports._test = {
   normalizeDb,
   verifyV4Tx,
   v4PackageIndex,
+  verifyV5Tx,
+  v5PackageIndex,
+  fetchV5Package,
+  fetchLegacyGgoldBalance,
+  V4_CREDIT_CUTOFF_MS,
+  V5_DEPLOYED,
   publicEconomy,
   verifyOnChain,
   fetchGgoldBalance,

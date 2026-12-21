@@ -2300,7 +2300,16 @@
     "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
     "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
   },
-  "anuncio_24h_vigente": "v0.173 — Economía del oro activa en testnet / Comprar paquetes mintea oro y reparte 60/30/10, gastar quema y la Fundición mintea. Tu oro actual se convierte 1:1.",
+  "anuncio_24h_vigente": {
+    "version": "0.184",
+    "fecha": "2026-12-21",
+    "hora": "18:06",
+    "titulo_es": "v0.184 — Contrato V5 activo",
+    "cuerpo_es": "La economía pasa al V5: cap de supply, venta de oro, descuento en paquetes grandes y quema forzada al gastar.",
+    "titulo_en": "v0.184 — V5 contract live",
+    "cuerpo_en": "The economy moves to V5: supply cap, gold selling, big-package discount and forced burn when spending.",
+    "ttl_horas": 24
+  },
   "fundicion_0_157": {
     "descripcion": "Sala tardía que genera oro (v0.157, actualización grande). Última en el orden de excavación; solo una construida a la vez (si se demuele puede volver a comprarse).",
     "requisito_jugador": "nivel 15 o más para comprarla/construirla",
@@ -2643,5 +2652,21 @@
       "cuerpo_es": "Cerrados los exploits de oro gratis y el doble gasto, nivel 15 alcanzable, pool con venta y descuento, misiones y XP reescaladas.",
       "cuerpo_en": "Free-gold exploits and double spending closed, level 15 reachable, pool with selling and discount, missions and XP rescaled."
     }
+  },
+  "actualizacion_0_184": {
+    "version": "0.184",
+    "tipo": "normal +0,001",
+    "despliegue": {
+      "ggold_v5": "0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D, tx 0x287d9862fe6afb511b02331a727304b52441a6f497908723a48e23054b8915c0, bloque 74844514",
+      "economia_v5": "0x3Cf20d904715E64d1d76286a984BB8E756736d10, tx 0x57bb32a1fb9452ba810331ccce299d9717af721379b9faff8b8d6e75e01eea22, bloque 74844519, reservas de precio 500 ETH virtuales / 100000 oro",
+      "set_minter": "tx 0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf, bloque 74844544",
+      "verificado": "owner tesoreria, minter = economia V5, reparto 6000/3000/1000 bps, tesoreria 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77, fundador 0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924, spot 0,005 ETH/oro"
+    },
+    "compra": "paquetes v5:<i> por buyPackage con descuento (110: 909 bps, 240: 1667 bps) y cotizacion exacta; al ancla 20=0,100020, 110=0,500556, 240=1,002366 ETH; servidor verifica PackagePurchased V5 exacto",
+    "venta": "sellGold quema GGOLD y paga ETH real del pool, comision 1%, tope 240 oro/dia/jugador; servidor descuenta saldo al verificar GoldSold",
+    "quema": "forzada al gastar (gate con GGOLD en wallet), approve + burnForItem/burnForUpgrade en el V5",
+    "mint_acotado": "fundicion max 12/dia, ganado 25/dia/jugador y 1000/dia global, migracion registrada una vez (cap 10000/jugador, 1000000 total) reclamable solo hasta el derecho",
+    "panel": "cobertura real coverageBps, supply contra cap 10M, vendido, cotizacion de venta y reclamo de migracion",
+    "v4_legacy": "solo compras con bloque anterior a 2026-12-21T22:06:00Z; GGOLD V4 convertido una sola vez a derecho de migracion 1:1 sin doble derecho"
   }
 }

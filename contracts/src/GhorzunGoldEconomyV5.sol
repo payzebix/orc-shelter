@@ -5,9 +5,10 @@ import {GhorzunGoldV5} from "./GhorzunGoldV5.sol";
 
 /// @title GhorzunGoldEconomyV5 — economía del oro corregida (v0.183)
 /// @notice Correcciones de la auditoría 2026-12-21 sobre el
-/// prototipo V4 desplegado. SIN DESPLEGAR: creado, compilado y
-/// probado; desplegar requiere confirmación expresa del dueño
-/// con vista previa (nada firmado sin eso).
+/// prototipo V4 desplegado. DESPLEGADO y activo en la v0.184
+/// (0x3Cf20d904715E64d1d76286a984BB8E756736d10, bloque 74844519)
+/// con confirmación expresa del dueño («Sí, despliega el
+/// contrato V5»); el V4 queda legacy sin doble derecho.
 ///
 /// Qué corrige frente a V4:
 /// - C3/C4 Una sola fuente de verdad: GGOLD es el saldo. Comprar

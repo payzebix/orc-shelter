@@ -249,3 +249,75 @@ comprar (compras anteriores sin verificar se acreditan).
   **51/51** con V1, V2 y V3.
 - Despliegue hecho con `script/DeployV4.s.sol` (token +
   economía + `setMinter`, ver direcciones arriba).
+
+## GhorzunGoldV5 + GhorzunGoldEconomyV5 — economía corregida (DESPLEGADO y activo, v0.184)
+
+Corrección de la auditoría 2026-12-21 (críticos y altos de la
+v0.173) sobre el prototipo V4. **Desplegado en la v0.184** con
+confirmación expresa del dueño («Sí, despliega el contrato
+V5») y activo en el juego: la compra de paquetes va por el V5
+y el V4 queda **legacy**, solo para honrar compras anteriores
+al corte (2026-12-21T22:06:00Z) convirtiendo su GGOLD a
+derecho de migración 1:1 una sola vez, sin doble derecho.
+
+- **GhorzunGoldV5 (GGOLD, Base Sepolia, 84532):**
+  [`0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D`](https://sepolia.basescan.org/address/0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D)
+  — tx de despliegue
+  [`0x287d9862fe6afb511b02331a727304b52441a6f497908723a48e23054b8915c0`](https://sepolia.basescan.org/tx/0x287d9862fe6afb511b02331a727304b52441a6f497908723a48e23054b8915c0),
+  bloque **74844514**. Cap de supply **10.000.000** de oro,
+  minter con timelock de 7 días.
+- **GhorzunGoldEconomyV5:**
+  [`0x3Cf20d904715E64d1d76286a984BB8E756736d10`](https://sepolia.basescan.org/address/0x3Cf20d904715E64d1d76286a984BB8E756736d10)
+  — tx de despliegue
+  [`0x57bb32a1fb9452ba810331ccce299d9717af721379b9faff8b8d6e75e01eea22`](https://sepolia.basescan.org/tx/0x57bb32a1fb9452ba810331ccce299d9717af721379b9faff8b8d6e75e01eea22),
+  bloque **74844519**, reservas de precio iniciales **500 ETH
+  virtuales / 100.000 oro** (spot 0,005 ETH/oro). `setMinter`
+  tx
+  [`0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf`](https://sepolia.basescan.org/tx/0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf),
+  bloque **74844544**.
+- **Verificado en cadena al activar (v0.184):** owner =
+  tesorería `0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77`,
+  minter del token = economía V5, reparto 6000/3000/1000 bps
+  (60% liquidez / 30% tesorería / 10% fundador
+  `0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924`), spot
+  0,005 ETH/oro.
+- **Conectado al juego en la v0.184:** direcciones en
+  `client/src/game/gold-config.ts` + `game/economy.ts`, en
+  `GOLD_CONFIG` de `api/gold.js` y en el servidor del Space.
+  La tienda lee paquetes y cotización exacta (`packages` +
+  `quotePackage`) con **descuento de paquete grande** (110
+  con 909 bps paga como 100; 240 con 1667 bps paga como 200;
+  al ancla 20 = 0,100020 ETH, 110 = 0,500556, 240 = 1,002366)
+  y compra con `buyPackage(paquete, maxCostWei, referidor)`
+  (mint al comprador, reparto 60/30/10 y 5% al referidor
+  desde tesorería); el servidor acredita verificando
+  `PackagePurchased` exacto. **Venta/redención disponible:**
+  `sellGold` quema GGOLD y paga ETH real del pool (comisión
+  1%, tope 240 oro/día/jugador) y el servidor descuenta el
+  saldo al verificar `GoldSold`. **Quema forzada al gastar:**
+  ítems/mejoras/upkeep/robo acumulan quema pendiente que el
+  jugador firma (`approve` + `burnForItem`/`burnForUpgrade`)
+  y no puede seguir gastando con quema pendiente y GGOLD en
+  wallet. **Mint acotado:** Fundición (`mintSmeltery`, máx.
+  12/día) y oro ganado (`mintEarned`, 25/día/jugador y
+  1.000/día global) solo operador con topes en cadena;
+  migración 1:1 registrada una vez por el operador
+  (`registerMigration`, cap 10.000/jugador y 1.000.000 total)
+  y reclamable por el jugador (`claimMigration`) solo hasta
+  su derecho. El panel muestra **cobertura real**
+  (`coverageBps`: ETH real del contrato frente a supply ×
+  spot); retirar liquidez exige timelock de 7 días, máx. 10%
+  del balance real y cobertura resultante ≥ 50%.
+- `src/GhorzunGoldV5.sol`: token ERC-20 con cap de supply,
+  minter con timelock y eventos `GoldMinted`/`GoldBurned` con
+  razón. `src/GhorzunGoldEconomyV5.sol`: pool oro/ETH con
+  ancla de precio 500 ETH / 100.000 oro, descuento de paquete,
+  venta/redención, quema sin doble reducción de la reserva,
+  mint de Fundición/ganado/migración acotado y timelocks de
+  configuración (2 días) y retirada (7 días).
+- Probado: `forge test` en esta carpeta (suite completa con
+  V1–V5) y regresiones del servidor en `api/gold.test.js`
+  (0 ETH declarando v5:2 acredita 0, V4 legacy con corte y
+  conversión sin doble derecho, venta y reclamo acotado).
+- Despliegue hecho con `script/DeployV5.s.sol` (token +
+  economía + `setMinter`, ver direcciones arriba).

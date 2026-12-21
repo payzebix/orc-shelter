@@ -140,7 +140,19 @@
 // topes globales y entrega única, Blob sin reescritura
 // incondicional, misiones al ritmo real, reasignación offline
 // automática y XP de orco alcanzable) es GRANDE: +0,01 => 0.183.
-export const GAME_VERSION = "0.183";
+// La ronda de activar el contrato V5 ya desplegado en Base
+// Sepolia (2026-12-21, confirmación expresa «Sí, despliega el
+// contrato V5»: GGOLD V5 0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D
+// bloque 74844514, GhorzunGoldEconomyV5
+// 0x3Cf20d904715E64d1d76286a984BB8E756736d10 bloque 74844519,
+// setMinter bloque 74844544, reservas de precio 500 ETH
+// virtuales / 100.000 oro; compra de paquetes por el V5 con
+// descuento de paquete grande y cotización exacta,
+// venta/redención disponible, quema forzada al gastar, mint
+// de Fundición/migración acotado al derecho registrado, panel
+// con cobertura real y V4 legacy solo para honrar compras
+// anteriores sin doble derecho) es normal: +0,001 => 0.184.
+export const GAME_VERSION = "0.184";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
