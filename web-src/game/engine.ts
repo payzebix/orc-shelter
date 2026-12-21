@@ -404,6 +404,11 @@ export interface GameState {
   referralWelcomeId?: string;
   /** Id del último reclamo de oro de referidos ya aplicado. */
   referralClaimId?: string;
+  /** Todos los reclamos de referidos ya aplicados a esta
+   *  partida (idempotencia y re-confirmación al servidor: un
+   *  reclamo aplicado pero sin confirmar bloqueaba el saldo
+   *  nuevo, arreglo 2026-12-21). */
+  referralClaimIds?: string[];
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -580,6 +585,7 @@ export function ensureState(s: GameState): GameState {
   // producido por forja/taller; el servidor fija la base en el
   // primer reporte y no acredita el pasado.
   s.goldGeneratedTotal ??= s.counters.produced.oro ?? 0;
+  s.referralClaimIds ??= s.referralClaimId ? [s.referralClaimId] : [];
   // Sesiones de entrenamiento legadas: el orco ya llevaba tiempo
   // acumulando sin pagar; termina esa hora bloqueado sin coste y
   // después rige el pago por adelantado.

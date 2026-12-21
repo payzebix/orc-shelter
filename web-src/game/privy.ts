@@ -38,6 +38,20 @@
 // misma sesión al cargar y para restaurar sesiones creadas por
 // la vía SDK anterior). Restaurar = users/me (o refresco con
 // refresh_token si el acceso caducó), todo REST, sin CDN.
+//
+// CAUSA RAÍZ del «privy_sdk_not_ready (45s)» en el teléfono
+// (2026-12-21, bundle mismo-dominio incluido): el adaptador de
+// almacenamiento del SDK guarda cada valor con JSON.stringify y
+// lo lee con JSON.parse (verificado en el bundle 3.54.0), pero
+// el espejo escribía el JWT CRUDO en privy:token /
+// privy:refresh_token. JSON.parse(<jwt>) lanza SyntaxError al
+// inicializar el proveedor, que nunca llegaba a
+// ready+authenticated y la wallet nunca se creaba. El espejo
+// ahora escribe EXACTAMENTE el formato del SDK (JSON, claves
+// legacy + por usuario privy:<did>:*, privy:active-user,
+// privy:saved-users, privy:pat e id-token con guion) y se
+// re-sincroniza antes de montar el proveedor, así un teléfono
+// ya afectado se repara solo sin volver a iniciar sesión.
 
 import {
   BASE_SEPOLIA,
@@ -99,6 +113,9 @@ interface StoredTokens {
   accessToken: string;
   refreshToken: string;
   identityToken?: string;
+  /** privy_access_token de la respuesta REST: el SDK lo guarda
+   *  como privy:pat y lo usa ante el iframe de la wallet. */
+  privyAccessToken?: string;
 }
 
 interface PrivyUserRaw {
@@ -239,21 +256,130 @@ export function storedPrivySession(): PrivySession | null {
   }
 }
 
-function saveTokens(tokens: StoredTokens | null) {
+/** Escribe una clave del SDK en SU formato: el adaptador del
+ *  SDK hace JSON.stringify al guardar y JSON.parse al leer.
+ *  Escribir el valor crudo (un JWT) rompe su inicialización. */
+function sdkPut(key: string, value: string | null) {
   try {
-    if (tokens) {
-      window.localStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
-      // Espejo en las claves del SDK: cuando el SDK cargue para
-      // crear la wallet, verá esta misma sesión.
-      window.localStorage.setItem("privy:token", tokens.accessToken);
-      window.localStorage.setItem("privy:refresh_token", tokens.refreshToken);
-      if (tokens.identityToken)
-        window.localStorage.setItem("privy:id_token", tokens.identityToken);
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Sin almacenamiento.
+  }
+}
+
+/** Lee una clave del SDK aceptando su formato JSON y, por
+ *  compatibilidad, el valor crudo de versiones anteriores. */
+function sdkGet(key: string): string | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "string" ? parsed : null;
+    } catch {
+      return raw; // valor crudo legado
+    }
+  } catch {
+    return null;
+  }
+}
+
+function sdkCookie(name: string, value: string | null, maxAgeSec: number) {
+  try {
+    const secure = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie =
+      value === null
+        ? `${name}=; Path=/; Max-Age=0; SameSite=Strict${secure}`
+        : `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; SameSite=Strict${secure}`;
+  } catch {
+    // Cookies bloqueadas: el SDK también lee localStorage.
+  }
+}
+
+/** Espejo completo de la sesión REST en el almacenamiento que
+ *  el SDK espera (mismas claves y formato que escribe él tras
+ *  un login propio: legacy + por usuario + usuario activo).
+ *  Repara también el espejo crudo que rompía el proveedor. */
+function syncSdkStorage(current: StoredTokens, userId?: string) {
+  const scopes = userId ? [null, userId] : [null];
+  for (const scope of scopes) {
+    const prefix = scope ? `privy:${scope}:` : "privy:";
+    sdkPut(`${prefix}token`, current.accessToken);
+    sdkPut(`${prefix}refresh_token`, current.refreshToken);
+    sdkPut(`${prefix}pat`, current.privyAccessToken ?? null);
+    // Ojo: el SDK usa id-token con guion, no id_token.
+    sdkPut(`${prefix}id-token`, current.identityToken ?? null);
+  }
+  if (userId) {
+    sdkPut("privy:active-user", userId);
+    let saved: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(
+        sdkGet("privy:saved-users") ?? "[]",
+      );
+      if (Array.isArray(parsed))
+        saved = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      saved = [];
+    }
+    if (!saved.includes(userId)) saved.push(userId);
+    sdkPut("privy:saved-users", JSON.stringify(saved));
+  }
+  const accessAge = Math.max(
+    60,
+    Math.floor((jwtExpiresAt(current.accessToken) - Date.now()) / 1000),
+  );
+  sdkCookie("privy-token", current.accessToken, accessAge);
+  sdkCookie("privy-refresh-token", current.refreshToken, 30 * 24 * 3600);
+  sdkCookie("privy-id-token", current.identityToken ?? null, accessAge);
+  sdkCookie("privy-session", "t", 30 * 24 * 3600);
+  if (userId) {
+    sdkCookie(`privy-${userId}-token`, current.accessToken, accessAge);
+    sdkCookie(`privy-${userId}-refresh-token`, current.refreshToken, 30 * 24 * 3600);
+    sdkCookie(`privy-${userId}-session`, "t", 30 * 24 * 3600);
+  }
+}
+
+function clearSdkStorage(userId?: string) {
+  const scopes = userId ? [null, userId] : [null];
+  for (const scope of scopes) {
+    const prefix = scope ? `privy:${scope}:` : "privy:";
+    for (const suffix of ["token", "refresh_token", "pat", "id-token", "id_token"])
+      sdkPut(`${prefix}${suffix}`, null);
+  }
+  sdkPut("privy:active-user", null);
+  if (userId) {
+    let saved: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(sdkGet("privy:saved-users") ?? "[]");
+      if (Array.isArray(parsed))
+        saved = parsed.filter(
+          (x): x is string => typeof x === "string" && x !== userId,
+        );
+    } catch {
+      saved = [];
+    }
+    sdkPut(
+      "privy:saved-users",
+      saved.length ? JSON.stringify(saved) : null,
+    );
+  }
+  for (const name of ["privy-token", "privy-refresh-token", "privy-id-token", "privy-session"])
+    sdkCookie(name, null, 0);
+  if (userId)
+    for (const suffix of ["token", "refresh-token", "id-token", "session"])
+      sdkCookie(`privy-${userId}-${suffix}`, null, 0);
+}
+
+function saveTokens(current: StoredTokens | null, userId?: string) {
+  try {
+    if (current) {
+      window.localStorage.setItem(TOKENS_KEY, JSON.stringify(current));
+      syncSdkStorage(current, userId ?? state.session?.userId);
     } else {
       window.localStorage.removeItem(TOKENS_KEY);
-      window.localStorage.removeItem("privy:token");
-      window.localStorage.removeItem("privy:refresh_token");
-      window.localStorage.removeItem("privy:id_token");
+      clearSdkStorage(userId ?? state.session?.userId);
     }
   } catch {
     // Sin almacenamiento: la sesión vive solo en memoria.
@@ -270,18 +396,29 @@ function loadTokens(): StoredTokens | null {
           accessToken: parsed.accessToken,
           refreshToken: parsed.refreshToken,
           identityToken: parsed.identityToken,
+          privyAccessToken: parsed.privyAccessToken,
         };
     }
-    // Sesión creada por la vía SDK anterior (antes del arreglo):
-    // sus tokens viven en las claves privy:*.
-    const accessToken = window.localStorage.getItem("privy:token");
-    const refreshToken = window.localStorage.getItem("privy:refresh_token");
-    if (accessToken && refreshToken)
-      return {
-        accessToken,
-        refreshToken,
-        identityToken: window.localStorage.getItem("privy:id_token") ?? undefined,
-      };
+    // Sesión creada por la vía SDK (o espejo anterior): sus
+    // tokens viven en las claves privy:* (formato JSON del SDK;
+    // sdkGet también acepta el valor crudo legado).
+    const activeUser = sdkGet("privy:active-user");
+    const scopes = activeUser ? [activeUser, null] : [null];
+    for (const scope of scopes) {
+      const prefix = scope ? `privy:${scope}:` : "privy:";
+      const accessToken = sdkGet(`${prefix}token`);
+      const refreshToken = sdkGet(`${prefix}refresh_token`);
+      if (accessToken && refreshToken)
+        return {
+          accessToken,
+          refreshToken,
+          identityToken:
+            sdkGet(`${prefix}id-token`) ??
+            sdkGet(`${prefix}id_token`) ??
+            undefined,
+          privyAccessToken: sdkGet(`${prefix}pat`) ?? undefined,
+        };
+    }
   } catch {
     // Sin almacenamiento.
   }
@@ -303,6 +440,8 @@ function jwtExpiresAt(token: string): number {
 }
 
 function adoptAuthResponse(data: Record<string, unknown>): PrivySession {
+  const session = sessionFromUser(data.user as PrivyUserRaw | undefined);
+  if (!session) throw new Error("login_not_completed (sin usuario en la respuesta)");
   const accessToken = typeof data.token === "string" ? data.token : "";
   const refreshToken =
     typeof data.refresh_token === "string" ? data.refresh_token : "";
@@ -312,11 +451,15 @@ function adoptAuthResponse(data: Record<string, unknown>): PrivySession {
       refreshToken,
       identityToken:
         typeof data.identity_token === "string" ? data.identity_token : undefined,
+      privyAccessToken:
+        typeof data.privy_access_token === "string"
+          ? data.privy_access_token
+          : tokens?.privyAccessToken,
     };
-    saveTokens(tokens);
+    // Con el userId: el espejo incluye las claves por usuario
+    // que el SDK lee al montar (privy:<did>:token, active-user).
+    saveTokens(tokens, session.userId);
   }
-  const session = sessionFromUser(data.user as PrivyUserRaw | undefined);
-  if (!session) throw new Error("login_not_completed (sin usuario en la respuesta)");
   state.authenticated = true;
   state.session = session;
   state.ready = true;
@@ -626,7 +769,7 @@ async function mountPrivySdk(): Promise<void> {
           sdkBridge.logout = privy.logout;
           emitSdk();
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [privy.ready, privy.authenticated, address]);
+        }, [privy.ready, privy.authenticated, address, createWallet]);
         return null;
       }
 
@@ -718,6 +861,12 @@ export function ensureWallet(): Promise<PrivySession> {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         if (attempt > 1) resetPrivySdk();
+        // Reparar el espejo de sesión en el formato del SDK
+        // antes de montarlo (teléfonos con el espejo crudo
+        // anterior: el proveedor moría en JSON.parse y nunca
+        // llegaba a ready+authenticated).
+        if (!tokens) tokens = loadTokens();
+        if (tokens) syncSdkStorage(tokens, state.session?.userId);
         await mountPrivySdk();
         const ready = await waitForSdk(
           () => (sdkBridge.ready && sdkBridge.authenticated) || !!sdkBridge.mountError,
@@ -725,7 +874,10 @@ export function ensureWallet(): Promise<PrivySession> {
         );
         if (sdkBridge.mountError)
           throw new Error(`provider_failed: ${sdkBridge.mountError}`);
-        if (!ready) throw new Error("privy_sdk_not_ready (45s timeout)");
+        if (!ready)
+          throw new Error(
+            `privy_sdk_not_ready (45s timeout, ready=${sdkBridge.ready} authenticated=${sdkBridge.authenticated})`,
+          );
         // Margen por si createOnLogin está en curso.
         await waitForSdk(() => !!sdkBridge.address, 8_000);
         if (!sdkBridge.address) {

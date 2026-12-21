@@ -78,9 +78,11 @@ begin
   select * into u from public.ghorzun_users where user_id = p_user_id;
   if not found then return null; end if;
   select * into w from public.ghorzun_welcome where user_id = p_user_id;
+  -- El reclamo sin aplicar MÁS VIEJO (antes el más nuevo): el
+  -- cliente los aplica en orden y ninguno queda tapado.
   select * into c from public.ghorzun_claims
     where user_id = p_user_id and not applied
-    order by created_at desc limit 1;
+    order by created_at asc limit 1;
   select code into ref_code from public.ghorzun_users
     where user_id = u.referred_by;
   return jsonb_build_object(
@@ -104,6 +106,13 @@ begin
     'pending', round(u.pending, 2),
     'totalEarned', round(u.total_earned, 2),
     'totalClaimed', round(u.total_claimed, 2),
+    'claims', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', cl.id, 'amount', round(cl.amount, 2)
+      ) order by cl.created_at)
+      from public.ghorzun_claims cl
+      where cl.user_id = p_user_id and not cl.applied
+    ), '[]'::jsonb),
     'lastClaim', case when c.id is not null
       then jsonb_build_object('id', c.id, 'amount', round(c.amount, 2))
       else null end
@@ -265,19 +274,27 @@ begin
     end if;
 
   elsif p_action = 'claim' then
-    if not exists (select 1 from public.ghorzun_claims
-                   where user_id = p_user_id and not applied) then
-      select pending into claim_amount from public.ghorzun_users
+    -- Arreglo 2026-12-21: un reclamo anterior sin confirmar ya
+    -- NO bloquea el saldo nuevo (ganado 95, reclamado 46, por
+    -- reclamar 49 quedaba fijo). Primero se confirman los ids
+    -- que el cliente declara ya aplicados a su partida, y el
+    -- saldo pendiente siempre se mueve a un reclamo nuevo.
+    if jsonb_typeof(p_body->'appliedClaimIds') = 'array' then
+      update public.ghorzun_claims set applied = true
+        where user_id = p_user_id and not applied
+          and id::text in (
+            select jsonb_array_elements_text(p_body->'appliedClaimIds'));
+    end if;
+    select pending into claim_amount from public.ghorzun_users
+      where user_id = p_user_id;
+    claim_amount := round(coalesce(claim_amount, 0), 2);
+    if claim_amount > 0 then
+      update public.ghorzun_users set
+        pending = 0,
+        total_claimed = round(total_claimed + claim_amount, 2)
         where user_id = p_user_id;
-      claim_amount := round(coalesce(claim_amount, 0), 2);
-      if claim_amount > 0 then
-        update public.ghorzun_users set
-          pending = 0,
-          total_claimed = round(total_claimed + claim_amount, 2)
-          where user_id = p_user_id;
-        insert into public.ghorzun_claims (id, user_id, amount)
-        values (gen_random_uuid(), p_user_id, claim_amount);
-      end if;
+      insert into public.ghorzun_claims (id, user_id, amount)
+      values (gen_random_uuid(), p_user_id, claim_amount);
     end if;
 
   elsif p_action = 'welcomeClaimed' then

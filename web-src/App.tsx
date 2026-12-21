@@ -460,11 +460,16 @@ export function App() {
   );
 
   // Aplica a la partida lo que el backend tenga pendiente (caja de
-  // bienvenida y/o reclamo sin aplicar), una sola vez por id.
+  // bienvenida y/o reclamos sin aplicar), una sola vez por id.
+  // Devuelve los ids de reclamo ya aplicados a esta partida.
+  // Arreglo 2026-12-21: un reclamo ya aplicado pero sin confirmar
+  // al servidor bloqueaba el saldo nuevo (49 por reclamar fijos);
+  // ahora se re-confirma siempre y se aplican TODOS los reclamos
+  // sin aplicar que devuelva el servidor (claims[]), en orden.
   const applyReferralPending = useCallback(
-    (state: ReferralState) => {
+    (state: ReferralState): string[] => {
       const g = gameRef.current;
-      if (!g) return;
+      if (!g) return [];
       if (state.welcome) {
         const welcome = state.welcome;
         if (g.referralWelcomeId !== welcome.id) {
@@ -480,21 +485,54 @@ export function App() {
           .then(setReferrals)
           .catch(() => undefined);
       }
-      if (state.lastClaim && g.referralClaimId !== state.lastClaim.id) {
-        const claim = state.lastClaim;
+      const claims =
+        state.claims && state.claims.length
+          ? state.claims
+          : state.lastClaim
+            ? [state.lastClaim]
+            : [];
+      const applied = new Set<string>([
+        ...(gameRef.current?.referralClaimIds ?? []),
+        ...(gameRef.current?.referralClaimId
+          ? [gameRef.current.referralClaimId]
+          : []),
+      ]);
+      const fresh = claims.filter((c) => !applied.has(c.id));
+      if (fresh.length) {
+        const total = fresh.reduce((sum, c) => sum + c.amount, 0);
         update((s) => {
-          s.resources.oro += claim.amount;
-          s.referralClaimId = claim.id;
+          s.resources.oro += total;
+          s.referralClaimIds = [
+            ...new Set([
+              ...(s.referralClaimIds ?? []),
+              ...fresh.map((c) => c.id),
+            ]),
+          ];
+          s.referralClaimId = fresh[fresh.length - 1]?.id;
         }, { sfx: "sell" });
         showToast(
           t(settingsRef.current.lang, "refClaimedToast", {
-            gold: fmt(claim.amount, settingsRef.current.lang),
+            gold: fmt(total, settingsRef.current.lang),
           }),
         );
+        for (const c of fresh) applied.add(c.id);
+      }
+      // Confirmar (o re-confirmar) cada reclamo ya aplicado: si
+      // una confirmación se perdió, el servidor lo sigue viendo
+      // sin aplicar y antes bloqueaba el siguiente reclamo.
+      for (const claim of claims) {
+        if (!applied.has(claim.id)) continue;
         void confirmClaimApplied(referralProfile(), claim.id)
-          .then(setReferrals)
+          .then((next) => {
+            // Solo refrescar si no pisa un estado más nuevo con
+            // saldo pendiente ya movido a un reclamo posterior.
+            setReferrals((prev) =>
+              prev && prev.pending > next.pending ? prev : next,
+            );
+          })
           .catch(() => undefined);
       }
+      return [...applied];
     },
     [referralProfile, showToast, update],
   );
@@ -574,10 +612,28 @@ export function App() {
   const onClaimReferrals = useCallback(async () => {
     setReferralsBusy(true);
     try {
-      const state = await claimReferralGold(referralProfile());
-      setReferrals(state);
-      setReferralsError(null);
-      applyReferralPending(state);
+      // Hasta 3 vueltas en una sola pulsación: aplicar reclamos
+      // viejos sin confirmar y volver a reclamar el saldo que
+      // quedara, hasta dejarlo en cero (arreglo 2026-12-21).
+      let appliedIds: string[] = [
+        ...(gameRef.current?.referralClaimIds ?? []),
+        ...(gameRef.current?.referralClaimId
+          ? [gameRef.current.referralClaimId]
+          : []),
+      ];
+      for (let round = 0; round < 3; round++) {
+        const state = await claimReferralGold(referralProfile(), appliedIds);
+        setReferrals(state);
+        setReferralsError(null);
+        appliedIds = applyReferralPending(state);
+        if (state.pending <= 0) break;
+        if (round === 2) {
+          setReferralsError(
+            `claim_pending_left: ${state.pending} (total ${state.totalEarned}, reclamado ${state.totalClaimed})`,
+          );
+          gameAudio.play("error");
+        }
+      }
     } catch (error) {
       setReferralsError(
         error instanceof Error ? error.message : String(error),
@@ -1106,36 +1162,6 @@ export function App() {
           <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
           <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
-          <div
-            aria-label={nextObjective ? t(lang, "currentObjectiveAria", { text: objectiveText(lang, nextObjective.id) }) : t(lang, "objectivesDoneAria")}
-            className="nav-objective flex min-w-0 items-center gap-1.5 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2"
-            style={{ boxShadow: "0 0 8px rgba(43,127,212,0.35), inset 0 2px 0 rgba(255,255,255,0.25), inset 0 -3px 0 rgba(0,0,0,0.45)" }}
-          >
-            <PxIcon name="pergamino" size={18} />
-            <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
-              <span className="font-pixel truncate text-left text-[8px] leading-3 text-white">
-                {nextObjective ? pxText(objectiveText(lang, nextObjective.id).toUpperCase()) : t(lang, "allDone")}
-                {nextProgress && (
-                  <span className="text-[#a7f070]"> {fmt(Math.min(nextProgress.cur, nextProgress.target), lang)}/{fmt(nextProgress.target, lang)}</span>
-                )}
-              </span>
-              <span className="block h-3 border-2 border-black bg-black" aria-hidden>
-                <span
-                  className="block h-full"
-                  style={{
-                    width: `${nextProgress ? Math.min(100, (nextProgress.cur / Math.max(1, nextProgress.target)) * 100) : 100}%`,
-                    background: "linear-gradient(180deg,#a7f070,#38b764 60%,#1e8a4d)",
-                  }}
-                />
-              </span>
-            </span>
-            <span className="flex shrink-0 items-center gap-1">
-              <PxIcon name="oro" size={16} />
-              <span className="font-pixel text-[8px] text-[#ffcd75]">
-                {nextObjective ? `+${nextObjective.reward}` : ""}
-              </span>
-            </span>
-          </div>
           <NavBtn icon="regalo" label={t(lang, "navInvite")} color="#c026d3" badge={referrals && referrals.pending >= 1 ? Math.floor(referrals.pending) : undefined} active={sheet?.kind === "referidos"} onClick={() => setSheet({ kind: "referidos" })} />
           <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" active={sheet?.kind === "anuncios"} onClick={() => setSheet({ kind: "anuncios" })} />
         </div>
@@ -2873,6 +2899,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-21", time: "07:27",
+    title: { es: "Wallet creada, reclamo de referidos desbloqueado y barra inferior limpia", en: "Wallet creation fixed, referral claim unblocked and a cleaner bottom bar" },
+    body: {
+      es: "Tres arreglos de tu reporte. 1) WALLET: la sesión por correo se guardaba en el formato equivocado para el SDK de Privy (token crudo donde él espera JSON), así que su proveedor moría al inicializar y nunca creaba la wallet (privy_sdk_not_ready) ni con el archivo del mismo dominio. Ahora la sesión se espeja en el formato exacto del SDK y se repara sola al abrir el juego, sin volver a iniciar sesión: tu wallet embebida de Base Sepolia se crea en segundo plano y aparece abreviada en tu perfil; mientras tanto el perfil dice la verdad («Sesión activa · wallet pendiente») en vez de «Wallet conectada». 2) RECLAMO DE REFERIDOS: un reclamo anterior sin confirmar bloqueaba el saldo nuevo y el botón no completaba (por reclamar quedaba fijo). Ahora reclamar siempre mueve todo el saldo a tu partida y lo deja en cero, re-confirmando reclamos viejos ya aplicados, sin perder totales: ganado, reclamado y por reclamar se conservan. 3) BARRA INFERIOR: fuera la tira de misión/objetivo del centro; los botones (CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO, INVITAR, ANUNCIOS) quedan con más espacio en todas las pantallas y las misiones siguen en su botón MISIONES.",
+      en: "Three fixes from your report. 1) WALLET: the email session was stored in the wrong format for the Privy SDK (a raw token where it expects JSON), so its provider died while initializing and never created the wallet (privy_sdk_not_ready), even with the same-domain bundle. The session is now mirrored in the SDK's exact format and repairs itself when you open the game, with no need to sign in again: your Base Sepolia embedded wallet is created in the background and shows shortened in your profile; until then the profile tells the truth (“Session active · wallet pending”) instead of “Wallet connected”. 2) REFERRAL CLAIM: an earlier unconfirmed claim was blocking the new balance and the button never completed (the claimable amount stayed stuck). Claiming now always moves the whole balance into your game and leaves it at zero, re-confirming old claims already applied, without losing totals: earned, claimed and claimable are preserved. 3) BOTTOM BAR: the mission/objective strip in the middle is gone; the buttons (BUILD, ORCS, QUESTS, SHOP, MARKET, INVITE, NEWS) get more room on every screen and quests stay under their QUESTS button.",
+    },
+  },
+  {
     date: "2026-12-20", time: "22:41",
     title: { es: "Wallet sin CDN, pantalla que se adapta, referidos y niveles más lentos", en: "Wallet without CDN, adaptive screen, referrals and slower levels" },
     body: {
@@ -3387,7 +3421,9 @@ function PrivyPanel({
           <>
             <p className="flex items-center gap-2 text-xl leading-6 text-[#a7f070]">
               <PxIcon name="pergamino" size={20} />
-              {t(lang, "privyConnected")}
+              {session.address
+                ? t(lang, "privyConnected")
+                : t(lang, "privySessionPending")}
             </p>
             {session.address ? (
               <p className="font-pixel mt-2 break-all text-[11px] leading-5 text-white" title={session.address}>
@@ -3420,7 +3456,11 @@ function PrivyPanel({
             <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
               {t(lang, "privyNetwork")}: {PRIVY_NETWORK_NAME}
             </p>
-            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">{t(lang, "privyLinked")}</p>
+            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+              {session.address
+                ? t(lang, "privyLinked")
+                : t(lang, "privyLinkedPending")}
+            </p>
             <button
               type="button"
               onClick={onDisconnect}

@@ -31,9 +31,22 @@
 //   objetivos/misiones y botín; el cliente reporta su contador
 //   acumulado y aquí se acredita el incremento, con tope por
 //   tiempo transcurrido). Se acumula como saldo reclamable.
-// - Reclamos idempotentes: el reclamo crea un id único; el cliente
-//   lo aplica una vez a su partida y confirma; reintentar devuelve
-//   el mismo reclamo sin duplicar.
+// - Reclamos idempotentes: cada reclamo crea un id único; el
+//   cliente lo aplica una vez a su partida y confirma.
+// - ARREGLO 2026-12-21 (saldo bloqueado: ganado 95, reclamado 46,
+//   por reclamar 49 y el botón no completaba): si quedaba un
+//   reclamo anterior sin confirmar (confirmación perdida o
+//   importado así desde Blob), la acción claim devolvía SOLO ese
+//   reclamo viejo y nunca movía el saldo nuevo: pending quedaba
+//   en 49 para siempre y el cliente, que ya había aplicado el
+//   reclamo viejo, no hacía nada. Ahora claim SIEMPRE mueve el
+//   saldo pendiente a un reclamo nuevo, el estado devuelve TODOS
+//   los reclamos sin aplicar (claims[], el más viejo primero) y
+//   el cliente re-confirma los que ya aplicó. Contra la función
+//   SQL ya desplegada (que aún bloquea con un reclamo sin
+//   aplicar) esta capa confirma antes el reclamo viejo SOLO si
+//   el cliente declara haberlo aplicado (appliedClaimIds), sin
+//   perder oro: total ganado/reclamado/por reclamar se conservan.
 
 "use strict";
 
@@ -290,7 +303,30 @@ async function supabaseAction(userId, action, body) {
         // Sin Blob legible: la cuenta nace limpia en Supabase.
       }
     }
-    return await supabaseRpc(cfg, userId, action, body);
+    if (action === "claim") {
+      // Compatibilidad con la función SQL desplegada antes del
+      // arreglo: si hay un reclamo sin aplicar, su claim no mueve
+      // el saldo nuevo. Si el cliente declara haber aplicado ese
+      // reclamo (appliedClaimIds, ids guardados en su partida),
+      // se confirma aquí y el reclamo nuevo sí se crea. Si no lo
+      // ha aplicado, se devuelve tal cual para que lo aplique y
+      // reintente: nunca se marca aplicado sin su declaración.
+      const appliedIds = Array.isArray(body.appliedClaimIds)
+        ? body.appliedClaimIds.filter((x) => typeof x === "string")
+        : [];
+      const before = await supabaseRpc(cfg, userId, "me", body);
+      const stuck =
+        before && before.lastClaim && appliedIds.includes(before.lastClaim.id)
+          ? before.lastClaim
+          : null;
+      if (stuck) {
+        await supabaseRpc(cfg, userId, "claimApplied", {
+          ...body,
+          claimId: stuck.id,
+        });
+      }
+    }
+    return normalizeState(await supabaseRpc(cfg, userId, action, body));
   } catch (error) {
     if (error && error.missing) {
       supabaseProbe = { ready: false, at: now };
@@ -298,6 +334,25 @@ async function supabaseAction(userId, action, body) {
     }
     throw error;
   }
+}
+
+/** Normaliza el estado (Supabase o Blob): claims[] con todos los
+ *  reclamos sin aplicar (viejo primero) y lastClaim = el más
+ *  viejo, para clientes anteriores. La función SQL antigua solo
+ *  devuelve lastClaim: se sintetiza la lista desde ahí. */
+function normalizeState(state) {
+  if (!state || typeof state !== "object" || state.error) return state;
+  let claims = Array.isArray(state.claims)
+    ? state.claims.filter((c) => c && c.id)
+    : [];
+  if (!claims.length && state.lastClaim && state.lastClaim.id)
+    claims = [state.lastClaim];
+  state.claims = claims.map((c) => ({
+    id: c.id,
+    amount: round2(Number(c.amount) || 0),
+  }));
+  state.lastClaim = state.claims[0] || null;
+  return state;
 }
 
 // ------------------------------------------------------------------
@@ -341,7 +396,8 @@ function ensureUser(db, userId, profile, now) {
       pending: 0, // saldo reclamable (5% acumulado)
       totalEarned: 0,
       totalClaimed: 0,
-      lastClaim: null, // { id, amount, applied }
+      lastClaim: null, // { id, amount, applied } (legado)
+      claims: [], // [{ id, amount, applied }] todos los reclamos
       goldReported: null, // base del contador reportado
       goldReportedAt: null,
       generatedCredited: 0, // oro generado acreditado a su referidor
@@ -386,11 +442,23 @@ function publicState(db, userId) {
     pending: round2(user.pending || 0),
     totalEarned: round2(user.totalEarned || 0),
     totalClaimed: round2(user.totalClaimed || 0),
-    lastClaim:
-      user.lastClaim && !user.lastClaim.applied
-        ? { id: user.lastClaim.id, amount: round2(user.lastClaim.amount) }
-        : null,
+    claims: unappliedClaims(user),
+    lastClaim: unappliedClaims(user)[0] || null,
   };
+}
+
+/** Reclamos sin aplicar del registro Blob (lista nueva + el
+ *  lastClaim legado, sin duplicar), viejo primero. */
+function unappliedClaims(user) {
+  const list = Array.isArray(user.claims) ? user.claims : [];
+  const seen = new Set();
+  const out = [];
+  for (const claim of [...list, user.lastClaim]) {
+    if (!claim || claim.applied || !claim.id || seen.has(claim.id)) continue;
+    seen.add(claim.id);
+    out.push({ id: claim.id, amount: round2(claim.amount || 0) });
+  }
+  return out;
 }
 
 function round2(n) {
@@ -487,18 +555,26 @@ const actions = {
     return publicState(db, userId);
   },
 
-  /** Reclamar el saldo: mueve pending a un reclamo con id único.
-   *  Reintentar sin confirmar devuelve el mismo reclamo. */
+  /** Reclamar el saldo: mueve pending a un reclamo nuevo con id
+   *  único, SIEMPRE (aunque quede un reclamo anterior sin
+   *  confirmar: ese se devuelve en claims[] para aplicarlo o
+   *  re-confirmarlo, nunca bloquea el saldo nuevo). Los ids que
+   *  el cliente declara ya aplicados se confirman aquí. */
   claim(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
-    if (user.lastClaim && !user.lastClaim.applied) {
-      return publicState(db, userId);
-    }
+    markClaimsApplied(user, body.appliedClaimIds);
     const amount = round2(user.pending || 0);
     if (amount > 0) {
       user.pending = 0;
       user.totalClaimed = round2((user.totalClaimed || 0) + amount);
-      user.lastClaim = { id: crypto.randomUUID(), amount, applied: false };
+      const claim = { id: crypto.randomUUID(), amount, applied: false };
+      const list = Array.isArray(user.claims) ? [...user.claims] : [];
+      // El reclamo legado sin confirmar entra en la lista antes
+      // de pisar lastClaim, para no perderlo de claims[].
+      if (user.lastClaim && !list.some((c) => c.id === user.lastClaim.id))
+        list.push(user.lastClaim);
+      user.claims = [...list, claim];
+      user.lastClaim = claim;
     }
     return publicState(db, userId);
   },
@@ -506,12 +582,20 @@ const actions = {
   /** El cliente aplicó el reclamo a su oro. */
   claimApplied(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
-    if (user.lastClaim && user.lastClaim.id === body.claimId) {
-      user.lastClaim.applied = true;
-    }
+    markClaimsApplied(user, [body.claimId]);
     return publicState(db, userId);
   },
 };
+
+function markClaimsApplied(user, ids) {
+  if (!Array.isArray(ids)) return;
+  const wanted = new Set(ids.filter((x) => typeof x === "string"));
+  if (!wanted.size) return;
+  for (const claim of Array.isArray(user.claims) ? user.claims : [])
+    if (wanted.has(claim.id)) claim.applied = true;
+  if (user.lastClaim && wanted.has(user.lastClaim.id))
+    user.lastClaim.applied = true;
+}
 
 // ------------------------------------------------------------------
 // HTTP
@@ -573,6 +657,6 @@ module.exports = async (req, res) => {
 
 // Para pruebas locales (no se usa en producción).
 module.exports._test = {
-  actions, emptyDb, verifyPrivyToken, publicState, mutateDb,
+  actions, emptyDb, verifyPrivyToken, publicState, mutateDb, normalizeState,
   supabaseAction, etagVariants,
 };
