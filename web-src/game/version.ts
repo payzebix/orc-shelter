@@ -1,0 +1,67 @@
+// Versión del juego (orden del usuario 2026-12-21).
+//
+// REGLA PARA FUTURAS ACTUALIZACIONES: cada actualización normal
+// sube la versión +0,001 y cada actualización grande +0,01.
+// Formato decimal con tres decimales (0.101, 0.102, …, 0.111…).
+// Base definida al crear el sistema: la versión anterior a esta
+// ronda era 0.100; la ronda de misiones 5/7 + banner fue normal:
+// 0.101. Esta ronda (enfermería que cura con barra y tiempo,
+// anuncios cortos de 24 h, entrenamiento con poco XP, demoler
+// radio se lleva a los candidatos, tribu con vida y equipo,
+// velocidad/cansancio/breaks/charlas y precios revisados)
+// también es normal: 0.102.
+// La ronda de dos monedas (hierro y oro, 2026-12-21: barras de
+// vida hasta el 100%, diálogos coherentes con respuesta, economía
+// completa rebalanceada) es GRANDE: +0,01 => 0.112.
+// La ronda de compra de oro por USDC en testnet (2026-12-21:
+// paquetes 20/110/240/650, pago con la wallet Privy en Base
+// Sepolia, verificación en servidor idempotente por hash,
+// historial, ajuste de precios de pociones/revivir/equipo)
+// también es GRANDE: +0,01 => 0.122.
+// La ronda de tienda de oro aparte en ETH Sepolia (2026-12-21:
+// sin etiqueta «BAJO ATAQUE», copiar wallet en el perfil y
+// candidato sin radio corregido) es normal: +0,001 => 0.123.
+// La ronda de oro a 0,005 ETH con límite de 1 compra por
+// paquete y día UTC (2026-12-21) y banda de ataque compacta
+// semitransparente también es normal: +0,001 => 0.124.
+// La ronda de correcciones de la auditoría v0.124 (2026-12-21:
+// saldo de oro en servidor con libro mayor, tope total de 240
+// de oro comprado/día y rechazo de pagos viejos, anti-alt en
+// referidos, cajas con EV bajo el precio, upkeep nv5 a la
+// mitad, botín temprano rebalanceado, constants/docs desde el
+// motor, carga diferida y goblin NV2 máx. 3 de oro) es GRANDE:
+// +0,01 => 0.134.
+// La ronda de firma de compra de oro corregida (2026-12-21: el
+// proveedor de Privy ahora se monta también para firmar cuando
+// la wallet ya existe; error en lenguaje simple si la firma no
+// está disponible) es normal: +0,001 => 0.135.
+// La ronda de firma de Privy sin quedarse cargando (2026-12-21:
+// las pantallas de firma del SDK van dentro del bundle propio
+// r3 en vez de cargarse del CDN al firmar, showWalletUIs
+// explícito y timeout visible de 60 s con reintento) también
+// es normal: +0,001 => 0.136.
+//
+// Por qué el banner no apareció en 0.101 (diagnóstico
+// 2026-12-21): el comprobador nació en la propia 0.101, así que
+// el cliente anterior no podía anunciarla; al recargar, el
+// teléfono ya tenía 0.101 embebida y version.json decía 0.101,
+// sin nada que anunciar. Desde esta ronda un cliente 0.101 sí
+// verá el banner cuando se despliegue 0.102, y el banner además
+// se muestra sobre la pantalla de login/carga (antes solo dentro
+// del juego) y se comprueba también al volver de bfcache
+// (pageshow), al recuperar red (online) y con reintentos cortos
+// al abrir.
+//
+// La versión embebida en el cliente se compara contra
+// /version.json del mismo dominio (generado por build-web.ts
+// desde esta constante y servido sin caché): si la desplegada es
+// mayor, el juego muestra el banner «Actualización disponible»
+// con botón ACTUALIZAR (guarda la partida y recarga). La versión
+// actual también se ve al final de Configuración.
+export const GAME_VERSION = "0.146";
+
+/** Compara versiones decimales "0.101": true si `remote` es mayor. */
+export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
+  if (!/^\d+\.\d+$/.test(remote) || !/^\d+\.\d+$/.test(current)) return false;
+  return Number(remote) > Number(current) + 1e-9;
+}

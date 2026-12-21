@@ -1,9 +1,11 @@
 // Ghorzun — backend de referidos (función serverless de Vercel).
 //
 // POST /api/referrals  { action, ... }  con Authorization: Bearer
-// <token de acceso de Privy>. El token es un JWT ES256 que se
-// verifica aquí contra el JWKS público de la app de Privy (sin
-// App Secret): identidad real del jugador (sub = did:privy:…).
+// <token de sesión firmado por la wallet de extensión del
+// navegador> (v0.146: sin login por correo, sin wallet embebida,
+// sin límite de usuarios y sin servidor de terceros; la
+// identidad es la dirección de la wallet, verificada aquí
+// recuperando la firma personal_sign).
 //
 // Almacenamiento (2026-12-20): Supabase cuando las tablas existen
 // (supabase-referrals.sql pegado en el dashboard + variables
@@ -17,14 +19,19 @@
 // casa (caché obsoleta/formato), el último intento reescribe sin
 // condición sobre la lectura más fresca en vez de devolver
 // blob_conflict al cliente (fallo real del 2026-12-20). Al pasar
-// a Supabase, la primera visita de cada cuenta importa su
+// a Supabase, la primera visita de cada wallet importa su
 // registro del Blob (código, saldos, caja y reclamo) una sola vez.
-// Sin dependencias npm: fetch + node:crypto.
+// Migración v0.146: el registro de la cuenta anterior (correo)
+// se renombra a la dirección de la wallet cuando el cliente lo
+// reclama desde el mismo navegador (legacyUserId + prueba de
+// la sesión anterior verificada en servidor, una sola vez),
+// en Blob y en Supabase, sin perder código, caja ni saldos.
+// Sin dependencias npm: fetch + node:crypto (aleatoriedad).
 //
 // Reglas (anti-abuso básico):
-// - Código propio único de 6 caracteres alfanuméricos por cuenta.
+// - Código propio único de 6 caracteres alfanuméricos por wallet.
 // - El código de referido se fija UNA vez, nunca el propio, y no
-//   se puede cambiar. Caja de bienvenida una sola vez por cuenta:
+//   se puede cambiar. Caja de bienvenida una sola vez por wallet:
 //   HIERRO aleatorio 100–2500 (crypto) + 1 ítem raro del equipo
 //   (dos monedas v0.112; el cliente suma rara vez 2-5 de oro,
 //   determinista por id de caja). El campo del protocolo sigue
@@ -33,20 +40,22 @@
 //   (producción forja/taller, ventas de mercado, recompensas de
 //   objetivos/misiones y botín; el cliente reporta su contador
 //   acumulado y aquí se acredita el incremento, con tope por
-//   tiempo transcurrido). Se acumula como saldo reclamable.
+//   tiempo transcurrido). Se acumula como saldo reclamable. Con
+//   el contrato de cobro desplegado, además cobra el 5% del ETH
+//   de las compras de oro de sus referidos, en cadena.
 // - Reclamos idempotentes: cada reclamo crea un id único; el
 //   cliente lo aplica una vez a su partida y confirma.
 // - CORRECCIÓN 2026-12-21 (auditoría, altos 1 y 5): la caja de
-//   bienvenida es SOLO para cuentas recién creadas que fijan el
-//   código al registrarse (ventana de gracia de 1 h desde el alta
-//   de la cuenta de referidos; una cuenta vieja sin referido que
-//   pegue un código recibe ref_existing_account y no cobra caja:
-//   no farmeable con cuentas alternas sobre la misma partida, que
-//   además ahora va ligada a la cuenta en el cliente). El email
-//   ya no se acepta del body ni se guarda ni se devuelve: la
-//   identidad es solo el sub del JWT verificado y el panel
-//   muestra nombre de usuario o identificador enmascarado. Los
-//   saldos y la idempotencia de reclamos no cambian.
+//   bienvenida es SOLO para wallets recién registradas que fijan
+//   el código al registrarse (ventana de gracia de 1 h desde el
+//   alta; una wallet vieja sin referido que pegue un código
+//   recibe ref_existing_account y no cobra caja: no farmeable
+//   con wallets alternas sobre la misma partida, que además va
+//   ligada a la wallet en el cliente). El email no se acepta del
+//   body ni se guarda ni se devuelve: la identidad es solo la
+//   dirección firmada y el panel muestra nombre de usuario o
+//   wallet abreviada. Los saldos y la idempotencia de reclamos
+//   no cambian.
 // - ARREGLO 2026-12-21 (saldo bloqueado: ganado 95, reclamado 46,
 //   por reclamar 49 y el botón no completaba): si quedaba un
 //   reclamo anterior sin confirmar (confirmación perdida o
@@ -67,8 +76,6 @@
 
 const crypto = require("node:crypto");
 
-const PRIVY_APP_ID = "cmxwk1kdb00ih0ikzjmz2ie5f";
-const JWKS_URL = `https://auth.privy.io/api/v1/apps/${PRIVY_APP_ID}/jwks.json`;
 const BLOB_PATHNAME = "ghorzun/referrals.json";
 const REFERRAL_RATE = 0.05;
 const WELCOME_GOLD_MIN = 100;
@@ -84,7 +91,7 @@ const CODE_LENGTH = 6;
 // genera esto por hora; el excedente no se acredita ni se pierde
 // la base: la base avanza igual).
 const MAX_GENERATED_PER_HOUR = 1000;
-// Ventana para fijar el código de referido tras crear la cuenta:
+// Ventana para fijar el código de referido tras registrar la wallet:
 // pasado esto, la caja de bienvenida ya no se concede.
 const WELCOME_GRACE_MS = 60 * 60_000;
 const MAX_GENERATED_ALLOWANCE = 500;
@@ -94,64 +101,320 @@ const MAX_GENERATED_ALLOWANCE = 500;
 // 500 de hierro generado acreditado, resto con 72 h y 2000);
 // y el 5% acredita como máximo 2000 de hierro generado por
 // referido y día (máx. 100 de hierro/día por referido para
-// quien refiere; antes ~150/hora por cuenta alterna). Los
+// quien refiere; antes ~150/hora por wallet alterna). Los
 // saldos ya ganados se conservan intactos.
 const MAX_WELCOMES_PER_REFERRER_DAY = 3;
 const MAX_CREDITED_PER_REFERRAL_DAY = 2000;
 
 // ------------------------------------------------------------------
-// Privy JWT (ES256) contra JWKS público
+// Identidad por wallet (v0.146): la sesión es un mensaje firmado
+// con personal_sign por la extensión del navegador. Aquí se
+// verifica recuperando la dirección de la firma (keccak-256 +
+// secp256k1, sin dependencias ni servidor de terceros): nadie
+// puede actuar como otra wallet sin su clave.
+// Token: base64url(JSON {v,address,issuedAt,expiresAt,signature})
+// Mensaje firmado (el cliente lo construye igual):
+//   Ghorzun login\nWallet: 0x…\nIssued: ISO\nExpires: ISO
 // ------------------------------------------------------------------
 
-let jwksCache = { keys: null, at: 0 };
+const KECCAK_RC = [
+  0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an,
+  0x8000000080008000n, 0x000000000000808bn, 0x0000000080000001n,
+  0x8000000080008081n, 0x8000000000008009n, 0x000000000000008an,
+  0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
+  0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n,
+  0x8000000000008003n, 0x8000000000008002n, 0x8000000000000080n,
+  0x000000000000800an, 0x800000008000000an, 0x8000000080008081n,
+  0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n,
+];
+const KECCAK_RHO = [
+  0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15,
+  21, 8, 18, 2, 61, 56, 14,
+];
+const MASK64 = (1n << 64n) - 1n;
 
-async function getJwks() {
-  if (jwksCache.keys && Date.now() - jwksCache.at < 60 * 60_000) {
-    return jwksCache.keys;
+function keccakF(state) {
+  const rot = (x, n) =>
+    n === 0 ? x : ((x << BigInt(n)) | (x >> BigInt(64 - n))) & MASK64;
+  for (let round = 0; round < 24; round++) {
+    const at = (i) => state[i] ?? 0n;
+    const c = [];
+    for (let x = 0; x < 5; x++)
+      c[x] = at(x) ^ at(x + 5) ^ at(x + 10) ^ at(x + 15) ^ at(x + 20);
+    const d = [];
+    for (let x = 0; x < 5; x++)
+      d[x] = (c[(x + 4) % 5] ?? 0n) ^ rot(c[(x + 1) % 5] ?? 0n, 1);
+    for (let x = 0; x < 5; x++)
+      for (let y = 0; y < 5; y++) state[x + 5 * y] = at(x + 5 * y) ^ (d[x] ?? 0n);
+    const b = new Array(25).fill(0n);
+    for (let x = 0; x < 5; x++)
+      for (let y = 0; y < 5; y++)
+        b[y + 5 * ((2 * x + 3 * y) % 5)] = rot(
+          at(x + 5 * y),
+          KECCAK_RHO[x + 5 * y] ?? 0,
+        );
+    for (let x = 0; x < 5; x++)
+      for (let y = 0; y < 5; y++)
+        state[x + 5 * y] =
+          (b[x + 5 * y] ?? 0n) ^
+          (~(b[((x + 1) % 5) + 5 * y] ?? 0n) &
+            MASK64 &
+            (b[((x + 2) % 5) + 5 * y] ?? 0n));
+    state[0] = at(0) ^ (KECCAK_RC[round] ?? 0n);
   }
-  const res = await fetch(JWKS_URL);
-  if (!res.ok) throw new Error(`jwks_${res.status}`);
-  const data = await res.json();
-  jwksCache = { keys: data.keys || [], at: Date.now() };
-  return jwksCache.keys;
 }
 
-function b64urlToBuffer(s) {
-  return Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+/** keccak-256 de unos bytes -> 32 bytes. */
+function keccak256(data) {
+  const rate = 136;
+  const state = new Array(25).fill(0n);
+  const padded = new Uint8Array(Math.ceil((data.length + 1) / rate) * rate);
+  padded.set(data);
+  padded[data.length] = (padded[data.length] ?? 0) | 0x01;
+  padded[padded.length - 1] = (padded[padded.length - 1] ?? 0) | 0x80;
+  for (let off = 0; off < padded.length; off += rate) {
+    for (let i = 0; i < rate / 8; i++) {
+      let lane = 0n;
+      for (let j = 7; j >= 0; j--)
+        lane = (lane << 8n) | BigInt(padded[off + i * 8 + j] ?? 0);
+      state[i] = (state[i] ?? 0n) ^ lane;
+    }
+    keccakF(state);
+  }
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 4; i++) {
+    let lane = state[i] ?? 0n;
+    for (let j = 0; j < 8; j++) {
+      out[i * 8 + j] = Number(lane & 0xffn);
+      lane >>= 8n;
+    }
+  }
+  return out;
 }
 
-/** Verifica el token y devuelve { userId } o lanza Error con código. */
-async function verifyPrivyToken(token) {
-  if (!token || typeof token !== "string") throw new Error("no_token");
-  const parts = token.split(".");
-  if (parts.length !== 3) throw new Error("bad_token");
-  let header, payload;
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const clean = hex.replace(/^0x/, "");
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++)
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+const SECP_P =
+  0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SECP_N =
+  0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const SECP_G = [
+  0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+  0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+];
+
+function modPow(base, exp, mod) {
+  let result = 1n;
+  let b = ((base % mod) + mod) % mod;
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % mod;
+    b = (b * b) % mod;
+    e >>= 1n;
+  }
+  return result;
+}
+
+function ecAdd(p1, p2) {
+  if (!p1) return p2;
+  if (!p2) return p1;
+  const [x1, y1] = p1;
+  const [x2, y2] = p2;
+  let slope;
+  if (x1 === x2) {
+    if ((y1 + y2) % SECP_P === 0n) return null;
+    slope =
+      ((3n * x1 * x1) % SECP_P) * modPow(2n * y1, SECP_P - 2n, SECP_P) % SECP_P;
+  } else {
+    slope =
+      (((y2 - y1) % SECP_P + SECP_P) % SECP_P) *
+      modPow(((x2 - x1) % SECP_P + SECP_P) % SECP_P, SECP_P - 2n, SECP_P) %
+      SECP_P;
+  }
+  const x3 = (((slope * slope - x1 - x2) % SECP_P) + SECP_P) % SECP_P;
+  const y3 = (((slope * (x1 - x3) - y1) % SECP_P) + SECP_P) % SECP_P;
+  return [x3, y3];
+}
+
+function ecMul(k, point) {
+  let result = null;
+  let addend = point;
+  let scalar = k;
+  while (scalar > 0n) {
+    if (scalar & 1n) result = ecAdd(result, addend);
+    addend = ecAdd(addend, addend);
+    scalar >>= 1n;
+  }
+  return result;
+}
+
+/** Recupera la dirección que firmó un hash de 32 bytes con una
+ *  firma ECDSA de 65 bytes (r, s, v). Null si no es válida. */
+function recoverAddress(hash, signatureHex) {
   try {
-    header = JSON.parse(b64urlToBuffer(parts[0]).toString("utf8"));
-    payload = JSON.parse(b64urlToBuffer(parts[1]).toString("utf8"));
+    const sig = hexToBytes(String(signatureHex));
+    if (sig.length !== 65) return null;
+    const r = BigInt("0x" + bytesToHex(sig.subarray(0, 32)));
+    const s = BigInt("0x" + bytesToHex(sig.subarray(32, 64)));
+    let v = sig[64] ?? 0;
+    if (v >= 27) v -= 27;
+    if (v !== 0 && v !== 1) return null;
+    if (r <= 0n || r >= SECP_N || s <= 0n || s >= SECP_N) return null;
+    const x = r;
+    const alpha = (modPow(x, 3n, SECP_P) + 7n) % SECP_P;
+    let y = modPow(alpha, (SECP_P + 1n) / 4n, SECP_P);
+    if (modPow(y, 2n, SECP_P) !== alpha) return null;
+    if (Number(y & 1n) !== v) y = SECP_P - y;
+    const z = BigInt("0x" + bytesToHex(hash));
+    const rInv = modPow(r, SECP_N - 2n, SECP_N);
+    const u1 = (((-z) % SECP_N) + SECP_N) * rInv % SECP_N;
+    const u2 = s * rInv % SECP_N;
+    const point = ecAdd(ecMul(u1, SECP_G), ecMul(u2, [x, y]));
+    if (!point) return null;
+    const pub = new Uint8Array(64);
+    pub.set(hexToBytes(point[0].toString(16).padStart(64, "0")), 0);
+    pub.set(hexToBytes(point[1].toString(16).padStart(64, "0")), 32);
+    return "0x" + bytesToHex(keccak256(pub).subarray(12));
+  } catch {
+    return null;
+  }
+}
+
+const SESSION_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Verifica el token de sesión firmado por la wallet y devuelve
+ *  { userId } con userId = dirección en minúsculas. Lanza Error
+ *  con código estable si no vale. */
+function verifyWalletToken(token) {
+  if (!token || typeof token !== "string") throw new Error("no_token");
+  let payload;
+  try {
+    const b64 = token.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    payload = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new Error("bad_token");
   }
-  if (header.alg !== "ES256") throw new Error("bad_alg");
-  const keys = await getJwks();
-  const jwk = keys.find((k) => k.kid === header.kid) || keys[0];
-  if (!jwk) throw new Error("no_jwk");
-  const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
-  const ok = crypto.verify(
-    "sha256",
-    Buffer.from(`${parts[0]}.${parts[1]}`),
-    { key, dsaEncoding: "ieee-p1363" },
-    b64urlToBuffer(parts[2]),
+  const address = String(payload?.address ?? "").toLowerCase();
+  const issuedAt = Number(payload?.issuedAt);
+  const expiresAt = Number(payload?.expiresAt);
+  const signature = payload?.signature;
+  if (!/^0x[0-9a-f]{40}$/.test(address) || !Number.isFinite(issuedAt) ||
+      !Number.isFinite(expiresAt) || typeof signature !== "string")
+    throw new Error("bad_token");
+  const now = Date.now();
+  if (issuedAt > now + 5 * 60_000) throw new Error("bad_token");
+  if (expiresAt <= now) throw new Error("expired");
+  if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
+    throw new Error("bad_token");
+  const message = [
+    "Ghorzun login",
+    `Wallet: ${address}`,
+    `Issued: ${new Date(issuedAt).toISOString()}`,
+    `Expires: ${new Date(expiresAt).toISOString()}`,
+  ].join("\n");
+  const msgBytes = new TextEncoder().encode(message);
+  const prefix = new TextEncoder().encode(
+    `\x19Ethereum Signed Message:\n${msgBytes.length}`,
   );
-  if (!ok) throw new Error("bad_signature");
-  const now = Math.floor(Date.now() / 1000);
-  if (payload.iss !== "privy.io") throw new Error("bad_iss");
-  if (payload.aud !== PRIVY_APP_ID) throw new Error("bad_aud");
-  if (!payload.exp || payload.exp < now) throw new Error("expired");
-  if (!payload.sub || !String(payload.sub).startsWith("did:privy:")) {
-    throw new Error("bad_sub");
+  const joined = new Uint8Array(prefix.length + msgBytes.length);
+  joined.set(prefix);
+  joined.set(msgBytes, prefix.length);
+  const hash = keccak256(joined);
+  const recovered = recoverAddress(hash, signature);
+  if (!recovered || recovered.toLowerCase() !== address)
+    throw new Error("bad_signature");
+  return { userId: address };
+}
+
+
+// ------------------------------------------------------------------
+// Prueba de propiedad de la cuenta anterior (migración v0.146):
+// reclamar el id anterior no basta. El cliente envía el token
+// de su sesión anterior guardado en el navegador y aquí se
+// verifica UNA vez contra el emisor de aquella sesión (JWT
+// ES256 contra su JWKS público, o intercambio del refresh
+// token). Sin prueba válida no se migra saldo ni referidos a
+// ninguna wallet. Es el único contacto con el proveedor
+// anterior y solo durante la migración; jugar, conectar y
+// firmar ya no dependen de él.
+// ------------------------------------------------------------------
+
+const LEGACY_APP_ID = "cmxwk1kdb00ih0ikzjmz2ie5f";
+let legacyJwksCache = { keys: null, at: 0 };
+
+async function verifyLegacyProof(legacyUserId, proof) {
+  if (!legacyUserId || !proof || typeof proof !== "string") return false;
+  try {
+    const parts = proof.split(".");
+    if (parts.length === 3) {
+      const decode = (part) =>
+        JSON.parse(
+          Buffer.from(
+            part.replace(/-/g, "+").replace(/_/g, "/"),
+            "base64",
+          ).toString("utf8"),
+        );
+      const header = decode(parts[0]);
+      const payload = decode(parts[1]);
+      if (header.alg !== "ES256") return false;
+      if (payload.iss !== "privy.io" || payload.aud !== LEGACY_APP_ID)
+        return false;
+      if (payload.sub !== legacyUserId) return false;
+      if (!payload.exp || payload.exp * 1000 <= Date.now()) return false;
+      if (!legacyJwksCache.keys ||
+          Date.now() - legacyJwksCache.at > 60 * 60_000) {
+        const res = await fetch(
+          `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
+        );
+        if (!res.ok) return false;
+        const data = await res.json().catch(() => null);
+        legacyJwksCache = { keys: (data && data.keys) || [], at: Date.now() };
+      }
+      const jwk =
+        legacyJwksCache.keys.find((k) => k.kid === header.kid) ||
+        legacyJwksCache.keys[0];
+      if (!jwk) return false;
+      const key = require("node:crypto").createPublicKey({
+        key: jwk,
+        format: "jwk",
+      });
+      return require("node:crypto").verify(
+        "sha256",
+        Buffer.from(`${parts[0]}.${parts[1]}`),
+        { key, dsaEncoding: "ieee-p1363" },
+        Buffer.from(parts[2].replace(/-/g, "+").replace(/_/g, "/"), "base64"),
+      );
+    }
+    // Refresh token de la sesión anterior: intercambio único.
+    const res = await fetch("https://auth.privy.io/api/v1/sessions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "privy-app-id": LEGACY_APP_ID,
+      },
+      body: JSON.stringify({ refresh_token: proof }),
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (!data) return false;
+    return (data.user && data.user.id) === legacyUserId ||
+      data.user_id === legacyUserId ||
+      data.id === legacyUserId;
+  } catch {
+    return false;
   }
-  return { userId: String(payload.sub) };
 }
 
 // ------------------------------------------------------------------
@@ -305,7 +568,7 @@ async function supabaseGet(cfg, path) {
   return Array.isArray(data) ? data : [];
 }
 
-/** Fila de la cuenta en Supabase (created_at, referred_by) o
+/** Fila de la wallet en Supabase (created_at, referred_by) o
  *  null si aún no existe. Lanza con err.missing si las tablas
  *  aún no existen. */
 async function supabaseUserRow(cfg, userId) {
@@ -314,6 +577,157 @@ async function supabaseUserRow(cfg, userId) {
     `ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id,created_at,referred_by`,
   );
   return rows[0] || null;
+}
+
+/** Escritura PostgREST (POST/PATCH/DELETE) para la migración
+ *  de la cuenta anterior; err.missing si faltan las tablas. */
+async function supabaseWrite(cfg, method, path, payload) {
+  const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+    method,
+    headers: {
+      apikey: cfg.key,
+      authorization: `Bearer ${cfg.key}`,
+      "content-type": "application/json",
+      prefer: "return=minimal",
+    },
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    const code = data && data.code ? String(data.code) : `http_${res.status}`;
+    const err = new Error(`supabase_${code}`);
+    err.missing =
+      res.status === 404 || code === "PGRST205" || code === "42P01";
+    throw err;
+  }
+}
+
+/** Migra el registro de la cuenta anterior a la wallet en
+ *  Supabase (v0.146): renombra la fila respetando las claves
+ *  foráneas (código temporal con ~, mover caja/reclamos,
+ *  repuntar referidos, borrar la fila vieja, restaurar el
+ *  código) o fusiona si la wallet ya tenía registro. Reanuda
+ *  una migración parcial (destino con código ~). Devuelve
+ *  true si quedó confirmado, null si no hay Supabase/tablas. */
+async function migrateLegacySupabase(userId, legacyUserId) {
+  const cfg = supabaseConfig();
+  if (!cfg) return null;
+  const enc = encodeURIComponent;
+  let rows;
+  try {
+    rows = await supabaseGet(
+      cfg,
+      `ghorzun_users?user_id=in.(${enc(legacyUserId)},${enc(userId)})&select=*`,
+    );
+  } catch (error) {
+    if (error && error.missing) return null;
+    throw error;
+  }
+  const legacy = rows.find((r) => r.user_id === legacyUserId) || null;
+  const user = rows.find((r) => r.user_id === userId) || null;
+  if (!legacy) return true; // ya migrado o nunca existió aquí
+  const moveChildren = async () => {
+    await supabaseWrite(
+      cfg, "PATCH",
+      `ghorzun_welcome?user_id=eq.${enc(legacyUserId)}`,
+      { user_id: userId },
+    );
+    await supabaseWrite(
+      cfg, "PATCH",
+      `ghorzun_claims?user_id=eq.${enc(legacyUserId)}`,
+      { user_id: userId },
+    );
+    await supabaseWrite(
+      cfg, "PATCH",
+      `ghorzun_users?referred_by=eq.${enc(legacyUserId)}`,
+      { referred_by: userId },
+    );
+  };
+  if (!user) {
+    const { user_id: _old, code, ...rest } = legacy;
+    await supabaseWrite(cfg, "POST", "ghorzun_users", {
+      ...rest,
+      user_id: userId,
+      code: `${code}~`,
+    });
+    await moveChildren();
+    await supabaseWrite(
+      cfg, "DELETE", `ghorzun_users?user_id=eq.${enc(legacyUserId)}`,
+    );
+    await supabaseWrite(
+      cfg, "PATCH", `ghorzun_users?user_id=eq.${enc(userId)}`,
+      { code },
+    );
+    return true;
+  }
+  if (String(user.code || "").endsWith("~") &&
+      String(user.code).slice(0, -1) === legacy.code) {
+    // Migración parcial anterior: terminarla.
+    await moveChildren();
+    await supabaseWrite(
+      cfg, "DELETE", `ghorzun_users?user_id=eq.${enc(legacyUserId)}`,
+    );
+    await supabaseWrite(
+      cfg, "PATCH", `ghorzun_users?user_id=eq.${enc(userId)}`,
+      { code: legacy.code },
+    );
+    return true;
+  }
+  // Ambos registros existen: fusionar saldos, conservar el
+  // código de la wallet y mover caja (si no tiene) y reclamos.
+  const sum = (a, b) => round2((Number(a) || 0) + (Number(b) || 0));
+  await supabaseWrite(
+    cfg, "PATCH", `ghorzun_users?user_id=eq.${enc(userId)}`,
+    {
+      pending: sum(user.pending, legacy.pending),
+      total_earned: sum(user.total_earned, legacy.total_earned),
+      total_claimed: sum(user.total_claimed, legacy.total_claimed),
+      referred_by:
+        user.referred_by ||
+        (legacy.referred_by && legacy.referred_by !== userId
+          ? legacy.referred_by
+          : null),
+    },
+  );
+  const userWelcome = await supabaseGet(
+    cfg,
+    `ghorzun_welcome?user_id=eq.${enc(userId)}&select=user_id`,
+  );
+  if (userWelcome.length) {
+    await supabaseWrite(
+      cfg, "DELETE", `ghorzun_welcome?user_id=eq.${enc(legacyUserId)}`,
+    );
+  }
+  await moveChildren();
+  await supabaseWrite(
+    cfg, "DELETE", `ghorzun_users?user_id=eq.${enc(legacyUserId)}`,
+  );
+  return true;
+}
+
+/** Migración de la cuenta anterior reclamada (v0.146): primero
+ *  el Blob (respaldo/importación) y después Supabase si está
+ *  activo. True solo si algún backend lo confirmó sin error. */
+async function migrateLegacy(userId, body) {
+  const legacyUserId = String(body.legacyUserId || "");
+  if (!legacyUserId || legacyUserId === userId) return false;
+  if (!(await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))))
+    return false;
+  let confirmed = false;
+  try {
+    const result = await mutateDb((db) => {
+      const done = migrateLegacyDb(db, userId, legacyUserId);
+      return done
+        ? { legacyMigrated: true }
+        : { __noWrite: true, value: { legacyMigrated: false } };
+    });
+    confirmed = Boolean(result && result.legacyMigrated);
+  } catch {
+    // Blob no configurado/ilegible: se intenta Supabase igual.
+  }
+  const viaSupabase = await migrateLegacySupabase(userId, legacyUserId);
+  if (viaSupabase === true) confirmed = true;
+  return confirmed;
 }
 
 /** Acción vía Supabase, importando antes el registro del Blob si
@@ -325,12 +739,17 @@ async function supabaseAction(userId, action, body) {
   const now = Date.now();
   if (supabaseProbe.ready === false && now - supabaseProbe.at < 15_000)
     return null;
-  // El email ya no se acepta del body (identidad = JWT): se quita
-  // antes de cualquier RPC para que ni la función SQL antigua lo
-  // guarde. El nombre visible sí puede venir del cliente porque
-  // es el nombre de usuario de la propia cuenta autenticada.
+  // El email no se acepta del body (identidad = firma de la
+  // wallet): se quita antes de cualquier RPC para que ni la
+  // función SQL antigua lo guarde, igual que el reclamo de la
+  // cuenta anterior (ya migrado en esta capa). El nombre
+  // visible sí puede venir del cliente porque es el nombre de
+  // usuario de la propia wallet autenticada.
   const cleanBody = { ...body };
   delete cleanBody.email;
+  delete cleanBody.legacyUserId;
+  delete cleanBody.legacyWallet;
+  delete cleanBody.legacyProof;
   body = cleanBody;
   let refErrorOverride = null;
   try {
@@ -349,7 +768,7 @@ async function supabaseAction(userId, action, body) {
           row = await supabaseUserRow(cfg, userId);
         }
       } catch {
-        // Sin Blob legible: la cuenta nace limpia en Supabase.
+        // Sin Blob legible: la wallet nace limpia en Supabase.
       }
     }
     if (action === "report" && row) {
@@ -384,8 +803,8 @@ async function supabaseAction(userId, action, body) {
       !row.referred_by &&
       Date.now() - Date.parse(row.created_at) > WELCOME_GRACE_MS
     ) {
-      // Cuenta vieja sin referido: la caja de bienvenida es solo
-      // para cuentas recién creadas. Si el código es válido y no
+      // Wallet vieja sin referido: la caja de bienvenida es solo
+      // para wallets recién registradas. Si el código es válido y no
       // es el propio, se retira antes del RPC (la función SQL
       // antigua concedería la caja igual) y se avisa al cliente.
       // Código inexistente o propio: lo resuelve el RPC como
@@ -449,6 +868,19 @@ async function supabaseAction(userId, action, body) {
     );
     if (refErrorOverride && state && !state.error)
       state.refError = refErrorOverride;
+    // Dirección de quien refirió para el contrato de cobro: la
+    // función SQL no la devuelve; se lee de la fila propia.
+    if (state && !state.error && state.referredByAddress === undefined) {
+      try {
+        const fresh = await supabaseUserRow(cfg, userId);
+        state.referredByAddress =
+          fresh && /^0x[0-9a-fA-F]{40}$/.test(fresh.referred_by || "")
+            ? String(fresh.referred_by).toLowerCase()
+            : null;
+      } catch {
+        state.referredByAddress = null;
+      }
+    }
     return state;
   } catch (error) {
     if (error && error.missing) {
@@ -488,10 +920,13 @@ function normalizeState(state) {
   return state;
 }
 
-/** Identificador enmascarado para referidos sin nombre visible. */
+/** Identificador enmascarado para referidos sin nombre visible:
+ *  wallet abreviada si el id ya es una dirección. */
 function maskedId(userId) {
-  const tail = String(userId).replace(/^did:privy:/, "").slice(-6);
-  return `orco·${tail}`;
+  const id = String(userId);
+  if (/^0x[0-9a-fA-F]{40}$/.test(id))
+    return `${id.slice(0, 6)}…${id.slice(-4)}`;
+  return `orco·${id.slice(-6)}`;
 }
 
 // ------------------------------------------------------------------
@@ -499,14 +934,67 @@ function maskedId(userId) {
 // ------------------------------------------------------------------
 
 function emptyDb() {
-  return { version: 1, users: {}, codes: {} };
+  return { version: 1, users: {}, codes: {}, migrated: {} };
 }
 
 function normalizeDb(db) {
   if (!db || typeof db !== "object") return emptyDb();
   db.users = db.users && typeof db.users === "object" ? db.users : {};
   db.codes = db.codes && typeof db.codes === "object" ? db.codes : {};
+  db.migrated =
+    db.migrated && typeof db.migrated === "object" ? db.migrated : {};
   return db;
+}
+
+/** Migra el registro de la cuenta anterior (correo) a la wallet
+ *  que lo reclama desde el mismo navegador (v0.146), en el Blob:
+ *  renombra el registro y repunta códigos y referidos; si la
+ *  wallet ya tenía registro, fusiona saldos y reclamos sin
+ *  duplicar y conserva su código. Una sola vez (db.migrated).
+ *  Devuelve true si quedó confirmado para ESTA wallet. */
+function migrateLegacyDb(db, userId, legacyUserId) {
+  if (!legacyUserId || legacyUserId === userId) return false;
+  db.migrated =
+    db.migrated && typeof db.migrated === "object" ? db.migrated : {};
+  if (db.migrated[legacyUserId])
+    return db.migrated[legacyUserId] === userId;
+  const legacy = db.users[legacyUserId];
+  if (legacy) {
+    const user = db.users[userId];
+    if (!user) {
+      db.users[userId] = legacy;
+      if (legacy.code) db.codes[legacy.code] = userId;
+    } else {
+      user.pending = round2((user.pending || 0) + (legacy.pending || 0));
+      user.totalEarned = round2(
+        (user.totalEarned || 0) + (legacy.totalEarned || 0),
+      );
+      user.totalClaimed = round2(
+        (user.totalClaimed || 0) + (legacy.totalClaimed || 0),
+      );
+      if (!user.welcome && legacy.welcome) user.welcome = legacy.welcome;
+      if (!user.referredBy && legacy.referredBy && legacy.referredBy !== userId)
+        user.referredBy = legacy.referredBy;
+      const claims = Array.isArray(user.claims) ? [...user.claims] : [];
+      const seen = new Set(claims.map((c) => c && c.id));
+      for (const claim of [
+        ...(Array.isArray(legacy.claims) ? legacy.claims : []),
+        legacy.lastClaim,
+      ]) {
+        if (claim && claim.id && !seen.has(claim.id)) claims.push(claim);
+      }
+      user.claims = claims;
+      if (legacy.code && db.codes[legacy.code] === legacyUserId)
+        delete db.codes[legacy.code];
+    }
+    delete db.users[legacyUserId];
+    for (const other of Object.values(db.users)) {
+      if (other && other.referredBy === legacyUserId)
+        other.referredBy = userId;
+    }
+  }
+  db.migrated[legacyUserId] = userId;
+  return true;
 }
 
 function newCode(db) {
@@ -546,7 +1034,7 @@ function ensureUser(db, userId, profile, now) {
   } else {
     if (profile.name) user.name = profile.name;
     // Scrub: registros viejos guardaban el email del body; se
-    // borra en la primera escritura que toque la cuenta.
+    // borra en la primera escritura que toque el registro.
     if ("email" in user) delete user.email;
   }
   return user;
@@ -568,8 +1056,8 @@ function welcomesTodayFor(db, referrerId, now) {
   return count;
 }
 
-/** Fracción de la caja desbloqueada por progreso real: edad de
- *  la cuenta + hierro generado acreditado a su referidor. Las
+/** Fracción de la caja desbloqueada por progreso real: edad
+ *  del registro + hierro generado acreditado a su referidor. Las
  *  cajas anteriores a v0.134 (sin tramos) van enteras. */
 function welcomeUnlockedFrac(user, now) {
   const w = user.welcome;
@@ -610,6 +1098,12 @@ function publicState(db, userId, now = Date.now()) {
     code: user.code,
     inviteUrl: `https://orc-shelter.vercel.app/?ref=${user.code}`,
     referredByCode: referrer ? referrer.code : null,
+    // Dirección de quien refirió (para el 5% en ETH del
+    // contrato de cobro); null si aún no es una wallet.
+    referredByAddress:
+      user.referredBy && /^0x[0-9a-fA-F]{40}$/.test(user.referredBy)
+        ? user.referredBy.toLowerCase()
+        : null,
     welcome: (() => {
       const available = welcomeAvailable(user, now);
       if (!user.welcome || available <= 0) return null;
@@ -656,8 +1150,8 @@ function round2(n) {
 }
 
 function cleanProfile(body) {
-  // Solo el nombre de usuario visible de la propia cuenta. El
-  // email no se acepta del body: la identidad es el sub del JWT.
+  // Solo el nombre de usuario visible de la propia wallet. El
+  // email no se acepta del body: la identidad es la firma.
   const name =
     typeof body.name === "string" ? body.name.trim().slice(0, 24) : "";
   return { name };
@@ -682,7 +1176,7 @@ function newWelcome(now) {
 }
 
 const actions = {
-  /** Estado propio; crea la cuenta (y su código) si es nueva y
+  /** Estado propio; crea el registro (y su código) si es nuevo y
    *  aplica el código de referido pendiente si viene uno válido. */
   me(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
@@ -704,8 +1198,8 @@ const actions = {
       if (!referrerId) refError = "ref_not_found";
       else if (referrerId === userId) refError = "ref_self";
       else if (now - (user.createdAt || 0) > WELCOME_GRACE_MS) {
-        // Cuenta vieja: la caja es solo para cuentas recién
-        // creadas que fijan el código al registrarse.
+        // Wallet vieja: la caja es solo para wallets recién
+        // registradas que fijan el código al registrarse.
         refError = "ref_existing_account";
       } else {
         user.referredBy = referrerId;
@@ -862,17 +1356,20 @@ module.exports = async (req, res) => {
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   let userId;
   try {
-    ({ userId } = await verifyPrivyToken(token));
+    ({ userId } = verifyWalletToken(token));
   } catch (error) {
     return send(res, 401, { error: String(error.message || "unauthorized") });
   }
   try {
     const now = Date.now();
+    const legacyMigrated = await migrateLegacy(userId, body);
     const viaSupabase = await supabaseAction(userId, body.action, body);
     const result =
       viaSupabase !== null
         ? viaSupabase
         : await mutateDb((db) => action(db, userId, body, now));
+    if (legacyMigrated && result && typeof result === "object")
+      result.legacyMigrated = true;
     if (result && result.error) return send(res, 400, result);
     return send(res, 200, { ok: true, ...result });
   } catch (error) {
@@ -882,7 +1379,8 @@ module.exports = async (req, res) => {
 
 // Para pruebas locales (no se usa en producción).
 module.exports._test = {
-  actions, emptyDb, verifyPrivyToken, publicState, mutateDb, normalizeState,
+  actions, emptyDb, verifyWalletToken, publicState, mutateDb, normalizeState,
+  migrateLegacyDb, migrateLegacy, verifyLegacyProof,
   supabaseAction, etagVariants, maskedId, WELCOME_GRACE_MS,
   MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
   welcomeAvailable, welcomesTodayFor,

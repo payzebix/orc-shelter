@@ -1504,12 +1504,12 @@
  },
  "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7; inicio neto comida/agua +0.31/min, energia +0.70/min; usuario nuevo: 10 oro + 600 hierro (v0.112; primeras salas: almacen 128, granja 146, dormitorio 164, taller 274, mina 457 de hierro)",
  "login": {
-  "provider": "privy",
+  "provider": "browser extension wallet (EIP-1193/EIP-6963, no WalletConnect, no third-party server; v0.146)",
   "mandatory_before_play": true,
-  "method": "email one-time 6-digit code (headless, game UI; Google not required)",
-  "embedded_wallet_chain": "Base Sepolia (84532)",
-  "existing_save": "partida por cuenta Privy; la anterior se vincula a la primera cuenta que entra",
-  "logout": "Settings/profile LOG OUT returns to the sign-in screen"
+  "method": "connect extension wallet + free personal_sign login message (session up to 7 days, restored only while authorized)",
+  "chain": "Base Sepolia (84532); switch/add network offered, required to buy gold",
+  "existing_save": "partida por wallet; la de la cuenta anterior reclamada en el mismo navegador se adopta y migra (partida, saldo de oro, compras, referidos) una sola vez",
+  "logout": "Settings/profile DISCONNECT clears the local session and returns to the connect screen"
  },
  "referrals": {
   "code_length": 6,
@@ -1521,13 +1521,13 @@
    "botas_rapidas",
    "collar_jefe"
   ],
-  "welcome_once_per_account": true,
+  "welcome_once_per_wallet": true,
   "self_referral": false,
   "referrer_rate": 0.05,
   "claim": "manual button, idempotent unique claim id, balance to zero",
   "backend": "Supabase (tablas ghorzun_users/welcome/claims + RPC atomica ghorzun_referral_action, RLS sin politicas publicas, SUPABASE_SERVICE_ROLE_KEY solo en servidor) con Vercel Blob privado de respaldo e importacion unica Blob->Supabase",
   "anti_abuse": [
-   "one code per account",
+   "one code per wallet",
    "no self-referral",
    "welcome once",
    "joined-with code immutable",
@@ -1653,11 +1653,11 @@
   "necesidades": "hambre/sed/salud/felicidad simuladas como en linea",
   "resumen": "ganancias, XP, subidas de nivel, excedente convertido y notas de parada"
  },
- "save_per_account": {
-  "formato": "{v:2, saves:{userId: partida, __legacy__: partida anterior}}",
-  "legacy": "la partida anterior sin dueno se vincula a la primera cuenta que entra, sin perder nada",
-  "otra_cuenta": "carga/crea su propia partida; nunca hereda la de otra ni cobra su caja encima",
-  "servidor_space": "acciones verifican el JWT de Privy (JWKS) y solo devuelven/aceptan la partida de esa cuenta; legacy solo para el dueno del Space"
+ "save_per_wallet": {
+  "formato": "{v:2, saves:{address: partida, __legacy__: partida anterior}}",
+  "legacy": "la partida de la cuenta anterior reclamada o sin dueno se adopta al conectar la wallet, sin perder nada",
+  "otra_wallet": "carga/crea su propia partida; nunca hereda la de otra ni cobra su caja encima",
+  "servidor_space": "acciones verifican la firma de sesion de la wallet (personal_sign, recuperacion secp256k1 sin terceros) y solo devuelven/aceptan la partida de esa direccion; legacy solo para el dueno del Space"
  },
  "combat_medical": {
   "fecha": "2026-12-21",
@@ -1922,15 +1922,14 @@
     "eth_por_oro": 0.05
    }
   ],
-  "flujo": "tocar el icono de oro abre la tienda de oro aparte (fuera de la tienda de items) -> vista previa (paquete, ETH, red testnet, wallet propia y tesoreria abreviadas) -> confirmacion explicita -> firma Privy (wallet embebida, transferencia nativa) -> espera recibo on-chain -> verificacion en servidor -> credito",
+  "flujo": "tocar el icono de oro abre la tienda de oro aparte (fuera de la tienda de items) -> vista previa (paquete, ETH, red testnet, wallet propia y destino abreviados) -> confirmacion explicita -> firma en la wallet de extension (transferencia nativa a tesoreria; con contrato desplegado, buyGold) -> espera recibo on-chain -> verificacion en servidor -> credito",
   "verificacion_servidor": {
-   "backend": "POST /api/gold (api/gold.js, funcion serverless Vercel; identidad JWT Privy ES256 contra JWKS)",
+   "backend": "POST /api/gold (api/gold.js, funcion serverless Vercel; identidad = direccion de la wallet, sesion firmada verificada en servidor)",
    "comprobaciones": [
     "recibo exitoso (status 0x1) en Base Sepolia (chainId 84532)",
-    "destino = tesoreria 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77 (tx.to y recibo)",
-    "transferencia nativa sin calldata",
+    "destino = tesoreria 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77 sin calldata (transferencia directa) o contrato GhorzunGoldShop con evento GoldPurchased exacto cuando este desplegado",
     "monto exacto del paquete en wei (20 oro=1 ETH, 110=5.5, 240=12, 650=32.5)",
-    "remitente = wallet embebida del jugador autenticado por JWT Privy (leida de Privy users/me con su token, nunca del body)"
+    "remitente = wallet autenticada por su firma de sesion (nunca del body)"
    ],
    "idempotencia": "por hash de transaccion: el servidor guarda la compra por hash y la partida anota goldPurchaseTxHashes ya aplicados; el mismo hash nunca acredita dos veces",
    "fallo": "no se acredita y la UI muestra el error real con el hash para soporte + reintento de verificacion",
@@ -1939,8 +1938,8 @@
   "historial": "visible en la tienda de oro: fecha, paquete (oro/ETH), hash abreviado con enlace al explorador Base Sepolia; compras USDC antiguas v0.122 compatibles y marcadas como antiguas (legacy)",
   "oro_comprado": "no se transfiere entre jugadores ni se convierte de vuelta a ETH",
   "sin_fondos": "sin ETH de testnet para el paquete mas el gas: mensaje claro, sin cobrar nada, enlace al faucet ETH Base Sepolia (https://www.alchemy.com/faucets/base-sepolia)",
-  "configuracion": "cliente client/src/game/gold-config.ts + servidor api/gold.js (mismos valores); pasar a Base mainnet solo por orden del dueno cambiando chainId/RPC/explorador/tesoreria en ambos + supportedChains en privy",
-  "bundle_privy": "privy-sdk-3.54.0-r2.js (anade useSendTransaction; nombre nuevo por cache inmutable)",
+  "configuracion": "cliente client/src/game/gold-config.ts + servidor api/gold.js (mismos valores, incluida contractAddress vacia hasta desplegar); pasar a Base mainnet solo por orden del dueno cambiando chainId/RPC/explorador/tesoreria en ambos",
+  "contrato": "contracts/src/GhorzunGoldShop.sol (Solidity 0.8.24, compilado y probado 12/12 con Foundry, NO desplegado): paquetes 20/110/240 a 0.005 ETH/oro, 1 paquete/dia y tope 240/dia por wallet en cadena, reparto 95% tesoreria / 5% referidor en ETH, evento GoldPurchased; despliegue pendiente de confirmacion del dueno",
   "revision_precios_0_122": {
    "ingreso_oro_dia": {
     "nv1": 0.78,
@@ -2220,7 +2219,7 @@
   ],
   "limite_diario": {
    "regla": "cada usuario puede comprar cada paquete 1 vez por dia (dia UTC, reinicio 00:00 UTC); paquetes distintos el mismo dia si se pueden",
-   "aplicacion": "servidor /api/gold por cuenta autenticada (JWT Privy): segunda compra del mismo paquete el mismo dia UTC se rechaza con daily_limit sin acreditar, aunque el pago exista on-chain; chequeo temprano y repetido dentro de la mutacion atomica del Blob (sin carreras)",
+   "aplicacion": "servidor /api/gold por wallet autenticada (firma de sesion) y contrato en cadena cuando este desplegado: segunda compra del mismo paquete el mismo dia UTC se rechaza con daily_limit sin acreditar, aunque el pago exista on-chain; chequeo temprano y repetido dentro de la mutacion atomica del Blob (sin carreras)",
    "dia": "dia UTC de verifiedAt del servidor; la compra guarda dayUtc; compras antiguas del mismo paquete hoy (USDC u otro precio) tambien cuentan",
    "ui": "tienda de oro con cuenta atras HH:MM:SS hasta el reinicio (reloj del servidor: history devuelve serverNow/nextResetAt), paquete comprado hoy bloqueado con COMPRADO HOY y aviso claro antes de firmar; sin historial verificado no se firma",
    "historial": "history y verify devuelven serverNow y nextResetAt"
@@ -2265,7 +2264,7 @@
    "simulacion": "inicio escala 1,81: ~77 -> ~27 hierro/enemigo (~760/h -> ~300/h con aleatorio); media escala 3,89: factor 1.45 (antes 2,02); avanzada escala 7,06: factor 3.03 (antes 2,97, igual)"
   },
   "medio_7_constants_docs": "constants.json y /docs regenerados desde el motor real: precios tienda (equipo +2 = 8, +3 = 18, pociones 2/4, caja 18, cofre 35), misiones de hierro en forja/taller (sin textos de producir oro), estandarte/trofeos +producción de hierro, eth_equiv a 0,005",
-  "medio_8_peso_carga": "JS/CSS fuera del index en archivos app-<hash>.js/css con caché inmutable y fuentes solo latin; Privy sigue diferido (solo crear wallet/firmar, precarga al enviar el código) y fondos de sala perezosos por tipo presente; medido antes/después en el informe de la ronda",
+  "medio_8_peso_carga": "JS/CSS fuera del index en archivos app-<hash>.js/css con caché inmutable y fuentes solo latin; sin SDK de terceros desde v0.146 (wallet de extension) y fondos de sala perezosos por tipo presente; medido antes/después en el informe de la ronda",
   "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
   "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
  },

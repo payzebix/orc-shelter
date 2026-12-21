@@ -9,11 +9,11 @@
 // Uso: bun ~/workspace/orc-shelter/build-web.ts
 // Salida: ~/workspace/orc-shelter/web/index.html + web/docs.html
 //         + web/rooms/*.webp (fondos de sala, carga perezosa)
-//         (cleanUrls sirve /docs) + web/privy-sdk-<versión>.js
-//         (bundle propio del SDK de Privy, mismo dominio, solo
-//         para crear la wallet embebida; ver privy-config.ts).
-//         La wallet Privy no necesita páginas de callback: el
-//         login vive en el propio juego.
+//         (cleanUrls sirve /docs) + web/version.json + funciones
+//         web/api/{referrals,gold}.js. Sin SDK de terceros
+//         (v0.146): la wallet es la extensión del navegador
+//         (EIP-1193/EIP-6963, sin WalletConnect) y conectar o
+//         firmar no depende de ningún servidor ajeno.
 // (/docs: guía completa generada desde las constantes reales del
 // motor, así los números de la guía son siempre los del juego).
 
@@ -55,8 +55,6 @@ import {
   enemyName, missionText, objectiveText, resourceName, roomDesc, roomName,
   shopDesc, shopName, statCode, statName, type Lang,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/i18n.ts";
-// @ts-expect-error ruta absoluta al cliente del Space
-import { PRIVY_SDK_BUNDLE_FILE, PRIVY_SDK_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
 import { GOLD_PURCHASE_CONFIG } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/gold-config.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
@@ -106,123 +104,6 @@ async function embeddedFonts(): Promise<string> {
   return out;
 }
 
-async function buildPrivySdkBundle(outPath: string): Promise<number> {
-  const CDN = "https://cdn.jsdelivr.net";
-  const REACT = `${CDN}/npm/react@19.3.1/+esm`;
-  const REACT_JSX = `${CDN}/npm/react@19.3.1/jsx-runtime/+esm`;
-  const RDOM = `${CDN}/npm/react-dom@19.3.1/+esm`;
-  const RDOM_CLIENT = `${CDN}/npm/react-dom@19.3.1/client/+esm`;
-  const dedupe = (url: string): string => {
-    if (/\/npm\/react@[^/]+\/jsx-runtime\/\+esm$/.test(url)) return REACT_JSX;
-    if (/\/npm\/react@[^/]+\/\+esm$/.test(url)) return REACT;
-    if (/\/npm\/react-dom@[^/]+\/client\/\+esm$/.test(url)) return RDOM_CLIENT;
-    if (/\/npm\/react-dom@[^/]+\/\+esm$/.test(url)) return RDOM;
-    return url;
-  };
-  // Caché de módulos en /tmp: reconstruir no vuelve a descargar
-  // los 124 módulos del cierre.
-  const { createHash } = await import("node:crypto");
-  const { tmpdir } = await import("node:os");
-  const cacheDir = join(tmpdir(), "ghorzun-privy-cache");
-  await mkdir(cacheDir, { recursive: true });
-  const cache = new Map<string, string>();
-  async function fetchModule(url: string): Promise<string> {
-    const hit = cache.get(url);
-    if (hit) return hit;
-    const file = join(cacheDir, createHash("sha256").update(url).digest("hex") + ".js");
-    if (existsSync(file)) {
-      const text = await readFile(file, "utf8");
-      cache.set(url, text);
-      return text;
-    }
-    let last: unknown;
-    for (let i = 0; i < 5; i++) {
-      try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`fetch ${url} -> ${res.status}`);
-        const text = await res.text();
-        await writeFile(file, text);
-        cache.set(url, text);
-        return text;
-      } catch (e) {
-        last = e;
-        await new Promise((r) => setTimeout(r, 800 * (i + 1)));
-      }
-    }
-    throw last;
-  }
-  const plugin = {
-    name: "privy-https-cdn",
-    setup(build: any) {
-      build.onResolve({ filter: /^(https?:\/\/|\/npm\/)/ }, (args: any) => {
-        let url = args.path.startsWith("/npm/") ? CDN + args.path : args.path;
-        url = dedupe(url);
-        // v0.136 (bundle r3): las pantallas de FIRMA del SDK van
-        // DENTRO del bundle. Antes TODOS los chunks dinámicos
-        // quedaban externos al CDN jsDelivr, incluida
-        // StandardSignAndSendTransactionScreen (la confirmación
-        // de la compra de oro): al firmar, el teléfono intentaba
-        // descargar esa pantalla y su cadena +esm desde el CDN,
-        // nunca terminaba y la compra quedaba en «Esperando tu
-        // firma en Privy…» sin modal ni error. El resto de
-        // chunks (login social, conectores externos, onramp…)
-        // sigue externo: este flujo headless no los usa y
-        // embeberlos inflaba el bundle a ~20 MB.
-        const SIGNING_SCREENS =
-          /(StandardSignAndSendTransactionScreen|SignRequestScreen|ErrorScreen|EmbeddedWalletConnectingScreen|secp256k1)/;
-        if (args.kind === "dynamic-import" && !SIGNING_SCREENS.test(url))
-          return { path: url, external: true };
-        return { path: url, namespace: "https" };
-      });
-      // Dependencias solo-Node que el +esm deja como bare imports
-      // (ws para WalletConnect): en navegador va WebSocket nativo.
-      build.onResolve(
-        { filter: /^(ws|node:.*|buffer|util|events|stream|crypto|http|https|net|tls|zlib|url|path|fs|os|assert|process)$/ },
-        (args: any) => ({ path: args.path, namespace: "stub" }),
-      );
-      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-        contents: "export default {}; export const WebSocket = globalThis.WebSocket;",
-        loader: "js",
-      }));
-      build.onLoad({ filter: /.*/, namespace: "https" }, async (args: any) => ({
-        contents: await fetchModule(args.path),
-        loader: "js",
-      }));
-    },
-  };
-  const entry = join(cacheDir, "entry.js");
-  await writeFile(entry, [
-    `export { PrivyProvider, usePrivy, useCreateWallet, useSendTransaction } from "${CDN}/npm/@privy-io/react-auth@${PRIVY_SDK_VERSION}/+esm";`,
-    `export { createElement, Component, useEffect } from "${REACT}";`,
-    `export { createRoot } from "${RDOM_CLIENT}";`,
-    "",
-  ].join("\n"));
-  const result = await Bun.build({
-    entrypoints: [entry],
-    minify: true,
-    target: "browser",
-    format: "esm",
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
-    plugins: [plugin],
-  });
-  if (!result.success) {
-    for (const log of result.logs) console.error(log);
-    throw new Error("Bundle del SDK de Privy falló");
-  }
-  const text = await result.outputs[0].text();
-  if (text.length < 500_000) throw new Error(`Bundle Privy sospechosamente pequeño: ${text.length}`);
-  // Autocomprobación v0.136: ninguna pantalla de firma puede
-  // quedar como import dinámico externo (CDN) y el hook de firma
-  // debe seguir exportado; si no, la compra volvería a colgarse
-  // en «Esperando tu firma en Privy…» sin modal.
-  if (/import\("[^"]*(StandardSignAndSendTransactionScreen|SignRequestScreen|ErrorScreen|EmbeddedWalletConnectingScreen)[^"]*"\)/.test(text))
-    throw new Error("Bundle Privy: pantalla de firma externa al CDN (v0.136)");
-  if (!/useSendTransaction/.test(text))
-    throw new Error("Bundle Privy: falta el export useSendTransaction");
-  await writeFile(outPath, text);
-  return Buffer.byteLength(text);
-}
-
 async function main() {
   // 1. Copia fresca del cliente del Space a la zona de trabajo.
   await rm(STAGE, { recursive: true, force: true });
@@ -230,7 +111,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts", "gold.ts", "gold-config.ts", "roomImages.ts", "version.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "roomImages.ts", "version.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
@@ -250,15 +131,15 @@ import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { api } from "./api";
 `,
     `// Versión estática: el libro de partidas se guarda en
-// localStorage del navegador (una partida por cuenta Privy,
-// {v:2, saves:{userId: partida}}; el formato anterior de una
-// sola partida se migra a __legacy__ y se vincula a la primera
-// cuenta que entra, sin perder nada).
+// localStorage del navegador (una partida por wallet,
+// {v:2, saves:{address: partida}}; la partida de la cuenta
+// anterior reclamada o el formato de una sola partida se
+// adoptan al conectar la wallet, sin perder nada).
 const SAVE_KEY = "orc-shelter-partida-v1";
 // Respaldo del libro tal como estaba al abrir el juego: si el
 // principal se corrompe o desaparece, se restaura este en vez de
 // empezar de cero y pisar lo que hubiera. Nunca se borra al
-// iniciar o cerrar sesión.
+// conectar o desconectar la wallet.
 const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
 function validSave(raw: string | null): raw is string {
   if (!raw) return false;
@@ -309,11 +190,20 @@ function persistGame(state: string) {
     queryKey: ["game", currentUserId],
     enabled: authenticated,
     queryFn: async () =>
-      api.loadGame({ token: (await getPrivyAccessToken()) ?? "" }),
+      api.loadGame({
+        token: getWalletToken() ?? "",
+        legacyUserId: legacyClaim()?.userId ?? "",
+        legacyProof: legacyClaim()?.proof ?? "",
+      }),
   });
   const save = useMutation({
     mutationFn: async (state: string) =>
-      api.saveGame({ token: (await getPrivyAccessToken()) ?? "", state }),
+      api.saveGame({
+        token: getWalletToken() ?? "",
+        state,
+        legacyUserId: legacyClaim()?.userId ?? "",
+        legacyProof: legacyClaim()?.proof ?? "",
+      }),
   });
 `,
     "",
@@ -470,10 +360,8 @@ createRoot(rootEl).render(
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" href="${favicon}" />
     <title>Ghorzun</title>
-    <!-- Privy SDK: bundle propio mismo-dominio
-         (${PRIVY_SDK_BUNDLE_FILE}), cargado solo para crear
-         la wallet embebida y firmar el pago ETH de testnet
-         al comprar oro. Sin CDN ni import map. -->
+    <!-- Sin SDK de terceros: wallet de extensión del navegador
+         (EIP-1193), sin WalletConnect ni servidor ajeno. -->
     <link rel="stylesheet" href="/${cssName}" />
   </head>
   <body>
@@ -517,34 +405,17 @@ createRoot(rootEl).render(
   await cp(join(ROOT, "api", "gold.js"), join(OUT_DIR, "api", "gold.js"));
   console.log(`OK ${join(OUT_DIR, "api", "gold.js")}: función de compra de oro copiada`);
 
-  // 7c. Bundle propio del SDK de Privy (mismo dominio): cierre
-  // estático del +esm de jsDelivr empaquetado con bun en UN
-  // archivo, React/react-dom unificados dentro. En runtime el
-  // juego no depende del CDN para crear la wallet (en el teléfono
-  // del usuario los 124 módulos en cadena no llegaban a ready ni
-  // en 90 s). Los chunks dinámicos (modal/conectores, no usados
-  // en este flujo headless) quedan externos: incluirlos inflaba
-  // el bundle a ~20 MB.
-  // Nombre con revisión (r2 añade useSendTransaction): la caché
-  // es inmutable, así que el contenido nuevo necesita nombre
-  // nuevo. Se borran los bundles anteriores para que el
-  // despliegue suba solo el vigente.
+  // 7c. Sin bundle de SDK de terceros (v0.146): se borran los
+  // bundles anteriores para que el despliegue no suba ninguno.
   const { readdir } = await import("node:fs/promises");
   for (const f of await readdir(OUT_DIR)) {
-    if (/^privy-sdk-.*\.js$/.test(f) && f !== PRIVY_SDK_BUNDLE_FILE)
+    if (/^privy-sdk-.*\.js$/.test(f))
       await rm(join(OUT_DIR, f), { force: true });
   }
-  const sdkPath = join(OUT_DIR, PRIVY_SDK_BUNDLE_FILE);
-  const sdkBytes = await buildPrivySdkBundle(sdkPath);
-  console.log(`OK ${sdkPath}: ${sdkBytes} bytes (SDK Privy ${PRIVY_SDK_VERSION} mismo-dominio)`);
-
-  // 8. Estado de Privy según la misma config que usa el juego.
-  const privyCfg = await readFile(join(SPACE_SRC, "game", "privy-config.ts"), "utf8");
-  const appId = privyCfg.match(/appId:\s*"([^"]*)"/)?.[1] ?? "";
   console.log(
-    appId
-      ? "Privy: CONFIGURADO (App ID presente, Base Sepolia)"
-      : "Privy: pendiente de configurar (sin App ID)",
+    GOLD_PURCHASE_CONFIG.contractAddress
+      ? `Contrato de cobro configurado: ${GOLD_PURCHASE_CONFIG.contractAddress}`
+      : "Contrato de cobro: creado y probado, aún sin desplegar (compra por transferencia directa)",
   );
 }
 
@@ -594,7 +465,7 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
   { id: "missions", en: "Quests", es: "Misiones" },
   { id: "offline", en: "Offline", es: "Sin conexión" },
   { id: "strategy", en: "Strategy", es: "Estrategia" },
-  { id: "privy", en: "Privy account", es: "Cuenta Privy" },
+  { id: "wallet", en: "Browser wallet", es: "Wallet del navegador" },
   { id: "referrals", en: "Invites & referrals", es: "Invitaciones y referidos" },
   { id: "faq", en: "FAQ", es: "Preguntas frecuentes" },
 ];
@@ -1198,8 +1069,8 @@ function docsBody(lang: Lang): string {
      T(lang, `Enemy hits can down them: at ${fmt(lang, LOW_HEALTH_FRAC * 100, 0)}% health or less an orc runs to the Infirmary if one is available and returns at ${fmt(lang, RECOVER_HEALTH_FRAC * 100, 0)}%; with no Infirmary it keeps fighting and falls at 0, lying on the floor until you use a health potion on it (revives at ${fmt(lang, REVIVE_HEALTH_FRAC * 100, 0)}%, ${fmt(lang, REVIVE_GREATER_FRAC * 100, 0)}% with the greater potion). Hunger and thirst alone never down anyone: health floors at 1.`,
         `Los golpes de enemigo sí pueden tumbarlos: al ${fmt(lang, LOW_HEALTH_FRAC * 100, 0)}% de vida o menos un orco corre a la Enfermería si hay una disponible y vuelve al ${fmt(lang, RECOVER_HEALTH_FRAC * 100, 0)}%; sin Enfermería sigue peleando y cae al llegar a 0, quedando tirado en el piso hasta que uses una poción de vida en él (revive al ${fmt(lang, REVIVE_HEALTH_FRAC * 100, 0)}%, ${fmt(lang, REVIVE_GREATER_FRAC * 100, 0)}% con la poción mayor). El hambre y la sed solos nunca tumban a nadie: la salud tiene mínimo 1.`)],
     [T(lang, "Where is my save? What if I clear my browser?", "¿Dónde está mi partida? ¿Y si limpio el navegador?"),
-     T(lang, "On the web version your saves and settings are stored in this browser's local storage on this device, <b>one save per Privy account</b> (since 2026-12-21): signing in with another account loads that account's own game, never yours, and your previous save linked itself to your account without losing anything. Clearing site data deletes the saves; a different browser or device starts fresh. There is no reset button in the game: a save cannot be deleted from the interface.",
-        "En la versión web tus partidas y ajustes se guardan en el almacenamiento local de este navegador en este dispositivo, <b>una partida por cuenta Privy</b> (desde el 2026-12-21): entrar con otra cuenta carga la partida de esa cuenta, nunca la tuya, y tu partida anterior se vinculó sola a tu cuenta sin perder nada. Borrar los datos del sitio elimina las partidas; otro navegador o dispositivo empieza de cero. No hay botón de reinicio en el juego: una partida no se puede borrar desde la interfaz.")],
+     T(lang, "On the web version your saves and settings are stored in this browser's local storage on this device, <b>one save per wallet</b> (since 2026-12-21): connecting another wallet loads that wallet's own game, never yours, and your previous save linked itself to your wallet without losing anything. Clearing site data deletes the saves; a different browser or device starts fresh. There is no reset button in the game: a save cannot be deleted from the interface.",
+        "En la versión web tus partidas y ajustes se guardan en el almacenamiento local de este navegador en este dispositivo, <b>una partida por wallet</b> (desde el 2026-12-21): conectar otra wallet carga la partida de esa wallet, nunca la tuya, y tu partida anterior se vinculó sola a tu wallet sin perder nada. Borrar los datos del sitio elimina las partidas; otro navegador o dispositivo empieza de cero. No hay botón de reinicio en el juego: una partida no se puede borrar desde la interfaz.")],
     [T(lang, "How do I pause, change language or mute?", "¿Cómo pauso, cambio el idioma o silencio?"),
      T(lang, "The gear at the top right opens Settings: pause/resume, music/sound/ambience volumes, master mute, English/Español, this guide. Your language choice also applies here in /docs. The cave music is an 8-bar chiptune loop with cavern echo (tense minor-key version during invasions), ambience stays under it, and combat hits sound by weapon: axe, magic, kick, shout and fist, plus deeper enemy hits.",
         "El engranaje arriba a la derecha abre Configuración: pausa/reanudar, volúmenes de música/sonidos/ambiente, silencio general, English/Español, esta guía. Tu elección de idioma también se aplica aquí en /docs. La música de cueva es un bucle chiptune de 8 compases con eco de caverna (versión tensa en menor durante invasiones), el ambiente queda por debajo, y los golpes de combate suenan según el equipo: hacha, magia, patada, grito y puño, más los golpes graves del enemigo.")],
@@ -1216,31 +1087,19 @@ function docsBody(lang: Lang): string {
      T(lang, `Orcs gain XP <b>only while working</b>: ${fmt(lang, ORC_XP_PER_MIN, 0)} XP/min in a powered work room. Training/studying gives only <b>0.5 XP/min</b> (a full session is 15–30 XP, ten times less than working). An orc with no room assigned, in a room without energy, on a break, or resting in the Dormitory gains <b>0 XP</b> — assign it to a working room to level it up.`,
         `Los orcos ganan XP <b>solo trabajando</b>: ${fmt(lang, ORC_XP_PER_MIN, 0)} XP/min en una sala de trabajo con energía. Entrenar/estudiar solo da <b>0,5 XP/min</b> (una sesión completa son 15-30 XP, diez veces menos que trabajar). Un orco sin sala asignada, en una sala sin energía, de break o descansando en el Dormitorio gana <b>0 XP</b>: asígnalo a una sala de trabajo para que suba de nivel.`)],
   ];
-  const privySec = sec("privy", T(lang, "Privy account & mandatory sign-in (Base Sepolia testnet)", "Cuenta Privy e inicio de sesión obligatorio (Base Sepolia, testnet)"), [
+  const walletSec = sec("wallet", T(lang, "Browser wallet — connect to play (Base Sepolia testnet)", "Wallet del navegador: conecta para jugar (Base Sepolia, testnet)"), [
     p(T(lang,
-      "Ghorzun starts with your <b>Privy</b> account: <b>signing in or registering is mandatory before playing</b>. Login is <b>email only</b> (Google is not required): no seed phrase and no browser extension — you enter your email, Privy sends you a one-time 6-digit code, and signing in creates your embedded wallet on <b>Base Sepolia</b> (testnet, chainId 84532) automatically. Your existing save is linked to your account, not lost — and since 2026-12-21 each account has its own save: another account in the same browser starts its own game instead of inheriting yours.",
-      "Ghorzun empieza con tu cuenta <b>Privy</b>: <b>iniciar sesión o registrarse es obligatorio antes de jugar</b>. El inicio es <b>solo con correo</b> (Google no es obligatorio): sin frase semilla y sin extensión del navegador; pones tu correo, Privy te envía un código de 6 dígitos de un solo uso y al iniciar sesión tu wallet embebida en <b>Base Sepolia</b> (testnet, chainId 84532) se crea automáticamente. Tu partida guardada se vincula a tu cuenta, no se pierde; y desde el 2026-12-21 cada cuenta tiene su propia partida: otra cuenta en el mismo navegador empieza la suya en vez de heredar la tuya.")),
+      "Since <b>v0.146</b> Ghorzun has <b>no email login and no user limit</b>: your identity is your <b>browser extension wallet</b> (MetaMask, Rabby, Trust…), connected directly through the standard <b>EIP-1193</b> provider with <b>EIP-6963</b> discovery when several wallets are installed — <b>no WalletConnect and no third-party server</b> to connect or sign. <b>Playing requires a connected wallet</b>: tap CONNECT WALLET, pick your wallet if there are several, and sign the free login message it shows you (it moves no funds and costs no gas). The session lasts up to 7 days and is only restored while that account stays authorized in your extension.",
+      "Desde la <b>v0.146</b> Ghorzun no tiene <b>login por correo ni límite de usuarios</b>: tu identidad es la <b>wallet de extensión de tu navegador</b> (MetaMask, Rabby, Trust…), conectada directamente por el proveedor estándar <b>EIP-1193</b> con descubrimiento <b>EIP-6963</b> si hay varias wallets instaladas: <b>sin WalletConnect y sin servidor de terceros</b> para conectar ni firmar. <b>Jugar exige wallet conectada</b>: toca CONECTAR WALLET, elige tu wallet si hay varias y firma el mensaje gratuito de acceso que te muestra (no mueve fondos ni cuesta gas). La sesión dura hasta 7 días y solo se restaura mientras esa cuenta siga autorizada en tu extensión.")),
     ul([
-      T(lang, "<b>Where:</b> the sign-in screen when you open the game: type your email, tap SEND CODE, then type the 6-digit code from your inbox and tap VERIFY AND CONNECT. The session persists, so you only do this once per device. Your profile (avatar, top left) and Settings (gear) show your account and the LOG OUT button, which returns you to the sign-in screen.",
-        "<b>Dónde:</b> la pantalla de inicio al abrir el juego: escribe tu correo, toca ENVIAR CÓDIGO, luego escribe el código de 6 dígitos de tu bandeja y toca VERIFICAR Y CONECTAR. La sesión persiste, así que solo lo haces una vez por dispositivo. Tu perfil (avatar, arriba a la izquierda) y Configuración (engranaje) muestran tu cuenta y el botón CERRAR SESIÓN, que te devuelve a la pantalla de inicio."),
-      T(lang, "<b>What it does:</b> email login/registration, embedded wallet address, a persistent session and your identity for the invite system (see Invites &amp; referrals). Your save (one per account) and username are linked to the account, and the profile shows the shortened wallet address and the network (Base Sepolia). If the session check fails, the sign-in screen says so with the real error detail and a RETRY button above the form instead of trapping you. If the session is created but the embedded wallet does not appear (create-on-login can miss), the game creates it explicitly via the SDK create-wallet hook with bounded retries and surfaces Privy's real error if it is rejected.",
-        "<b>Qué hace:</b> inicio de sesión/registro con correo, dirección de wallet embebida, sesión persistente y tu identidad para el sistema de invitaciones (ver Invitaciones y referidos). Tu partida (una por cuenta) y tu nombre de usuario se vinculan a la cuenta, y el perfil muestra la wallet abreviada y la red (Base Sepolia). Si la comprobación de sesión falla, la pantalla de inicio lo dice con el detalle real del error y un botón REINTENTAR encima del formulario, en vez de dejarte atrapado. Si la sesión se crea pero la wallet embebida no aparece (la creación al login puede fallar), el juego la crea explícitamente con el hook de creación del SDK, con reintentos acotados, y muestra el error real de Privy si lo rechaza."),
-      T(lang, "<b>What it does not do:</b> no minting and no real-money purchases. Since v0.122 the only transaction it can sign is the <b>testnet ETH payment when you buy gold</b> (see Buy gold), always after your explicit confirmation; testnet assets have no real value.",
-        "<b>Qué no hace:</b> sin minteo y sin compras con dinero real. Desde v0.122 la única transacción que puede firmar es el <b>pago ETH de testnet al comprar oro</b> (ver Comprar oro), siempre tras tu confirmación explícita; los activos de testnet no tienen valor real."),
-      T(lang, "<b>Not optional:</b> without a Privy session the game does not start. That account is what makes invite codes, welcome boxes and the 5% referral iron work across devices.",
-        "<b>No es opcional:</b> sin sesión de Privy el juego no arranca. Esa cuenta es lo que hace que los códigos de invitación, las cajas de bienvenida y el 5% de hierro de referidos funcionen entre dispositivos."),
-      T(lang, "<b>Under the hood (sign-in route, fixed 2026-12-20):</b> the email form shows <b>right away</b> and the code is sent/verified through Privy's <b>passwordless REST API</b> (auth.privy.io) directly — no SDK has to load first, and your saved session is checked in the background the same way. The official SDK (@privy-io/react-auth 3.54.0) is loaded <b>only in the background, only if your account has no embedded wallet yet or to sign a gold purchase</b>, because creating that wallet and signing need Privy's secure iframe; it retries by remounting from scratch and never blocks the gate or the game. Since 2026-12-20 (late) it ships as <b>our own bundle served from the game's domain</b> (privy-sdk-3.54.0-r3.js since v0.136, ~3.7 MB minified / ~1.0 MB gzip, one request, immutable cache, preloaded while your code travels to your inbox): loading it from the jsDelivr CDN meant 124 chained module requests that on a real phone never reached ready within 90 s (privy_sdk_not_ready), and waiting for it before showing the form is what had left the gate stuck on “CHECKING YOUR SESSION…” with a provider crash (reading 'createWallet'). If anything fails, the gate and the profile show the real error detail and RETRY truly re-checks the session / remounts the wallet creation.",
-        "<b>Por dentro (vía de inicio, arreglada el 2026-12-20):</b> el formulario de correo se muestra <b>al instante</b> y el código se envía/verifica por la <b>API REST passwordless</b> de Privy (auth.privy.io) directamente: ningún SDK tiene que cargar antes, y tu sesión guardada se comprueba en segundo plano igual. El SDK oficial (@privy-io/react-auth 3.54.0) se carga <b>solo en segundo plano y solo si tu cuenta aún no tiene wallet embebida o para firmar una compra de oro</b>, porque crear esa wallet y firmar necesitan el iframe seguro de Privy; reintenta remontando desde cero y nunca bloquea la puerta ni el juego. Desde el 2026-12-20 (noche) va como <b>bundle propio servido desde el dominio del juego</b> (privy-sdk-3.54.0-r3.js desde v0.136, ~3,7 MB minificado / ~1,0 MB gzip, una sola petición, caché inmutable, precargado mientras tu código viaja al correo): cargarlo del CDN jsDelivr eran 124 peticiones de módulos en cadena que en un teléfono real no llegaban a ready ni en 90 s (privy_sdk_not_ready), y esperarlo antes de mostrar el formulario es lo que había dejado la puerta en «COMPROBANDO TU SESIÓN…» con un crash del proveedor (reading 'createWallet'). Si algo falla, la puerta y el perfil muestran el detalle real del error y REINTENTAR vuelve a comprobar la sesión / remonta la creación de la wallet de verdad."),
-      T(lang, "<b>Fixed on 2026-12-20:</b> CONNECT WALLET failed with “Privy could not connect” because jsDelivr's +esm bundles resolve each package's peer dependencies separately, so the SDK closure loaded six extra copies of React (18.2.0–19.2.4) besides Privy's 19.3.1, and the provider crashed while rendering before ever becoming ready; Privy's own login modal also would not render from the CDN (its lazy screens bundle their own internal context and stay empty). That was first fixed with an import map unifying React on 19.3.1 plus the game's own email-code UI (headless Privy) instead of their modal; the definitive fix (same night) bundles the SDK's static closure into one same-domain file with a single React copy inside, so no CDN and no import map are involved in creating your wallet. Installing the SDK as an npm dependency of the game was measured and rejected (tree over the 500-package approval limit, transitive conflicts), which is why the bundle is generated at build time from the pinned +esm closure. Verified in a browser against Privy's real API: the provider initializes, sending a code answers 200, and a wrong code returns invalid_credentials. If connecting ever fails again, the panel shows the real error detail (Privy code/message) instead of a generic message.",
-        "<b>Arreglado el 2026-12-20:</b> CONECTAR WALLET fallaba con «Privy no pudo conectar» porque los bundles +esm de jsDelivr resuelven las dependencias peer de cada paquete por separado, así que el cierre del SDK cargaba seis copias extra de React (18.2.0–19.2.4) además de la 19.3.1 de Privy, y el proveedor explotaba al renderizar sin llegar nunca a estar listo; el modal de login de Privy tampoco renderizaba desde el CDN (sus pantallas diferidas empaquetan su propio contexto interno y quedan vacías). Eso se arregló primero con un import map que unificaba React en 19.3.1 y la UI propia del juego de correo + código (Privy headless) en vez de su modal; el arreglo definitivo (esa misma noche) empaqueta el cierre estático del SDK en un solo archivo del mismo dominio con una única copia de React dentro, sin CDN ni import map para crear tu wallet. Instalar el SDK como dependencia npm del juego se midió y se descartó (árbol sobre el límite de 500 paquetes por aprobación, conflictos transitivos), por eso el bundle se genera en tiempo de build desde el cierre +esm fijado. Verificado en navegador contra la API real de Privy: el proveedor inicializa, enviar un código responde 200 y un código erróneo devuelve invalid_credentials. Si conectar volviera a fallar, el panel muestra el detalle real del error (código/mensaje de Privy) en vez de un mensaje genérico."),
-      T(lang, "<b>Fixed on 2026-12-21 (wallet never created):</b> the REST email session was mirrored into the SDK's storage keys as a <b>raw token</b>, but the SDK's storage adapter writes values with JSON.stringify and reads them with JSON.parse — parsing a raw JWT throws, so the provider died while initializing and never reached ready+authenticated (privy_sdk_not_ready, 45 s), even with the same-domain bundle. The session is now mirrored in the SDK's exact format (JSON, legacy + per-user keys, active user, privy access token) and re-synced before the provider mounts, so an affected phone repairs itself on open with no new sign-in; no server-side wallet creation or app secret was needed. Until the wallet exists the profile honestly says “Session active · wallet pending” instead of “Wallet connected”, and the timeout detail now reports ready/authenticated state.",
-        "<b>Arreglado el 2026-12-21 (la wallet nunca se creaba):</b> la sesión REST por correo se espejaba en las claves del SDK como <b>token crudo</b>, pero el adaptador de almacenamiento del SDK guarda con JSON.stringify y lee con JSON.parse: parsear un JWT crudo lanza error, el proveedor moría al inicializar y nunca llegaba a ready+authenticated (privy_sdk_not_ready, 45 s), ni con el bundle del mismo dominio. Ahora la sesión se espeja en el formato exacto del SDK (JSON, claves legacy + por usuario, usuario activo y token de acceso de Privy) y se re-sincroniza antes de montar el proveedor, así un teléfono afectado se repara solo al abrir, sin volver a iniciar sesión; no hizo falta crear la wallet desde el servidor ni ningún secreto de app. Mientras la wallet no exista, el perfil dice la verdad («Sesión activa · wallet pendiente») en vez de «Wallet conectada», y el detalle del timeout ahora informa el estado ready/authenticated."),
-      T(lang, "<b>Fixed in v0.135 (gold purchase signing):</b> buying gold failed with a signing-unavailable error on accounts that <b>already had</b> their embedded wallet. The same-domain bundle does export the signing hook (useSendTransaction), but the SDK provider was only mounted to <b>create</b> a wallet, so with a wallet already present signing waited for a bridge that never existed and nothing was charged. Now opening the gold shop prepares signing in the background and confirming a purchase mounts the provider (with remount retries) before Privy asks for your signature, whether or not the wallet already existed. If signing is still unavailable, the shop says so in plain words and nothing is charged; cancelling the signature also charges nothing. Preview, explicit confirmation, the registered purchase intent, server verification, the 240/day cap and one package per day are unchanged.",
-        "<b>Arreglado en v0.135 (firma de la compra de oro):</b> comprar oro fallaba con un error de firma no disponible en cuentas que <b>ya tenían</b> su wallet embebida. El bundle del mismo dominio sí exporta el hook de firma (useSendTransaction), pero el proveedor del SDK solo se montaba para <b>crear</b> la wallet, así que con la wallet ya creada la firma esperaba un puente que nunca existió y no se cobraba nada. Ahora abrir la tienda de oro prepara la firma en segundo plano y confirmar una compra monta el proveedor (con reintentos que remontan) antes de que Privy pida tu firma, exista o no la wallet de antes. Si aun así la firma no está disponible, la tienda lo dice en lenguaje simple y no se cobra nada; cancelar la firma tampoco cobra nada. La vista previa, la confirmación explícita, la intención registrada, la verificación en servidor, el tope de 240/día y 1 paquete por día no cambian."),
-      T(lang, "<b>Fixed in v0.136 (signing no longer hangs):</b> after v0.135 the purchase could still sit forever on “Waiting for your signature in Privy…” with no confirmation window. Root cause: the SDK bundle left its lazily-loaded screens <b>outside</b>, fetched from the jsDelivr CDN at signing time — including the transaction confirmation screen itself — and that chained download never finishes on a real phone, so the signing promise hung with no modal and no error. It was <b>not</b> a dashboard setting: checked against Privy's public app config on 2026-12-21, wallet confirmation modals are enforced on (<b>enforce_wallet_uis=true</b>), email login is on, the game domain is allowed and embedded wallets are created on login for users without one. Since v0.136 the signing screens ship <b>inside</b> the same-domain bundle (privy-sdk-3.54.0-r3.js), the provider and the signing call both request the confirmation modal explicitly (<b>showWalletUIs: true</b>, per Privy's official docs), the modal renders above the game sheets, and signing has a <b>visible 60-second timeout</b>: if Privy does not answer, the shop stops with a clear notice and a RETRY button instead of loading forever, and a signature that arrives late is still saved as a pending payment so it verifies without paying twice.",
-        "<b>Arreglado en v0.136 (la firma ya no se queda cargando):</b> tras la v0.135 la compra aún podía quedarse para siempre en «Esperando tu firma en Privy…» sin ventana de confirmación. Causa raíz: el bundle del SDK dejaba sus pantallas perezosas <b>fuera</b>, descargadas del CDN jsDelivr al firmar — incluida la propia pantalla de confirmación de la transacción — y esa descarga en cadena nunca termina en un teléfono real, así que la firma quedaba colgada sin modal ni error. <b>No</b> era un ajuste del dashboard: comprobado contra la configuración pública de la app en Privy el 2026-12-21, los modales de confirmación de wallet están forzados a mostrarse (<b>enforce_wallet_uis=true</b>), el login por correo está activado, el dominio del juego está permitido y la wallet embebida se crea al iniciar sesión para quien no tiene. Desde la v0.136 las pantallas de firma van <b>dentro</b> del bundle del mismo dominio (privy-sdk-3.54.0-r3.js), el proveedor y la llamada de firma piden el modal de confirmación explícitamente (<b>showWalletUIs: true</b>, según la documentación oficial de Privy), el modal se muestra por encima de las hojas del juego y la firma tiene un <b>timeout visible de 60 segundos</b>: si Privy no responde, la tienda se detiene con un aviso claro y botón REINTENTAR en vez de cargar para siempre, y una firma que llegue tarde se guarda como pago pendiente para verificarse sin pagar dos veces."),
-      T(lang, "<b>Privy dashboard checklist (only if signing ever fails again — nothing to change today):</b> 1) Open <b>dashboard.privy.io</b> and pick the <b>Ghorzun</b> app. 2) <b>Configuration → Authentication → Advanced</b>: keep <b>“Disable confirmation modals” OFF</b> (that is what forces the signing window to appear). 3) <b>Configuration → Authentication</b>: <b>Email</b> login ON; Google is not needed. 4) <b>Configuration → App settings / Allowed domains</b>: <b>https://orc-shelter.vercel.app</b> must stay listed. 5) <b>Embedded wallets</b>: Ethereum wallets <b>create on login for users without wallets</b>. 6) Chains: the game itself pins <b>Base Sepolia (84532)</b> as default and only supported chain in code; no dashboard chain toggle is needed for the testnet payment. Never paste the app secret anywhere in the game or chat: it is not needed for signing.",
-        "<b>Checklist del dashboard de Privy (solo si la firma volviera a fallar; hoy no hay que tocar nada):</b> 1) Abre <b>dashboard.privy.io</b> y elige la app <b>Ghorzun</b>. 2) <b>Configuration → Authentication → Advanced</b>: deja <b>«Disable confirmation modals» APAGADO</b> (eso es lo que fuerza a que aparezca la ventana de firma). 3) <b>Configuration → Authentication</b>: login por <b>Email</b> activado; Google no hace falta. 4) <b>Configuration → App settings / Allowed domains</b>: <b>https://orc-shelter.vercel.app</b> debe seguir en la lista. 5) <b>Embedded wallets</b>: wallets Ethereum con <b>create on login for users without wallets</b>. 6) Cadenas: el propio juego fija <b>Base Sepolia (84532)</b> como cadena por defecto y única soportada en el código; no hace falta ningún interruptor de cadenas en el dashboard para el pago testnet. Nunca pegues el secreto de la app en el juego ni en el chat: no hace falta para firmar."),
+      T(lang, "<b>Your save, gold balance and referrals belong to your wallet address</b> (one save per wallet). If you played before with the email account, connecting your wallet in the same browser <b>adopts your current game</b> and migrates your gold balance, purchases and referral record to the wallet — nothing is lost, the migration happens once, and the server first verifies the previous session token stored in your browser so nobody else can claim your old account.",
+        "<b>Tu partida, tu saldo de oro y tus referidos pertenecen a la dirección de tu wallet</b> (una partida por wallet). Si jugabas antes con la cuenta de correo, conectar tu wallet en el mismo navegador <b>adopta tu partida actual</b> y migra tu saldo de oro, tus compras y tu registro de referidos a la wallet: no se pierde nada, la migración ocurre una sola vez y el servidor verifica antes el token de tu sesión anterior guardado en tu navegador, para que nadie más pueda reclamar tu cuenta vieja."),
+      T(lang, "<b>Network:</b> the game uses <b>Base Sepolia (chainId 84532)</b>, a testnet. If your wallet is on another network you can still play, and the profile/gold shop offer a button to switch (or add) Base Sepolia; buying gold requires that network. The profile and settings show your shortened address, a copy button for the full address, the current network and DISCONNECT.",
+        "<b>Red:</b> el juego usa <b>Base Sepolia (chainId 84532)</b>, una testnet. Si tu wallet está en otra red puedes jugar igual, y el perfil/la tienda de oro ofrecen un botón para cambiar a (o añadir) Base Sepolia; comprar oro exige esa red. El perfil y los ajustes muestran tu dirección abreviada, un botón para copiar la dirección completa, la red actual y DESCONECTAR."),
+      T(lang, "<b>Account or network changes are detected:</b> switching account in the extension ends the session and returns to the connect screen (your save is kept, tied to its wallet); disconnecting clears the local session. Nobody can act as your wallet without its key: the game's own backend only accepts the signed session message, verified by recovering the signer address.",
+        "<b>Los cambios de cuenta o red se detectan:</b> cambiar de cuenta en la extensión cierra la sesión y vuelve a la pantalla de conectar (tu partida se conserva, ligada a su wallet); desconectar limpia la sesión local. Nadie puede actuar como tu wallet sin su clave: el backend propio del juego solo acepta el mensaje de sesión firmado, verificado recuperando la dirección que firmó."),
+      T(lang, "<b>On a phone without an extension</b> there is no wallet to connect to: open Ghorzun inside your wallet app's built-in browser (MetaMask, Trust…) and connect there. On desktop, install a wallet extension and reload.",
+        "<b>En un móvil sin extensión</b> no hay wallet a la que conectar: abre Ghorzun dentro del navegador integrado de tu app de wallet (MetaMask, Trust…) y conecta ahí. En escritorio, instala una extensión de wallet y recarga."),
     ]),
   ].join(""));
 
@@ -1250,15 +1109,15 @@ function docsBody(lang: Lang): string {
       `Every player has a unique <b>6-character invite code</b> (letters and numbers) and an invite link (<b>https://orc-shelter.vercel.app/?ref=CODE</b>) in the <b>INVITE</b> panel (bottom button, or from your profile), with copy buttons for both.`,
       `Cada jugador tiene un <b>código de invitación único de 6 caracteres</b> (letras y números) y un link de invitación (<b>https://orc-shelter.vercel.app/?ref=CODIGO</b>) en el panel <b>INVITAR</b> (botón inferior, o desde tu perfil), con botones para copiar ambos.`)),
     ul([
-      T(lang, `<b>Welcome box:</b> whoever <b>creates a brand-new account</b> after arriving with your link (or code) gets a random box of <b>${fmt(lang, REFERRAL_WELCOME_GOLD_MIN, 0)}–${fmt(lang, REFERRAL_WELCOME_GOLD_MAX, 0)} iron coins</b> (rarely, 10% of boxes, plus 2–5 gold) plus <b>one rare item</b> — the shop gear (${rareNames}), each +2 to a stat. The box opening shows the exact amount. Once per account, never with your own code, and the code you joined with cannot be changed later. Since 2026-12-21 the box is <b>only for newly created accounts</b> that set the code when registering (1-hour grace from account creation): an older account pasting a code gets no box, so it cannot be farmed with alternate accounts — and each account plays its own save anyway.`,
-        `<b>Caja de bienvenida:</b> quien <b>crea una cuenta nueva</b> tras llegar con tu link (o código) recibe una caja aleatoria de <b>${fmt(lang, REFERRAL_WELCOME_GOLD_MIN, 0)} a ${fmt(lang, REFERRAL_WELCOME_GOLD_MAX, 0)} monedas de hierro</b> (rara vez, 10% de las cajas, más 2–5 de oro) y <b>un ítem raro</b>: el equipo de la tienda (${rareNames}), cada uno +2 a un stat. Desde v0.134 la caja se libera por tramos ligados a progreso real (20% al instante, +40% a las 24 h con 500 de hierro generado acreditado y el resto a las 72 h con 2.000), máximo 3 cajas de bienvenida por referidor y día, y el 5% acredita como máximo 2.000 de hierro generado por referido y día (máx. 100 de hierro/día por referido). La apertura de la caja muestra el monto exacto. Una sola vez por cuenta, nunca con tu propio código, y el código con el que entraste no se puede cambiar después. Desde el 2026-12-21 la caja es <b>solo para cuentas recién creadas</b> que fijan el código al registrarse (gracia de 1 hora desde el alta): una cuenta vieja que pegue un código no cobra caja, así no se puede farmear con cuentas alternas, y cada cuenta juega además su propia partida.`),
+      T(lang, `<b>Welcome box:</b> whoever <b>registers a brand-new wallet</b> after arriving with your link (or code) gets a random box of <b>${fmt(lang, REFERRAL_WELCOME_GOLD_MIN, 0)}–${fmt(lang, REFERRAL_WELCOME_GOLD_MAX, 0)} iron coins</b> (rarely, 10% of boxes, plus 2–5 gold) plus <b>one rare item</b> — the shop gear (${rareNames}), each +2 to a stat. The box opening shows the exact amount. Once per wallet, never with your own code, and the code you joined with cannot be changed later. Since 2026-12-21 the box is <b>only for newly registered wallets</b> that set the code when registering (1-hour grace from registration): an older wallet pasting a code gets no box, so it cannot be farmed with alternate wallets — and each wallet plays its own save anyway.`,
+        `<b>Caja de bienvenida:</b> quien <b>registra una wallet nueva</b> tras llegar con tu link (o código) recibe una caja aleatoria de <b>${fmt(lang, REFERRAL_WELCOME_GOLD_MIN, 0)} a ${fmt(lang, REFERRAL_WELCOME_GOLD_MAX, 0)} monedas de hierro</b> (rara vez, 10% de las cajas, más 2–5 de oro) y <b>un ítem raro</b>: el equipo de la tienda (${rareNames}), cada uno +2 a un stat. Desde v0.134 la caja se libera por tramos ligados a progreso real (20% al instante, +40% a las 24 h con 500 de hierro generado acreditado y el resto a las 72 h con 2.000), máximo 3 cajas de bienvenida por referidor y día, y el 5% acredita como máximo 2.000 de hierro generado por referido y día (máx. 100 de hierro/día por referido). La apertura de la caja muestra el monto exacto. Una sola vez por wallet, nunca con tu propio código, y el código con el que entraste no se puede cambiar después. Desde el 2026-12-21 la caja es <b>solo para wallets recién registradas</b> que fijan el código al registrarse (gracia de 1 hora desde el alta): una wallet vieja que pegue un código no cobra caja, así no se puede farmear con wallets alternas, y cada wallet juega además su propia partida.`),
       T(lang, `<b>You earn ${fmt(lang, REFERRAL_RATE * 100, 0)}%</b> of all the iron your referrals <b>generate</b>: forge/workshop production (including offline), market sales, one-time objective and daily/weekly quest rewards, and enemy loot. Refunds (demolition, training), the surprise box, welcome boxes and referral claims themselves do not count. The ${fmt(lang, REFERRAL_RATE * 100, 0)}% piles up as a claimable balance — it is not added automatically.`,
         `<b>Ganas el ${fmt(lang, REFERRAL_RATE * 100, 0)}%</b> de todo el hierro que <b>generen</b> tus referidos: producción de forja/taller (incluida la offline), ventas en el mercado, recompensas de objetivos únicos y misiones diarias/semanales, y botín de enemigos. No cuentan los reembolsos (demolición, entrenamiento), la caja sorpresa, las cajas de bienvenida ni los propios reclamos de referidos. El ${fmt(lang, REFERRAL_RATE * 100, 0)}% se acumula como saldo reclamable: no se suma solo.`),
       T(lang, "<b>Panel:</b> INVITE shows your code and link, the iron waiting to claim, and your referral list with each player's username or masked id (never their email, since 2026-12-21), their join date, the iron they have generated and what they have earned you. <b>CLAIM REFERRAL IRON</b> adds the whole balance to your iron (balances earned before v0.112 claim 1:1 as iron) and leaves it at zero; double-tapping cannot duplicate it. Fixed 2026-12-21: an earlier claim whose confirmation was lost used to block the new balance (the claimable amount stayed stuck and the button never completed); claiming now always moves the full balance, re-confirming old claims already applied to your game, and any failure shows its real detail in the panel.",
         "<b>Panel:</b> INVITAR muestra tu código y tu link, el hierro esperando reclamo y tu lista de referidos con el nombre de usuario o identificador enmascarado de cada jugador (nunca su correo, desde el 2026-12-21), su fecha de registro, el hierro que ha generado y lo que te ha generado a ti. <b>RECLAMAR HIERRO DE REFERIDOS</b> suma todo el saldo a tu hierro (los saldos ganados antes de la v0.112 se reclaman 1:1 en hierro) y lo deja en cero; el doble toque no lo duplica. Arreglado el 2026-12-21: un reclamo anterior cuya confirmación se perdió bloqueaba el saldo nuevo (el monto por reclamar quedaba fijo y el botón no completaba); ahora reclamar siempre mueve todo el saldo, re-confirmando reclamos viejos ya aplicados a tu partida, y cualquier fallo muestra su detalle real en el panel."),
-      T(lang, "<b>Backend (real, shared between players):</b> a serverless function on the game's own Vercel deployment (<b>/api/referrals</b>). Storage lives in <b>Supabase</b> (tables for accounts/codes, referral links, claimable balance and claim log, row-level security on with no public policies, and one atomic SQL function per action so simultaneous requests — iron report plus opening the panel — can never overwrite each other or fail with a conflict). The tables and the <b>SUPABASE_SERVICE_ROLE_KEY</b> environment variable are already set up in Vercel (the service key lives only on the server, never in the game); the private Vercel Blob store (<b>ghorzun-referrals</b>) remains only as a fallback if Supabase is unreachable, with bounded retries so a write conflict never reaches your screen, and each account's old Blob record is imported into Supabase once, keeping its code and balances. The claim fix of 2026-12-21 works against the deployed SQL function as-is (the server confirms an old claim only when your game declares it already applied); re-pasting the updated <b>supabase-referrals.sql</b> is optional and makes the SQL function itself move the balance unconditionally. Your identity is only your Privy access token, verified on the server against Privy's public JWKS — the server takes nothing about who you are from the request body (your email is neither accepted, stored nor returned), no app secret in the game, and nobody can act as your account without your session.",
-        "<b>Backend (real, compartido entre jugadores):</b> una función serverless en el propio despliegue de Vercel del juego (<b>/api/referrals</b>). El almacenamiento vive en <b>Supabase</b> (tablas de cuentas/códigos, relaciones de referido, saldo reclamable y registro de reclamos, con RLS activado sin políticas públicas y una función SQL atómica por acción, así peticiones simultáneas — reporte de hierro + abrir el panel — nunca se pisan ni fallan por conflicto). Las tablas y la variable <b>SUPABASE_SERVICE_ROLE_KEY</b> ya están puestas en Vercel (la service key vive solo en el servidor, nunca en el juego); el almacén privado de Vercel Blob (<b>ghorzun-referrals</b>) queda solo como respaldo si Supabase no responde, con reintentos acotados para que un conflicto de escritura nunca llegue a tu pantalla, y el registro viejo de cada cuenta se importa a Supabase una sola vez, conservando su código y saldos. El arreglo del reclamo del 2026-12-21 funciona con la función SQL ya desplegada (el servidor confirma un reclamo viejo solo cuando tu partida declara haberlo aplicado); volver a pegar el <b>supabase-referrals.sql</b> actualizado es opcional y hace que la propia función SQL mueva el saldo sin condiciones. Tu identidad es solo tu token de acceso de Privy, verificado en el servidor contra el JWKS público de Privy: el servidor no toma nada de quién eres del cuerpo de la petición (tu correo no se acepta, no se guarda ni se devuelve), sin secreto de app en el juego, y nadie puede actuar como tu cuenta sin tu sesión."),
-      T(lang, "<b>Anti-abuse limits, honestly:</b> one code per account, no self-referral, welcome box once and only for newly created accounts, the joined-with code is immutable, claims are idempotent (unique claim id applied once), the first iron report only sets the baseline (the past is never credited), and credited generation is capped by elapsed time so a tampered client cannot mint referral iron out of thin air. Iron generation itself is reported by the game client (the simulation runs on your device), so treat the 5% as a friendly bonus system, not a bank.",
+      T(lang, "<b>Backend (real, shared between players):</b> a serverless function on the game's own Vercel deployment (<b>/api/referrals</b>). Storage lives in <b>Supabase</b> (tables for wallets/codes, referral links, claimable balance and claim log, row-level security on with no public policies, and one atomic SQL function per action so simultaneous requests — iron report plus opening the panel — can never overwrite each other or fail with a conflict). The tables and the <b>SUPABASE_SERVICE_ROLE_KEY</b> environment variable are already set up in Vercel (the service key lives only on the server, never in the game); the private Vercel Blob store (<b>ghorzun-referrals</b>) remains only as a fallback if Supabase is unreachable, with bounded retries so a write conflict never reaches your screen, and each wallet's old Blob record is imported into Supabase once, keeping its code and balances. The claim fix of 2026-12-21 works against the deployed SQL function as-is (the server confirms an old claim only when your game declares it already applied); re-pasting the updated <b>supabase-referrals.sql</b> is optional and makes the SQL function itself move the balance unconditionally. Your identity is only your wallet address, verified on the server from your signed session message — the server takes nothing about who you are from the request body (no email is accepted, stored or returned), and nobody can act as your wallet without its key.",
+        "<b>Backend (real, compartido entre jugadores):</b> una función serverless en el propio despliegue de Vercel del juego (<b>/api/referrals</b>). El almacenamiento vive en <b>Supabase</b> (tablas de wallets/códigos, relaciones de referido, saldo reclamable y registro de reclamos, con RLS activado sin políticas públicas y una función SQL atómica por acción, así peticiones simultáneas — reporte de hierro + abrir el panel — nunca se pisan ni fallan por conflicto). Las tablas y la variable <b>SUPABASE_SERVICE_ROLE_KEY</b> ya están puestas en Vercel (la service key vive solo en el servidor, nunca en el juego); el almacén privado de Vercel Blob (<b>ghorzun-referrals</b>) queda solo como respaldo si Supabase no responde, con reintentos acotados para que un conflicto de escritura nunca llegue a tu pantalla, y el registro viejo de cada wallet se importa a Supabase una sola vez, conservando su código y saldos. El arreglo del reclamo del 2026-12-21 funciona con la función SQL ya desplegada (el servidor confirma un reclamo viejo solo cuando tu partida declara haberlo aplicado); volver a pegar el <b>supabase-referrals.sql</b> actualizado es opcional y hace que la propia función SQL mueva el saldo sin condiciones. Tu identidad es solo la dirección de tu wallet, verificada en el servidor desde tu mensaje de sesión firmado: el servidor no toma nada de quién eres del cuerpo de la petición (no se acepta, guarda ni devuelve ningún correo) y nadie puede actuar como tu wallet sin su clave."),
+      T(lang, "<b>Anti-abuse limits, honestly:</b> one code per wallet, no self-referral, welcome box once and only for newly registered wallets, the joined-with code is immutable, claims are idempotent (unique claim id applied once), the first iron report only sets the baseline (the past is never credited), and credited generation is capped by elapsed time so a tampered client cannot mint referral iron out of thin air. Iron generation itself is reported by the game client (the simulation runs on your device), so treat the 5% as a friendly bonus system, not a bank.",
         "<b>Límites anti-abuso, con honestidad:</b> un código por cuenta, sin auto-referido, caja de bienvenida una sola vez y solo para cuentas recién creadas, el código de entrada es inmutable, los reclamos son idempotentes (id único aplicado una vez), el primer reporte de hierro solo fija la base (el pasado nunca se acredita) y la generación acreditada tiene tope por tiempo transcurrido, así que un cliente manipulado no puede acuñar hierro de referidos de la nada. La generación de hierro la reporta el cliente del juego (la simulación corre en tu dispositivo), así que trata el 5% como un bonus amistoso, no como un banco."),
     ]),
   ].join(""));
@@ -1267,10 +1126,10 @@ function docsBody(lang: Lang): string {
   // ------------------------------------------ comprar oro ETH Sepolia
   const goldCfg = GOLD_PURCHASE_CONFIG;
   const ethEq = (gold: number) => fmt(lang, gold * goldCfg.pricePerGoldEth, 3);
-  const buyGoldSec = sec("buy-gold", T(lang, "Buy gold with ETH Sepolia (v0.136, testnet)", "Comprar oro con ETH Sepolia (v0.136, testnet)"), [
+  const buyGoldSec = sec("buy-gold", T(lang, "Buy gold with ETH Sepolia (v0.146, testnet)", "Comprar oro con ETH Sepolia (v0.146, testnet)"), [
     p(T(lang,
-      `Since v0.123 gold has its <b>own shop, separate from the item shop</b>: <b>tap the gold icon</b> in the top bar to open it. You can <b>buy gold coins with native ETH</b> at <b>1 gold = ${fmt(lang, goldCfg.pricePerGoldEth, 3)} ETH</b> (v0.124). <b>Each package can be bought once per day</b> (UTC day, reset 00:00 UTC with a live countdown in the shop) and there is a <b>total cap of 240 bought gold per day</b> across all packages (v0.134, shown in the shop with what is left today). Payments must be verified <b>within the hour and on the same UTC day</b> they were made: hoarding payments to verify them later no longer works. Your gold balance itself is kept <b>on the server</b> (verified purchases plus earned gold credited with a time cap, minus shop/premium/upkeep spending), so editing your save cannot create gold; your current balance was registered as the verified starting balance, nothing was taken away. The limit is enforced by the server per account: a second purchase of the same package the same day is rejected without crediting anything, even if the payment exists — the shop warns you before signing if you already bought it today. For now it runs on <b>${goldCfg.networkName} testnet</b> (chainId ${goldCfg.chainId}): faucet ETH with no real value, paid from your <b>Privy embedded wallet</b> to the owner's treasury wallet. Nothing is charged until you see the preview (package, ETH amount, network, your wallet and treasury) and explicitly confirm and sign; Privy shows its own confirmation too. Mainnet is <b>not</b> enabled.`,
-      `Desde v0.123 el oro tiene su <b>tienda aparte, separada de la tienda de ítems</b>: <b>toca el icono de oro</b> de la barra superior para abrirla. Puedes <b>comprar monedas de oro con ETH nativo</b> a <b>1 oro = ${fmt(lang, goldCfg.pricePerGoldEth, 3)} ETH</b> (v0.124). <b>Cada paquete se puede comprar 1 vez por día</b> (día UTC, reinicio 00:00 UTC con cuenta atrás en la tienda) y hay un <b>tope total de 240 de oro comprado al día</b> entre todos los paquetes (v0.134, visible en la tienda con lo que queda hoy). El pago debe verificarse <b>en la hora siguiente y el mismo día UTC</b> en que se hizo: acaparar pagos para verificarlos después ya no funciona. Tu saldo de oro vive además <b>en el servidor</b> (compras verificadas más oro ganado acreditado con tope por tiempo, menos gastos de tienda/premium/mantenimiento), así que editar la partida no crea oro; tu saldo actual se registró como inicial verificado, sin quitarte nada. El límite lo aplica el servidor por cuenta: una segunda compra del mismo paquete el mismo día se rechaza sin acreditar nada, aunque el pago exista; la tienda te avisa antes de firmar si ya lo compraste hoy. Por ahora funciona en <b>${goldCfg.networkName} testnet</b> (chainId ${goldCfg.chainId}): ETH de faucet sin valor real, pagado desde tu <b>wallet embebida Privy</b> a la wallet tesorería del dueño. No se cobra nada hasta que ves la vista previa (paquete, monto en ETH, red, tu wallet y tesorería) y confirmas y firmas explícitamente; Privy muestra además su propia confirmación. Mainnet <b>no</b> está activado.`)),
+      `Since v0.123 gold has its <b>own shop, separate from the item shop</b>: <b>tap the gold icon</b> in the top bar to open it. You can <b>buy gold coins with native ETH</b> at <b>1 gold = ${fmt(lang, goldCfg.pricePerGoldEth, 3)} ETH</b> (v0.124). <b>Each package can be bought once per day</b> (UTC day, reset 00:00 UTC with a live countdown in the shop) and there is a <b>total cap of 240 bought gold per day</b> across all packages (v0.134, shown in the shop with what is left today). Payments must be verified <b>within the hour and on the same UTC day</b> they were made: hoarding payments to verify them later no longer works. Your gold balance itself is kept <b>on the server</b> (verified purchases plus earned gold credited with a time cap, minus shop/premium/upkeep spending), so editing your save cannot create gold; your current balance was registered as the verified starting balance, nothing was taken away. The limit is enforced by the server per wallet (and by the payment contract on-chain once deployed): a second purchase of the same package the same day is rejected without crediting anything, even if the payment exists — the shop warns you before signing if you already bought it today. For now it runs on <b>${goldCfg.networkName} testnet</b> (chainId ${goldCfg.chainId}): faucet ETH with no real value, paid from your <b>browser extension wallet</b>. Nothing is charged until you see the preview (package, ETH amount, network, your wallet and destination) and explicitly confirm; your wallet extension shows its own confirmation too. Mainnet is <b>not</b> enabled.`,
+      `Desde v0.123 el oro tiene su <b>tienda aparte, separada de la tienda de ítems</b>: <b>toca el icono de oro</b> de la barra superior para abrirla. Puedes <b>comprar monedas de oro con ETH nativo</b> a <b>1 oro = ${fmt(lang, goldCfg.pricePerGoldEth, 3)} ETH</b> (v0.124). <b>Cada paquete se puede comprar 1 vez por día</b> (día UTC, reinicio 00:00 UTC con cuenta atrás en la tienda) y hay un <b>tope total de 240 de oro comprado al día</b> entre todos los paquetes (v0.134, visible en la tienda con lo que queda hoy). El pago debe verificarse <b>en la hora siguiente y el mismo día UTC</b> en que se hizo: acaparar pagos para verificarlos después ya no funciona. Tu saldo de oro vive además <b>en el servidor</b> (compras verificadas más oro ganado acreditado con tope por tiempo, menos gastos de tienda/premium/mantenimiento), así que editar la partida no crea oro; tu saldo actual se registró como inicial verificado, sin quitarte nada. El límite lo aplica el servidor por wallet (y el contrato de cobro en cadena cuando esté desplegado): una segunda compra del mismo paquete el mismo día se rechaza sin acreditar nada, aunque el pago exista; la tienda te avisa antes de firmar si ya lo compraste hoy. Por ahora funciona en <b>${goldCfg.networkName} testnet</b> (chainId ${goldCfg.chainId}): ETH de faucet sin valor real, pagado desde tu <b>wallet de extensión del navegador</b>. No se cobra nada hasta que ves la vista previa (paquete, monto en ETH, red, tu wallet y destino) y confirmas explícitamente; tu extensión muestra además su propia confirmación. Mainnet <b>no</b> está activado.`)),
     table(
       [T(lang, "Package", "Paquete"), T(lang, "Price", "Precio"), T(lang, "Bonus", "Extra"), T(lang, "ETH per gold", "ETH por oro")],
       goldCfg.packages.map((pkg) => [
@@ -1281,12 +1140,14 @@ function docsBody(lang: Lang): string {
       ])),
     `<h3>${T(lang, "How verification works (gold only after the server checks)", "Cómo funciona la verificación (oro solo tras comprobar el servidor)")}</h3>`,
     ul([
-      T(lang, "You pick a package, confirm the preview and sign the native ETH transfer in Privy's own confirmation window (since v0.136 it ships inside the game bundle, so it appears without loading anything from a CDN; if Privy does not answer within <b>60 seconds</b> the shop stops with a clear notice and RETRY instead of loading forever). The game then waits for the on-chain receipt.",
-        "Eliges un paquete, confirmas la vista previa y firmas la transferencia nativa de ETH en la ventana de confirmación de Privy (desde la v0.136 viene dentro del bundle del juego, así que aparece sin cargar nada de un CDN; si Privy no responde en <b>60 segundos</b>, la tienda se detiene con un aviso claro y REINTENTAR en vez de cargar para siempre). Luego el juego espera el recibo on-chain."),
-      T(lang, "The server (<b>/api/gold</b> on the game's deployment, identity from your verified Privy token) checks the transaction itself: <b>successful receipt</b> on Base Sepolia, <b>destination = treasury</b>, the <b>exact package amount in wei</b>, no calldata (a plain native transfer), and <b>sender = your account's embedded wallet</b> (read from Privy, never from the request). Only then is the purchase recorded and the gold credited to your game.",
-        "El servidor (<b>/api/gold</b> en el despliegue del juego, identidad desde tu token Privy verificado) comprueba la transacción: <b>recibo exitoso</b> en Base Sepolia, <b>destino = tesorería</b>, el <b>monto exacto del paquete en wei</b>, sin calldata (transferencia nativa simple) y <b>remitente = la wallet embebida de tu cuenta</b> (leída de Privy, nunca de la petición). Solo entonces se registra la compra y se acredita el oro a tu partida."),
-      T(lang, "<b>Daily limit on the server:</b> one purchase per package per account per UTC day. If you already bought that package today, verification is rejected (<b>daily_limit</b>) and no gold is credited, even though the ETH payment exists on-chain — that is why the shop blocks the package and warns before signing, with the countdown to the 00:00 UTC reset. On top of that, the <b>240 gold/day total cap</b> across all packages is enforced on the server (<b>daily_cap</b>), and a payment whose block is not from today or is over 1 hour old is rejected (<b>tx_too_old</b>).",
-        "<b>Límite diario en el servidor:</b> una compra por paquete, cuenta y día UTC. Si ya compraste ese paquete hoy, la verificación se rechaza (<b>daily_limit</b>) y no se acredita oro, aunque el pago en ETH exista on-chain; por eso la tienda bloquea el paquete y avisa antes de firmar, con la cuenta atrás al reinicio 00:00 UTC. Además, el servidor aplica el <b>tope total de 240 de oro/día</b> entre todos los paquetes (<b>daily_cap</b>) y rechaza un pago cuyo bloque no sea de hoy o tenga más de 1 hora (<b>tx_too_old</b>)."),
+      T(lang, "<b>How to buy:</b> connect your extension wallet on <b>Base Sepolia</b>, tap the gold icon, pick a package (20 / 110 / 240 gold), check the preview and confirm. Your wallet asks you to sign the payment; cancelling charges nothing. The game then waits for the on-chain receipt and the server credits the gold after checking it.",
+        "<b>Cómo comprar:</b> conecta tu wallet de extensión en <b>Base Sepolia</b>, toca el icono de oro, elige un paquete (20 / 110 / 240 de oro), revisa la vista previa y confirma. Tu wallet te pide firmar el pago; cancelar no cobra nada. Luego el juego espera el recibo on-chain y el servidor acredita el oro tras comprobarlo."),
+      T(lang, "<b>Payment contract (created, not deployed yet):</b> the <b>GhorzunGoldShop</b> contract (Solidity, in the repo under <b>contracts/</b>, compiled and tested) charges the exact package price, enforces <b>one package per day</b> and the <b>240 gold/day cap</b> per wallet on-chain, and distributes instantly: <b>95% to the treasury and 5% in ETH to whoever referred you</b> (100% to the treasury with no referrer), emitting a GoldPurchased event. It is <b>not deployed yet</b> — deployment needs the owner's explicit confirmation — so until its address is configured the shop pays by <b>direct native transfer to the treasury</b>, with the same limits enforced by the server. Once deployed, the same shop calls the contract instead, with no other change for you.",
+        "<b>Contrato de cobro (creado, aún sin desplegar):</b> el contrato <b>GhorzunGoldShop</b> (Solidity, en el repo en <b>contracts/</b>, compilado y probado) cobra el precio exacto del paquete, aplica en cadena <b>1 paquete por día</b> y el <b>tope de 240 de oro/día</b> por wallet, y reparte al instante: <b>95% a la tesorería y 5% en ETH a quien te refirió</b> (100% a la tesorería sin referidor), emitiendo un evento GoldPurchased. <b>Aún no está desplegado</b> (desplegarlo requiere la confirmación expresa del dueño), así que hasta que su dirección esté configurada la tienda paga por <b>transferencia nativa directa a la tesorería</b>, con los mismos límites aplicados por el servidor. Cuando se despliegue, la misma tienda llamará al contrato, sin ningún otro cambio para ti."),
+      T(lang, "The server (<b>/api/gold</b> on the game's deployment, identity from your signed wallet session) checks the transaction itself: <b>successful receipt</b> on Base Sepolia, <b>sender = your connected wallet</b>, the <b>exact package amount in wei</b>, and either <b>destination = treasury</b> with no calldata (direct transfer) or the contract's <b>GoldPurchased event</b> with your address, package and split. Only then is the purchase recorded and the gold credited to your game.",
+        "El servidor (<b>/api/gold</b> en el despliegue del juego, identidad desde tu sesión firmada por la wallet) comprueba la transacción: <b>recibo exitoso</b> en Base Sepolia, <b>remitente = tu wallet conectada</b>, el <b>monto exacto del paquete en wei</b> y, según el caso, <b>destino = tesorería</b> sin calldata (transferencia directa) o el <b>evento GoldPurchased</b> del contrato con tu dirección, paquete y reparto. Solo entonces se registra la compra y se acredita el oro a tu partida."),
+      T(lang, "<b>Daily limit on the server:</b> one purchase per package per wallet per UTC day. If you already bought that package today, verification is rejected (<b>daily_limit</b>) and no gold is credited, even though the ETH payment exists on-chain — that is why the shop blocks the package and warns before signing, with the countdown to the 00:00 UTC reset. On top of that, the <b>240 gold/day total cap</b> across all packages is enforced on the server (<b>daily_cap</b>), and a payment whose block is not from today or is over 1 hour old is rejected (<b>tx_too_old</b>).",
+        "<b>Límite diario en el servidor:</b> una compra por paquete, wallet y día UTC. Si ya compraste ese paquete hoy, la verificación se rechaza (<b>daily_limit</b>) y no se acredita oro, aunque el pago en ETH exista on-chain; por eso la tienda bloquea el paquete y avisa antes de firmar, con la cuenta atrás al reinicio 00:00 UTC. Además, el servidor aplica el <b>tope total de 240 de oro/día</b> entre todos los paquetes (<b>daily_cap</b>) y rechaza un pago cuyo bloque no sea de hoy o tenga más de 1 hora (<b>tx_too_old</b>)."),
       T(lang, "<b>Idempotent by transaction hash:</b> the same hash can never credit twice — the server stores the purchase by hash and your save notes the hashes already applied. If verification fails, nothing is credited and the panel shows the real error with the transaction hash for support, plus a retry button. Closing the game after signing loses nothing: the pending payment is verified when you return.",
         "<b>Idempotente por hash de transacción:</b> el mismo hash nunca acredita dos veces; el servidor guarda la compra por hash y tu partida anota los hashes ya aplicados. Si la verificación falla, no se acredita nada y el panel muestra el error real con el hash de la transacción para soporte, más un botón de reintento. Cerrar el juego tras firmar no pierde nada: el pago pendiente se verifica al volver."),
       T(lang, "Your <b>purchase history</b> (date, package in gold/ETH and shortened hash linked to the Base Sepolia explorer) lives in the same gold shop; old v0.122 purchases paid in USDC still show there, marked as old. Bought gold is normal game gold: it <b>cannot be transferred</b> to another player or <b>converted back</b> to ETH.",
@@ -1327,7 +1188,7 @@ function docsBody(lang: Lang): string {
     <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
       "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
   </div>`;
-  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${privySec}${referralsSec}${buyGoldSec}${faqSec}
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${walletSec}${referralsSec}${buyGoldSec}${faqSec}
   <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
   <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
     "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;

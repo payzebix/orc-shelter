@@ -1,9 +1,11 @@
 # Ghorzun
 
 Juego de refugio estilo Fallout Shelter con orcos, pixel art neo-retro 16-bit.
-Wallet embebida con Privy (login correo/Google, Base Sepolia testnet, sin
-transacciones): el SDK se carga diferido desde CDN al abrir perfil o
-Configuración, para no engordar el HTML único.
+Wallet de extensión del navegador (EIP-1193/EIP-6963, sin WalletConnect
+ni servidor de terceros; Base Sepolia testnet): conectar la wallet es
+obligatorio para jugar y es la identidad del jugador (partida, saldo de
+oro y referidos por dirección). Contrato de cobro y distribución
+GhorzunGoldShop en `contracts/` (compilado y probado, aún sin desplegar).
 
 **Jugar:** https://orc-shelter.vercel.app (en teléfono, orientación horizontal)
 

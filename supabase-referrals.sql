@@ -3,10 +3,10 @@
 -- pegar más de una vez sin miedo).
 --
 -- Qué crea:
---   ghorzun_users    una fila por cuenta Privy (código único de 6
+--   ghorzun_users    una fila por wallet (código único de 6
 --                    caracteres, referido por, saldo reclamable,
---                    totales y base del reporte de oro generado)
---   ghorzun_welcome  caja de bienvenida (una por cuenta)
+--                    totales y base del reporte de hierro generado)
+--   ghorzun_welcome  caja de bienvenida (una por wallet)
 --   ghorzun_claims   registro de reclamos de oro de referidos
 --   ghorzun_referral_action(...)  función que aplica cada acción
 --                    del panel de forma atómica (bloqueo de filas),
@@ -24,24 +24,27 @@
 -- actualiza la vía Supabase igual.
 --
 -- Corrección 2026-12-21 (auditoría): la caja de bienvenida es
--- solo para cuentas recién creadas (gracia de 1 h desde el alta;
--- cuenta vieja con código válido = ref_existing_account, sin
--- caja), el email ya no se acepta del body ni se devuelve (el
--- panel muestra nombre o identificador enmascarado) y la
--- identidad es solo el sub del JWT verificado en el servidor.
--- Re-pegar este archivo es OPCIONAL: api/referrals.js ya impone
--- todo esto también contra la función antigua desplegada.
+-- solo para wallets recién registradas (gracia de 1 h desde el
+-- alta; wallet vieja con código válido = ref_existing_account,
+-- sin caja) y el email no se acepta del body ni se devuelve (el
+-- panel muestra nombre o wallet abreviada).
+-- v0.146 (2026-12-21): fuera el login por correo; user_id es la
+-- dirección de la wallet de extensión del navegador (0x… en
+-- minúsculas), verificada por su firma en api/referrals.js. La
+-- fila de la cuenta anterior se renombra a la wallet desde esa
+-- misma capa, sin re-pegar SQL. Re-pegar este archivo es
+-- OPCIONAL: solo actualiza comentarios y el nombre enmascarado.
 --
 -- Seguridad: RLS activado en las tres tablas y SIN políticas
 -- públicas: nadie puede leer ni escribir con la clave anon. Solo
 -- el servidor (función /api/referrals de Vercel) accede, con la
 -- service role key guardada en variables de entorno de Vercel
 -- (SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY), nunca en el cliente.
--- La identidad del jugador la verifica el servidor contra el JWT
--- de Privy antes de llamar a la función.
+-- La identidad del jugador la verifica el servidor contra la
+-- firma de su wallet antes de llamar a la función.
 
 create table if not exists public.ghorzun_users (
-  user_id text primary key,               -- did:privy:…
+  user_id text primary key,               -- dirección 0x… de la wallet
   code text not null unique,              -- código de invitación (6)
   email text not null default '',
   name text not null default '',
@@ -119,7 +122,7 @@ begin
   select code into ref_code from public.ghorzun_users
     where user_id = u.referred_by;
   -- Tramo disponible de la caja (v0.134): fracción por edad de
-  -- cuenta + hierro generado acreditado, menos lo ya entregado.
+  -- registro + hierro generado acreditado, menos lo ya entregado.
   if w.user_id is not null and not w.claimed then
       if w.tranches then
         w_frac := 0.2;
@@ -150,7 +153,9 @@ begin
     'referrals', coalesce((
       select jsonb_agg(jsonb_build_object(
         'name', case when r.name <> '' then r.name
-          else 'orco·' || right(replace(r.user_id, 'did:privy:', ''), 6) end,
+          else case when r.user_id like '0x%'
+            then left(r.user_id, 6) || '…' || right(r.user_id, 4)
+            else 'orco·' || right(r.user_id, 6) end end,
         'registeredAt', extract(epoch from r.created_at) * 1000,
         'generated', round(r.generated_credited, 2),
         'earned', round(r.earned_for_referrer, 2)
@@ -202,7 +207,7 @@ declare
   i integer;
 begin
   -- Importación única desde el respaldo en Vercel Blob: solo si la
-  -- cuenta aún no existe en Supabase (conserva código y saldos).
+  -- wallet aún no existe en Supabase (conserva código y saldos).
   if p_action = 'import' then
     if exists (select 1 from public.ghorzun_users where user_id = p_user_id) then
       return public.ghorzun_referral_state(p_user_id);
@@ -244,7 +249,7 @@ begin
     return public.ghorzun_referral_state(p_user_id);
   end if;
 
-  -- Alta de la cuenta si es nueva (con código único), o refresco
+  -- Alta de la wallet si es nueva (con código único), o refresco
   -- del nombre visible. El email no se acepta del body. La fila
   -- queda bloqueada para esta acción.
   select * into u from public.ghorzun_users
@@ -300,7 +305,7 @@ begin
       elsif referrer_id = p_user_id then
         ref_error := 'ref_self';
       elsif u.created_at < now() - interval '1 hour' then
-        -- Cuenta vieja: la caja es solo para cuentas recién
+        -- Wallet vieja: la caja es solo para wallets recién
         -- creadas que fijan el código al registrarse.
         ref_error := 'ref_existing_account';
       else

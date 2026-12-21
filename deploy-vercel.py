@@ -36,22 +36,11 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # nativa de ETH Sepolia on-chain antes de acreditar (fuente en api/gold.js;
 # build-web.ts la copia a web/api/). Mismo store Blob privado.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
-# Bundle propio del SDK de Privy (mismo dominio, generado por
-# build-web.ts): crear la wallet ya no depende del CDN jsDelivr.
+# Sin SDK de terceros (v0.146): la wallet es la extensión del
+# navegador (EIP-1193, sin WalletConnect); no hay bundle que
+# subir ni páginas de callback.
 import glob
-sdk_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/privy-sdk-*.js')),
-                   key=os.path.getmtime)
-assert sdk_files, 'falta web/privy-sdk-*.js: regenera con bun build-web.ts'
-# El mas reciente por mtime (build-web.ts borra los anteriores;
-# el nombre lleva revision: privy-sdk-3.54.0-r3.js en v0.136,
-# con las pantallas de firma dentro del bundle).
-sdk_name = os.path.basename(sdk_files[-1])
-print('privy sdk bundle', sdk_name)
-sdk_js = open(sdk_files[-1], encoding='utf-8').read()
-# cleanUrls: /docs sirve docs.html y / sirve index.html. La wallet
-# Privy no necesita páginas de callback. El bundle del SDK lleva
-# caché inmutable (nombre versionado) y CORS abierto solo para
-# ese archivo (el Space lo carga desde este dominio).
+# cleanUrls: /docs sirve docs.html y / sirve index.html.
 # Fondos de sala (webp con hash en el nombre, generados por
 # build-web.ts en web/rooms/): binarios en base64 con caché
 # inmutable; el juego los descarga solo para las salas presentes.
@@ -75,11 +64,6 @@ app_entries = [{
 } for f in app_files]
 print('app assets', [(e['file'], len(e['data'])) for e in app_entries])
 vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
-    'source': '/' + sdk_name,
-    'headers': [
-        {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
-        {'key': 'Access-Control-Allow-Origin', 'value': '*'},
-    ]}, {
     'source': '/version.json',
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-store, no-cache, must-revalidate'},
@@ -101,7 +85,6 @@ s, out = api('POST', '/v13/deployments', {
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
               {'file': 'version.json', 'data': version_json},
-              {'file': sdk_name, 'data': sdk_js},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'api/gold.js', 'data': gold_fn},
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries,

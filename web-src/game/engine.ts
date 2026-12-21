@@ -890,10 +890,10 @@ export interface GameState {
   nextChatAt?: number;
   /** Nombre de usuario del jugador (editable en su perfil). */
   playerName?: string;
-  /** Wallet Privy (Base Sepolia testnet) vinculada a la partida.
+  /** Wallet del navegador (Base Sepolia testnet) vinculada a la partida.
    *  Solo identidad/prueba: no afecta a la economía. */
   walletAddress?: string;
-  /** Cuenta Privy dueña de esta partida (did:privy:…). Desde
+  /** Wallet dueña de esta partida (dirección en minúsculas). Desde
    *  2026-12-21 cada cuenta tiene SU partida (clave por userId):
    *  otra cuenta en el mismo navegador no hereda esta ni puede
    *  cobrar su caja de bienvenida encima. La partida anterior sin

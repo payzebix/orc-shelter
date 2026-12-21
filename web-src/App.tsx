@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 // Versión estática: el libro de partidas se guarda en
-// localStorage del navegador (una partida por cuenta Privy,
-// {v:2, saves:{userId: partida}}; el formato anterior de una
-// sola partida se migra a __legacy__ y se vincula a la primera
-// cuenta que entra, sin perder nada).
+// localStorage del navegador (una partida por wallet,
+// {v:2, saves:{address: partida}}; la partida de la cuenta
+// anterior reclamada o el formato de una sola partida se
+// adoptan al conectar la wallet, sin perder nada).
 const SAVE_KEY = "orc-shelter-partida-v1";
 // Respaldo del libro tal como estaba al abrir el juego: si el
 // principal se corrompe o desaparece, se restaura este en vez de
 // empezar de cero y pisar lo que hubiera. Nunca se borra al
-// iniciar o cerrar sesión.
+// conectar o desconectar la wallet.
 const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
 function validSave(raw: string | null): raw is string {
   if (!raw) return false;
@@ -84,12 +84,11 @@ type Lang, type Settings,
 import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
 import {
-  disconnectPrivy, ensureWallet, getPrivyAccessToken, isPrivyConfigured,
-  prepareEmbeddedSigning, sendPrivyCode, SIGNING_TIMEOUT_MS,
-  shortAddress, startPrivy, storedPrivySession, subscribePrivyAuth,
-  verifyPrivyCode, type PrivyAuthState, type PrivySession,
-} from "./game/privy";
-import { PRIVY_NETWORK_NAME } from "./game/privy-config";
+  WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
+  disconnectWallet, ensureWalletChain, getWalletToken,
+  isMobileBrowser, legacyClaim, shortAddress, startWallet,
+  subscribeWallet, walletErrorDetail, type WalletState,
+} from "./game/wallet";
 import {
   capturePendingRef, claimReferralGold, clearPendingRef,
   confirmClaimApplied, confirmWelcomeClaimed, fetchReferralState,
@@ -272,29 +271,16 @@ export function App() {
       document.removeEventListener("keydown", onKey);
     };
   }, [rateDetail]);
-  // Privy (Base Sepolia testnet): sesión de wallet embebida. Sin
-  // configurar no se carga el SDK y el juego funciona igual.
-  const [privySession, setPrivySession] = useState<PrivySession | null>(
-    () => storedPrivySession(),
-  );
-  const [privyBusy, setPrivyBusy] = useState(false);
-  const [privyError, setPrivyError] = useState<string | null>(null);
-  // Login headless por correo: paso correo -> código, UI del juego.
-  const [privyStep, setPrivyStep] = useState<"email" | "code">("email");
-  const [privyEmail, setPrivyEmail] = useState("");
-  const [privyCode, setPrivyCode] = useState("");
-  // Puerta de login obligatorio: sin sesión Privy confirmada no se
-  // juega. La partida se carga detrás y se vincula a la cuenta.
-  const [authState, setAuthState] = useState<PrivyAuthState>({
-    ready: false, checking: true, authenticated: false, session: null,
-    mountError: null, walletError: null, walletPending: false,
+  // Wallet de extensión del navegador (v0.146): la identidad es
+  // la dirección. Sin wallet conectada y sesión firmada no se
+  // juega; sin límite de usuarios ni servidor de terceros.
+  const [walletState, setWalletState] = useState<WalletState>({
+    hasProvider: false, options: [], session: null,
+    authorizedAddress: "", chainId: null, checking: true,
   });
-  const [gateError, setGateError] = useState<string | null>(null);
-  // La identidad es la cuenta Privy: se entra en cuanto la sesión
-  // está confirmada, aunque la wallet embebida aún se esté
-  // creando en segundo plano (nunca bloquea el juego).
-  const authenticated =
-    authState.authenticated && !!authState.session?.userId;
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const authenticated = !!walletState.session?.address;
   // Referidos: estado del backend compartido + caja de bienvenida.
   // Tienda de oro en ETH Sepolia (v0.123, testnet): historial verificado
   // por el servidor (/api/gold) y su error/carga para la tienda.
@@ -325,20 +311,19 @@ export function App() {
   const [portraitPhone, setPortraitPhone] = useState(false);
   const pausedRef = useRef(false);
   const boundUserRef = useRef<string>("");
-  const currentUserId = authState.session?.userId ?? "";
+  const currentUserId = walletState.session?.address ?? "";
   pausedRef.current =
     paused || portraitPhone || !authenticated ||
     boundUserRef.current !== currentUserId;
 
   const gameRef = useRef<GameState | null>(null);
   const dirtyRef = useRef(false);
-  // Libro de partidas por cuenta Privy (2026-12-21): cada cuenta
-  // tiene SU partida (clave = userId). Antes había una sola
-  // partida compartida: otra cuenta en el mismo navegador la
-  // heredaba y podía cobrar su caja de bienvenida encima
-  // (farmeable con cuentas alternas). La partida anterior sin
-  // dueño (__legacy__) se vincula a la primera cuenta que entra
-  // —la del jugador, con su sesión ya guardada— sin perder nada.
+  // Libro de partidas por wallet (v0.146): cada dirección tiene
+  // SU partida (clave = dirección en minúsculas). La partida de
+  // la cuenta anterior (login por correo) se adopta al conectar
+  // la wallet —reclamada por su id guardado en este navegador—
+  // y la anterior sin dueño (__legacy__) también, sin perder
+  // nada; otra wallet en el mismo navegador empieza la suya.
   const saveBookRef = useRef<Record<string, string>>({});
   const [bookLoaded, setBookLoaded] = useState(false);
   // Cuenta para la que ya cargó el libro: al cambiar de cuenta no
@@ -347,8 +332,10 @@ export function App() {
   // "__local__" = libro local completo (versión web).
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   // Persistencia en servidor con identidad verificada: cada
-  // llamada lleva el token de Privy y el servidor solo devuelve /
-  // acepta la partida de ESA cuenta (nunca el libro entero).
+  // llamada lleva el token firmado por la wallet y el servidor
+  // solo devuelve / acepta la partida de ESA dirección (nunca
+  // el libro entero). El reclamo de la cuenta anterior viaja
+  // hasta que el servidor confirma la migración.
   const toastTimer = useRef<number | undefined>(undefined);
   const toastHideTimer = useRef<number | undefined>(undefined);
   const prevRoomsRef = useRef<Map<number, number | null> | null>(null);
@@ -379,73 +366,52 @@ export function App() {
     setGame({ ...g });
   }, []);
 
-  const privyFail = useCallback((error: unknown) => {
-    // Detalle real (código/mensaje de Privy o del CDN) para
-    // diagnosticar desde el teléfono sin adivinar.
-    setPrivyError(error instanceof Error ? error.message : String(error));
+  const walletFail = useCallback((error: unknown) => {
+    // Detalle real de la extensión para diagnosticar desde el
+    // teléfono sin adivinar; rechazo y petición pendiente se
+    // dicen en lenguaje simple en el panel.
+    setWalletError(walletErrorDetail(error));
     gameAudio.play("error");
   }, []);
 
-  const onSendPrivyCode = useCallback(async () => {
-    const email = privyEmail.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setPrivyError(t(settingsRef.current.lang, "privyInvalidEmail"));
-      gameAudio.play("error");
-      return;
-    }
-    setPrivyBusy(true);
-    setPrivyError(null);
+  const onConnectWallet = useCallback(async (optionId?: string) => {
+    setWalletBusy(true);
+    setWalletError(null);
     try {
-      await sendPrivyCode(email);
-      setPrivyStep("code");
-      setPrivyCode("");
+      await connectWallet(optionId);
       gameAudio.play("objective");
+      showToastRef.current(t(settingsRef.current.lang, "walletConnectedToast"));
     } catch (error) {
-      privyFail(error);
+      walletFail(error);
     } finally {
-      setPrivyBusy(false);
+      setWalletBusy(false);
     }
-  }, [privyEmail, privyFail]);
+  }, [walletFail]);
 
-  const onVerifyPrivyCode = useCallback(async () => {
-    if (!/^\d{6}$/.test(privyCode.trim())) {
-      setPrivyError(t(settingsRef.current.lang, "privyInvalidCode"));
-      gameAudio.play("error");
-      return;
-    }
-    setPrivyBusy(true);
-    setPrivyError(null);
+  const onDisconnectWallet = useCallback(async () => {
+    setWalletBusy(true);
     try {
-      const session = await verifyPrivyCode(privyEmail, privyCode);
-      setPrivySession(session);
-      linkWallet(session.address);
-      setPrivyStep("email");
-      setPrivyCode("");
-      gameAudio.play("objective");
-      showToastRef.current(t(settingsRef.current.lang, "privyConnectedToast"));
-    } catch (error) {
-      privyFail(error);
+      await disconnectWallet();
     } finally {
-      setPrivyBusy(false);
-    }
-  }, [privyCode, privyEmail, linkWallet, privyFail]);
-
-  const onDisconnectPrivy = useCallback(async () => {
-    setPrivyBusy(true);
-    try {
-      await disconnectPrivy();
-    } catch {
-      // Aunque el logout falle en red, la sesión local se limpia.
-    } finally {
-      setPrivySession(null);
       setReferrals(null);
       referralsInitForRef.current = "";
-      setPrivyStep("email");
-      setPrivyCode("");
-      setPrivyBusy(false);
-      showToastRef.current(t(settingsRef.current.lang, "privyDisconnectedToast"));
+      goldInitForRef.current = "";
+      setWalletBusy(false);
+      showToastRef.current(t(settingsRef.current.lang, "walletDisconnectedToast"));
     }
-  }, [linkWallet]);
+  }, []);
+
+  const onSwitchChain = useCallback(async () => {
+    setWalletBusy(true);
+    setWalletError(null);
+    try {
+      await ensureWalletChain();
+    } catch (error) {
+      walletFail(error);
+    } finally {
+      setWalletBusy(false);
+    }
+  }, [walletFail]);
 
   const showToastRef = useRef<(msg: string) => void>(() => undefined);
   const showToast = useCallback((msg: string) => {
@@ -526,9 +492,9 @@ export function App() {
     [showToast, spawnFloaters],
   );
 
-  // Carga del libro de partidas (una por cuenta Privy). El
-  // formato anterior (una sola partida JSON) se migra a
-  // __legacy__ y se vincula a la primera cuenta que entre.
+  // Carga del libro de partidas (una por wallet). El formato
+  // anterior (una sola partida JSON) se migra a __legacy__ y se
+  // vincula a la primera wallet que conecte.
   const initSaveBook = useCallback((raw: string | null, forUserId?: string) => {
     const saves: Record<string, string> = {};
     if (raw) {
@@ -559,11 +525,13 @@ export function App() {
     initSaveBook(loadSavedGame());
   }, [initSaveBook]);
 
-  // Vincula la partida de la cuenta que entró: la suya si existe;
-  // si no, la partida anterior sin dueño (la del jugador) pasa a
-  // ser suya sin perder nada; si tampoco, partida nueva. Al
-  // cambiar de cuenta se guarda la anterior en su clave y se
-  // carga la de la nueva: nunca se mezclan.
+  // Vincula la partida de la wallet que conectó: la suya si
+  // existe; si no, adopta la de la cuenta anterior reclamada
+  // por este navegador, o la anterior sin dueño, o la más
+  // reciente que no sea de otra wallet (la partida actual del
+  // jugador no se pierde al conectar). Si tampoco, partida
+  // nueva. Al cambiar de wallet se guarda la anterior en su
+  // clave y se carga la de la nueva: nunca se mezclan.
   useEffect(() => {
     if (!bookLoaded || !authenticated || !currentUserId) return;
     if (loadedFor !== currentUserId && loadedFor !== "__local__") return;
@@ -575,10 +543,32 @@ export function App() {
     }
     let raw = saves[currentUserId] ?? null;
     let claimedLegacy = false;
-    if (!raw && saves["__legacy__"]) {
-      raw = saves["__legacy__"];
-      claimedLegacy = true;
-      delete saves["__legacy__"];
+    if (!raw) {
+      const claim = legacyClaim();
+      const adoptKey =
+        claim && saves[claim.userId]
+          ? claim.userId
+          : saves["__legacy__"]
+            ? "__legacy__"
+            : Object.entries(saves)
+                .filter(([key]) => !/^0x[0-9a-f]{40}$/.test(key))
+                .sort((a, b) => {
+                  const seen = (rawSave: string) => {
+                    try {
+                      return Number(
+                        (JSON.parse(rawSave) as { lastSeen?: number }).lastSeen,
+                      ) || 0;
+                    } catch {
+                      return 0;
+                    }
+                  };
+                  return seen(b[1]) - seen(a[1]);
+                })[0]?.[0];
+      if (adoptKey && saves[adoptKey]) {
+        raw = saves[adoptKey];
+        claimedLegacy = true;
+        delete saves[adoptKey];
+      }
     }
     const now = Date.now();
     let state: GameState | null = null;
@@ -604,7 +594,7 @@ export function App() {
       if (summary && summary.minutes >= 5) setOffline(summary);
     }
     state.ownerUserId = currentUserId;
-    if (authState.session?.address) state.walletAddress = authState.session.address;
+    state.walletAddress = currentUserId;
     if (!initialSettingsRef.current?.stored && state.settings) {
       const merged: Settings = { hudHidden: false, ...state.settings };
       setSettingsState(merged);
@@ -619,52 +609,24 @@ export function App() {
     setSheet(null);
     setAssigning(null);
     dirtyRef.current = true;
-  }, [bookLoaded, loadedFor, authenticated, currentUserId, authState.session, showToast]);
+  }, [bookLoaded, loadedFor, authenticated, currentUserId, showToast]);
 
-  // Puerta de login: el formulario de correo se muestra AL
-  // INSTANTE y la sesión guardada se comprueba en segundo plano
-  // por REST (sin esperar a que cargue ningún SDK). Si hay sesión
-  // válida se entra solo; si no, el jugador ya puede escribir su
-  // correo. El error, si lo hay, se muestra con su detalle real
-  // encima del formulario, nunca en su lugar.
+  // Puerta de wallet: se descubren las extensiones (EIP-6963 +
+  // window.ethereum) y se restaura la sesión firmada si la
+  // cuenta sigue autorizada. Cambiar de cuenta o desconectar
+  // en la extensión devuelve a la puerta sin perder la partida.
   useEffect(() => {
-    const unsubscribe = subscribePrivyAuth((state) => {
-      setAuthState(state);
-      if (state.session) {
-        setPrivySession(state.session);
-        if (state.session.address) linkWallet(state.session.address);
-      } else if (state.ready && !state.authenticated) {
-        setPrivySession(null);
-      }
-      setGateError(state.mountError);
+    const unsubscribe = subscribeWallet((state) => {
+      setWalletState(state);
+      if (state.session?.address) linkWallet(state.session.address);
     });
-    void startPrivy();
+    void startWallet();
     return unsubscribe;
   }, [linkWallet]);
 
-  // REINTENTAR reintenta de verdad: vuelve a comprobar la sesión
-  // por REST y, si la wallet falta, remonta el SDK desde cero.
-  const retryGate = useCallback(() => {
-    setGateError(null);
-    void startPrivy(true).then(() => {
-      if (!storedPrivySession()?.address)
-        void ensureWallet().catch(() => undefined);
-    });
-  }, []);
-
-  const onRetryWallet = useCallback(() => {
-    setPrivyError(null);
-    ensureWallet()
-      .then((session) => {
-        setPrivySession(session);
-        linkWallet(session.address);
-      })
-      .catch((error: unknown) => privyFail(error));
-  }, [linkWallet, privyFail]);
-
   // Referidos: al backend solo va el nombre de usuario visible.
-  // La identidad la toma el servidor del JWT verificado de Privy
-  // (nunca del body) y el correo ya no viaja ni se expone.
+  // La identidad la toma el servidor de la firma de sesión de
+  // la wallet (nunca del body); no hay correos que exponer.
   const referralProfile = useCallback(
     () => ({ name: gameRef.current?.playerName ?? "" }),
     [],
@@ -810,11 +772,11 @@ export function App() {
   // referidos. Una vez por cuenta; el panel refresca al abrirse.
   useEffect(() => {
     if (!authenticated || !game) return;
-    const userId = authState.session?.userId ?? authState.session?.address ?? "";
+    const userId = currentUserId;
     if (!userId || referralsInitForRef.current === userId) return;
     referralsInitForRef.current = userId;
     void refreshReferrals();
-  }, [authenticated, game, authState.session, refreshReferrals]);
+  }, [authenticated, game, currentUserId, refreshReferrals]);
 
   // Reporte del hierro generado cada minuto jugando (acredita el 5%
   // a quien refirió) y al abrir el panel de referidos.
@@ -1023,12 +985,12 @@ export function App() {
   // de cualquier compra verificada sin aplicar, una vez por cuenta.
   useEffect(() => {
     if (!authenticated || !game) return;
-    const userId = authState.session?.userId ?? "";
+    const userId = currentUserId;
     if (!userId || goldInitForRef.current === userId) return;
     goldInitForRef.current = userId;
     void refreshGoldHistory();
     void syncGoldLedger();
-  }, [authenticated, game, authState.session, refreshGoldHistory, syncGoldLedger]);
+  }, [authenticated, game, currentUserId, refreshGoldHistory, syncGoldLedger]);
 
   // Sincronización periódica del libro mayor (cada minuto) y
   // al volver a la pestaña: lo ganado/gastado no se acumula.
@@ -1475,10 +1437,10 @@ export function App() {
     );
   }
 
-  // Puerta de login obligatorio con Privy: sin sesión confirmada
-  // no se entra a jugar. Al entrar se carga la partida DE ESA
-  // cuenta (la anterior sin dueño se vincula a la primera cuenta
-  // que entra, sin perderse).
+  // Puerta de wallet obligatoria: sin wallet de extensión
+  // conectada y sesión firmada no se entra a jugar. Al conectar
+  // se carga la partida DE ESA dirección (la anterior se adopta
+  // sin perderse).
   if (!authenticated) {
     return (
       <>
@@ -1486,26 +1448,13 @@ export function App() {
           <UpdateBanner lang={lang} updateVersion={updateVersion} onUpdate={onUpdateGame} onDismiss={onDismissUpdate} />
         )}
         <LoginGate
-        lang={lang}
-        onLang={(code) => updateSettings({ lang: code })}
-        checking={authState.checking}
-        gateError={gateError}
-        onRetry={retryGate}
-        pendingRef={pendingRefRef.current || null}
-        busy={privyBusy}
-        error={privyError}
-        step={privyStep}
-        email={privyEmail}
-        code={privyCode}
-        onEmail={setPrivyEmail}
-        onCode={setPrivyCode}
-        onSendCode={onSendPrivyCode}
-        onVerifyCode={onVerifyPrivyCode}
-          onChangeEmail={() => {
-            setPrivyStep("email");
-            setPrivyCode("");
-            setPrivyError(null);
-          }}
+          lang={lang}
+          onLang={(code) => updateSettings({ lang: code })}
+          walletState={walletState}
+          busy={walletBusy}
+          error={walletError}
+          pendingRef={pendingRefRef.current || null}
+          onConnect={(optionId) => void onConnectWallet(optionId)}
         />
       </>
     );
@@ -2157,9 +2106,11 @@ export function App() {
             <GoldShopSheet
               game={game}
               lang={lang}
-              walletAddress={authState.session?.address || privySession?.address || game.walletAddress || ""}
-              walletPending={authState.walletPending}
-              onCreateWallet={onRetryWallet}
+              walletAddress={currentUserId}
+              chainId={walletState.chainId}
+              referrerAddress={referrals?.referredByAddress ?? ""}
+              onConnectWallet={() => void onConnectWallet()}
+              onSwitchChain={() => void onSwitchChain()}
               purchases={goldPurchases}
               serverOffsetMs={goldServerOffsetMs}
               historyError={goldHistoryError}
@@ -2214,21 +2165,12 @@ export function App() {
               }}
               onTribe={() => setSheet({ kind: "orcos" })}
               onInvite={() => setSheet({ kind: "referidos" })}
-              privySession={privySession}
-              privyBusy={privyBusy}
-              privyError={privyError}
-              privyStep={privyStep}
-              privyEmail={privyEmail}
-              privyCode={privyCode}
-              onPrivyEmail={setPrivyEmail}
-              onPrivyCode={setPrivyCode}
-              onSendPrivyCode={onSendPrivyCode}
-              onVerifyPrivyCode={onVerifyPrivyCode}
-              onPrivyChangeEmail={() => { setPrivyStep("email"); setPrivyCode(""); setPrivyError(null); }}
-              onDisconnectPrivy={onDisconnectPrivy}
-              privyWalletError={authState.walletError}
-              privyWalletPending={authState.walletPending}
-              onRetryWallet={onRetryWallet}
+              walletState={walletState}
+              walletBusy={walletBusy}
+              walletError={walletError}
+              onConnectWallet={(optionId) => void onConnectWallet(optionId)}
+              onDisconnectWallet={() => void onDisconnectWallet()}
+              onSwitchChain={() => void onSwitchChain()}
             />
           )}
           {sheet.kind === "ajustes" && (
@@ -2240,21 +2182,12 @@ export function App() {
               perf={perf}
               paused={paused}
               onTogglePause={togglePause}
-              privySession={privySession}
-              privyBusy={privyBusy}
-              privyError={privyError}
-              privyStep={privyStep}
-              privyEmail={privyEmail}
-              privyCode={privyCode}
-              onPrivyEmail={setPrivyEmail}
-              onPrivyCode={setPrivyCode}
-              onSendPrivyCode={onSendPrivyCode}
-              onVerifyPrivyCode={onVerifyPrivyCode}
-              onPrivyChangeEmail={() => { setPrivyStep("email"); setPrivyCode(""); setPrivyError(null); }}
-              onDisconnectPrivy={onDisconnectPrivy}
-              privyWalletError={authState.walletError}
-              privyWalletPending={authState.walletPending}
-              onRetryWallet={onRetryWallet}
+              walletState={walletState}
+              walletBusy={walletBusy}
+              walletError={walletError}
+              onConnectWallet={(optionId) => void onConnectWallet(optionId)}
+              onDisconnectWallet={() => void onDisconnectWallet()}
+              onSwitchChain={() => void onSwitchChain()}
             />
           )}
         </SheetShell>
@@ -4069,8 +4002,10 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 // se abre tocando el icono de oro de la barra superior (también
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
 // en ETH de Base Sepolia testnet (1 oro = 0,005 ETH; cada
-// paquete, 1 vez por día UTC aplicado en servidor) pagados con
-// la wallet embebida Privy. Vista previa + confirmación
+// paquete, 1 vez por día UTC y tope de 240/día por wallet)
+// pagados con la wallet de extensión del navegador, directo al
+// contrato de cobro cuando esté desplegado o a la tesorería.
+// Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
 // Sin ETH suficiente (paquete + gas) no se cobra nada y se
@@ -4092,15 +4027,18 @@ function fmtEthWei(wei: bigint): string {
 }
 
 function GoldShopSheet({
-  game, lang, walletAddress, walletPending, onCreateWallet,
+  game, lang, walletAddress, chainId, referrerAddress,
+  onConnectWallet, onSwitchChain,
   purchases, serverOffsetMs, historyError, historyBusy,
   onPurchases, onRefreshHistory,
 }: {
   game: GameState;
   lang: Lang;
   walletAddress: string;
-  walletPending: boolean;
-  onCreateWallet: () => void;
+  chainId: number | null;
+  referrerAddress: string;
+  onConnectWallet: () => void;
+  onSwitchChain: () => void;
   purchases: GoldPurchase[] | null;
   /** Desfase reloj servidor − teléfono: día UTC y cuenta atrás. */
   serverOffsetMs: number;
@@ -4117,10 +4055,8 @@ function GoldShopSheet({
   const [error, setError] = useState<string | null>(null);
   const [errorHash, setErrorHash] = useState<string | null>(null);
   const [creditedGold, setCreditedGold] = useState(0);
-  // Cuenta atrás visible de la firma (v0.136): 60 s máximo
-  // esperando a Privy, luego aviso claro con reintento.
-  const [signingStartedAt, setSigningStartedAt] = useState(0);
   const [canRetryBuy, setCanRetryBuy] = useState(false);
+  const wrongChain = chainId !== null && chainId !== WALLET_CHAIN_ID;
   const busy = phase === "signing" || phase === "confirming" || phase === "verifying";
   // Límite diario (v0.124): 1 compra por paquete y día UTC,
   // aplicado en servidor. Aquí se avisa ANTES de firmar con el
@@ -4152,14 +4088,6 @@ function GoldShopSheet({
   useEffect(() => {
     void loadBalances();
   }, [loadBalances]);
-
-  // Preparar la firma al abrir la tienda (v0.135): monta el
-  // proveedor de Privy en segundo plano aunque la wallet ya
-  // exista, para que al confirmar aparezca su modal de firma
-  // sin esperas. No firma ni cobra nada.
-  useEffect(() => {
-    if (walletAddress) void prepareEmbeddedSigning();
-  }, [walletAddress]);
 
   const fail = (message: string, hash?: string | null) => {
     setError(message);
@@ -4232,7 +4160,7 @@ function GoldShopSheet({
       return;
     }
     const needWei = ethAmountWei(pkg);
-    const gasWei = await estimateTransferGasWei(walletAddress, pkg);
+    const gasWei = await estimateTransferGasWei(walletAddress, pkg, referrerAddress);
     if (current.ethWei < needWei + (gasWei ?? 0n)) {
       fail(t(lang, "buyGoldNoEth", {
         have: fmtEthWei(current.ethWei),
@@ -4243,9 +4171,8 @@ function GoldShopSheet({
     let txHash = "";
     try {
       setCanRetryBuy(false);
-      setSigningStartedAt(Date.now());
       setPhase("signing");
-      txHash = await payGoldPackage(pkg, walletAddress);
+      txHash = await payGoldPackage(pkg, walletAddress, referrerAddress);
       setPhase("confirming");
       await waitForReceipt(txHash);
       await verifyAndCredit(txHash, pkg);
@@ -4253,9 +4180,8 @@ function GoldShopSheet({
       const message = e instanceof Error ? e.message : String(e);
       // Rechazo del servidor por límite diario: aviso claro en el
       // idioma del juego (no se acreditó nada), con el hash.
-      // Timeout de firma / no disponible / cancelada: se puede
-      // reintentar desde la vista previa sin volver a elegir
-      // paquete (v0.136).
+      // Firma no disponible / cancelada: se puede reintentar
+      // desde la vista previa sin volver a elegir paquete.
       if (
         message.startsWith("signing_timeout") ||
         message.startsWith("signing_unavailable") ||
@@ -4350,8 +4276,7 @@ function GoldShopSheet({
           </p>
           <button
             type="button"
-            disabled={walletPending}
-            onClick={onCreateWallet}
+            onClick={onConnectWallet}
             className="px-btn font-pixel mt-2 bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]"
           >
             {pxText(t(lang, "buyGoldCreateWallet"))}
@@ -4359,6 +4284,21 @@ function GoldShopSheet({
         </div>
       )}
 
+      {wrongChain && (
+        <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="alert">
+          <p className="text-lg leading-5 text-[#ffcd75]">
+            {t(lang, "walletWrongChain")}
+          </p>
+          <button
+            type="button"
+            onClick={onSwitchChain}
+            aria-label={t(lang, "walletSwitchChain")}
+            className="px-btn font-pixel mt-2 bg-[#ffc21f] px-3 py-2.5 text-[9px] text-[#100c26]"
+          >
+            {pxText(t(lang, "walletSwitchChain"))}
+          </button>
+        </div>
+      )}
       <p className="mt-2 text-lg leading-5 text-[#5ce1ff]" role="status">
         {historyReady
           ? t(lang, "buyGoldDailyCapLine", {
@@ -4376,7 +4316,7 @@ function GoldShopSheet({
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={!walletAddress || busy || !historyReady || alreadyToday || overCap}
+              disabled={!walletAddress || wrongChain || busy || !historyReady || alreadyToday || overCap}
               onClick={() => {
                 setSelected(pkg);
                 setPhase("preview");
@@ -4445,20 +4385,13 @@ function GoldShopSheet({
           </p>
           {busy ? (
             <p className="font-pixel px-blink mt-3 text-[10px] leading-5 text-[#5ce1ff]" role="status">
-              {pxText(phase === "signing"
-                ? t(lang, "buyGoldSigning", {
-                    seconds: Math.max(
-                      0,
-                      Math.ceil(
-                        (signingStartedAt + SIGNING_TIMEOUT_MS - tickMs) / 1000,
-                      ),
-                    ),
-                  })
-                : t(lang,
-                    phase === "confirming"
-                      ? "buyGoldConfirming"
-                      : "buyGoldVerifying",
-                  ))}
+              {pxText(t(lang,
+                phase === "signing"
+                  ? "buyGoldSigning"
+                  : phase === "confirming"
+                    ? "buyGoldConfirming"
+                    : "buyGoldVerifying",
+              ))}
             </p>
           ) : (
             <div className="mt-3 flex gap-2">
@@ -5070,11 +5003,19 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
-    date: "2026-12-21", time: "14:39",
-    title: { es: "v0.136 — Firma de Privy sin quedarse cargando", en: "v0.136 — Privy signing no longer hangs" },
+    date: "2026-12-21", time: "14:51",
+    title: { es: "v0.146 — Sin Privy: tu wallet manda", en: "v0.146 — No Privy: your wallet rules" },
     body: {
-      es: "La ventana de firma de Privy al comprar oro ya no depende de cargar pantallas desde fuera: viene dentro del juego. Si Privy no responde en 60 segundos, verás un aviso claro para reintentar, sin cobro.",
-      en: "Privy's signing window when buying gold no longer depends on loading screens from outside: it ships inside the game. If Privy does not answer within 60 seconds, you will see a clear notice to retry, with no charge.",
+      es: "Ya no hay login por email ni límite de usuarios. Conecta la wallet de tu navegador para jugar y comprar oro directo en cadena.",
+      en: "No more email login and no user limit. Connect your browser wallet to play and buy gold straight on-chain.",
+    },
+  },
+  {
+    date: "2026-12-21", time: "14:39",
+    title: { es: "v0.136 — Firma sin quedarse cargando", en: "v0.136 — Signing no longer hangs" },
+    body: {
+      es: "La ventana de firma al comprar oro ya no depende de cargar pantallas desde fuera: viene dentro del juego. Si no responde en 60 segundos, verás un aviso claro para reintentar, sin cobro.",
+      en: "The signing window when buying gold no longer depends on loading screens from outside: it ships inside the game. If it does not answer within 60 seconds, you will see a clear notice to retry, with no charge.",
     },
   },
   {
@@ -5239,15 +5180,15 @@ const NEWS: NewsEntry[] = [
   },
   {
     date: "2026-12-20", time: "21:15",
-    title: { es: "Wallet Privy arreglada: solo correo", en: "Privy wallet fixed: email only" },
+    title: { es: "Wallet arreglada: solo correo", en: "Wallet fixed: email only" },
     body: {
-      es: "Wallet Privy arreglada: entras solo con tu correo y código, sin Google.",
-      en: "Privy wallet fixed: you sign in with just your email and a code, no Google.",
+      es: "Wallet arreglada: entras solo con tu correo y código, sin Google.",
+      en: "Wallet fixed: you sign in with just your email and a code, no Google.",
     },
   },
   {
     date: "2026-12-20", time: "20:52",
-    title: { es: "Ghorzun y wallet Privy", en: "Ghorzun and Privy wallet" },
+    title: { es: "Ghorzun y tu wallet", en: "Ghorzun and your wallet" },
     body: {
       es: "El juego se llama Ghorzun y tu wallet embebida de Base Sepolia se crea al entrar.",
       en: "The game is called Ghorzun and your Base Sepolia embedded wallet is created when you sign in.",
@@ -5439,30 +5380,21 @@ function DocsLink({ lang }: { lang: Lang }) {
 }
 
 
-// Puerta de login obligatorio: pantalla de inicio/registro con
-// Privy (solo correo, código de 6 dígitos, UI propia) antes de
-// jugar. Si Privy no carga: mensaje claro con reintentar.
+// Puerta de wallet obligatoria (v0.146): conectar la wallet de
+// extensión del navegador directamente (EIP-1193/EIP-6963, sin
+// WalletConnect ni servidor de terceros) y firmar el mensaje de
+// acceso gratuito. Sin extensión (móvil) se dice claro: abrir
+// el juego en el navegador de una app de wallet.
 function LoginGate({
-  lang, onLang, checking, gateError, onRetry, pendingRef,
-  busy, error, step, email, code,
-  onEmail, onCode, onSendCode, onVerifyCode, onChangeEmail,
+  lang, onLang, walletState, busy, error, pendingRef, onConnect,
 }: {
   lang: Lang;
   onLang: (lang: Lang) => void;
-  checking: boolean;
-  gateError: string | null;
-  onRetry: () => void;
-  pendingRef: string | null;
+  walletState: WalletState;
   busy: boolean;
   error: string | null;
-  step: "email" | "code";
-  email: string;
-  code: string;
-  onEmail: (email: string) => void;
-  onCode: (code: string) => void;
-  onSendCode: () => void;
-  onVerifyCode: () => void;
-  onChangeEmail: () => void;
+  pendingRef: string | null;
+  onConnect: (optionId?: string) => void;
 }) {
   return (
     <div
@@ -5510,55 +5442,32 @@ function LoginGate({
             {t(lang, "loginGateRef", { code: pendingRef })}
           </p>
         )}
-        {/* El formulario va SIEMPRE visible: la comprobación de
-            sesión corre en segundo plano y el error, si lo hay,
-            se muestra encima con su detalle real + REINTENTAR. */}
-        {checking && (
+        {walletState.checking ? (
           <p className="font-pixel px-blink mt-4 text-center text-[10px] leading-5 text-[#a7f070]">
             {pxText(t(lang, "loginGateChecking"))}
           </p>
-        )}
-        {gateError && (
-          <div className="mt-4 text-center">
-            <p className="break-words text-lg leading-5 text-[#ef7d57]" role="alert">
-              {t(lang, "loginGateError")} {gateError}
-            </p>
-            <button
-              type="button"
-              onClick={onRetry}
-              className="px-btn font-pixel mt-3 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
-            >
-              {t(lang, "loginGateRetry")}
-            </button>
-          </div>
-        )}
-        <PrivyPanel
+        ) : (
+          <WalletPanel
             lang={lang}
-            session={null}
+            walletState={walletState}
             busy={busy}
             error={error}
-            step={step}
-            email={email}
-            code={code}
-            onEmail={onEmail}
-            onCode={onCode}
-            onSendCode={onSendCode}
-            onVerifyCode={onVerifyCode}
-            onChangeEmail={onChangeEmail}
+            onConnect={onConnect}
             onDisconnect={() => undefined}
-            walletError={null}
-            walletPending={false}
-            onRetryWallet={() => undefined}
+            onSwitchChain={() => undefined}
             compact
           />
+        )}
+        <DocsLink lang={lang} />
       </div>
     </div>
   );
 }
 
+
 // Panel de referidos: mi código y link para copiar, saldo
 // reclamable con botón de reclamo y lista de referidos con
-// nombre/correo, fecha de registro y oro generado.
+// nombre o wallet abreviada, fecha de registro y hierro generado.
 function ReferidosSheet({
   lang, state, error, busy, onRetry, onClaim, onCopy,
 }: {
@@ -5718,36 +5627,26 @@ function ReferidosSheet({
   );
 }
 
-// Privy (Base Sepolia testnet): login headless por correo (UI del
-// juego, sin modal de Privy) desde el perfil y Configuración. Sin configurar se
-// muestra deshabilitado con el aviso; conectado muestra la wallet
-// abreviada, la red y el botón de desconectar. Sin transacciones.
-function PrivyPanel({
-  lang, session, busy, error, step, email, code,
-  onEmail, onCode, onSendCode, onVerifyCode, onChangeEmail, onDisconnect,
-  walletError, walletPending, onRetryWallet, compact = false,
+// Panel de wallet (Base Sepolia testnet): conectar la extensión
+// del navegador, dirección abreviada con copiar, red con aviso
+// y cambio a Base Sepolia, y desconectar. En la puerta de
+// acceso (compact) solo conectar; en perfil/ajustes, todo.
+function WalletPanel({
+  lang, walletState, busy, error,
+  onConnect, onDisconnect, onSwitchChain, compact = false,
 }: {
   lang: Lang;
-  session: PrivySession | null;
+  walletState: WalletState;
   busy: boolean;
   error: string | null;
-  step: "email" | "code";
-  email: string;
-  code: string;
-  onEmail: (email: string) => void;
-  onCode: (code: string) => void;
-  onSendCode: () => void;
-  onVerifyCode: () => void;
-  onChangeEmail: () => void;
+  onConnect: (optionId?: string) => void;
   onDisconnect: () => void;
-  walletError: string | null;
-  walletPending: boolean;
-  onRetryWallet: () => void;
-  /** Puerta de login: sin título ni texto secundario, para que el
-   *  formulario se vea sin scroll en vertical. */
+  onSwitchChain: () => void;
   compact?: boolean;
 }) {
-  const configured = isPrivyConfigured();
+  const session = walletState.session;
+  const wrongChain =
+    walletState.chainId !== null && walletState.chainId !== WALLET_CHAIN_ID;
   // Copiar la wallet completa con un toque (perfil, orden
   // 2026-12-21): confirmación visual COPIADA unos segundos.
   const [walletCopied, setWalletCopied] = useState(false);
@@ -5778,13 +5677,11 @@ function PrivyPanel({
     gameAudio.play("objective");
     window.setTimeout(() => setWalletCopied(false), 2500);
   };
-  const inputClass =
-    "w-full border-[3px] border-black bg-[#0b0820] px-3 py-2.5 text-xl text-white outline-none focus:border-[#ffcd75] disabled:opacity-60";
   return (
     <div className={compact ? "mt-4" : "mt-6"}>
       {!compact && (
         <h3 className="font-pixel mb-2 text-[9px] text-[#5ce1ff]">
-          {t(lang, "privyTitle")}
+          {t(lang, "walletTitle")}
         </h3>
       )}
       <div
@@ -5795,193 +5692,125 @@ function PrivyPanel({
           <>
             <p className="flex items-center gap-2 text-xl leading-6 text-[#a7f070]">
               <PxIcon name="pergamino" size={20} />
-              {session.address
-                ? t(lang, "privyConnected")
-                : t(lang, "privySessionPending")}
+              {t(lang, "walletConnected")}
+              {session.providerName && (
+                <span className="text-lg text-[#cdbcf5]">· {session.providerName}</span>
+              )}
             </p>
-            {session.address ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <p className="font-pixel break-all text-[11px] leading-5 text-white" title={session.address}>
-                  {shortAddress(session.address)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void copyWallet(session.address)}
-                  aria-label={t(lang, "copyWalletAria")}
-                  aria-live="polite"
-                  className={`px-btn font-pixel px-2.5 py-2 text-[8px] leading-4 ${walletCopied ? "bg-[#38b764] text-[#100c26]" : "bg-[#2b7fd4] text-white"}`}
-                >
-                  {pxText(t(lang, walletCopied ? "walletCopied" : "copyWallet"))}
-                </button>
-                {walletCopyFail && (
-                  <span className="text-lg leading-5 text-[#ff8fa3]" role="alert">
-                    {t(lang, "copyWalletFail")}
-                  </span>
-                )}
-              </div>
-            ) : (
-              <>
-                <p className="font-pixel px-blink mt-2 text-[10px] leading-5 text-[#ffcd75]">
-                  {pxText(t(lang, "privyWalletCreating"))}
-                </p>
-                {walletError && (
-                  <p className="mt-1.5 break-words text-lg leading-5 text-[#ef7d57]" role="alert">
-                    {t(lang, "privyError")} {walletError}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={onRetryWallet}
-                  disabled={walletPending}
-                  aria-label={t(lang, "loginGateRetry")}
-                  className="px-btn font-pixel mt-2.5 w-full bg-[#ffc21f] py-2.5 text-[10px] text-[#100c26]"
-                >
-                  {t(lang, "loginGateRetry")}
-                </button>
-              </>
-            )}
-            {session.email && (
-              <p className="mt-1 break-all text-lg leading-5 text-[#cdbcf5]">{session.email}</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="font-pixel break-all text-[11px] leading-5 text-white" title={session.address}>
+                {shortAddress(session.address)}
+              </p>
+              <button
+                type="button"
+                onClick={() => void copyWallet(session.address)}
+                aria-label={t(lang, "copyWalletAria")}
+                aria-live="polite"
+                className={`px-btn font-pixel px-2.5 py-2 text-[8px] leading-4 ${walletCopied ? "bg-[#38b764] text-[#100c26]" : "bg-[#2b7fd4] text-white"}`}
+              >
+                {pxText(t(lang, walletCopied ? "walletCopied" : "copyWallet"))}
+              </button>
+              {walletCopyFail && (
+                <span className="text-lg leading-5 text-[#ff8fa3]" role="alert">
+                  {t(lang, "copyWalletFail")}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, "walletNetwork")}: {WALLET_NETWORK_NAME}
+              {wrongChain && (
+                <span className="text-[#ffcd75]">
+                  {" "}· {t(lang, "walletWrongChain")}
+                </span>
+              )}
+            </p>
+            {wrongChain && (
+              <button
+                type="button"
+                onClick={onSwitchChain}
+                disabled={busy}
+                aria-label={t(lang, "walletSwitchChain")}
+                className="px-btn font-pixel mt-2 w-full bg-[#ffc21f] py-2.5 text-[9px] text-[#100c26]"
+              >
+                {pxText(t(lang, "walletSwitchChain"))}
+              </button>
             )}
             <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, "privyNetwork")}: {PRIVY_NETWORK_NAME}
-            </p>
-            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-              {session.address
-                ? t(lang, "privyLinked")
-                : t(lang, "privyLinkedPending")}
+              {t(lang, "walletLinked")}
             </p>
             <button
               type="button"
               onClick={onDisconnect}
               disabled={busy}
-              aria-label={t(lang, "privyDisconnect")}
+              aria-label={t(lang, "walletDisconnect")}
               className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#b13e53] py-3 text-[10px] text-white"
             >
-              {busy ? t(lang, "privyConnecting") : t(lang, "privyDisconnect")}
+              {busy ? t(lang, "walletConnecting") : t(lang, "walletDisconnect")}
             </button>
           </>
         ) : (
           <>
             {!compact && (
               <p className="text-lg leading-5 text-[#cdbcf5]">
-                {t(lang, configured ? "privyHint" : "privyNotConfiguredHint")}
+                {t(lang, "walletHint")}
               </p>
             )}
-            {!configured && (
-              <p className="font-pixel mt-2.5 text-center text-[8px] leading-4 text-[#ffcd75]">
-                {pxText(t(lang, "privyNotConfigured").toUpperCase())}
+            {!walletState.hasProvider ? (
+              <p className="mt-2 text-lg leading-5 text-[#ffcd75]" role="alert">
+                {t(lang, isMobileBrowser() ? "walletNoProviderMobile" : "walletNoProvider")}
               </p>
-            )}
-            {step === "email" ? (
-              <form
-                className="mt-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (configured && !busy) onSendCode();
-                }}
-              >
-                <label
-                  htmlFor="privy-email"
-                  className="font-pixel mb-1.5 block text-[9px] text-[#5ce1ff]"
-                >
-                  {pxText(t(lang, "privyEmailLabel"))}
-                </label>
-                <input
-                  id="privy-email"
-                  type="email"
-                  autoComplete="email"
-                  inputMode="email"
-                  value={email}
-                  maxLength={254}
-                  placeholder={t(lang, "privyEmailPlaceholder")}
-                  aria-label={t(lang, "privyEmailLabel")}
-                  disabled={!configured || busy}
-                  onChange={(e) => onEmail(e.target.value)}
-                  className={inputClass}
-                />
-                <button
-                  type="submit"
-                  disabled={!configured || busy}
-                  aria-label={t(lang, "privySendCode")}
-                  className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#2b7fd4] py-3 text-[10px] text-white"
-                >
-                  <PxIcon name="pergamino" size={20} />
-                  {busy ? t(lang, "privySendingCode") : t(lang, "privySendCode")}
-                </button>
-              </form>
-            ) : (
-              <form
-                className="mt-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!busy) onVerifyCode();
-                }}
-              >
-                <p className="text-lg leading-5 text-[#a7f070]">
-                  {t(lang, "privyCodeSent", { email })}
+            ) : walletState.options.length > 1 ? (
+              <>
+                <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+                  {t(lang, "walletChoose")}
                 </p>
-                <label
-                  htmlFor="privy-code"
-                  className="font-pixel mb-1.5 mt-3 block text-[9px] text-[#5ce1ff]"
-                >
-                  {pxText(t(lang, "privyCodeLabel"))}
-                </label>
-                <input
-                  id="privy-code"
-                  type="text"
-                  autoComplete="one-time-code"
-                  inputMode="numeric"
-                  value={code}
-                  maxLength={6}
-                  placeholder={t(lang, "privyCodePlaceholder")}
-                  aria-label={t(lang, "privyCodeLabel")}
-                  disabled={busy}
-                  onChange={(e) => onCode(e.target.value.replace(/\D/g, ""))}
-                  className={`${inputClass} text-center tracking-[0.4em]`}
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  aria-label={t(lang, "privyVerify")}
-                  className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
-                >
-                  <PxIcon name="pergamino" size={20} />
-                  {busy ? t(lang, "privyVerifying") : t(lang, "privyVerify")}
-                </button>
-                <div className="mt-2.5 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={onSendCode}
-                    disabled={busy}
-                    aria-label={t(lang, "privyResendCode")}
-                    className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-2.5 text-[9px] text-white"
-                  >
-                    {t(lang, "privyResendCode")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onChangeEmail}
-                    disabled={busy}
-                    aria-label={t(lang, "privyChangeEmail")}
-                    className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-2.5 text-[9px] text-white"
-                  >
-                    {t(lang, "privyChangeEmail")}
-                  </button>
+                <div className="mt-2 flex flex-col gap-2">
+                  {walletState.options.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onConnect(option.id)}
+                      aria-label={`${t(lang, "walletConnect")}: ${option.name}`}
+                      className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#2b7fd4] py-3 text-[10px] text-white"
+                    >
+                      {option.icon && (
+                        <img src={option.icon} alt="" width={20} height={20} />
+                      )}
+                      {busy
+                        ? t(lang, "walletConnecting")
+                        : `${pxText(t(lang, "walletConnect"))} · ${option.name.toUpperCase()}`}
+                    </button>
+                  ))}
                 </div>
-              </form>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onConnect()}
+                aria-label={t(lang, "walletConnect")}
+                className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+              >
+                <PxIcon name="pergamino" size={20} />
+                {busy ? t(lang, "walletConnecting") : pxText(t(lang, "walletConnect"))}
+              </button>
+            )}
+            {walletState.hasProvider && (
+              <p className="mt-2 text-base leading-5 text-[#cdbcf5]">
+                {t(lang, "walletSignHint")}
+              </p>
             )}
             {error && (
               <p
                 className="mt-2 break-words text-lg leading-5 text-[#ef7d57]"
                 role="alert"
               >
-                {error === t(lang, "privyInvalidEmail") ||
-                error === t(lang, "privyInvalidCode")
-                  ? error
-                  : error.includes("exited_auth_flow")
-                    ? t(lang, "privyErrorCancelled")
-                    : `${t(lang, "privyError")} ${error}`}
+                {error === "user_rejected"
+                  ? t(lang, "walletErrorRejected")
+                  : error === "request_pending"
+                    ? t(lang, "walletErrorPending")
+                    : `${t(lang, "walletError")} ${error}`}
               </p>
             )}
           </>
@@ -5991,33 +5820,23 @@ function PrivyPanel({
   );
 }
 
-type PrivyPanelProps = {
-  privySession: PrivySession | null;
-  privyBusy: boolean;
-  privyError: string | null;
-  privyStep: "email" | "code";
-  privyEmail: string;
-  privyCode: string;
-  onPrivyEmail: (email: string) => void;
-  onPrivyCode: (code: string) => void;
-  onSendPrivyCode: () => void;
-  onVerifyPrivyCode: () => void;
-  onPrivyChangeEmail: () => void;
-  onDisconnectPrivy: () => void;
-  privyWalletError: string | null;
-  privyWalletPending: boolean;
-  onRetryWallet: () => void;
+type WalletPanelProps = {
+  walletState: WalletState;
+  walletBusy: boolean;
+  walletError: string | null;
+  onConnectWallet: (optionId?: string) => void;
+  onDisconnectWallet: () => void;
+  onSwitchChain: () => void;
 };
+
 
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento
 // y registro). Sin reinicio de partida: no se puede borrar desde
 // la UI (orden del usuario 2026-12-21).
 function AjustesSheet({
   game, lang, settings, onSettings, perf, paused, onTogglePause,
-  privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
-  onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
-  onPrivyChangeEmail, onDisconnectPrivy,
-  privyWalletError, privyWalletPending, onRetryWallet,
+  walletState, walletBusy, walletError,
+  onConnectWallet, onDisconnectWallet, onSwitchChain,
 }: {
   game: GameState;
   lang: Lang;
@@ -6026,7 +5845,7 @@ function AjustesSheet({
   perf: PerfInfo | null;
   paused: boolean;
   onTogglePause: () => void;
-} & PrivyPanelProps) {
+} & WalletPanelProps) {
   const sliders: { key: "music" | "sfx" | "ambience"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
     { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
@@ -6112,23 +5931,14 @@ function AjustesSheet({
         ))}
       </div>
 
-      <PrivyPanel
+      <WalletPanel
         lang={lang}
-        session={privySession}
-        busy={privyBusy}
-        error={privyError}
-        step={privyStep}
-        email={privyEmail}
-        code={privyCode}
-        onEmail={onPrivyEmail}
-        onCode={onPrivyCode}
-        onSendCode={onSendPrivyCode}
-        onVerifyCode={onVerifyPrivyCode}
-        onChangeEmail={onPrivyChangeEmail}
-        onDisconnect={onDisconnectPrivy}
-        walletError={privyWalletError}
-        walletPending={privyWalletPending}
-        onRetryWallet={onRetryWallet}
+        walletState={walletState}
+        busy={walletBusy}
+        error={walletError}
+        onConnect={onConnectWallet}
+        onDisconnect={onDisconnectWallet}
+        onSwitchChain={onSwitchChain}
       />
 
       <DocsLink lang={lang} />
@@ -6162,10 +5972,8 @@ function AjustesSheet({
 // editable y guardado, nivel del refugio y datos de la partida.
 function PerfilSheet({
   game, lang, frame, onSaveName, onTribe, onInvite,
-  privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
-  onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
-  onPrivyChangeEmail, onDisconnectPrivy,
-  privyWalletError, privyWalletPending, onRetryWallet,
+  walletState, walletBusy, walletError,
+  onConnectWallet, onDisconnectWallet, onSwitchChain,
 }: {
   game: GameState;
   lang: Lang;
@@ -6173,7 +5981,7 @@ function PerfilSheet({
   onSaveName: (name: string) => void;
   onTribe: () => void;
   onInvite: () => void;
-} & PrivyPanelProps) {
+} & WalletPanelProps) {
   const [name, setName] = useState(game.playerName ?? "");
   const d = derived(game);
   const chief = [...game.orcs].sort((a, b) => b.level - a.level)[0];
@@ -6258,23 +6066,14 @@ function PerfilSheet({
         </button>
       </div>
 
-      <PrivyPanel
+      <WalletPanel
         lang={lang}
-        session={privySession}
-        busy={privyBusy}
-        error={privyError}
-        step={privyStep}
-        email={privyEmail}
-        code={privyCode}
-        onEmail={onPrivyEmail}
-        onCode={onPrivyCode}
-        onSendCode={onSendPrivyCode}
-        onVerifyCode={onVerifyPrivyCode}
-        onChangeEmail={onPrivyChangeEmail}
-        onDisconnect={onDisconnectPrivy}
-        walletError={privyWalletError}
-        walletPending={privyWalletPending}
-        onRetryWallet={onRetryWallet}
+        walletState={walletState}
+        busy={walletBusy}
+        error={walletError}
+        onConnect={onConnectWallet}
+        onDisconnect={onDisconnectWallet}
+        onSwitchChain={onSwitchChain}
       />
 
       <div className="mt-5 grid grid-cols-2 gap-1.5 min-[640px]:grid-cols-3">
