@@ -1,4 +1,4 @@
-// Ghorzun — configuración de la tienda de oro (v0.146, orden
+// Ghorzun — configuración de la tienda de oro (v0.147, orden
 // del usuario 2026-12-21: cada moneda de oro vale 0,005 ETH de
 // Base Sepolia testnet y cada paquete se puede comprar 1 vez
 // por día, día UTC, con tope total de 240 de oro comprado al
@@ -14,15 +14,19 @@
 // Cobro y distribución: el contrato GhorzunGoldShop (repo,
 // contracts/) aplica en cadena 1 paquete/día y el tope de
 // 240/día por wallet, manda el 95% a la tesorería y el 5% a
-// quien refirió al comprador, con evento GoldPurchased. Su
-// dirección se configura en contractAddress al desplegarlo
-// (despliegue pendiente de confirmación del dueño). Mientras
-// esté vacío, la compra es una transferencia directa a la
-// tesorería y los límites los aplica el servidor propio
-// (/api/gold), que verifica el pago on-chain antes de
-// acreditar: recibo exitoso, destino, monto exacto en wei y
-// remitente = wallet autenticada por firma. Idempotente por
-// hash; el cliente nunca acredita por su cuenta.
+// quien refirió al comprador, con evento GoldPurchased.
+// DESPLEGADO en Base Sepolia el 2026-12-21 con confirmación
+// expresa del dueño: 0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06
+// (tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c,
+// bloque 74790982, gas 885511, código 3629 bytes; treasury y
+// owner verificados en cadena = la tesorería). La compra
+// llama buyGold(paquete, referidor) al contrato y el servidor
+// propio (/api/gold) acredita solo tras verificar el evento
+// GoldPurchased: recibo exitoso, contrato, monto exacto en
+// wei y remitente = wallet autenticada por firma, con los
+// mismos límites (1 paquete/día y tope 240/día, también en
+// cadena). Idempotente por hash; el cliente nunca acredita
+// por su cuenta.
 
 export interface GoldPackage {
   id: string;
@@ -44,11 +48,12 @@ export const GOLD_PURCHASE_CONFIG = {
   /** Wallet tesorería del dueño que recibe los pagos. */
   treasury: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
   /** Contrato de cobro y distribución GhorzunGoldShop en Base
-   *  Sepolia. Vacío = aún sin desplegar: transferencia directa
-   *  a la tesorería. Al desplegarlo se pega aquí su dirección
-   *  (y la misma en api/gold.js) y la compra pasa a llamar al
-   *  contrato, que aplica los límites en cadena. */
-  contractAddress: "" as string,
+   *  Sepolia, desplegado el 2026-12-21 (tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c,
+   *  bloque 74790982). La misma dirección va en GOLD_CONFIG de
+   *  api/gold.js; la compra llama buyGold(paquete, referidor)
+   *  y el contrato aplica los límites en cadena y reparte
+   *  95% tesorería / 5% referidor. */
+  contractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06" as string,
   /** Precio aprobado: 1 moneda de oro = 0,005 ETH Sepolia. */
   pricePerGoldEth: 0.005,
   /** Faucet de ETH Base Sepolia: sin saldo para el paquete o

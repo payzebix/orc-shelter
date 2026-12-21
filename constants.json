@@ -1927,7 +1927,7 @@
    "backend": "POST /api/gold (api/gold.js, funcion serverless Vercel; identidad = direccion de la wallet, sesion firmada verificada en servidor)",
    "comprobaciones": [
     "recibo exitoso (status 0x1) en Base Sepolia (chainId 84532)",
-    "destino = tesoreria 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77 sin calldata (transferencia directa) o contrato GhorzunGoldShop con evento GoldPurchased exacto cuando este desplegado",
+    "destino = contrato GhorzunGoldShop 0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06 (desplegado en Base Sepolia, bloque 74790982) con evento GoldPurchased exacto",
     "monto exacto del paquete en wei (20 oro=1 ETH, 110=5.5, 240=12, 650=32.5)",
     "remitente = wallet autenticada por su firma de sesion (nunca del body)"
    ],
@@ -1938,8 +1938,8 @@
   "historial": "visible en la tienda de oro: fecha, paquete (oro/ETH), hash abreviado con enlace al explorador Base Sepolia; compras USDC antiguas v0.122 compatibles y marcadas como antiguas (legacy)",
   "oro_comprado": "no se transfiere entre jugadores ni se convierte de vuelta a ETH",
   "sin_fondos": "sin ETH de testnet para el paquete mas el gas: mensaje claro, sin cobrar nada, enlace al faucet ETH Base Sepolia (https://www.alchemy.com/faucets/base-sepolia)",
-  "configuracion": "cliente client/src/game/gold-config.ts + servidor api/gold.js (mismos valores, incluida contractAddress vacia hasta desplegar); pasar a Base mainnet solo por orden del dueno cambiando chainId/RPC/explorador/tesoreria en ambos",
-  "contrato": "contracts/src/GhorzunGoldShop.sol (Solidity 0.8.24, compilado y probado 12/12 con Foundry, NO desplegado): paquetes 20/110/240 a 0.005 ETH/oro, 1 paquete/dia y tope 240/dia por wallet en cadena, reparto 95% tesoreria / 5% referidor en ETH, evento GoldPurchased; despliegue pendiente de confirmacion del dueno",
+  "configuracion": "cliente client/src/game/gold-config.ts + servidor api/gold.js (mismos valores, incluida contractAddress 0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06); pasar a Base mainnet solo por orden del dueno cambiando chainId/RPC/explorador/tesoreria/contrato en ambos",
+  "contrato": "contracts/src/GhorzunGoldShop.sol (Solidity 0.8.24, compilado y probado 12/12 con Foundry, DESPLEGADO en Base Sepolia en 0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06, tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c, bloque 74790982, gas 885511, treasury y owner 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77): paquetes 20/110/240 a 0.005 ETH/oro, buyGold(paquete, referidor), 1 paquete/dia y tope 240/dia por wallet en cadena, reparto 95% tesoreria / 5% referidor en ETH, evento GoldPurchased verificado por el servidor antes de acreditar",
   "revision_precios_0_122": {
    "ingreso_oro_dia": {
     "nv1": 0.78,
@@ -2219,7 +2219,7 @@
   ],
   "limite_diario": {
    "regla": "cada usuario puede comprar cada paquete 1 vez por dia (dia UTC, reinicio 00:00 UTC); paquetes distintos el mismo dia si se pueden",
-   "aplicacion": "servidor /api/gold por wallet autenticada (firma de sesion) y contrato en cadena cuando este desplegado: segunda compra del mismo paquete el mismo dia UTC se rechaza con daily_limit sin acreditar, aunque el pago exista on-chain; chequeo temprano y repetido dentro de la mutacion atomica del Blob (sin carreras)",
+   "aplicacion": "servidor /api/gold por wallet autenticada (firma de sesion) y contrato GhorzunGoldShop desplegado en cadena (buyGold revierte si se supera): segunda compra del mismo paquete el mismo dia UTC se rechaza con daily_limit sin acreditar, aunque el pago exista on-chain; chequeo temprano y repetido dentro de la mutacion atomica del Blob (sin carreras)",
    "dia": "dia UTC de verifiedAt del servidor; la compra guarda dayUtc; compras antiguas del mismo paquete hoy (USDC u otro precio) tambien cuentan",
    "ui": "tienda de oro con cuenta atras HH:MM:SS hasta el reinicio (reloj del servidor: history devuelve serverNow/nextResetAt), paquete comprado hoy bloqueado con COMPRADO HOY y aviso claro antes de firmar; sin historial verificado no se firma",
    "historial": "history y verify devuelven serverNow y nextResetAt"

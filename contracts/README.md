@@ -24,41 +24,42 @@ transacción.
   mismo y no se puede cambiar.
 - Evento `GoldPurchased(buyer, packageId, gold, paidWei,
   referrer, referralWei, treasuryWei)`: el servidor del juego
-  (`/api/gold`) lo verifica antes de acreditar el oro, igual
-  que hoy verifica la transferencia directa.
+  (`/api/gold`) lo verifica antes de acreditar el oro.
 - Dueño (quien despliega): pausar compras, cambiar tesorería y
   transferir la propiedad. Sin proxy ni actualizabilidad.
 
-## Estado (v0.146, 2026-12-21)
+## Estado: DESPLEGADO (v0.147, 2026-12-21)
 
+- **Dirección (Base Sepolia, 84532):**
+  [`0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06`](https://sepolia.basescan.org/address/0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06)
+- **Tx de despliegue:**
+  [`0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c`](https://sepolia.basescan.org/tx/0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c)
+  — bloque **74790982**, gas usado **885511**, código
+  desplegado **3629 bytes**, estado exitoso.
+- **Treasury y owner verificados en cadena:**
+  `0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77` (la wallet
+  principal del dueño, que desplegó con su confirmación
+  expresa «Sí, despliega el contrato»).
 - Compilado con solc 0.8.24, optimizador 200: bytecode de
   creación 3.817 bytes, desplegado 3.629 bytes.
 - Probado: `forge test` en esta carpeta, **12/12** (paquetes y
   precios, reparto 95/5, 1 paquete/día, tope 240/día, reinicio
   al día siguiente, monto exacto, referidor único, pausa,
   dueño, tesorería).
-- **No desplegado.** La dirección es configurable: al
-  desplegarlo se pega en `contractAddress` de
-  `client/src/game/gold-config.ts` y en `GOLD_CONFIG` de
-  `api/gold.js`, y la tienda pasa de transferencia directa a
-  la tesorería a llamar `buyGold(paquete, referidor)`.
+- **Conectado al juego desde la v0.147:** la dirección está en
+  `contractAddress` de `client/src/game/gold-config.ts` y en
+  `GOLD_CONFIG` de `api/gold.js`; la tienda de oro llama
+  `buyGold(paquete, referidor)` con la wallet de extensión y
+  el servidor acredita solo tras verificar el evento
+  `GoldPurchased`, con los mismos límites (1 paquete/día y
+  tope 240/día, también aplicados en cadena).
 
-## Vista previa del despliegue (requiere confirmación del dueño)
+## Despliegue (histórico)
 
-Desplegar es una firma con la wallet del dueño en Base
-Sepolia; no se hace sin su confirmación expresa tras esta
-vista previa:
-
-- Red: Base Sepolia (84532), ETH de testnet (faucet).
-- Contrato: `GhorzunGoldShop`, constructor con un argumento:
-  `treasury = 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77`.
-- Owner: la wallet que despliega.
-- Coste: solo el gas de creación (~3,6 KB de bytecode) en ETH
-  de testnet, sin valor real.
-- Comando (Foundry, con la wallet del dueño):
-  `forge script script/Deploy.s.sol --rpc-url https://sepolia.base.org --broadcast`
-  añadiendo la cuenta firmante (`--account`/`--ledger` según su
-  wallet; nunca pegar una clave privada en el chat).
-- Después: pegar la dirección resultante en los dos sitios de
-  arriba, redesplegar el juego y probar una compra de 20 de
-  oro verificando el evento y el reparto en el explorador.
+Se desplegó el 2026-12-21 tras la vista previa y la
+confirmación expresa del dueño, con constructor
+`treasury = 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77` en
+Base Sepolia (ETH de testnet, solo gas). Un redespliegue
+futuro (p. ej. mainnet) requiere de nuevo vista previa y
+confirmación expresa del dueño, y pegar la nueva dirección
+en los dos sitios de arriba.

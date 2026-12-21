@@ -5,7 +5,9 @@ Wallet de extensión del navegador (EIP-1193/EIP-6963, sin WalletConnect
 ni servidor de terceros; Base Sepolia testnet): conectar la wallet es
 obligatorio para jugar y es la identidad del jugador (partida, saldo de
 oro y referidos por dirección). Contrato de cobro y distribución
-GhorzunGoldShop en `contracts/` (compilado y probado, aún sin desplegar).
+GhorzunGoldShop en `contracts/`, desplegado en Base Sepolia
+en `0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06` (v0.147; la tienda de oro cobra por el contrato
+y reparte el 5% de referidos en la misma transacción).
 
 **Jugar:** https://orc-shelter.vercel.app (en teléfono, orientación horizontal)
 

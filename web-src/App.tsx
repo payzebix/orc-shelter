@@ -4003,8 +4003,9 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
 // en ETH de Base Sepolia testnet (1 oro = 0,005 ETH; cada
 // paquete, 1 vez por día UTC y tope de 240/día por wallet)
-// pagados con la wallet de extensión del navegador, directo al
-// contrato de cobro cuando esté desplegado o a la tesorería.
+// pagados con la wallet de extensión del navegador llamando
+// buyGold(paquete, referidor) al contrato de cobro desplegado
+// en Base Sepolia (v0.147).
 // Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
@@ -4380,7 +4381,7 @@ function GoldShopSheet({
               eth: fmtEthAmount(selected.eth, lang),
               network: cfg.networkName,
               from: shortAddress(walletAddress),
-              treasury: shortAddress(cfg.treasury),
+              contract: shortAddress(cfg.contractAddress),
             })}
           </p>
           {busy ? (
@@ -5002,6 +5003,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "15:08",
+    title: { es: "v0.147 — Cobro por contrato activo", en: "v0.147 — Contract payments live" },
+    body: {
+      es: "Comprar oro ya pasa por el contrato en Base Sepolia, que cobra y reparte el 5% de referidos en la misma transacción.",
+      en: "Buying gold now goes through the contract on Base Sepolia, which charges and pays the 5% referral share in the same transaction.",
+    },
+  },
   {
     date: "2026-12-21", time: "14:51",
     title: { es: "v0.146 — Sin Privy: tu wallet manda", en: "v0.146 — No Privy: your wallet rules" },

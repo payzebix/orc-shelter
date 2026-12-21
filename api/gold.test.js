@@ -1,4 +1,4 @@
-// Pruebas de verificación de pago ETH y sesión por wallet (v0.146).
+// Pruebas de verificación de pago ETH y sesión por wallet (v0.147).
 // Uso: node api/gold.test.js  (sin red: fetch simulado)
 "use strict";
 const assert = require("node:assert");
@@ -20,6 +20,8 @@ const HASH_OLD = "0x" + "cd".repeat(32);
 assert.equal(GOLD_CONFIG.treasury, TREASURY);
 assert.equal(GOLD_CONFIG.chainId, 84532);
 assert.equal(GOLD_CONFIG.pricePerGoldEth, 0.005);
+// Contrato desplegado en Base Sepolia el 2026-12-21 (v0.147).
+assert.equal(GOLD_CONFIG.contractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
 // Montos exactos en wei por paquete (0,005 ETH por oro).
 assert.equal(ethWei(packageById("oro_20")), 100000000000000000n);
 assert.equal(ethWei(packageById("oro_110")), 550000000000000000n);
@@ -122,7 +124,7 @@ assert.throws(
 
 // ---- Verificación del evento del contrato de cobro
 {
-  const contract = "0x3333333333333333333333333333333333333333";
+  const contract = "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06";
   GOLD_CONFIG.contractAddress = contract;
   const word = (n) => BigInt(n).toString(16).padStart(64, "0");
   const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
@@ -153,6 +155,8 @@ assert.throws(
     () => verifyContractTx({ tx, receipt: { ...receipt, logs: [] }, pkg, buyerAddress: PLAYER }),
     /wrong_event/,
   );
+  // La integración de abajo simula la vía antigua de
+  // transferencia directa; en producción manda el contrato.
   GOLD_CONFIG.contractAddress = "";
 }
 

@@ -1,5 +1,5 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.146, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
+// (v0.147, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
 // cada paquete, máximo 1 compra por wallet y día UTC, tope
 // total de 240 de oro comprado al día).
 //
@@ -8,8 +8,8 @@
 // ni servidor de terceros) y espera el recibo; el oro se
 // acredita SOLO cuando el servidor propio (/api/gold en el
 // despliegue de Vercel, como /api/referrals) verifica la
-// transacción on-chain: recibo exitoso, destino (contrato de
-// cobro si está desplegado, si no la tesorería), monto exacto
+// transacción on-chain: recibo exitoso, destino (el contrato
+// de cobro GhorzunGoldShop, desplegado el 2026-12-21), monto exacto
 // del paquete en wei y remitente = wallet autenticada por la
 // firma de sesión. Idempotente por hash: el mismo
 // hash nunca acredita dos veces (el servidor guarda la compra y
@@ -215,10 +215,9 @@ export async function estimateTransferGasWei(
 }
 
 /** Firma y envía el pago nativo en ETH Sepolia con la wallet
- *  de extensión del navegador: al contrato de cobro si su
- *  dirección está configurada (aplica límites en cadena y
- *  reparte el 5% a quien refirió), si no transferencia
- *  directa a la tesorería. Devuelve el hash. La confirmación
+ *  de extensión del navegador: llamada buyGold(paquete,
+ *  referidor) al contrato de cobro desplegado (aplica límites
+ *  en cadena y reparte el 5% a quien refirió). Devuelve el hash. La confirmación
  *  explícita del jugador va antes (vista previa del juego) y
  *  la extensión muestra además la suya. */
 export async function payGoldPackage(

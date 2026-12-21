@@ -40,6 +40,15 @@
 // r3 en vez de cargarse del CDN al firmar, showWalletUIs
 // explícito y timeout visible de 60 s con reintento) también
 // es normal: +0,001 => 0.136.
+// La ronda de quitar Privy (2026-12-21: wallet de extensión
+// del navegador sin WalletConnect ni servidor de terceros,
+// identidad/partida/oro/referidos por dirección con migración
+// probada y contrato GhorzunGoldShop creado y probado) es
+// GRANDE: +0,01 => 0.146.
+// La ronda de conectar el contrato ya desplegado en Base
+// Sepolia (2026-12-21: buyGold(paquete, referidor) con la
+// wallet de extensión y acreditación verificando el evento
+// GoldPurchased, mismos límites) es normal: +0,001 => 0.147.
 //
 // Por qué el banner no apareció en 0.101 (diagnóstico
 // 2026-12-21): el comprobador nació en la propia 0.101, así que
@@ -58,7 +67,7 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.146";
+export const GAME_VERSION = "0.147";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

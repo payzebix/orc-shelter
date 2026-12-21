@@ -1,5 +1,5 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.146).
+// (función serverless de Vercel, v0.147).
 //
 // v0.146 (orden del usuario 2026-12-21): fuera el login por
 // correo con wallet embebida y su límite de usuarios. La
@@ -19,14 +19,15 @@
 // - intent: intención de compra antes de firmar; avisa si el
 //   límite diario ya no deja comprar ese paquete, sin cobrar.
 // - verify { txHash, packageId }: verifica el pago ON-CHAIN y
-//   solo entonces registra la compra acreditable. Sin contrato
-//   desplegado: transferencia NATIVA de ETH a la tesorería por
-//   el monto exacto del paquete (1 oro = 0,005 ETH) desde la
-//   wallet autenticada. Con contrato (contractAddress): llamada
-//   a buyGold del contrato de cobro con evento GoldPurchased
-//   del comprador/paquete/monto exactos; el contrato además
-//   aplica en cadena 1 paquete/día, tope 240/día y reparte el
-//   5% a quien refirió. Idempotente por hash en ambos casos.
+//   solo entonces registra la compra acreditable. Desde la
+//   v0.147 el contrato GhorzunGoldShop está DESPLEGADO en Base
+//   Sepolia (0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06,
+//   tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c,
+//   bloque 74790982): llamada a buyGold(paquete, referidor)
+//   con evento GoldPurchased del comprador/paquete/monto
+//   exactos; el contrato además aplica en cadena 1
+//   paquete/día, tope 240/día y reparte el 5% a quien refirió
+//   (95% tesorería). Idempotente por hash.
 // - confirmApplied { txHash }: la partida ya sumó el oro.
 // - syncBalance: libro mayor de oro en servidor (v0.134):
 //   compras verificadas suman; lo ganado jugando se acredita
@@ -37,8 +38,8 @@
 // LÍMITES (órdenes del usuario): cada paquete 1 vez por wallet
 // y día UTC y tope TOTAL de 240 de oro comprado al día entre
 // todos los paquetes; pagos de otro día o de más de 1 hora se
-// rechazan (anti-acaparamiento). Se aplican aquí y, cuando el
-// contrato esté desplegado, también en cadena.
+// rechazan (anti-acaparamiento). Se aplican aquí y también en
+// cadena por el contrato desplegado.
 //
 // EN TESTNET (sin dinero real): Base Sepolia (84532), ETH de
 // faucet y tesorería del dueño. Almacenamiento: Vercel Blob
@@ -60,10 +61,10 @@ const GOLD_CONFIG = {
   explorerUrl: "https://sepolia.basescan.org",
   treasury: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
   // Contrato de cobro y distribución GhorzunGoldShop (repo,
-  // contracts/): vacío = aún sin desplegar, compra por
-  // transferencia directa a la tesorería. Al desplegarlo se
-  // pega aquí la misma dirección que en gold-config.ts.
-  contractAddress: "",
+  // contracts/), desplegado en Base Sepolia el 2026-12-21
+  // (tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c,
+  // bloque 74790982). Misma dirección que en gold-config.ts.
+  contractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
   pricePerGoldEth: 0.005,
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1 },
