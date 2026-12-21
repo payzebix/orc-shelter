@@ -664,6 +664,19 @@ export interface GameState {
     built?: number;
     upgraded?: number;
     banished?: number;
+    /** Contadores de misiones (2026-12-21): oro ganado de verdad
+     *  (producción forja/taller + mercado + botín; NO recompensas
+     *  de misiones/objetivos, para que reclamar no alimente la
+     *  misión de ganar oro), sesiones de entrenamiento/estudio
+     *  completadas, vida curada en total y enemigos élite (NV2+)
+     *  y jefes (NV3) derrotados. Ausentes en partidas anteriores:
+     *  arrancan en 0 (las misiones usan base al empezar el
+     *  periodo, así que no hay progreso retroactivo). */
+    goldEarned?: number;
+    trained?: number;
+    healed?: number;
+    elitesWon?: number;
+    bossesWon?: number;
   };
   objectivesClaimed: string[];
   incident: Incident | null;
@@ -800,6 +813,7 @@ export function newGame(now: number): GameState {
       produced: { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 },
       builtTypes: ["cocina", "destileria", "generador", "dormitorio"],
       soldUnits: 0, incidentsWon: 0, equipped: 0, recruited: 0, built: 0, upgraded: 0,
+      goldEarned: 0, trained: 0, healed: 0, elitesWon: 0, bossesWon: 0,
     },
     objectivesClaimed: [],
     incident: null,
@@ -822,6 +836,29 @@ export function addGeneratedGold(s: GameState, amount: number) {
   if (amount > 0) {
     s.goldGeneratedTotal = (s.goldGeneratedTotal ?? 0) + amount;
   }
+}
+
+/** Oro ganado para la misión «gana oro»: producción de
+ *  forja/taller (incl. excedente convertido), ventas en el
+ *  mercado y botín de enemigos. Las recompensas de misiones y
+ *  objetivos NO cuentan: reclamar una misión no debe acercar
+ *  la siguiente (sin bucle). */
+export function addEarnedGold(s: GameState, amount: number) {
+  if (amount > 0) {
+    s.counters.goldEarned = (s.counters.goldEarned ?? 0) + amount;
+  }
+}
+
+/** Cura a un orco contando la vida realmente restaurada para la
+ *  misión de curar (enfermería, dormitorio, regeneración,
+ *  pociones y festín). Devuelve lo curado de verdad. */
+export function healOrc(s: GameState, orc: Orc, amount: number): number {
+  if (amount <= 0 || orc.down) return 0;
+  const actual = Math.min(Math.max(0, orc.maxHealth - orc.health), amount);
+  if (actual <= 0) return 0;
+  orc.health += actual;
+  s.counters.healed = (s.counters.healed ?? 0) + actual;
+  return actual;
 }
 
 /** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
@@ -879,6 +916,11 @@ export function ensureState(s: GameState): GameState {
   s.counters.produced.minerales ??= 0;
   s.counters.built ??= 0;
   s.counters.upgraded ??= 0;
+  s.counters.goldEarned ??= 0;
+  s.counters.trained ??= 0;
+  s.counters.healed ??= 0;
+  s.counters.elitesWon ??= 0;
+  s.counters.bossesWon ??= 0;
   s.candidates ??= [];
   s.upgrades ??= {};
   s.combatFx ??= [];
@@ -1756,6 +1798,7 @@ export function resolveTrainingHour(
   const current = orc.stats[stat] ?? 0;
   const gain = 1;
   orc.stats[stat] = current + gain;
+  s.counters.trained = (s.counters.trained ?? 0) + 1;
   logEvent(
     s,
     studying
@@ -2039,6 +2082,7 @@ export function tick(s: GameState, dt: number, now: number) {
   }
   s.resources.oro = Math.max(0, s.resources.oro + d.net.oro * min + overflowGold);
   addGeneratedGold(s, d.prod.oro * min + overflowGold);
+  addEarnedGold(s, d.prod.oro * min + overflowGold);
   s.overflowGoldPending = (s.overflowGoldPending ?? 0) + overflowGold;
   if (s.overflowGoldPending >= 1 && now - (s.lastOverflowLogAt ?? 0) > 10 * 60_000) {
     s.lastOverflowLogAt = now;
@@ -2101,10 +2145,7 @@ export function tick(s: GameState, dt: number, now: number) {
     if (!orc.down && room && room.type === "enfermeria" && arrived && !underAttack) {
       if (orc.medical === "recovering") {
         if (powered && !d.starved && orc.room !== null) {
-          orc.health = Math.min(
-            orc.maxHealth,
-            orc.health + min * infirmaryHealPerMin(s, orc.room, now),
-          );
+          healOrc(s, orc, min * infirmaryHealPerMin(s, orc.room, now));
         }
         if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
           const back = orc.returnRoom;
@@ -2129,16 +2170,13 @@ export function tick(s: GameState, dt: number, now: number) {
           }
         }
       } else if (powered && !orc.medical) {
-        orc.health = Math.min(
-          orc.maxHealth,
-          orc.health + min * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc),
-        );
+        healOrc(s, orc, min * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc));
       }
     }
     // Descanso en el dormitorio: solo presente y sin ataque (bajo
     // ataque nadie duerme: se levantan a luchar).
     if (!orc.down && !orc.medical && arrived && !underAttack && room?.type === "dormitorio") {
-      orc.health = Math.min(orc.maxHealth, orc.health + min * 0.8);
+      healOrc(s, orc, min * 0.8);
     }
 
     // Hambre / sed / regeneración. El caído no se cura solo ni
@@ -2148,7 +2186,7 @@ export function tick(s: GameState, dt: number, now: number) {
       if (hungry) orc.health -= min * 0.8;
       if (thirsty) orc.health -= min * 0.8;
       if (!hungry && !thirsty && orc.happiness > 60) {
-        orc.health = Math.min(orc.maxHealth, orc.health + min * 0.4);
+        healOrc(s, orc, min * 0.4);
       }
     }
     orc.health = orc.down ? 0 : clamp(orc.health, 1, orc.maxHealth);
@@ -2577,7 +2615,10 @@ export function tick(s: GameState, dt: number, now: number) {
       ) + (inc.stolenGold ?? 0);
       s.resources.oro += reward;
       addGeneratedGold(s, reward);
+      addEarnedGold(s, reward);
       s.counters.incidentsWon++;
+      if (level >= 2) s.counters.elitesWon = (s.counters.elitesWon ?? 0) + 1;
+      if (level === 3) s.counters.bossesWon = (s.counters.bossesWon ?? 0) + 1;
       logEvent(
         s,
         `Enemigo derrotado: ${ENEMIES[enemy].name.replace(/[¡!]/g, "")}${level === 3 ? " NV3 JEFE" : level === 2 ? " NV2" : ""}. Botín: +${reward} de oro.`,
@@ -2709,6 +2750,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     }
     s.resources.oro = Math.max(0, s.resources.oro + d.net.oro * step * OFFLINE_RATE);
     addGeneratedGold(s, d.prod.oro * step * OFFLINE_RATE);
+    addEarnedGold(s, d.prod.oro * step * OFFLINE_RATE);
 
     // Orcos: XP solo trabajando (sala con energía, no dormitorio)
     // al 50%, hambre/sed, curación y felicidad como en el tick.
@@ -2740,10 +2782,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       if (!orc.down && room && room.type === "enfermeria" && arrived) {
         if (orc.medical === "recovering") {
           if (powered && !d.starved && orc.room !== null) {
-            orc.health = Math.min(
-              orc.maxHealth,
-              orc.health + step * infirmaryHealPerMin(s, orc.room, simNow),
-            );
+            healOrc(s, orc, step * infirmaryHealPerMin(s, orc.room, simNow));
           }
           if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
             const back = orc.returnRoom;
@@ -2766,20 +2805,17 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
             }
           }
         } else if (powered && !orc.medical) {
-          orc.health = Math.min(
-            orc.maxHealth,
-            orc.health + step * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc),
-          );
+          healOrc(s, orc, step * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc));
         }
       }
       if (!orc.down && !orc.medical && arrived && room?.type === "dormitorio") {
-        orc.health = Math.min(orc.maxHealth, orc.health + step * 0.8);
+        healOrc(s, orc, step * 0.8);
       }
       if (!orc.down && !orc.medical) {
         if (hungry) orc.health -= step * 0.8;
         if (thirsty) orc.health -= step * 0.8;
         if (!hungry && !thirsty && orc.happiness > 60) {
-          orc.health = Math.min(orc.maxHealth, orc.health + step * 0.4);
+          healOrc(s, orc, step * 0.4);
         }
       }
       orc.health = orc.down ? 0 : clamp(orc.health, 1, orc.maxHealth);
@@ -2806,6 +2842,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   if (overflowGold > 0) {
     s.resources.oro += overflowGold;
     addGeneratedGold(s, overflowGold);
+    addEarnedGold(s, overflowGold);
     note("excedente", `Excedente sobre el almacén convertido en +${Math.floor(overflowGold)} de oro (25% del precio base).`);
   }
   const gains: Record<Resource, number> = {
@@ -3248,6 +3285,7 @@ export function useItem(
         const frac = item.id === "pocion_mayor" ? REVIVE_GREATER_FRAC : REVIVE_HEALTH_FRAC;
         orc.down = false;
         orc.health = Math.max(1, Math.ceil(orc.maxHealth * frac));
+        s.counters.healed = (s.counters.healed ?? 0) + orc.health;
         if (item.id === "pocion_mayor") {
           orc.happiness = Math.min(100, orc.happiness + 20);
         }
@@ -3270,10 +3308,7 @@ export function useItem(
         return { ok: false, msg: `${orc.name} ya está a plena salud.` };
       }
       consume();
-      orc.health = Math.min(
-        orc.maxHealth,
-        orc.health + (item.id === "pocion_mayor" ? 120 : 50),
-      );
+      healOrc(s, orc, item.id === "pocion_mayor" ? 120 : 50);
       if (item.id === "pocion_mayor") {
         orc.happiness = Math.min(100, orc.happiness + 20);
       }
@@ -3289,7 +3324,7 @@ export function useItem(
     for (const orc of s.orcs) {
       if (orc.down) continue; // el festín no revive caídos
       orc.happiness = Math.min(100, orc.happiness + 25);
-      orc.health = Math.min(orc.maxHealth, orc.health + 15);
+      healOrc(s, orc, 15);
     }
     logEvent(s, "Festín de la tribu: todos más felices y curados.");
     return { ok: true, msg: "¡Festín! Toda la tribu +25 de felicidad y +15 de salud." };
@@ -3350,6 +3385,7 @@ export function sellResource(
   s.resources[resource] -= sell;
   s.resources.oro += gold;
   addGeneratedGold(s, gold);
+  addEarnedGold(s, gold);
   s.counters.soldUnits += sell;
   return {
     ok: true,
@@ -3453,56 +3489,290 @@ export function claimObjective(s: GameState, id: string): ActionResult {
 }
 
 // ------------------------------------------------------------- misiones
-// Diarias (renuevan 00:00 UTC), semanales (lunes 00:00 UTC) y únicas
-// (OBJECTIVES). El progreso es el contador actual menos la base
-// guardada al empezar el periodo; al cambiar el día/semana UTC se
-// regeneran solas, entre el jugador cuando entre.
+// Diarias (5, renuevan 00:00 UTC), semanales (7, lunes 00:00 UTC)
+// y únicas (OBJECTIVES). Orden del usuario 2026-12-21: más
+// misiones y más difíciles según el nivel del jugador, para no
+// completarlas «en cada momento y rápido».
+//
+// Cómo escala: al empezar el periodo se fija una foto de la
+// fortaleza del refugio (nivel de jugador + orcos + salas) y con
+// ella la meta y la recompensa de cada misión (quedan guardadas
+// en la entrada: subir de nivel a mitad de periodo no cambia las
+// misiones en curso; el siguiente periodo ya sale más duro).
+//   fortaleza S = 1 + 0,35·(nivel−1) + 0,12·máx(0, orcos−6)
+//                   + 0,25·máx(0, salas−4)
+//   Nivel 1 (6 orcos, 4 salas): S = 1
+//   Nivel 10 (24 orcos, 12 salas): S ≈ 8,3
+//   Nivel 26 (61 orcos, 19 salas): S ≈ 20,1
+// Las metas de producción crecen como S^1,42 (la capacidad de
+// producción crece mucho más rápido que el nivel: de ~2/min de
+// comida al inicio a ~30/min en partida avanzada), así una misión
+// diaria de producción pasa de ~30 min (nivel 1) a ~3 h de
+// producción normal (nivel 26), y la semanal a ~15 h equivalentes
+// repartidas en la semana. Las metas de acción (enemigos, élites,
+// jefes, entrenar, reclutar…) crecen con S de forma lineal suave
+// porque su ritmo lo marcan los incidentes y las sesiones, no la
+// producción. La recompensa crece como S^0,55: el valor esperado
+// total es ~279 oro/día en nivel 1 (referencia de la auditoría:
+// ~298), ~1.014 en nivel 10 y ~1.654 en nivel 26, siempre una
+// fracción pequeña del oro que ya genera la partida (botín +
+// producción), para que las misiones no dominen la economía.
+// Simulación completa por nivel en MISSION_ARCHETYPES / /docs.
+//
+// Variedad: 16 tipos y nunca se repite tipo dentro del mismo set
+// (5 diarias y 7 semanales salen de tipos distintos). Un tipo
+// solo entra en el repertorio si es completable ahora (p. ej.
+// jefes NV3 solo si ya pueden salir, reclutar solo con radio y
+// cupo, construir solo si queda roca y nivel para excavar).
+// El progreso es el contador actual menos la base guardada al
+// empezar el periodo (la producción offline cuenta, como antes).
+//
+// Migración: las entradas del sistema anterior (4 diarias / 3
+// semanales, sin meta guardada) conservan su meta y recompensa
+// originales (LEGACY_MISSIONS) y su progreso; el set se completa
+// hasta 5/7 con misiones nuevas de tipos no repetidos, con base
+// en el momento de la migración (sin progreso retroactivo ni
+// recompensas duplicadas: lo ya reclamado sigue reclamado).
 
-export type MissionMetric =
-  | "comida" | "agua" | "minerales" | "oro" | "vendido"
-  | "incidentes" | "reclutados" | "equipados" | "construidas" | "mejoradas";
+export const MISSION_DAILY_COUNT = 5;
+export const MISSION_WEEKLY_COUNT = 7;
+/** Coeficientes de la fortaleza S (ver cabecera). */
+export const MISSION_STRENGTH = { perLevel: 0.35, perOrc: 0.12, perRoom: 0.25 };
+/** La recompensa escala como S^este exponente. */
+export const MISSION_REWARD_GROWTH = 0.55;
+/** Multiplicador de recompensa semanal sobre la diaria. */
+export const MISSION_WEEKLY_REWARD_MULT = 2.9;
+
+export type MissionType =
+  | "comida" | "agua" | "energia" | "minerales" | "oro_prod" | "oro_ganado"
+  | "vendido" | "enemigos" | "elite" | "jefe" | "entrenar" | "reclutar"
+  | "construir" | "mejorar" | "equipar" | "curar";
+export type MissionPeriod = "daily" | "weekly";
 
 export interface MissionDef {
-  id: string;
-  metric: MissionMetric;
-  target: number;
-  reward: number;
-  text: string;
+  type: MissionType;
+  /** Plantillas ES con {n} (meta) y {s} (plural). */
+  textDaily: string;
+  textWeekly: string;
+  /** Meta diaria con S=1 (tipos de producción/venta/curación). */
+  baseTarget: number;
+  /** La meta diaria crece como S^growth. */
+  growth: number;
+  /** Meta semanal = meta diaria x este factor (tipos de escala). */
+  weeklyMult: number;
+  /** Recompensa diaria con S=1. */
+  baseReward: number;
 }
 
-// Recompensas reducidas 2026-12-21 (diarias x0,6, semanales
-// x0,7): antes las misiones daban ~469 oro/día de valor esperado
-// y dominaban el oro temprano; ahora ~299 y producir importa.
-export const DAILY_MISSIONS: MissionDef[] = [
-  { id: "d_comida", metric: "comida", target: 60, reward: 36, text: "Produce 60 de comida hoy" },
-  { id: "d_agua", metric: "agua", target: 60, reward: 36, text: "Produce 60 de agua hoy" },
-  { id: "d_vender", metric: "vendido", target: 20, reward: 30, text: "Vende 20 unidades en el mercado hoy" },
-  { id: "d_incidente", metric: "incidentes", target: 1, reward: 60, text: "Derrota 1 enemigo hoy" },
-  { id: "d_construir", metric: "construidas", target: 1, reward: 48, text: "Construye 1 sala hoy" },
-  { id: "d_mejorar", metric: "mejoradas", target: 1, reward: 48, text: "Mejora 1 sala hoy" },
-  { id: "d_minerales", metric: "minerales", target: 30, reward: 54, text: "Extrae 30 minerales hoy" },
-  { id: "d_oro", metric: "oro", target: 40, reward: 42, text: "Produce 40 de oro (forja/taller) hoy" },
-  { id: "d_equipar", metric: "equipados", target: 1, reward: 36, text: "Equipa 1 ítem hoy" },
-  { id: "d_reclutar", metric: "reclutados", target: 1, reward: 60, text: "Acepta 1 candidato de la radio hoy" },
+export const MISSION_POOL: MissionDef[] = [
+  { type: "comida", textDaily: "Produce {n} de comida hoy", textWeekly: "Produce {n} de comida esta semana", baseTarget: 70, growth: 1.42, weeklyMult: 5, baseReward: 30 },
+  { type: "agua", textDaily: "Produce {n} de agua hoy", textWeekly: "Produce {n} de agua esta semana", baseTarget: 70, growth: 1.42, weeklyMult: 5, baseReward: 30 },
+  { type: "energia", textDaily: "Produce {n} de energía hoy", textWeekly: "Produce {n} de energía esta semana", baseTarget: 45, growth: 1.42, weeklyMult: 5, baseReward: 30 },
+  { type: "minerales", textDaily: "Extrae {n} minerales hoy", textWeekly: "Extrae {n} minerales esta semana", baseTarget: 28, growth: 1.42, weeklyMult: 5, baseReward: 38 },
+  { type: "oro_prod", textDaily: "Produce {n} de oro (forja/taller) hoy", textWeekly: "Produce {n} de oro (forja/taller) esta semana", baseTarget: 30, growth: 1.42, weeklyMult: 5, baseReward: 36 },
+  { type: "oro_ganado", textDaily: "Gana {n} de oro (producción, mercado y botín) hoy", textWeekly: "Gana {n} de oro (producción, mercado y botín) esta semana", baseTarget: 320, growth: 1.42, weeklyMult: 5, baseReward: 38 },
+  { type: "vendido", textDaily: "Vende {n} unidades en el mercado hoy", textWeekly: "Vende {n} unidades en el mercado esta semana", baseTarget: 45, growth: 1.35, weeklyMult: 5, baseReward: 28 },
+  { type: "enemigos", textDaily: "Derrota {n} enemigo{s} hoy", textWeekly: "Derrota {n} enemigo{s} esta semana", baseTarget: 2, growth: 0, weeklyMult: 5, baseReward: 40 },
+  { type: "elite", textDaily: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 hoy", textWeekly: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 esta semana", baseTarget: 2, growth: 0, weeklyMult: 5, baseReward: 55 },
+  { type: "jefe", textDaily: "Derrota {n} jefe{s} NV3 hoy", textWeekly: "Derrota {n} jefe{s} NV3 esta semana", baseTarget: 1, growth: 0, weeklyMult: 4, baseReward: 70 },
+  { type: "entrenar", textDaily: "Termina {n} entrenamiento{s} o estudio{s} hoy", textWeekly: "Termina {n} entrenamiento{s} o estudio{s} esta semana", baseTarget: 1, growth: 0, weeklyMult: 4, baseReward: 40 },
+  { type: "reclutar", textDaily: "Acepta {n} candidato{s} de la radio hoy", textWeekly: "Acepta {n} candidato{s} de la radio esta semana", baseTarget: 1, growth: 0, weeklyMult: 3, baseReward: 50 },
+  { type: "construir", textDaily: "Construye {n} sala{s} hoy", textWeekly: "Construye {n} sala{s} esta semana", baseTarget: 1, growth: 0, weeklyMult: 2, baseReward: 45 },
+  { type: "mejorar", textDaily: "Mejora {n} sala{s} hoy", textWeekly: "Mejora {n} sala{s} esta semana", baseTarget: 1, growth: 0, weeklyMult: 2, baseReward: 45 },
+  { type: "equipar", textDaily: "Equipa {n} ítem{s} hoy", textWeekly: "Equipa {n} ítem{s} esta semana", baseTarget: 1, growth: 0, weeklyMult: 2, baseReward: 32 },
+  { type: "curar", textDaily: "Cura {n} de vida a tus orcos hoy", textWeekly: "Cura {n} de vida a tus orcos esta semana", baseTarget: 70, growth: 1.15, weeklyMult: 5, baseReward: 35 },
 ];
 
-export const WEEKLY_MISSIONS: MissionDef[] = [
-  { id: "w_comida", metric: "comida", target: 600, reward: 245, text: "Produce 600 de comida esta semana" },
-  { id: "w_agua", metric: "agua", target: 600, reward: 245, text: "Produce 600 de agua esta semana" },
-  { id: "w_vender", metric: "vendido", target: 200, reward: 210, text: "Vende 200 unidades en el mercado esta semana" },
-  { id: "w_incidentes", metric: "incidentes", target: 5, reward: 350, text: "Derrota 5 enemigos esta semana" },
-  { id: "w_construir", metric: "construidas", target: 3, reward: 280, text: "Construye 3 salas esta semana" },
-  { id: "w_mejorar", metric: "mejoradas", target: 3, reward: 280, text: "Mejora 3 salas esta semana" },
-  { id: "w_minerales", metric: "minerales", target: 300, reward: 315, text: "Extrae 300 minerales esta semana" },
-  { id: "w_oro", metric: "oro", target: 400, reward: 280, text: "Produce 400 de oro (forja/taller) esta semana" },
-  { id: "w_equipar", metric: "equipados", target: 3, reward: 210, text: "Equipa 3 ítems esta semana" },
-  { id: "w_reclutar", metric: "reclutados", target: 2, reward: 350, text: "Acepta 2 candidatos de la radio esta semana" },
-];
+export function missionDef(type: MissionType): MissionDef {
+  return MISSION_POOL.find((d) => d.type === type) ?? MISSION_POOL[0]!;
+}
+
+/** Texto ES de una misión con su meta ya fijada. */
+export function formatMissionText(
+  def: MissionDef, period: MissionPeriod, target: number,
+): string {
+  const template = period === "daily" ? def.textDaily : def.textWeekly;
+  return template
+    .replace("{n}", target.toLocaleString("es-ES"))
+    .replaceAll("{s}", target === 1 ? "" : "s");
+}
+
+/** Fortaleza del refugio para escalar misiones (ver cabecera). */
+export function missionStrengthFor(level: number, orcs: number, rooms: number): number {
+  return (
+    1 +
+    MISSION_STRENGTH.perLevel * Math.max(0, level - 1) +
+    MISSION_STRENGTH.perOrc * Math.max(0, orcs - 6) +
+    MISSION_STRENGTH.perRoom * Math.max(0, rooms - 4)
+  );
+}
+export function missionStrength(s: GameState): number {
+  return missionStrengthFor(
+    playerLevel(s), s.orcs.length, s.cells.filter(Boolean).length,
+  );
+}
+
+/** Topes por disponibilidad real al fijar la meta (roca libre,
+ *  mejoras posibles, cupo de dormitorio). */
+export interface MissionCaps {
+  emptyCells: number;
+  possibleUpgrades: number;
+  capHeadroom: number;
+}
+export function missionCaps(s: GameState): MissionCaps {
+  const cap =
+    START.cap +
+    s.cells.reduce(
+      (a, r) => a + (r && !r.ruined && r.type === "dormitorio" ? 4 * r.level : 0),
+      0,
+    );
+  return {
+    emptyCells: s.cells.filter((r) => !r).length,
+    possibleUpgrades: s.cells.reduce(
+      (a, r) => a + (r && !r.ruined ? Math.max(0, ROOM_MAX_LEVEL - r.level) : 0),
+      0,
+    ),
+    capHeadroom: Math.max(0, cap - s.orcs.length),
+  };
+}
+
+function roundMissionTarget(n: number): number {
+  if (n >= 1000) return Math.round(n / 50) * 50;
+  if (n >= 200) return Math.round(n / 10) * 10;
+  if (n >= 50) return Math.round(n / 5) * 5;
+  return Math.max(1, Math.round(n));
+}
+
+/** Meta de una misión según la fortaleza S al empezar el periodo.
+ *  Producción/venta/curación: base x S^growth (semanal x5). Acción:
+ *  fórmulas lineales suaves con S (el ritmo lo marcan incidentes,
+ *  sesiones y cupo, no la producción). */
+export function missionTarget(
+  def: MissionDef, period: MissionPeriod, strength: number,
+  caps?: MissionCaps,
+): number {
+  const S = Math.max(1, strength);
+  const weekly = period === "weekly";
+  switch (def.type) {
+    case "enemigos": {
+      const daily = Math.max(2, Math.round(1.5 + 0.65 * S));
+      return weekly ? daily * def.weeklyMult : daily;
+    }
+    case "elite": {
+      const daily = Math.max(2, Math.round(1 + 0.4 * S));
+      return weekly ? daily * def.weeklyMult : daily;
+    }
+    case "jefe": {
+      const daily = S >= 14 ? 2 : 1;
+      return weekly ? daily * def.weeklyMult : daily;
+    }
+    case "entrenar": {
+      const daily = Math.max(1, Math.round(0.6 + 0.28 * S));
+      return weekly ? daily * def.weeklyMult : daily;
+    }
+    case "reclutar": {
+      const daily = Math.max(1, Math.round(0.5 + 0.12 * S));
+      if (!weekly) {
+        return caps ? Math.max(1, Math.min(daily, caps.capHeadroom + 2)) : daily;
+      }
+      const wanted = Math.min(8, daily * def.weeklyMult);
+      return caps ? Math.max(1, Math.min(wanted, caps.capHeadroom + 6)) : wanted;
+    }
+    case "construir": {
+      if (!weekly) return 1;
+      const wanted = S >= 12 ? 3 : 2;
+      return caps ? Math.max(1, Math.min(wanted, caps.emptyCells)) : wanted;
+    }
+    case "mejorar": {
+      if (!weekly) return 1;
+      const wanted = S >= 12 ? 3 : 2;
+      return caps ? Math.max(1, Math.min(wanted, caps.possibleUpgrades)) : wanted;
+    }
+    case "equipar":
+      return weekly ? (S >= 12 ? 3 : 2) : 1;
+    default: {
+      const daily = def.baseTarget * Math.pow(S, def.growth);
+      return roundMissionTarget(weekly ? daily * def.weeklyMult : daily);
+    }
+  }
+}
+
+/** Recompensa según la fortaleza S: base x S^0,55 (semanal x2,9). */
+export function missionReward(
+  def: MissionDef, period: MissionPeriod, strength: number,
+): number {
+  const S = Math.max(1, strength);
+  const base = def.baseReward * Math.pow(S, MISSION_REWARD_GROWTH);
+  return Math.max(1, Math.round(period === "weekly" ? base * MISSION_WEEKLY_REWARD_MULT : base));
+}
+
+/** ¿Es completable este tipo de misión en la partida actual?
+ *  Solo los tipos completables entran en el repertorio del set. */
+export function missionAvailable(s: GameState, type: MissionType): boolean {
+  const hasRoom = (t: RoomType) =>
+    s.cells.some((r) => r && !r.ruined && r.type === t);
+  const roomsBuilt = s.cells.filter(Boolean).length;
+  switch (type) {
+    case "comida": return hasRoom("cocina") || hasRoom("granja");
+    case "agua": return hasRoom("destileria");
+    case "energia": return hasRoom("generador");
+    case "minerales": return hasRoom("mina");
+    case "oro_prod": return hasRoom("taller") || (hasRoom("forja") && hasRoom("mina"));
+    case "enemigos": return s.orcs.length >= 4;
+    case "elite":
+      return enemyLevelChances(roomsBuilt, s.orcs.length, playerLevel(s)).p2 > 0;
+    case "jefe":
+      return enemyLevelChances(roomsBuilt, s.orcs.length, playerLevel(s)).p3 > 0;
+    case "entrenar":
+      return s.cells.some(
+        (r) =>
+          r && !r.ruined && isTrainingRoom(r.type) &&
+          s.orcs.some((o) => !o.down && !o.medical && canTrain(o, r.type as "entrenamiento" | "biblioteca", r.level)),
+      );
+    case "reclutar":
+      return hasRoom("radio") && missionCaps(s).capHeadroom >= 1;
+    case "construir":
+      return missionCaps(s).emptyCells >= 1 && playerLevel(s) >= digRequiredLevel(s);
+    case "mejorar":
+      return missionCaps(s).possibleUpgrades >= 1;
+    case "curar":
+      return hasRoom("enfermeria");
+    default:
+      return true; // oro_ganado, vendido, equipar: siempre
+  }
+}
+
+function metricValue(s: GameState, type: MissionType): number {
+  switch (type) {
+    case "comida": return s.counters.produced.comida;
+    case "agua": return s.counters.produced.agua;
+    case "energia": return s.counters.produced.energia;
+    case "minerales": return s.counters.produced.minerales ?? 0;
+    case "oro_prod": return s.counters.produced.oro;
+    case "oro_ganado": return s.counters.goldEarned ?? 0;
+    case "vendido": return s.counters.soldUnits;
+    case "enemigos": return s.counters.incidentsWon;
+    case "elite": return s.counters.elitesWon ?? 0;
+    case "jefe": return s.counters.bossesWon ?? 0;
+    case "entrenar": return s.counters.trained ?? 0;
+    case "reclutar": return s.counters.recruited;
+    case "construir": return s.counters.built ?? 0;
+    case "mejorar": return s.counters.upgraded ?? 0;
+    case "equipar": return s.counters.equipped;
+    case "curar": return s.counters.healed ?? 0;
+  }
+}
 
 export interface MissionEntry {
   id: string;
   baseline: number;
   claimed: boolean;
+  /** Tipo, meta y recompensa fijados al crear la entrada.
+   *  Ausentes en entradas del sistema anterior (ver
+   *  LEGACY_MISSIONS): conservan su meta/recompensa originales. */
+  type?: MissionType;
+  target?: number;
+  reward?: number;
 }
 export interface MissionsState {
   dayKey: string;
@@ -3510,21 +3780,43 @@ export interface MissionsState {
   daily: MissionEntry[];
   weekly: MissionEntry[];
 }
-export type MissionPeriod = "daily" | "weekly";
 
-function metricValue(s: GameState, metric: MissionMetric): number {
-  switch (metric) {
-    case "comida": return s.counters.produced.comida;
-    case "agua": return s.counters.produced.agua;
-    case "minerales": return s.counters.produced.minerales ?? 0;
-    case "oro": return s.counters.produced.oro;
-    case "vendido": return s.counters.soldUnits;
-    case "incidentes": return s.counters.incidentsWon;
-    case "reclutados": return s.counters.recruited;
-    case "equipados": return s.counters.equipped;
-    case "construidas": return s.counters.built ?? 0;
-    case "mejoradas": return s.counters.upgraded ?? 0;
-  }
+/** Misiones del sistema anterior (hasta 2026-12-21): las que ya
+ *  estén en curso conservan meta y recompensa exactas y su
+ *  progreso; no se pierden ni se duplican al migrar. */
+export const LEGACY_MISSIONS: Record<
+  string, { type: MissionType; target: number; reward: number }
+> = {
+  d_comida: { type: "comida", target: 60, reward: 36 },
+  d_agua: { type: "agua", target: 60, reward: 36 },
+  d_vender: { type: "vendido", target: 20, reward: 30 },
+  d_incidente: { type: "enemigos", target: 1, reward: 60 },
+  d_construir: { type: "construir", target: 1, reward: 48 },
+  d_mejorar: { type: "mejorar", target: 1, reward: 48 },
+  d_minerales: { type: "minerales", target: 30, reward: 54 },
+  d_oro: { type: "oro_prod", target: 40, reward: 42 },
+  d_equipar: { type: "equipar", target: 1, reward: 36 },
+  d_reclutar: { type: "reclutar", target: 1, reward: 60 },
+  w_comida: { type: "comida", target: 600, reward: 245 },
+  w_agua: { type: "agua", target: 600, reward: 245 },
+  w_vender: { type: "vendido", target: 200, reward: 210 },
+  w_incidentes: { type: "enemigos", target: 5, reward: 350 },
+  w_construir: { type: "construir", target: 3, reward: 280 },
+  w_mejorar: { type: "mejorar", target: 3, reward: 280 },
+  w_minerales: { type: "minerales", target: 300, reward: 315 },
+  w_oro: { type: "oro_prod", target: 400, reward: 280 },
+  w_equipar: { type: "equipar", target: 3, reward: 210 },
+  w_reclutar: { type: "reclutar", target: 2, reward: 350 },
+};
+
+function entryType(entry: MissionEntry): MissionType | null {
+  return entry.type ?? LEGACY_MISSIONS[entry.id]?.type ?? null;
+}
+function entryTarget(entry: MissionEntry): number {
+  return entry.target ?? LEGACY_MISSIONS[entry.id]?.target ?? 1;
+}
+function entryReward(entry: MissionEntry): number {
+  return entry.reward ?? LEGACY_MISSIONS[entry.id]?.reward ?? 0;
 }
 
 /** Clave del día UTC (YYYY-MM-DD). */
@@ -3546,9 +3838,12 @@ export function nextWeeklyReset(now: number): number {
   return Date.parse(`${utcWeekKey(now)}T00:00:00Z`) + 7 * 86_400_000;
 }
 
-/** Selección determinista del periodo: mismas misiones todo el
- *  día/semana, distintas al siguiente. */
-function pickMissions(pool: MissionDef[], key: string, count: number): MissionDef[] {
+/** Selección determinista del periodo entre los tipos
+ *  completables: mismas misiones todo el día/semana, distintas
+ *  al siguiente, y nunca dos del mismo tipo en el set. */
+function pickMissionTypes(
+  available: MissionType[], key: string, count: number,
+): MissionType[] {
   let seed = 2166136261;
   for (let i = 0; i < key.length; i++) {
     seed ^= key.charCodeAt(i);
@@ -3559,7 +3854,7 @@ function pickMissions(pool: MissionDef[], key: string, count: number): MissionDe
     seed ^= seed >>> 13;
     return (seed >>> 0) / 4294967296;
   };
-  const copy = [...pool];
+  const copy = [...available];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
     [copy[i], copy[j]] = [copy[j]!, copy[i]!];
@@ -3567,15 +3862,61 @@ function pickMissions(pool: MissionDef[], key: string, count: number): MissionDe
   return copy.slice(0, count);
 }
 
-function freshEntries(s: GameState, pool: MissionDef[], key: string, count: number): MissionEntry[] {
-  return pickMissions(pool, key, count).map((def) => ({
-    id: def.id,
-    baseline: metricValue(s, def.metric),
+function makeEntry(
+  s: GameState, period: MissionPeriod, type: MissionType,
+  strength: number, caps: MissionCaps,
+): MissionEntry {
+  const def = missionDef(type);
+  return {
+    id: `${period === "daily" ? "d" : "w"}_${type}`,
+    type,
+    baseline: metricValue(s, type),
     claimed: false,
-  }));
+    target: missionTarget(def, period, strength, caps),
+    reward: missionReward(def, period, strength),
+  };
 }
 
-/** Crea/renueva las misiones si cambió el día o la semana UTC. */
+function freshEntries(
+  s: GameState, period: MissionPeriod, key: string, count: number,
+): MissionEntry[] {
+  const available = MISSION_POOL
+    .map((d) => d.type)
+    .filter((type) => missionAvailable(s, type));
+  const strength = missionStrength(s);
+  const caps = missionCaps(s);
+  return pickMissionTypes(available, `${period}:${key}`, count).map((type) =>
+    makeEntry(s, period, type, strength, caps),
+  );
+}
+
+/** Completa el set hasta 5 diarias / 7 semanales con tipos no
+ *  repetidos y completables. Es la migración del sistema
+ *  anterior (4/3 -> 5/7 sin perder las en curso) y también
+ *  cubre el caso de desbloquear tipos a mitad de periodo si el
+ *  set quedó corto por falta de tipos completables. */
+function topUpMissions(s: GameState, period: MissionPeriod, key: string) {
+  const m = s.missions!;
+  const wanted = period === "daily" ? MISSION_DAILY_COUNT : MISSION_WEEKLY_COUNT;
+  const entries = m[period];
+  if (entries.length >= wanted) return;
+  const present = new Set(
+    entries.map(entryType).filter((t): t is MissionType => t !== null),
+  );
+  const available = MISSION_POOL
+    .map((d) => d.type)
+    .filter((type) => !present.has(type) && missionAvailable(s, type));
+  if (!available.length) return;
+  const strength = missionStrength(s);
+  const caps = missionCaps(s);
+  for (const type of pickMissionTypes(available, `${period}:${key}:topup`, wanted - entries.length)) {
+    entries.push(makeEntry(s, period, type, strength, caps));
+  }
+}
+
+/** Crea/renueva las misiones si cambió el día o la semana UTC
+ *  (diarias 00:00 UTC, semanales lunes 00:00 UTC) y completa el
+ *  set a 5/7 si viene del sistema anterior. */
 export function ensureMissions(s: GameState, now: number): MissionsState {
   ensureState(s);
   const dayKey = utcDayKey(now);
@@ -3583,26 +3924,31 @@ export function ensureMissions(s: GameState, now: number): MissionsState {
   if (!s.missions) {
     s.missions = {
       dayKey, weekKey,
-      daily: freshEntries(s, DAILY_MISSIONS, dayKey, 4),
-      weekly: freshEntries(s, WEEKLY_MISSIONS, weekKey, 3),
+      daily: freshEntries(s, "daily", dayKey, MISSION_DAILY_COUNT),
+      weekly: freshEntries(s, "weekly", weekKey, MISSION_WEEKLY_COUNT),
     };
     return s.missions;
   }
   if (s.missions.dayKey !== dayKey) {
     s.missions.dayKey = dayKey;
-    s.missions.daily = freshEntries(s, DAILY_MISSIONS, dayKey, 4);
+    s.missions.daily = freshEntries(s, "daily", dayKey, MISSION_DAILY_COUNT);
   }
   if (s.missions.weekKey !== weekKey) {
     s.missions.weekKey = weekKey;
-    s.missions.weekly = freshEntries(s, WEEKLY_MISSIONS, weekKey, 3);
+    s.missions.weekly = freshEntries(s, "weekly", weekKey, MISSION_WEEKLY_COUNT);
   }
+  topUpMissions(s, "daily", dayKey);
+  topUpMissions(s, "weekly", weekKey);
   return s.missions;
 }
 
 export interface ActiveMission {
+  id: string;
   def: MissionDef;
+  type: MissionType;
   cur: number;
   target: number;
+  reward: number;
   claimed: boolean;
   done: boolean;
 }
@@ -3611,12 +3957,21 @@ export function activeMissions(
   s: GameState, period: MissionPeriod, now: number,
 ): ActiveMission[] {
   const m = ensureMissions(s, now);
-  const pool = period === "daily" ? DAILY_MISSIONS : WEEKLY_MISSIONS;
   return m[period].flatMap((entry) => {
-    const def = pool.find((d) => d.id === entry.id);
-    if (!def) return [];
-    const cur = Math.max(0, Math.floor(metricValue(s, def.metric) - entry.baseline));
-    return [{ def, cur, target: def.target, claimed: entry.claimed, done: cur >= def.target }];
+    const type = entryType(entry);
+    if (!type) return [];
+    const target = entryTarget(entry);
+    const cur = Math.max(0, Math.floor(metricValue(s, type) - entry.baseline));
+    return [{
+      id: entry.id,
+      def: missionDef(type),
+      type,
+      cur,
+      target,
+      reward: entryReward(entry),
+      claimed: entry.claimed,
+      done: cur >= target,
+    }];
   });
 }
 
@@ -3625,17 +3980,21 @@ export function claimMission(
 ): ActionResult {
   const m = ensureMissions(s, now);
   const entry = m[period].find((e) => e.id === id);
-  const pool = period === "daily" ? DAILY_MISSIONS : WEEKLY_MISSIONS;
-  const def = pool.find((d) => d.id === id);
-  if (!entry || !def) return { ok: false, msg: "Misión no encontrada." };
+  const type = entry ? entryType(entry) : null;
+  if (!entry || !type) return { ok: false, msg: "Misión no encontrada." };
   if (entry.claimed) return { ok: false, msg: "Ya reclamado." };
-  const cur = metricValue(s, def.metric) - entry.baseline;
-  if (cur < def.target) return { ok: false, msg: "Misión aún no cumplida." };
+  const target = entryTarget(entry);
+  const reward = entryReward(entry);
+  const cur = metricValue(s, type) - entry.baseline;
+  if (cur < target) return { ok: false, msg: "Misión aún no cumplida." };
   entry.claimed = true;
-  s.resources.oro += def.reward;
-  addGeneratedGold(s, def.reward);
-  logEvent(s, `Misión cumplida: ${def.text} (+${def.reward} oro).`);
-  return { ok: true, msg: `+${def.reward} de oro por la misión.` };
+  s.resources.oro += reward;
+  addGeneratedGold(s, reward);
+  logEvent(
+    s,
+    `Misión cumplida: ${formatMissionText(missionDef(type), period, target)} (+${reward} oro).`,
+  );
+  return { ok: true, msg: `+${reward} de oro por la misión.` };
 }
 
 /** Misiones diarias+semanales listas para reclamar. */
@@ -3645,4 +4004,128 @@ export function claimableMissions(s: GameState, now: number): number {
       acc + activeMissions(s, period, now).filter((m) => m.done && !m.claimed).length,
     0,
   );
+}
+
+// ------------------------------------------------- simulación de misiones
+// Arquetipos de producción normal para /docs y constants.json:
+// cuánto tardaría un jugador de nivel 1, 10 y 26 en completar
+// cada tipo de misión y el set completo (las misiones del set
+// avanzan EN PARALELO, así que el set tarda lo que su misión más
+// lenta; la producción offline cuenta como equivalente activo:
+// 3 h al 50% = 1,5 h). Tasas por hora de juego activo con la
+// partida típica de ese nivel (salas/orcos/stats normales, sin
+// optimizar al extremo ni gastar reservas acumuladas).
+
+export interface MissionArchetype {
+  level: number;
+  orcs: number;
+  rooms: number;
+  caps: MissionCaps;
+  /** Tipos completables en ese arquetipo. */
+  available: MissionType[];
+  /** Ritmo normal por hora activa de cada tipo. */
+  ratesPerHour: Partial<Record<MissionType, number>>;
+  /** Descripción del arquetipo (ES/EN) para /docs. */
+  desc: { es: string; en: string };
+}
+
+const ALL_MISSION_TYPES = MISSION_POOL.map((d) => d.type);
+
+export const MISSION_ARCHETYPES: MissionArchetype[] = [
+  {
+    level: 1, orcs: 6, rooms: 4,
+    caps: { emptyCells: 17, possibleUpgrades: 16, capHeadroom: 2 },
+    available: ["comida", "agua", "energia", "oro_ganado", "vendido", "enemigos", "construir", "mejorar", "equipar"],
+    ratesPerHour: {
+      comida: 127, agua: 127, energia: 81, oro_ganado: 780, vendido: 90,
+      enemigos: 10, construir: 4, mejorar: 4, equipar: 4,
+    },
+    desc: {
+      es: "Inicio: cocina, destilería, generador y dormitorio nv1, 6 orcos. Comida/agua ~2,1/min, energía ~1,35/min, botín ~70 por enemigo cada ~5,5 min.",
+      en: "Start: lv1 kitchen, distillery, generator and dormitory, 6 orcs. Food/water ~2.1/min, energy ~1.35/min, ~70 loot per enemy every ~5.5 min.",
+    },
+  },
+  {
+    level: 10, orcs: 24, rooms: 12,
+    caps: { emptyCells: 9, possibleUpgrades: 24, capHeadroom: 4 },
+    available: ALL_MISSION_TYPES,
+    ratesPerHour: {
+      comida: 558, agua: 540, energia: 480, minerales: 300, oro_prod: 210,
+      oro_ganado: 4320, vendido: 600, enemigos: 10, elite: 5.4, jefe: 0.92,
+      entrenar: 4.3, reclutar: 6, construir: 2, mejorar: 2, equipar: 2,
+      curar: 858,
+    },
+    desc: {
+      es: "Media: 12 salas nv2-3, 24 orcos. Comida ~9,3/min, oro de taller/forja ~3,5/min, botín medio ~374 por enemigo (élite 45%, jefe 9%).",
+      en: "Mid game: 12 rooms lv2-3, 24 orcs. Food ~9.3/min, workshop/forge gold ~3.5/min, ~374 average loot per enemy (elite 45%, boss 9%).",
+    },
+  },
+  {
+    level: 26, orcs: 61, rooms: 19,
+    caps: { emptyCells: 2, possibleUpgrades: 20, capHeadroom: 3 },
+    available: ALL_MISSION_TYPES,
+    ratesPerHour: {
+      comida: 1800, agua: 1800, energia: 1440, minerales: 740, oro_prod: 720,
+      oro_ganado: 8640, vendido: 1800, enemigos: 10, elite: 6.3, jefe: 1.8,
+      entrenar: 5.1, reclutar: 10, construir: 1, mejorar: 1, equipar: 1,
+      curar: 1300,
+    },
+    desc: {
+      es: "Avanzada: 19 salas nv3-5, 61 orcos. Comida/agua ~30/min, oro de forja/taller ~12/min, botín medio ~730 por enemigo (élite 45%, jefe 18%).",
+      en: "Late game: 19 rooms lv3-5, 61 orcs. Food/water ~30/min, forge/workshop gold ~12/min, ~730 average loot per enemy (elite 45%, boss 18%).",
+    },
+  },
+];
+
+export interface MissionSimulationRow {
+  level: number;
+  orcs: number;
+  rooms: number;
+  strength: number;
+  /** Meta y horas estimadas por tipo (solo tipos completables). */
+  daily: Partial<Record<MissionType, { target: number; hours: number }>>;
+  weekly: Partial<Record<MissionType, { target: number; hours: number }>>;
+  /** Horas equivalentes del set completo (misión más lenta,
+   *  porque todas avanzan en paralelo). */
+  dailySetHours: number;
+  weeklySetHours: number;
+  /** Oro/día esperado si se completa todo (diarias + semanales/7),
+   *  con la recompensa media del repertorio completable. */
+  expectedGoldPerDay: number;
+}
+
+export function missionSimulation(): MissionSimulationRow[] {
+  return MISSION_ARCHETYPES.map((a) => {
+    const strength = missionStrengthFor(a.level, a.orcs, a.rooms);
+    const build = (period: MissionPeriod) => {
+      const out: MissionSimulationRow["daily"] = {};
+      for (const type of a.available) {
+        const target = missionTarget(missionDef(type), period, strength, a.caps);
+        const rate = a.ratesPerHour[type] ?? 1;
+        out[type] = { target, hours: target / rate };
+      }
+      return out;
+    };
+    const daily = build("daily");
+    const weekly = build("weekly");
+    const setHours = (set: MissionSimulationRow["daily"]) =>
+      Math.max(...Object.values(set).map((v) => v?.hours ?? 0));
+    const avgReward = (period: MissionPeriod) =>
+      a.available.reduce(
+        (acc, type) => acc + missionReward(missionDef(type), period, strength),
+        0,
+      ) / a.available.length;
+    return {
+      level: a.level,
+      orcs: a.orcs,
+      rooms: a.rooms,
+      strength,
+      daily,
+      weekly,
+      dailySetHours: setHours(daily),
+      weeklySetHours: setHours(weekly),
+      expectedGoldPerDay:
+        avgReward("daily") * MISSION_DAILY_COUNT + avgReward("weekly") * MISSION_WEEKLY_COUNT / 7,
+    };
+  });
 }

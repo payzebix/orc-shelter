@@ -5,8 +5,10 @@
 // demolición), que se traducen por patrones sin tocar la lógica.
 
 import {
-  DAILY_MISSIONS, ENEMY_ATTACKS, OBJECTIVES, RESOURCE_NAMES, ROOMS, SHOP, STAT_NAMES, WEEKLY_MISSIONS,
-  type EnemyLevel, type EnemyType, type IncidentType, type Resource, type RoomType, type Stat,
+  ENEMY_ATTACKS, MISSION_POOL, OBJECTIVES, RESOURCE_NAMES, ROOMS, SHOP, STAT_NAMES,
+  formatMissionText, missionDef,
+  type EnemyLevel, type EnemyType, type IncidentType, type MissionPeriod,
+  type MissionType, type Resource, type RoomType, type Stat,
 } from "./engine";
 
 export type Lang = "en" | "es";
@@ -272,9 +274,17 @@ const STR: Record<Lang, Record<string, string>> = {
     tabDaily: "DAILY",
     tabWeekly: "WEEKLY",
     tabUnique: "ONE-TIME",
-    dailyReset: "New daily quests at 00:00 UTC (in {time})",
-    weeklyReset: "New weekly quests Monday 00:00 UTC (in {time})",
+    dailyReset: "5 daily quests · new ones at 00:00 UTC (in {time})",
+    weeklyReset: "7 weekly quests · new ones Monday 00:00 UTC (in {time})",
     uniqueHint: "One-time quests: they never reset.",
+    missionScaleHint: "Targets and rewards scale with your strength: shelter level {level}, {orcs} orcs, {rooms} rooms. They are fixed when the period starts.",
+    claimConfirmQ: "Claim {n} gold?",
+    claimConfirmYes: "YES, CLAIM",
+    gameVersion: "Game version: {version}",
+    updateAvailable: "Update available!",
+    updateBody: "Version {new} is out (you have {current}). Update to play the latest version; your save is kept.",
+    updateBtn: "UPDATE",
+    updateDismissAria: "Dismiss update notice",
     kitchenWater: "Uses {n} water/min (level {level})",
     kitchenNoWater: "NO WATER: producing at half rate",
     kitchenWaterBadge: "KITCHEN: NO WATER",
@@ -657,9 +667,17 @@ const STR: Record<Lang, Record<string, string>> = {
     tabDaily: "DIARIAS",
     tabWeekly: "SEMANALES",
     tabUnique: "UNICAS",
-    dailyReset: "Nuevas misiones diarias a las 00:00 UTC (en {time})",
-    weeklyReset: "Nuevas misiones semanales el lunes 00:00 UTC (en {time})",
+    dailyReset: "5 misiones diarias · nuevas a las 00:00 UTC (en {time})",
+    weeklyReset: "7 misiones semanales · nuevas el lunes 00:00 UTC (en {time})",
     uniqueHint: "Misiones de una sola vez: no se reinician.",
+    missionScaleHint: "Las metas y recompensas escalan con tu fortaleza: nivel de refugio {level}, {orcs} orcos, {rooms} salas. Se fijan al empezar el periodo.",
+    claimConfirmQ: "¿Reclamar {n} de oro?",
+    claimConfirmYes: "SÍ, RECLAMAR",
+    gameVersion: "Versión del juego: {version}",
+    updateAvailable: "¡Actualización disponible!",
+    updateBody: "Salió la versión {new} (tienes la {current}). Actualiza para jugar la última versión; tu partida se conserva.",
+    updateBtn: "ACTUALIZAR",
+    updateDismissAria: "Cerrar aviso de actualización",
     kitchenWater: "Consume {n} agua/min (nivel {level})",
     kitchenNoWater: "SIN AGUA: produce a la mitad",
     kitchenWaterBadge: "COCINA SIN AGUA",
@@ -1011,31 +1029,34 @@ export function enemyAttackName(
   return ENEMY_ATTACKS[type][level].name[lang];
 }
 
-const MISSION_EN: Record<string, string> = {
-  d_comida: "Produce 60 food today",
-  d_agua: "Produce 60 water today",
-  d_vender: "Sell 20 units at the market today",
-  d_incidente: "Defeat 1 enemy today",
-  d_construir: "Build 1 room today",
-  d_mejorar: "Upgrade 1 room today",
-  d_minerales: "Extract 30 minerals today",
-  d_oro: "Produce 40 gold (forge/workshop) today",
-  d_equipar: "Equip 1 item today",
-  d_reclutar: "Accept 1 radio candidate today",
-  w_comida: "Produce 600 food this week",
-  w_agua: "Produce 600 water this week",
-  w_vender: "Sell 200 units at the market this week",
-  w_incidentes: "Defeat 5 enemies this week",
-  w_construir: "Build 3 rooms this week",
-  w_mejorar: "Upgrade 3 rooms this week",
-  w_minerales: "Extract 300 minerals this week",
-  w_oro: "Produce 400 gold (forge/workshop) this week",
-  w_equipar: "Equip 3 items this week",
-  w_reclutar: "Accept 2 radio candidates this week",
+/** Plantillas EN por tipo de misión ({n} = meta, {s} = plural). */
+const MISSION_EN: Record<MissionType, { daily: string; weekly: string }> = {
+  comida: { daily: "Produce {n} food today", weekly: "Produce {n} food this week" },
+  agua: { daily: "Produce {n} water today", weekly: "Produce {n} water this week" },
+  energia: { daily: "Produce {n} energy today", weekly: "Produce {n} energy this week" },
+  minerales: { daily: "Extract {n} minerals today", weekly: "Extract {n} minerals this week" },
+  oro_prod: { daily: "Produce {n} gold (forge/workshop) today", weekly: "Produce {n} gold (forge/workshop) this week" },
+  oro_ganado: { daily: "Earn {n} gold (production, market and loot) today", weekly: "Earn {n} gold (production, market and loot) this week" },
+  vendido: { daily: "Sell {n} units at the market today", weekly: "Sell {n} units at the market this week" },
+  enemigos: { daily: "Defeat {n} foe{s} today", weekly: "Defeat {n} foe{s} this week" },
+  elite: { daily: "Defeat {n} elite LV2 or boss LV3 foe{s} today", weekly: "Defeat {n} elite LV2 or boss LV3 foe{s} this week" },
+  jefe: { daily: "Defeat {n} LV3 boss{es} today", weekly: "Defeat {n} LV3 boss{es} this week" },
+  entrenar: { daily: "Finish {n} training or study session{s} today", weekly: "Finish {n} training or study session{s} this week" },
+  reclutar: { daily: "Accept {n} radio candidate{s} today", weekly: "Accept {n} radio candidate{s} this week" },
+  construir: { daily: "Build {n} room{s} today", weekly: "Build {n} room{s} this week" },
+  mejorar: { daily: "Upgrade {n} room{s} today", weekly: "Upgrade {n} room{s} this week" },
+  equipar: { daily: "Equip {n} item{s} today", weekly: "Equip {n} item{s} this week" },
+  curar: { daily: "Heal {n} health on your orcs today", weekly: "Heal {n} health on your orcs this week" },
 };
-export function missionText(lang: Lang, id: string): string {
-  if (lang === "en") return MISSION_EN[id] ?? id;
-  return [...DAILY_MISSIONS, ...WEEKLY_MISSIONS].find((m) => m.id === id)?.text ?? id;
+export function missionText(
+  lang: Lang, type: MissionType, target: number, period: MissionPeriod,
+): string {
+  if (lang === "es") return formatMissionText(missionDef(type), period, target);
+  const template = MISSION_EN[type][period];
+  return template
+    .replace("{n}", target.toLocaleString("en-US"))
+    .replaceAll("{es}", target === 1 ? "" : "es")
+    .replaceAll("{s}", target === 1 ? "" : "s");
 }
 
 // ------------------------------------------- textos generados por el motor
@@ -1187,8 +1208,26 @@ const RULES_EN: Rule[] = [
     }],
   [/^Misión cumplida: (.+) \(\+(\d+) oro\)\.$/,
     (m) => {
-      const def = [...DAILY_MISSIONS, ...WEEKLY_MISSIONS].find((x) => x.text === m[1]);
-      return `Mission complete: ${def ? MISSION_EN[def.id] ?? m[1] : m[1]} (+${m[2]} gold).`;
+      // El texto ES lleva la meta ya fijada: se casa contra las
+      // plantillas del repertorio para renderizarlo en inglés.
+      const text = m[1] ?? "";
+      for (const def of MISSION_POOL) {
+        for (const period of ["daily", "weekly"] as const) {
+          const template = period === "daily" ? def.textDaily : def.textWeekly;
+          const pattern = new RegExp(
+            "^" + template
+              .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+              .replace("\\{n\\}", "([\\d.]+)")
+              .replaceAll("\\{s\\}", "s?") + "$",
+          );
+          const hit = text.match(pattern);
+          if (hit) {
+            const target = Number((hit[1] ?? "0").replaceAll(".", ""));
+            return `Mission complete: ${missionText("en", def.type, target, period)} (+${m[2]} gold).`;
+          }
+        }
+      }
+      return `Mission complete: ${text} (+${m[2]} gold).`;
     }],
   [/^\+(\d+) de oro por la misión\.$/, (m) => `+${m[1]} gold for the mission.`],
   [/^(.+) huye herido del incidente\.$/, (m) => `${m[1]} flees the incident wounded.`],

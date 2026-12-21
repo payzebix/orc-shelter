@@ -24,6 +24,9 @@ pid = proj['id']
 
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
 docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
+# Version desplegada para el banner de actualizacion del juego
+# (generada por build-web.ts desde GAME_VERSION; sin cache).
+version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
 # web/api/). Necesita el store privado de Vercel Blob
@@ -58,6 +61,14 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
         {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
         {'key': 'Access-Control-Allow-Origin', 'value': '*'},
     ]}, {
+    'source': '/version.json',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-store, no-cache, must-revalidate'},
+    ]}, {
+    'source': '/',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-cache'},
+    ]}, {
     'source': '/rooms/(.*)',
     'headers': [
         {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
@@ -66,6 +77,7 @@ s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
+              {'file': 'version.json', 'data': version_json},
               {'file': sdk_name, 'data': sdk_js},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries,

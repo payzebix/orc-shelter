@@ -26,7 +26,9 @@ import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_mod
 // @ts-expect-error ruta absoluta al cliente del Space
 import {
   BUILD_COST_GROWTH, BUILD_ORDER, CAJA_SORPRESA_EV, CAJA_SORPRESA_TABLE,
-  CANDIDATE_TTL_MS, CONSUMPTION, DAILY_MISSIONS,
+  CANDIDATE_TTL_MS, CONSUMPTION,
+  MISSION_ARCHETYPES, MISSION_DAILY_COUNT, MISSION_POOL, MISSION_REWARD_GROWTH,
+  MISSION_STRENGTH, MISSION_WEEKLY_COUNT, MISSION_WEEKLY_REWARD_MULT,
   DEMOLISH_REFUND, ENEMIES, ENEMY_ATTACKS, ENEMY_LEVELS, ENEMY_SPECIAL_EVERY, ENERGY_PER_LEVEL, GRID_COLS, GRID_ROWS, MARKET_BASE,
   MARKET_FLUCTUATION, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, OFFLINE_CAP_MIN, ORC_XP_PER_MIN,
   OFFLINE_RATE, ORC_MAX_LEVEL, OVERFLOW_GOLD_RATE, PRICE_MULT, PROD_MULT, RADIO_THRESHOLD, RARE_ITEM_IDS,
@@ -36,10 +38,11 @@ import {
   ROOM_HP, ROOMS, ROOM_MAX_LEVEL, SHOP,
   START, STATS, STAT_CAP, STORAGE_BASE, STORAGE_PER_LEVEL, TOTAL_CELLS,
   TRAIN_TABLE, TRAIN_TIME_MIN,
-  UPGRADE_COST_MULT, UPGRADE_PROD_MULT, WEEKLY_MISSIONS, cocinaWaterPerWorker,
-  derived, enemyLevelChances, forjaMineralPerWorker, infirmaryHealBase, levelPointsRequired, newGame,
+  UPGRADE_COST_MULT, UPGRADE_PROD_MULT, cocinaWaterPerWorker,
+  derived, enemyLevelChances, forjaMineralPerWorker, infirmaryHealBase, levelPointsRequired, missionReward,
+  missionSimulation, missionTarget, newGame,
   trainCostFactor, trainCostForSkill, trainDurationMin, xpForLevel,
-  type EnemyType, type RoomType,
+  type EnemyType, type MissionType, type RoomType,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/engine.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
 import {
@@ -48,6 +51,8 @@ import {
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/i18n.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
 import { PRIVY_SDK_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
+// @ts-expect-error ruta absoluta al cliente del Space
+import { GAME_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/version.ts";
 
 const HOME = "/home/hatch";
 const SPACE_SRC = join(HOME, "workspace/ts-spaces/orc-shelter/client/src");
@@ -193,7 +198,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts", "roomImages.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts", "roomImages.ts", "version.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
@@ -443,6 +448,14 @@ createRoot(rootEl).render(
   await writeFile(docsPath, docsHtml);
   console.log(`OK ${docsPath}: ${Buffer.byteLength(docsHtml)} bytes`);
 
+  // 7a. /version.json: versión desplegada para el banner de
+  // actualización del juego (se sirve sin caché desde
+  // deploy-vercel.py; el cliente la compara con su GAME_VERSION
+  // embebida y avisa si hay una mayor).
+  const versionPath = join(OUT_DIR, "version.json");
+  await writeFile(versionPath, JSON.stringify({ version: GAME_VERSION }) + "\n");
+  console.log(`OK ${versionPath}: versión ${GAME_VERSION}`);
+
   // 7b. Backend de referidos: función serverless /api/referrals
   // (fuente en ~/workspace/orc-shelter/api/referrals.js, se copia a
   // web/api/ para que el despliegue la suba junto al juego).
@@ -522,6 +535,7 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
 ];
 
 function docsBody(lang: Lang): string {
+  const missionSim = missionSimulation();
   const start = newGame(0);
   const d0 = derived(start);
   const startCap = d0.cap;
@@ -572,6 +586,9 @@ function docsBody(lang: Lang): string {
       T(lang, "5. Build a Radio to recruit, a Mine to sell minerals, and only then a Forge — the Forge needs the Mine. Keep some gold in reserve for the shop when food or water runs out.",
         "5. Construye una Radio para reclutar, una Mina para vender minerales y solo después una Forja: la Forja necesita la Mina. Guarda algo de oro de reserva para la tienda si se acaba la comida o el agua."),
     ]),
+    p(T(lang,
+      `<b>Game version ${GAME_VERSION}.</b> The current version is shown at the end of Settings (gear icon). Every normal update adds +0.001 and every big update +0.01. If your phone is running an older version and a new one is out, an <b>\u201cUpdate available!\u201d</b> banner pops up with the new version and yours: tap <b>UPDATE</b> and the game saves your progress and reloads already updated, losing nothing; the X dismisses it for that session. It checks on open, every 5 minutes and when you return to the game, and never shows if you are already on the latest version.`,
+      `<b>Versión del juego ${GAME_VERSION}.</b> La versión actual se ve al final de Configuración (icono del engranaje). Cada actualización normal sube +0,001 y cada una grande +0,01. Si tu teléfono tiene cargada una versión antigua y ya salió una nueva, aparece un banner emergente <b>«¡Actualización disponible!»</b> con la versión nueva y la tuya: toca <b>ACTUALIZAR</b> y el juego guarda tu partida y se recarga ya actualizado, sin perder nada; la X lo cierra por esa sesión. Se comprueba al abrir, cada 5 minutos y al volver al juego, y no sale si ya estás en la última versión.`)),
   ].join(""));
 
   // -------------------------------------------------------- recursos
@@ -892,16 +909,65 @@ function docsBody(lang: Lang): string {
   ].join(""));
 
   // ---------------------------------------------------------- misiones
-  const missionRows = (pool: typeof DAILY_MISSIONS) =>
-    pool.map((m) => [esc(missionText(lang, m.id)), fmt(lang, m.target, 0), `+${fmt(lang, m.reward, 0)}`]);
+  // 5 diarias / 7 semanales escaladas por fortaleza (nivel +
+  // orcos + salas), fijadas al empezar el periodo. Las tablas se
+  // calculan desde MISSION_POOL/missionSimulation del motor.
+  const simByLevel = (level: number) =>
+    missionSim.find((r) => r.level === level) ?? missionSim[0]!;
+  const archByLevel = (level: number) =>
+    MISSION_ARCHETYPES.find((a) => a.level === level) ?? MISSION_ARCHETYPES[0]!;
+  const missionTypeRows = MISSION_POOL.map((def) => {
+    const cell = (level: number, period: "daily" | "weekly") => {
+      const row = simByLevel(level)[period][def.type];
+      if (!row) return T(lang, "not yet", "aún no");
+      const reward = missionReward(def, period, simByLevel(level).strength);
+      return `${fmt(lang, row.target, 0)} · ~${fmt(lang, row.hours, 1)} h · +${fmt(lang, reward, 0)}`;
+    };
+    return [
+      esc(missionText(lang, def.type, missionTarget(def, "daily", simByLevel(26).strength, archByLevel(26).caps), "daily")),
+      cell(1, "daily"), cell(10, "daily"), cell(26, "daily"),
+      cell(1, "weekly"), cell(10, "weekly"), cell(26, "weekly"),
+    ];
+  });
+  const missionSimRows = missionSim.map((r) => [
+    `${T(lang, "Level", "Nivel")} ${r.level} · ${r.orcs} ${T(lang, "orcs", "orcos")} · ${r.rooms} ${T(lang, "rooms", "salas")}`,
+    fmt(lang, r.strength, 1),
+    `~${fmt(lang, r.dailySetHours, 1)} h`,
+    `~${fmt(lang, r.weeklySetHours, 1)} h`,
+    `~${fmt(lang, r.expectedGoldPerDay, 0)}`,
+  ]);
   const missionsSec = sec("missions", T(lang, "Quests", "Misiones"), [
     p(T(lang,
-      `Three kinds, all paid in gold and claimed manually from the QUESTS panel (a badge shows how many are ready): <b>daily</b> quests (4 chosen each day from the pool below, reset 00:00 UTC), <b>weekly</b> quests (3 chosen each week, reset Monday 00:00 UTC) and <b>one-time objectives</b> (never reset). Daily/weekly progress counts only what you do inside the current period. Unclaimed rewards are lost when the period resets, so claim before 00:00 UTC.`,
-      `Tres tipos, todos pagan oro y se reclaman a mano desde el panel MISIONES (un badge muestra cuántas están listas): misiones <b>diarias</b> (4 elegidas cada día del repertorio de abajo, reinicio 00:00 UTC), <b>semanales</b> (3 elegidas cada semana, reinicio el lunes 00:00 UTC) y <b>objetivos únicos</b> (nunca se reinician). El progreso diario/semanal cuenta solo lo que haces dentro del periodo actual. Las recompensas sin reclamar se pierden al reiniciar el periodo: reclama antes de las 00:00 UTC.`)),
-    `<h3>${T(lang, "Daily pool (4 per day)", "Repertorio diario (4 al día)")}</h3>`,
-    table([T(lang, "Quest", "Misión"), T(lang, "Target", "Meta"), T(lang, "Gold", "Oro")], missionRows(DAILY_MISSIONS)),
-    `<h3>${T(lang, "Weekly pool (3 per week)", "Repertorio semanal (3 por semana)")}</h3>`,
-    table([T(lang, "Quest", "Misión"), T(lang, "Target", "Meta"), T(lang, "Gold", "Oro")], missionRows(WEEKLY_MISSIONS)),
+      `Three kinds, all paid in gold and claimed manually from the QUESTS panel with a confirmation tap (a badge shows how many are ready, and the panel shows the exact countdown): <b>${MISSION_DAILY_COUNT} daily</b> quests (reset 00:00 UTC), <b>${MISSION_WEEKLY_COUNT} weekly</b> quests (reset Monday 00:00 UTC) and <b>one-time objectives</b> (never reset). Progress counts only what you do inside the current period (offline production counts too), with exact current/target numbers. Unclaimed rewards are lost when the period resets, so claim before 00:00 UTC.`,
+      `Tres tipos, todos pagan oro y se reclaman a mano desde el panel MISIONES con confirmación (un badge muestra cuántas están listas y el panel muestra la cuenta atrás exacta): <b>${MISSION_DAILY_COUNT} misiones diarias</b> (reinicio 00:00 UTC), <b>${MISSION_WEEKLY_COUNT} semanales</b> (reinicio el lunes 00:00 UTC) y <b>objetivos únicos</b> (nunca se reinician). El progreso cuenta solo lo que haces dentro del periodo actual (la producción offline también cuenta), con números exactos actual/meta. Las recompensas sin reclamar se pierden al reiniciar el periodo: reclama antes de las 00:00 UTC.`)),
+    p(T(lang,
+      `<b>Difficulty scales with your strength.</b> When each period starts, targets and rewards are fixed from a snapshot of your shelter: <b>strength S = 1 + ${fmt(lang, MISSION_STRENGTH.perLevel)}×(player level−1) + ${fmt(lang, MISSION_STRENGTH.perOrc)}×max(0, orcs−6) + ${fmt(lang, MISSION_STRENGTH.perRoom)}×max(0, rooms−4)</b>. Level 1 with 6 orcs and 4 rooms is S = 1; level 10 with 24 orcs and 12 rooms is S ≈ ${fmt(lang, simByLevel(10).strength, 1)}; level 26 with 61 orcs and 19 rooms is S ≈ ${fmt(lang, simByLevel(26).strength, 1)}. Levelling up mid-period does not change quests already running — the next period simply comes out harder. Production targets grow as S<sup>1.42</sup> because production capacity grows far faster than level (food goes from ~2/min at the start to ~30/min late game); action targets (foes, elites, bosses, training, recruiting) grow gently with S because their pace is set by incidents and sessions. Rewards grow as S<sup>${fmt(lang, MISSION_REWARD_GROWTH)}</sup> (weekly ×${fmt(lang, MISSION_WEEKLY_REWARD_MULT)} the daily reward), so expected quest gold if you clear everything is ~${fmt(lang, simByLevel(1).expectedGoldPerDay, 0)} gold/day at level 1, ~${fmt(lang, simByLevel(10).expectedGoldPerDay, 0)} at level 10 and ~${fmt(lang, simByLevel(26).expectedGoldPerDay, 0)} at level 26 — always a small fraction of what loot and production already generate, so quests never dominate the economy.`,
+      `<b>La dificultad escala con tu fortaleza.</b> Al empezar cada periodo, las metas y recompensas se fijan con una foto de tu refugio: <b>fortaleza S = 1 + ${fmt(lang, MISSION_STRENGTH.perLevel)}×(nivel de jugador−1) + ${fmt(lang, MISSION_STRENGTH.perOrc)}×máx(0, orcos−6) + ${fmt(lang, MISSION_STRENGTH.perRoom)}×máx(0, salas−4)</b>. Nivel 1 con 6 orcos y 4 salas es S = 1; nivel 10 con 24 orcos y 12 salas es S ≈ ${fmt(lang, simByLevel(10).strength, 1)}; nivel 26 con 61 orcos y 19 salas es S ≈ ${fmt(lang, simByLevel(26).strength, 1)}. Subir de nivel a mitad de periodo no cambia las misiones en curso: el siguiente periodo sale más duro. Las metas de producción crecen como S<sup>1,42</sup> porque la capacidad de producción crece mucho más rápido que el nivel (la comida pasa de ~2/min al inicio a ~30/min en partida avanzada); las metas de acción (enemigos, élites, jefes, entrenar, reclutar) crecen suave con S porque su ritmo lo marcan los incidentes y las sesiones. La recompensa crece como S<sup>${fmt(lang, MISSION_REWARD_GROWTH)}</sup> (la semanal, ×${fmt(lang, MISSION_WEEKLY_REWARD_MULT)} la diaria), así el oro esperado si completas todo es ~${fmt(lang, simByLevel(1).expectedGoldPerDay, 0)} oro/día en nivel 1, ~${fmt(lang, simByLevel(10).expectedGoldPerDay, 0)} en nivel 10 y ~${fmt(lang, simByLevel(26).expectedGoldPerDay, 0)} en nivel 26: siempre una fracción pequeña de lo que ya generan el botín y la producción, para que las misiones no dominen la economía.`)),
+    p(T(lang,
+      `<b>Variety:</b> ${MISSION_POOL.length} quest types — produce food, water, energy, minerals or gold; earn gold (production + market + loot; quest rewards themselves do not count, so claiming never feeds the next quest); sell at the market; defeat foes, LV2 elites or LV3 bosses; finish training/study sessions; recruit radio candidates; build; upgrade; equip items; and heal health on your orcs. The same type never repeats inside one daily or weekly set, and only completable types are offered: no radio or no dormitory capacity means no recruit quest, no possible LV3 bosses means no boss quest, no free rock or dig level means no build quest, no infirmary means no heal quest. Build/upgrade/recruit targets are also capped by the free rock, possible upgrades and capacity you actually have.`,
+      `<b>Variedad:</b> ${MISSION_POOL.length} tipos de misión: producir comida, agua, energía, minerales u oro; ganar oro (producción + mercado + botín; las recompensas de misiones no cuentan, así reclamar nunca alimenta la siguiente misión); vender en el mercado; derrotar enemigos, élites NV2 o jefes NV3; terminar entrenamientos o estudios; reclutar candidatos de la radio; construir; mejorar; equipar ítems; y curar vida a tus orcos. Nunca se repite el mismo tipo dentro del mismo set diario o semanal, y solo salen tipos completables: sin radio o sin cupo no hay misión de reclutar, sin jefes NV3 posibles no hay misión de jefe, sin roca libre o nivel para excavar no hay construir, sin enfermería no hay curar. Las metas de construir/mejorar/reclutar además se topan por la roca libre, las mejoras posibles y el cupo que tengas de verdad.`)),
+    `<h3>${T(lang, "Simulation: how long the sets take with normal production", "Simulación: cuánto tardan los sets con producción normal")}</h3>`,
+    p(T(lang,
+      `All quests in a set progress <b>in parallel</b>, so a set takes as long as its slowest quest. Hours are active-equivalent hours (offline production counts: 3 h away at 50% = 1.5 equivalent hours). ${archByLevel(1).desc.en} ${archByLevel(10).desc.en} ${archByLevel(26).desc.en}`,
+      `Todas las misiones de un set avanzan <b>en paralelo</b>, así que el set tarda lo que su misión más lenta. Las horas son equivalentes de juego activo (la producción offline cuenta: 3 h fuera al 50% = 1,5 horas equivalentes). ${archByLevel(1).desc.es} ${archByLevel(10).desc.es} ${archByLevel(26).desc.es}`)),
+    table(
+      [T(lang, "Player", "Jugador"), T(lang, "Strength S", "Fortaleza S"),
+       T(lang, `Daily set (${MISSION_DAILY_COUNT})`, `Set diario (${MISSION_DAILY_COUNT})`),
+       T(lang, `Weekly set (${MISSION_WEEKLY_COUNT})`, `Set semanal (${MISSION_WEEKLY_COUNT})`),
+       T(lang, "Expected gold/day if cleared", "Oro/día esperado si completas todo")],
+      missionSimRows),
+    p(T(lang,
+      `So a new player clears the daily set in about an hour of normal play and the weekly in a couple of days as production grows; a level 26 player needs a real chunk of the day (~${fmt(lang, simByLevel(26).dailySetHours, 1)} equivalent hours) for the dailies and several days (~${fmt(lang, simByLevel(26).weeklySetHours, 1)} equivalent hours, about 2 h/day) for the weeklies. Boss quests carry variance: at level 26 a LV3 boss appears in ~18% of incidents, so 2 bosses today is ~1.1 h expected but can take longer on an unlucky day.`,
+      `Así, un jugador nuevo completa el set diario en ~1 hora de juego normal y el semanal en un par de días según crece su producción; un jugador nivel 26 necesita una parte real del día (~${fmt(lang, simByLevel(26).dailySetHours, 1)} horas equivalentes) para las diarias y varios días (~${fmt(lang, simByLevel(26).weeklySetHours, 1)} horas equivalentes, unas 2 h/día) para las semanales. Las misiones de jefe tienen varianza: en nivel 26 un jefe NV3 sale en ~18% de los incidentes, así que 2 jefes hoy son ~1,1 h esperadas pero un día con mala suerte puede tardar más.`)),
+    `<h3>${T(lang, "Every quest type: target · estimated time · reward by player level", "Cada tipo de misión: meta · tiempo estimado · recompensa por nivel de jugador")}</h3>`,
+    p(T(lang,
+      `The quest name shows the level 26 daily target as an example. “Not yet” means that type cannot appear at that stage (not completable yet).`,
+      `El nombre de la misión muestra como ejemplo la meta diaria de nivel 26. «Aún no» significa que ese tipo no puede salir en esa etapa (todavía no es completable).`)),
+    table(
+      [T(lang, "Quest (example: daily lv26)", "Misión (ejemplo: diaria nv26)"),
+       T(lang, "Daily lv1", "Diaria nv1"), T(lang, "Daily lv10", "Diaria nv10"), T(lang, "Daily lv26", "Diaria nv26"),
+       T(lang, "Weekly lv1", "Semanal nv1"), T(lang, "Weekly lv10", "Semanal nv10"), T(lang, "Weekly lv26", "Semanal nv26")],
+      missionTypeRows),
     `<h3>${T(lang, "One-time objectives", "Objetivos únicos")}</h3>`,
     table([T(lang, "Objective", "Objetivo"), T(lang, "Target", "Meta"), T(lang, "Gold", "Oro")],
       OBJECTIVES.map((o) => [esc(objectiveText(lang, o.id)), fmt(lang, o.progress(newGame(0)).target, 0), `+${fmt(lang, o.reward, 0)}`])),
@@ -939,8 +1005,8 @@ function docsBody(lang: Lang): string {
         "<b>Entrena a tus estrellas.</b> Cada sesión es exactamente +1 en una habilidad elegible al azar, con precio según el valor de la habilidad y más rápida/barata en una sala de nivel alto (nv5: 30 min al 64% del precio de nv1); pero la puerta de nivel exige que el orco supere la habilidad en nivel, así que mantén a tus estrellas trabajando para desbloquear el entrenamiento. Entrenar a tu mejor minero/herrero se paga cada minuto que trabaja; entrenar a un orco de banca, no."),
       T(lang, "<b>Gear is cheap power.</b> +2 stat for 150 gold also upgrades the orc's attack type. Axe for your strongest, amulet for your smartest — and keep defenders healed.",
         "<b>El equipo es poder barato.</b> +2 de stat por 150 de oro y además mejora el tipo de ataque del orco. Hacha para el más fuerte, amuleto para el más listo, y defensores siempre curados."),
-      T(lang, "<b>Claim everything, but produce.</b> Objectives and daily/weekly quests still pay (about 299 gold/day expected if you clear them all), but since the 2026-12-21 rebalance production carries the early game: a Workshop with 2 orcs makes about 0.99 gold/min. Check QUESTS before the 00:00 UTC reset.",
-        "<b>Reclama todo, pero produce.</b> Los objetivos y las misiones diarias/semanales siguen pagando (unos 299 de oro/día de valor esperado si las completas todas), pero desde el reequilibrio del 2026-12-21 la producción manda al inicio: un Taller con 2 orcos hace unos 0,99 oro/min. Revisa MISIONES antes del reinicio de las 00:00 UTC."),
+      T(lang, `<b>Claim everything, but produce.</b> Objectives and daily/weekly quests pay expected gold that scales with your strength (~${fmt(lang, missionSim[0]!.expectedGoldPerDay, 0)} gold/day at level 1 up to ~${fmt(lang, missionSim[2]!.expectedGoldPerDay, 0)}/day at level 26 if you clear them all — see Quests), but production carries the economy: a Workshop with 2 orcs makes about 0.99 gold/min from the start. Check QUESTS before the 00:00 UTC reset.`,
+        `<b>Reclama todo, pero produce.</b> Los objetivos y las misiones diarias/semanales pagan un oro esperado que escala con tu fortaleza (~${fmt(lang, missionSim[0]!.expectedGoldPerDay, 0)} oro/día en nivel 1 hasta ~${fmt(lang, missionSim[2]!.expectedGoldPerDay, 0)}/día en nivel 26 si las completas todas; ver Misiones), pero la producción manda en la economía: un Taller con 2 orcos hace unos 0,99 oro/min desde el inicio. Revisa MISIONES antes del reinicio de las 00:00 UTC.`),
       T(lang, "<b>Demolish without fear.</b> 75% back means a misplaced room is a small tuition fee, not a disaster. Rebuild the layout as your strategy changes.",
         "<b>Demuele sin miedo.</b> Recuperar el 75% hace que una sala mal puesta sea una pequeña lección, no un desastre. Rehace la distribución cuando cambie tu estrategia."),
     ]),

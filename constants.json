@@ -559,190 +559,773 @@
   }
  },
  "missions": {
-  "daily": {
-   "elegidas_por_dia": 4,
-   "reinicio": "00:00 UTC",
-   "repertorio": {
-    "d_comida": {
-     "texto": "Produce 60 de comida hoy",
-     "meta": 60,
-     "recompensa": 36
+    "version_juego": "0.101",
+    "version_regla": "cada actualización normal +0,001; cada actualización grande +0,01 (base 0.100; misiones 5/7 + banner = 0.101). Banner «Actualización disponible» comparando la versión embebida contra /version.json sin caché; versión visible al final de Configuración",
+    "diarias": 5,
+    "semanales": 7,
+    "reinicio_diario": "00:00 UTC",
+    "reinicio_semanal": "lunes 00:00 UTC",
+    "cuenta_atras_visible": true,
+    "reclamo_con_confirmacion": true,
+    "progreso_exacto_actual_meta": true,
+    "fortaleza": {
+      "formula": "S = 1 + 0,35*(nivel_jugador-1) + 0,12*max(0,orcos-6) + 0,25*max(0,salas-4)",
+      "por_nivel": 0.35,
+      "por_orco_extra": 0.12,
+      "por_sala_extra": 0.25,
+      "foto_al_empezar_el_periodo": true
     },
-    "d_agua": {
-     "texto": "Produce 60 de agua hoy",
-     "meta": 60,
-     "recompensa": 36
+    "recompensa": {
+      "formula_diaria": "recompensa_base * S^0,55",
+      "crecimiento": 0.55,
+      "multiplicador_semanal": 2.9
     },
-    "d_vender": {
-     "texto": "Vende 20 unidades en el mercado hoy",
-     "meta": 20,
-     "recompensa": 30
+    "reglas": [
+      "nunca se repite el mismo tipo dentro del mismo set diario o semanal",
+      "solo tipos completables en la partida actual (sala requerida, cupo, roca libre, nivel para excavar, probabilidad de élite/jefe > 0)",
+      "metas de construir/mejorar/reclutar topadas por roca libre, mejoras posibles y cupo real",
+      "producción offline cuenta para el progreso",
+      "ganar oro = producción forja/taller + excedente convertido + ventas de mercado + botín; recompensas de misiones/objetivos, cajas, demolición y bienvenida no cuentan",
+      "migración: las misiones en curso conservan meta, recompensa, progreso y reclamado; el set se completa hasta 5/7 sin progreso retroactivo ni recompensas duplicadas"
+    ],
+    "repertorio": {
+      "comida": {
+        "texto_diario": "Produce {n} de comida hoy",
+        "texto_semanal": "Produce {n} de comida esta semana",
+        "meta_base": 70,
+        "crecimiento_meta": 1.42,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 30,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 70,
+              "horas_estimadas": 0.55,
+              "recompensa": 30
+            },
+            "semanal": {
+              "meta": 350,
+              "horas_estimadas": 2.76,
+              "recompensa": 87
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1400,
+              "horas_estimadas": 2.51,
+              "recompensa": 96
+            },
+            "semanal": {
+              "meta": 7100,
+              "horas_estimadas": 12.72,
+              "recompensa": 279
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 4950,
+              "horas_estimadas": 2.75,
+              "recompensa": 156
+            },
+            "semanal": {
+              "meta": 24800,
+              "horas_estimadas": 13.78,
+              "recompensa": 453
+            }
+          }
+        }
+      },
+      "agua": {
+        "texto_diario": "Produce {n} de agua hoy",
+        "texto_semanal": "Produce {n} de agua esta semana",
+        "meta_base": 70,
+        "crecimiento_meta": 1.42,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 30,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 70,
+              "horas_estimadas": 0.55,
+              "recompensa": 30
+            },
+            "semanal": {
+              "meta": 350,
+              "horas_estimadas": 2.76,
+              "recompensa": 87
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1400,
+              "horas_estimadas": 2.59,
+              "recompensa": 96
+            },
+            "semanal": {
+              "meta": 7100,
+              "horas_estimadas": 13.15,
+              "recompensa": 279
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 4950,
+              "horas_estimadas": 2.75,
+              "recompensa": 156
+            },
+            "semanal": {
+              "meta": 24800,
+              "horas_estimadas": 13.78,
+              "recompensa": 453
+            }
+          }
+        }
+      },
+      "energia": {
+        "texto_diario": "Produce {n} de energía hoy",
+        "texto_semanal": "Produce {n} de energía esta semana",
+        "meta_base": 45,
+        "crecimiento_meta": 1.42,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 30,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 45,
+              "horas_estimadas": 0.56,
+              "recompensa": 30
+            },
+            "semanal": {
+              "meta": 230,
+              "horas_estimadas": 2.84,
+              "recompensa": 87
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 910,
+              "horas_estimadas": 1.9,
+              "recompensa": 96
+            },
+            "semanal": {
+              "meta": 4550,
+              "horas_estimadas": 9.48,
+              "recompensa": 279
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 3200,
+              "horas_estimadas": 2.22,
+              "recompensa": 156
+            },
+            "semanal": {
+              "meta": 15950,
+              "horas_estimadas": 11.08,
+              "recompensa": 453
+            }
+          }
+        }
+      },
+      "minerales": {
+        "texto_diario": "Extrae {n} minerales hoy",
+        "texto_semanal": "Extrae {n} minerales esta semana",
+        "meta_base": 28,
+        "crecimiento_meta": 1.42,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 38,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 570,
+              "horas_estimadas": 1.9,
+              "recompensa": 122
+            },
+            "semanal": {
+              "meta": 2850,
+              "horas_estimadas": 9.5,
+              "recompensa": 353
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 2000,
+              "horas_estimadas": 2.7,
+              "recompensa": 198
+            },
+            "semanal": {
+              "meta": 9900,
+              "horas_estimadas": 13.38,
+              "recompensa": 574
+            }
+          }
+        }
+      },
+      "oro_prod": {
+        "texto_diario": "Produce {n} de oro (forja/taller) hoy",
+        "texto_semanal": "Produce {n} de oro (forja/taller) esta semana",
+        "meta_base": 30,
+        "crecimiento_meta": 1.42,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 36,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 610,
+              "horas_estimadas": 2.9,
+              "recompensa": 115
+            },
+            "semanal": {
+              "meta": 3050,
+              "horas_estimadas": 14.52,
+              "recompensa": 335
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 2150,
+              "horas_estimadas": 2.99,
+              "recompensa": 188
+            },
+            "semanal": {
+              "meta": 10650,
+              "horas_estimadas": 14.79,
+              "recompensa": 544
+            }
+          }
+        }
+      },
+      "oro_ganado": {
+        "texto_diario": "Gana {n} de oro (producción, mercado y botín) hoy",
+        "texto_semanal": "Gana {n} de oro (producción, mercado y botín) esta semana",
+        "meta_base": 320,
+        "crecimiento_meta": 1.42,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 38,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 320,
+              "horas_estimadas": 0.41,
+              "recompensa": 38
+            },
+            "semanal": {
+              "meta": 1600,
+              "horas_estimadas": 2.05,
+              "recompensa": 110
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 6450,
+              "horas_estimadas": 1.49,
+              "recompensa": 122
+            },
+            "semanal": {
+              "meta": 32350,
+              "horas_estimadas": 7.49,
+              "recompensa": 353
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 22700,
+              "horas_estimadas": 2.63,
+              "recompensa": 198
+            },
+            "semanal": {
+              "meta": 113400,
+              "horas_estimadas": 13.13,
+              "recompensa": 574
+            }
+          }
+        }
+      },
+      "vendido": {
+        "texto_diario": "Vende {n} unidades en el mercado hoy",
+        "texto_semanal": "Vende {n} unidades en el mercado esta semana",
+        "meta_base": 45,
+        "crecimiento_meta": 1.35,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 28,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 45,
+              "horas_estimadas": 0.5,
+              "recompensa": 28
+            },
+            "semanal": {
+              "meta": 230,
+              "horas_estimadas": 2.56,
+              "recompensa": 81
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 780,
+              "horas_estimadas": 1.3,
+              "recompensa": 90
+            },
+            "semanal": {
+              "meta": 3900,
+              "horas_estimadas": 6.5,
+              "recompensa": 260
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 2600,
+              "horas_estimadas": 1.44,
+              "recompensa": 146
+            },
+            "semanal": {
+              "meta": 12950,
+              "horas_estimadas": 7.19,
+              "recompensa": 423
+            }
+          }
+        }
+      },
+      "enemigos": {
+        "texto_diario": "Derrota {n} enemigo{s} hoy",
+        "texto_semanal": "Derrota {n} enemigo{s} esta semana",
+        "meta_base": 2,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 40,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 2,
+              "horas_estimadas": 0.2,
+              "recompensa": 40
+            },
+            "semanal": {
+              "meta": 10,
+              "horas_estimadas": 1,
+              "recompensa": 116
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 7,
+              "horas_estimadas": 0.7,
+              "recompensa": 128
+            },
+            "semanal": {
+              "meta": 35,
+              "horas_estimadas": 3.5,
+              "recompensa": 372
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 15,
+              "horas_estimadas": 1.5,
+              "recompensa": 208
+            },
+            "semanal": {
+              "meta": 75,
+              "horas_estimadas": 7.5,
+              "recompensa": 604
+            }
+          }
+        }
+      },
+      "elite": {
+        "texto_diario": "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 hoy",
+        "texto_semanal": "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 esta semana",
+        "meta_base": 2,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 55,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 4,
+              "horas_estimadas": 0.74,
+              "recompensa": 176
+            },
+            "semanal": {
+              "meta": 20,
+              "horas_estimadas": 3.7,
+              "recompensa": 511
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 9,
+              "horas_estimadas": 1.43,
+              "recompensa": 286
+            },
+            "semanal": {
+              "meta": 45,
+              "horas_estimadas": 7.14,
+              "recompensa": 831
+            }
+          }
+        }
+      },
+      "jefe": {
+        "texto_diario": "Derrota {n} jefe{s} NV3 hoy",
+        "texto_semanal": "Derrota {n} jefe{s} NV3 esta semana",
+        "meta_base": 1,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 4,
+        "recompensa_base": 70,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 1.09,
+              "recompensa": 224
+            },
+            "semanal": {
+              "meta": 4,
+              "horas_estimadas": 4.35,
+              "recompensa": 651
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 2,
+              "horas_estimadas": 1.11,
+              "recompensa": 365
+            },
+            "semanal": {
+              "meta": 8,
+              "horas_estimadas": 4.44,
+              "recompensa": 1057
+            }
+          }
+        }
+      },
+      "entrenar": {
+        "texto_diario": "Termina {n} entrenamiento{s} o estudio{s} hoy",
+        "texto_semanal": "Termina {n} entrenamiento{s} o estudio{s} esta semana",
+        "meta_base": 1,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 4,
+        "recompensa_base": 40,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 3,
+              "horas_estimadas": 0.7,
+              "recompensa": 128
+            },
+            "semanal": {
+              "meta": 12,
+              "horas_estimadas": 2.79,
+              "recompensa": 372
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 6,
+              "horas_estimadas": 1.18,
+              "recompensa": 208
+            },
+            "semanal": {
+              "meta": 24,
+              "horas_estimadas": 4.71,
+              "recompensa": 604
+            }
+          }
+        }
+      },
+      "reclutar": {
+        "texto_diario": "Acepta {n} candidato{s} de la radio hoy",
+        "texto_semanal": "Acepta {n} candidato{s} de la radio esta semana",
+        "meta_base": 1,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 3,
+        "recompensa_base": 50,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.17,
+              "recompensa": 160
+            },
+            "semanal": {
+              "meta": 3,
+              "horas_estimadas": 0.5,
+              "recompensa": 465
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 3,
+              "horas_estimadas": 0.3,
+              "recompensa": 260
+            },
+            "semanal": {
+              "meta": 8,
+              "horas_estimadas": 0.8,
+              "recompensa": 755
+            }
+          }
+        }
+      },
+      "construir": {
+        "texto_diario": "Construye {n} sala{s} hoy",
+        "texto_semanal": "Construye {n} sala{s} esta semana",
+        "meta_base": 1,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 2,
+        "recompensa_base": 45,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.25,
+              "recompensa": 45
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 0.5,
+              "recompensa": 131
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.5,
+              "recompensa": 144
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 1,
+              "recompensa": 418
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 1,
+              "recompensa": 234
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 2,
+              "recompensa": 680
+            }
+          }
+        }
+      },
+      "mejorar": {
+        "texto_diario": "Mejora {n} sala{s} hoy",
+        "texto_semanal": "Mejora {n} sala{s} esta semana",
+        "meta_base": 1,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 2,
+        "recompensa_base": 45,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.25,
+              "recompensa": 45
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 0.5,
+              "recompensa": 131
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.5,
+              "recompensa": 144
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 1,
+              "recompensa": 418
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 1,
+              "recompensa": 234
+            },
+            "semanal": {
+              "meta": 3,
+              "horas_estimadas": 3,
+              "recompensa": 680
+            }
+          }
+        }
+      },
+      "equipar": {
+        "texto_diario": "Equipa {n} ítem{s} hoy",
+        "texto_semanal": "Equipa {n} ítem{s} esta semana",
+        "meta_base": 1,
+        "crecimiento_meta": 0,
+        "multiplicador_semanal_meta": 2,
+        "recompensa_base": 32,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.25,
+              "recompensa": 32
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 0.5,
+              "recompensa": 93
+            }
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 0.5,
+              "recompensa": 103
+            },
+            "semanal": {
+              "meta": 2,
+              "horas_estimadas": 1,
+              "recompensa": 297
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 1,
+              "horas_estimadas": 1,
+              "recompensa": 167
+            },
+            "semanal": {
+              "meta": 3,
+              "horas_estimadas": 3,
+              "recompensa": 483
+            }
+          }
+        }
+      },
+      "curar": {
+        "texto_diario": "Cura {n} de vida a tus orcos hoy",
+        "texto_semanal": "Cura {n} de vida a tus orcos esta semana",
+        "meta_base": 70,
+        "crecimiento_meta": 1.15,
+        "multiplicador_semanal_meta": 5,
+        "recompensa_base": 35,
+        "ejemplos": {
+          "nivel_1": {
+            "diaria": null,
+            "semanal": null
+          },
+          "nivel_10": {
+            "diaria": {
+              "meta": 800,
+              "horas_estimadas": 0.93,
+              "recompensa": 112
+            },
+            "semanal": {
+              "meta": 4000,
+              "horas_estimadas": 4.66,
+              "recompensa": 325
+            }
+          },
+          "nivel_26": {
+            "diaria": {
+              "meta": 2200,
+              "horas_estimadas": 1.69,
+              "recompensa": 182
+            },
+            "semanal": {
+              "meta": 11050,
+              "horas_estimadas": 8.5,
+              "recompensa": 529
+            }
+          }
+        }
+      }
     },
-    "d_incidente": {
-     "texto": "Derrota 1 enemigo hoy",
-     "meta": 1,
-     "recompensa": 60
-    },
-    "d_construir": {
-     "texto": "Construye 1 sala hoy",
-     "meta": 1,
-     "recompensa": 48
-    },
-    "d_mejorar": {
-     "texto": "Mejora 1 sala hoy",
-     "meta": 1,
-     "recompensa": 48
-    },
-    "d_minerales": {
-     "texto": "Extrae 30 minerales hoy",
-     "meta": 30,
-     "recompensa": 54
-    },
-    "d_oro": {
-     "texto": "Produce 40 de oro (forja/taller) hoy",
-     "meta": 40,
-     "recompensa": 42
-    },
-    "d_equipar": {
-     "texto": "Equipa 1 ítem hoy",
-     "meta": 1,
-     "recompensa": 36
-    },
-    "d_reclutar": {
-     "texto": "Acepta 1 candidato de la radio hoy",
-     "meta": 1,
-     "recompensa": 60
+    "simulacion": {
+      "supuestos": "producción normal de partida típica sin optimizar al extremo ni gastar reservas; misiones del set en paralelo (el set tarda lo que su misión más lenta); horas equivalentes de juego activo (offline 3 h al 50% = 1,5 h); incidentes cada ~5,5 min activos",
+      "arquetipos": [
+        {
+          "nivel": 1,
+          "orcos": 6,
+          "salas": 4,
+          "descripcion_es": "Inicio: cocina, destilería, generador y dormitorio nv1, 6 orcos. Comida/agua ~2,1/min, energía ~1,35/min, botín ~70 por enemigo cada ~5,5 min.",
+          "descripcion_en": "Start: lv1 kitchen, distillery, generator and dormitory, 6 orcs. Food/water ~2.1/min, energy ~1.35/min, ~70 loot per enemy every ~5.5 min."
+        },
+        {
+          "nivel": 10,
+          "orcos": 24,
+          "salas": 12,
+          "descripcion_es": "Media: 12 salas nv2-3, 24 orcos. Comida ~9,3/min, oro de taller/forja ~3,5/min, botín medio ~374 por enemigo (élite 45%, jefe 9%).",
+          "descripcion_en": "Mid game: 12 rooms lv2-3, 24 orcs. Food ~9.3/min, workshop/forge gold ~3.5/min, ~374 average loot per enemy (elite 45%, boss 9%)."
+        },
+        {
+          "nivel": 26,
+          "orcos": 61,
+          "salas": 19,
+          "descripcion_es": "Avanzada: 19 salas nv3-5, 61 orcos. Comida/agua ~30/min, oro de forja/taller ~12/min, botín medio ~730 por enemigo (élite 45%, jefe 18%).",
+          "descripcion_en": "Late game: 19 rooms lv3-5, 61 orcs. Food/water ~30/min, forge/workshop gold ~12/min, ~730 average loot per enemy (elite 45%, boss 18%)."
+        }
+      ],
+      "resultados": [
+        {
+          "nivel": 1,
+          "orcos": 6,
+          "salas": 4,
+          "fortaleza_S": 1,
+          "set_diario_horas_equivalentes": 0.56,
+          "set_semanal_horas_equivalentes": 2.84,
+          "oro_esperado_por_dia_si_completas_todo": 279
+        },
+        {
+          "nivel": 10,
+          "orcos": 24,
+          "salas": 12,
+          "fortaleza_S": 8.31,
+          "set_diario_horas_equivalentes": 2.9,
+          "set_semanal_horas_equivalentes": 14.52,
+          "oro_esperado_por_dia_si_completas_todo": 1015
+        },
+        {
+          "nivel": 26,
+          "orcos": 61,
+          "salas": 19,
+          "fortaleza_S": 20.1,
+          "set_diario_horas_equivalentes": 2.99,
+          "set_semanal_horas_equivalentes": 14.79,
+          "oro_esperado_por_dia_si_completas_todo": 1650
+        }
+      ]
     }
-   }
   },
-  "weekly": {
-   "elegidas_por_semana": 3,
-   "reinicio": "lunes 00:00 UTC",
-   "repertorio": {
-    "w_comida": {
-     "texto": "Produce 600 de comida esta semana",
-     "meta": 600,
-     "recompensa": 245
-    },
-    "w_agua": {
-     "texto": "Produce 600 de agua esta semana",
-     "meta": 600,
-     "recompensa": 245
-    },
-    "w_vender": {
-     "texto": "Vende 200 unidades en el mercado esta semana",
-     "meta": 200,
-     "recompensa": 210
-    },
-    "w_incidentes": {
-     "texto": "Derrota 5 enemigos esta semana",
-     "meta": 5,
-     "recompensa": 350
-    },
-    "w_construir": {
-     "texto": "Construye 3 salas esta semana",
-     "meta": 3,
-     "recompensa": 280
-    },
-    "w_mejorar": {
-     "texto": "Mejora 3 salas esta semana",
-     "meta": 3,
-     "recompensa": 280
-    },
-    "w_minerales": {
-     "texto": "Extrae 300 minerales esta semana",
-     "meta": 300,
-     "recompensa": 315
-    },
-    "w_oro": {
-     "texto": "Produce 400 de oro (forja/taller) esta semana",
-     "meta": 400,
-     "recompensa": 280
-    },
-    "w_equipar": {
-     "texto": "Equipa 3 ítems esta semana",
-     "meta": 3,
-     "recompensa": 210
-    },
-    "w_reclutar": {
-     "texto": "Acepta 2 candidatos de la radio esta semana",
-     "meta": 2,
-     "recompensa": 350
-    }
-   }
-  },
-  "unique": {
-   "granja": {
-    "texto": "Construye una granja de hongos",
-    "recompensa": 80
-   },
-   "pop8": {
-    "texto": "Llega a 8 orcos",
-    "recompensa": 100
-   },
-   "comida300": {
-    "texto": "Produce 300 de comida en total",
-    "recompensa": 100
-   },
-   "forja": {
-    "texto": "Construye una forja",
-    "recompensa": 150
-   },
-   "mina": {
-    "texto": "Construye una mina",
-    "recompensa": 200
-   },
-   "minerales100": {
-    "texto": "Extrae 100 minerales en total",
-    "recompensa": 150
-   },
-   "sala3": {
-    "texto": "Mejora una sala a nivel 3",
-    "recompensa": 150
-   },
-   "vender100": {
-    "texto": "Vende 100 unidades en el mercado",
-    "recompensa": 120
-   },
-   "incidente1": {
-    "texto": "Gana 1 incidente",
-    "recompensa": 150
-   },
-   "equipar1": {
-    "texto": "Equipa un ítem a un orco",
-    "recompensa": 100
-   },
-   "pop14": {
-    "texto": "Llega a 14 orcos",
-    "recompensa": 200
-   },
-   "agua1000": {
-    "texto": "Produce 1.000 de agua en total",
-    "recompensa": 200
-   },
-   "radio": {
-    "texto": "Construye la radio",
-    "recompensa": 200
-   },
-   "pop20": {
-    "texto": "Llega a 20 orcos",
-    "recompensa": 300
-   },
-   "sala5": {
-    "texto": "Mejora una sala a nivel 5",
-    "recompensa": 400
-   },
-   "incidente5": {
-    "texto": "Gana 5 incidentes",
-    "recompensa": 400
-   },
-   "orco10": {
-    "texto": "Sube un orco a nivel 10",
-    "recompensa": 300
-   }
-  },
-  "expected_value_gold_per_day": 298.5
- },
  "empty_room_lights_off": true,
  "training": {
   "stat_cap": 20,

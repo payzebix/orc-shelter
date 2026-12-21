@@ -79,6 +79,7 @@ roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
 type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
+import { GAME_VERSION, isNewerVersion } from "./game/version";
 import {
   disconnectPrivy, ensureWallet, getPrivyAccessToken, isPrivyConfigured, sendPrivyCode,
   shortAddress, startPrivy, storedPrivySession, subscribePrivyAuth,
@@ -163,6 +164,10 @@ export function App() {
   // Anuncios: instante en que se abrió ANUNCIOS por última vez
   // (persistido); los publicados después cuentan como no leídos.
   const [newsReadAt, setNewsReadAt] = useState<number>(() => loadNewsReadAt());
+  // Banner de actualización: versión desplegada mayor que la
+  // embebida (GAME_VERSION), detectada contra /version.json sin
+  // caché. Se puede cerrar por esta sesión (sessionStorage).
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [assigning, setAssigning] = useState<number | null>(null);
   const [toast, setToast] = useState("");
   const [toastFading, setToastFading] = useState(false);
@@ -274,6 +279,9 @@ export function App() {
   const toastHideTimer = useRef<number | undefined>(undefined);
   const prevRoomsRef = useRef<Map<number, number | null> | null>(null);
   const saveTimerRef = useRef<number | undefined>(undefined);
+  // Guardado inmediato a demanda (antes de recargar por una
+  // actualización): lo registra el efecto de autoguardado.
+  const flushSaveRef = useRef<() => void>(() => undefined);
   const floaterIdRef = useRef(0);
   const burstIdRef = useRef(0);
   const assigningRef = useRef<number | null>(null);
@@ -1054,6 +1062,7 @@ export function App() {
     const onVis = () => {
       if (document.visibilityState === "hidden") doSave();
     };
+    flushSaveRef.current = doSave;
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("pagehide", doSave);
     return () => {
@@ -1064,6 +1073,80 @@ export function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Comprobación de actualización: consulta /version.json del
+  // mismo dominio sin caché al abrir, cada 5 min y al volver a
+  // primer plano. Solo avisa si la versión desplegada es mayor
+  // que la embebida (sin falsos positivos si coinciden) y no se
+  // cerró ya en esta sesión. Si el archivo no existe (p. ej. en
+  // el Space) no pasa nada.
+  useEffect(() => {
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const res = await fetch(`version.json?t=${Date.now()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { version?: unknown };
+        const remote = typeof data.version === "string" ? data.version : "";
+        if (cancelled || !isNewerVersion(remote)) return;
+        let dismissed = "";
+        try {
+          dismissed = window.sessionStorage.getItem("ghorzun-update-dismissed") ?? "";
+        } catch {
+          dismissed = "";
+        }
+        if (dismissed === remote) return;
+        setUpdateVersion(remote);
+      } catch {
+        // Sin red o sin version.json: se reintenta en el próximo ciclo.
+      }
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 5 * 60_000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") void check();
+    };
+    const onFocus = () => void check();
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  const onUpdateGame = useCallback(() => {
+    // Guardar la partida antes de recargar: en la web el guardado
+    // es síncrono (localStorage); se espera un instante por si el
+    // guardado en servidor sigue en vuelo.
+    dirtyRef.current = true;
+    flushSaveRef.current();
+    const target = updateVersion;
+    window.setTimeout(() => {
+      try {
+        const url = new URL(window.location.href);
+        if (target) url.searchParams.set("v", target);
+        window.location.replace(url.toString());
+      } catch {
+        window.location.reload();
+      }
+    }, 450);
+  }, [updateVersion]);
+
+  const onDismissUpdate = useCallback(() => {
+    try {
+      if (updateVersion) {
+        window.sessionStorage.setItem("ghorzun-update-dismissed", updateVersion);
+      }
+    } catch {
+      // Sin sessionStorage: se cierra solo en memoria.
+    }
+    setUpdateVersion(null);
+  }, [updateVersion]);
 
   const onCellTap = useCallback(
     (cell: number) => {
@@ -1323,6 +1406,42 @@ export function App() {
           />
         )}
       </header>
+
+      {updateVersion && (
+        <div
+          role="alert"
+          className="px-frame px-rise fixed left-1/2 top-16 z-50 w-[min(92vw,480px)] -translate-x-1/2 bg-[#1e1845] px-3 py-2.5"
+          style={{ ["--frame" as string]: "#ffcd75" }}
+        >
+          <div className="flex items-start gap-2.5">
+            <PxIcon name="megafono" size={26} />
+            <div className="min-w-0 flex-1">
+              <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
+                {pxText(t(lang, "updateAvailable").toUpperCase())}
+              </p>
+              <p className="mt-0.5 text-lg leading-5 text-[#e6defc]">
+                {t(lang, "updateBody", { new: updateVersion, current: GAME_VERSION })}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissUpdate}
+              aria-label={t(lang, "updateDismissAria")}
+              className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1.5 text-[9px] text-white"
+            >
+              X
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onUpdateGame}
+            aria-label={t(lang, "updateBtn")}
+            className="px-btn font-pixel px-blink mt-2 w-full bg-[#38b764] py-2.5 text-[10px] text-[#100c26]"
+          >
+            {t(lang, "updateBtn")} · {updateVersion}
+          </button>
+        </div>
+      )}
 
       {/* Refugio: corte lateral de la cueva, salas grandes decoradas */}
       <main className="relative flex min-h-0 w-full flex-1 flex-col px-1.5 pb-1 pt-1.5">
@@ -3524,13 +3643,18 @@ function ObjetivosSheet({
   onClaimMission: (period: MissionPeriod, id: string) => void;
 }) {
   const [tab, setTab] = useState<MissionPeriod | "unique">("daily");
+  // Reclamo con confirmación: primer toque pregunta, segundo cobra.
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const now = Date.now();
   const fmtLeft = (ms: number) => {
     const total = Math.max(0, Math.floor(ms / 1000));
     const d = Math.floor(total / 86400);
     const h = Math.floor((total % 86400) / 3600);
     const m = Math.floor((total % 3600) / 60);
-    return d > 0 ? `${d}d ${h}h` : `${h}h ${String(m).padStart(2, "0")}m`;
+    const sec = total % 60;
+    if (d > 0) return `${d}d ${h}h ${String(m).padStart(2, "0")}m`;
+    if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+    return `${m}m ${String(sec).padStart(2, "0")}s`;
   };
   const tabs: { id: MissionPeriod | "unique"; label: string; badge: number }[] = [
     {
@@ -3548,6 +3672,45 @@ function ObjetivosSheet({
       ).length,
     },
   ];
+  const claimButton = (
+    key: string, reward: number, text: string, onConfirm: () => void,
+  ) => confirmId === key ? (
+    <span className="flex shrink-0 flex-col gap-1.5">
+      <span className="text-center text-base leading-4 text-[#ffcd75]">
+        {t(lang, "claimConfirmQ", { n: fmt(reward, lang) })}
+      </span>
+      <span className="flex gap-1.5">
+        <button
+          type="button"
+          onClick={() => { setConfirmId(null); onConfirm(); }}
+          aria-label={t(lang, "claimAria", { n: reward, text })}
+          className="px-btn font-pixel bg-[#a7f070] px-2 py-2 text-[8px] leading-4 text-[#100c26]"
+        >
+          {t(lang, "claimConfirmYes")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmId(null)}
+          aria-label={t(lang, "cancel")}
+          className="px-btn font-pixel bg-[#3b5dc9] px-2 py-2 text-[8px] leading-4 text-white"
+        >
+          {t(lang, "cancel")}
+        </button>
+      </span>
+    </span>
+  ) : (
+    <button
+      type="button"
+      onClick={() => setConfirmId(key)}
+      aria-label={t(lang, "claimAria", { n: reward, text })}
+      className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
+    >
+      {t(lang, "claimBtn")}
+      <span className="mt-1 flex justify-center">
+        <GoldCost amount={reward} game={game} lang={lang} />
+      </span>
+    </button>
+  );
   return (
     <div>
       <div className="mb-3 flex gap-2" role="tablist" aria-label={t(lang, "questsTitle")}>
@@ -3557,7 +3720,7 @@ function ObjetivosSheet({
             type="button"
             role="tab"
             aria-selected={tab === id}
-            onClick={() => setTab(id)}
+            onClick={() => { setTab(id); setConfirmId(null); }}
             className={`px-btn font-pixel relative flex-1 py-3 text-[9px] ${tab === id ? "bg-[#ffcd75] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
             style={tab === id ? { outline: "3px solid #a7f070", outlineOffset: -3 } : undefined}
           >
@@ -3570,44 +3733,44 @@ function ObjetivosSheet({
           </button>
         ))}
       </div>
-      <p className="mb-3 text-center text-lg leading-5 text-[#cdbcf5]">
+      <p className="mb-1 text-center text-lg leading-5 text-[#cdbcf5]">
         {tab === "daily"
           ? t(lang, "dailyReset", { time: fmtLeft(nextDailyReset(now) - now) })
           : tab === "weekly"
             ? t(lang, "weeklyReset", { time: fmtLeft(nextWeeklyReset(now) - now) })
             : t(lang, "uniqueHint")}
       </p>
+      {tab !== "unique" && (
+        <p className="mb-3 text-center text-base leading-5 text-[#a8b8e8]">
+          {t(lang, "missionScaleHint", {
+            level: playerLevel(game),
+            orcs: game.orcs.length,
+            rooms: game.cells.filter(Boolean).length,
+          })}
+        </p>
+      )}
       {tab !== "unique" ? (
         <ul className="space-y-2">
-          {activeMissions(game, tab, now).map(({ def, cur, target, claimed, done }) => (
+          {activeMissions(game, tab, now).map(({ id, type, cur, target, reward, claimed, done }) => (
             <li
-              key={def.id}
+              key={id}
               className={`border-[3px] border-black px-2 py-2 ${claimed ? "bg-[#100c26] opacity-55" : "bg-[#100c26]"}`}
             >
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="text-xl leading-6 text-white">
-                    {claimed ? "✓ " : ""}{missionText(lang, def.id)}
+                    {claimed ? "✓ " : ""}{missionText(lang, type, target, tab)}
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
-                    {fmt(Math.min(cur, target), lang)}/{fmt(target, lang)} · {t(lang, "rewardLine", { n: def.reward })}
+                    {fmt(Math.min(cur, target), lang)}/{fmt(target, lang)} · {t(lang, "rewardLine", { n: fmt(reward, lang) })}
                   </p>
                   <div className="mt-1">
                     <Bar value={cur} max={target} color={done ? "#a7f070" : tab === "daily" ? "#41a6f6" : "#c084fc"} />
                   </div>
                 </div>
-                {done && !claimed && (
-                  <button
-                    type="button"
-                    onClick={() => onClaimMission(tab, def.id)}
-                    aria-label={t(lang, "claimAria", { n: def.reward, text: missionText(lang, def.id) })}
-                    className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
-                  >
-                    {t(lang, "claimBtn")}
-                    <span className="mt-1 flex justify-center">
-                      <GoldCost amount={def.reward} game={game} lang={lang} />
-                    </span>
-                  </button>
+                {done && !claimed && claimButton(
+                  `${tab}:${id}`, reward, missionText(lang, type, target, tab),
+                  () => onClaimMission(tab, id),
                 )}
               </div>
             </li>
@@ -3630,24 +3793,15 @@ function ObjetivosSheet({
                       {claimed ? "✓ " : ""}{objectiveText(lang, obj.id)}
                     </p>
                     <p className="text-lg leading-5 text-[#cdbcf5]">
-                      {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "rewardLine", { n: obj.reward })}
+                      {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "rewardLine", { n: fmt(obj.reward, lang) })}
                     </p>
                     <div className="mt-1">
                       <Bar value={p.cur} max={p.target} color={done ? "#a7f070" : "#41a6f6"} />
                     </div>
                   </div>
-                  {done && !claimed && (
-                    <button
-                      type="button"
-                      onClick={() => onClaim(obj.id)}
-                      aria-label={t(lang, "claimAria", { n: obj.reward, text: objectiveText(lang, obj.id) })}
-                      className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
-                    >
-                      {t(lang, "claimBtn")}
-                      <span className="mt-1 flex justify-center">
-                        <GoldCost amount={obj.reward} game={game} lang={lang} />
-                      </span>
-                    </button>
+                  {done && !claimed && claimButton(
+                    `unique:${obj.id}`, obj.reward, objectiveText(lang, obj.id),
+                    () => onClaim(obj.id),
                   )}
                 </div>
               </li>
@@ -3671,6 +3825,22 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "10:17",
+    title: { es: "Versión 0.101: aviso de actualización disponible", en: "Version 0.101: update-available notice" },
+    body: {
+      es: "El juego ahora tiene número de versión (esta actualización es la 0.101; cada actualización normal sube +0,001 y cada una grande +0,01). Lo ves al final de Configuración: «Versión del juego: 0.101». Si tu teléfono tiene cargada una versión antigua y ya salió una nueva, aparece un banner emergente «¡Actualización disponible!» con la versión nueva y la tuya: toca ACTUALIZAR y el juego guarda tu partida y se recarga ya actualizado, sin perder nada; también puedes cerrar el banner por esa sesión con la X. El aviso se comprueba al abrir, cada 5 minutos y al volver al juego, y no sale si ya estás en la última versión.",
+      en: "The game now has a version number (this update is 0.101; every normal update adds +0.001 and every big one +0.01). You can see it at the end of Settings: \u201cGame version: 0.101\u201d. If your phone is running an old version and a new one is out, a pop-up banner \u201cUpdate available!\u201d appears with the new version and yours: tap UPDATE and the game saves your progress and reloads already updated, losing nothing; you can also dismiss the banner for that session with the X. It checks on open, every 5 minutes and when you return to the game, and never shows if you are already on the latest version.",
+    },
+  },
+  {
+    date: "2026-12-21", time: "10:13",
+    title: { es: "Misiones de verdad: 5 diarias y 7 semanales, más difíciles según tu nivel · v0.101", en: "Real quests: 5 daily and 7 weekly, harder as your level grows · v0.101" },
+    body: {
+      es: "De tu orden: ya no se completan «en cada momento y rápido». 1) MÁS MISIONES: 5 diarias (antes 4) y 7 semanales (antes 3), con reinicio diario 00:00 UTC y semanal el lunes 00:00 UTC, cuenta atrás visible en el panel MISIONES y progreso exacto (actual/meta). Las de una sola vez quedan como estaban. 2) DIFICULTAD SEGÚN TU FORTALEZA: al empezar cada periodo, las metas y recompensas se fijan según tu nivel de jugador, tus orcos y tus salas, y quedan fijas todo el periodo (el panel te dice con qué nivel/orcos/salas se calcularon). Una misión diaria de producción tarda ~30 min en nivel 1 y ~3 horas de producción normal en nivel 26 con 61 orcos (ejemplo: producir 4.950 de comida en el día o 24.800 en la semana, derrotar 15 enemigos hoy y 75 en la semana, 2 jefes NV3 hoy y 8 en la semana). El set diario completo en nivel 26 es ~3 horas equivalentes y el semanal ~14,8 horas repartidas en varios días; en nivel 10, ~2,9 y ~14,5 horas; en nivel 1, ~1 hora y ~2,8 horas para no frustrar al empezar. La tabla completa por tipo y nivel está en /docs. 3) VARIEDAD: 16 tipos (producir comida/agua/energía/minerales/oro, ganar oro con producción+mercado+botín, vender, derrotar enemigos, élites NV2, jefes NV3, entrenar/estudiar, reclutar, construir, mejorar, equipar y curar vida) y nunca se repite el mismo tipo dentro del mismo set. Solo salen tipos completables en tu partida: sin radio no hay reclutar, sin jefes posibles no hay misión de jefe, sin roca libre no hay construir. 4) RECOMPENSA ACORDE: escala con la dificultad sin dominar la economía: valor esperado si completas todo ~279 oro/día en nivel 1 (referencia de la auditoría ~298), ~1.015 en nivel 10 y ~1.650 en nivel 26, una fracción pequeña de lo que ya generan tu botín y tu producción. Reclamar ahora pide confirmación. 5) MIGRACIÓN SIN PÉRDIDAS: tus misiones en curso conservan su meta, recompensa y progreso exactos, lo ya reclamado sigue reclamado, y el set se completa hasta 5/7 con misiones nuevas sin progreso retroactivo ni recompensas duplicadas.",
+      en: "From your order: no more finishing them \u201cevery moment, fast\u201d. 1) MORE QUESTS: 5 daily (was 4) and 7 weekly (was 3), resetting daily at 00:00 UTC and weekly on Monday 00:00 UTC, with a visible countdown in the QUESTS panel and exact progress (current/target). One-time quests stay as they were. 2) DIFFICULTY BY YOUR STRENGTH: when each period starts, targets and rewards are set from your player level, orcs and rooms, and stay fixed all period (the panel shows the level/orcs/rooms they were calculated with). A daily production quest takes ~30 min at level 1 and ~3 hours of normal production at level 26 with 61 orcs (for example: produce 4,950 food today or 24,800 this week, defeat 15 foes today and 75 this week, 2 LV3 bosses today and 8 this week). The full daily set at level 26 is ~3 equivalent hours and the weekly ~14.8 hours spread over several days; at level 10, ~2.9 and ~14.5 hours; at level 1, ~1 hour and ~2.8 hours so starting out is not frustrating. The full table by type and level is in /docs. 3) VARIETY: 16 types (produce food/water/energy/minerals/gold, earn gold from production+market+loot, sell, defeat foes, LV2 elites, LV3 bosses, train/study, recruit, build, upgrade, equip and heal health) and the same type never repeats inside one set. Only completable types appear: no radio means no recruit quest, no possible bosses means no boss quest, no free rock means no build quest. 4) MATCHING REWARDS: they scale with difficulty without dominating the economy: expected value if you clear everything ~279 gold/day at level 1 (audit reference ~298), ~1,015 at level 10 and ~1,650 at level 26, a small fraction of what your loot and production already generate. Claiming now asks for confirmation. 5) LOSSLESS MIGRATION: your quests in progress keep their exact target, reward and progress, claimed stays claimed, and the set is topped up to 5/7 with new quests, with no retroactive progress and no duplicated rewards.",
+    },
+  },
   {
     date: "2026-12-21", time: "09:55",
     title: { es: "Combate de verdad: nadie duerme ni produce bajo ataque, heridos a la enfermería y golpes que se oyen", en: "Real combat: nobody sleeps or produces under attack, wounded run to the infirmary and hits you can hear" },
@@ -4624,6 +4794,10 @@ function AjustesSheet({
           <li key={i} className="text-lg leading-5 text-[#cdbcf5]">· {engineText(lang, line)}</li>
         ))}
       </ul>
+
+      <p className="font-pixel mt-6 border-[3px] border-black bg-[#100c26] px-2 py-2.5 text-center text-[9px] leading-4 text-[#a8b8e8]">
+        {pxText(t(lang, "gameVersion", { version: GAME_VERSION }).toUpperCase())}
+      </p>
 
     </div>
   );
