@@ -1,4 +1,4 @@
-import sys, json, urllib.request, urllib.error, time, os
+import sys, json, urllib.request, urllib.error, time, os, base64
 sys.path.insert(0, '/opt/muse/skills/custom-connector-setup/bin')
 from dynamic_credentials import add_surrogate_to_request, read_json_response
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -40,11 +40,27 @@ sdk_js = open(sdk_files[-1], encoding='utf-8').read()
 # Privy no necesita páginas de callback. El bundle del SDK lleva
 # caché inmutable (nombre versionado) y CORS abierto solo para
 # ese archivo (el Space lo carga desde este dominio).
+# Fondos de sala (webp con hash en el nombre, generados por
+# build-web.ts en web/rooms/): binarios en base64 con caché
+# inmutable; el juego los descarga solo para las salas presentes.
+room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.webp')))
+assert len(room_files) == 14, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+room_entries = [{
+    'file': 'rooms/' + os.path.basename(f),
+    'data': base64.b64encode(open(f, 'rb').read()).decode(),
+    'encoding': 'base64',
+} for f in room_files]
+print('room backgrounds', len(room_entries), 'webp,',
+      sum(len(e['data']) for e in room_entries) * 3 // 4, 'bytes')
 vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'source': '/' + sdk_name,
     'headers': [
         {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
         {'key': 'Access-Control-Allow-Origin', 'value': '*'},
+    ]}, {
+    'source': '/rooms/(.*)',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
     ]}]})
 s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
@@ -52,7 +68,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'docs.html', 'data': docs},
               {'file': sdk_name, 'data': sdk_js},
               {'file': 'api/referrals.js', 'data': referrals_fn},
-              {'file': 'vercel.json', 'data': vercel_json}],
+              {'file': 'vercel.json', 'data': vercel_json}] + room_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
 dep = out['id']

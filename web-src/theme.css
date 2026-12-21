@@ -428,17 +428,18 @@ button:focus-visible {
 /* Tasa del oro: siempre visible (es el aviso de generación baja),
    aunque las demás tasas solo quepan en pantallas anchas. */
 .hud-rate-always { display: block; }
-/* Barra superior oculta (solo oro y vida): chips más bajos para
-   que el tablero gane ese alto. */
-.hud-compact .hud-chip {
-  height: 2.3rem;
-  flex: 0 1 220px;
-  max-width: 220px;
+/* Modo ocultar (2026-12-21): solo dos chips compactos a medida
+   (oro con su +/min y vida %) y el ojo, en una esquina. Antes los
+   chips crecían a media pantalla casi vacíos. */
+.hud-chip-compact {
+  flex: 0 0 auto;
+  max-width: none;
+  height: 2.25rem;
+  padding-inline: 10px;
+  gap: 7px;
 }
-.hud-compact .hud-gear {
-  width: 2.3rem;
-  height: 2.3rem;
-}
+.hud-chip-compact .hud-icon { width: 20px; }
+.hud-chip-compact .hud-value { font-size: 11px; }
 .hud-avatar img {
   width: clamp(34px, 5cqw, 44px);
   height: auto;
@@ -450,13 +451,21 @@ button:focus-visible {
 /* La tasa/min solo cabe en pantallas anchas; el aviso (sin agua,
    forja bloqueada) se queda siempre. */
 @media (max-width: 1099px) {
+  /* Pantallas pequeñas (incluido el teléfono en horizontal):
+     solo icono y cantidad; el detalle sale al dejar presionado. */
   .hud-rate { display: none; }
+  .hud-cap { display: none; }
+  .capacity-track { display: none; }
 }
 /* En estrecho el denominador de capacidad se oculta (la barra de
    capacidad del chip ya muestra la proporción) y los chips
    envuelven en filas en vez de desbordar. */
 @media (max-width: 759px) {
+  /* Pantallas pequeñas: solo icono y cantidad en cada recurso.
+     El detalle (genera/consume) sale al dejar presionado. */
   .hud-cap { display: none; }
+  .hud-badge { display: none; }
+  .capacity-track { display: none; }
   .hud-chip {
     height: 2.5rem;
   }

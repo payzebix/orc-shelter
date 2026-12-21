@@ -108,26 +108,82 @@ export const MARKET_FLUCTUATION = 0.35;
 /** Tasa de producción offline (50% de la neta, tope OFFLINE_CAP_MIN). */
 export const OFFLINE_RATE = 0.5;
 
+export type ShopCategory = "equipo" | "consumibles" | "recursos" | "cajas" | "mejoras";
+
 export interface ShopItem {
   id: string;
   name: string;
   price: number;
   desc: string;
-  kind: "recurso" | "pocion" | "equipo" | "sorpresa";
+  kind: "recurso" | "pocion" | "equipo" | "sorpresa" | "consumible" | "mejora";
+  category: ShopCategory;
+  icon: string;
   stat?: Stat;
+  /** Bono de habilidad del equipo (por defecto +2). */
+  bonus?: number;
+  /** Vida máxima extra mientras el equipo está puesto. */
+  maxHealthBonus?: number;
+  /** Felicidad objetivo extra mientras el equipo está puesto. */
+  happinessBonus?: number;
   resource?: Resource;
   amount?: number;
+  /** Mejora permanente: máximo de veces que se puede comprar. */
+  maxStacks?: number;
+  /** Ítem raro de la caja de bienvenida de referidos. */
+  rare?: boolean;
+  /** Consumible que se usa sobre UN orco (desde su ficha). */
+  targetOrc?: boolean;
 }
 
+/**
+ * Catálogo de la tienda (reorganizado 2026-12-21 con más ítems).
+ * Precios auditados contra el mercado: vender en el mercado paga
+ * como máximo base x1,35 (comida/agua 0,81, energía 0,675,
+ * minerales 2,025 por unidad), así que todo recurso comprable
+ * cuesta más por unidad que ese máximo (comida/agua 59/50 = 1,18;
+ * energía 65/50 = 1,30; minerales 78/25 = 3,12; banquete/barril
+ * 130/120 = 1,08): no hay arbitraje tienda -> mercado. El equipo
+ * y los consumibles no se pueden vender, y ninguna caja devuelve
+ * oro por encima de su precio (la sorpresa da 150-400 por 390 y
+ * el cofre 100-300 por 590, además de ítems no vendibles).
+ */
 export const SHOP: ShopItem[] = [
-  { id: "caja_comida", name: "Caja de comida", price: 59, desc: "+50 de comida al instante", kind: "recurso", resource: "comida", amount: 50 },
-  { id: "caja_agua", name: "Caja de agua", price: 59, desc: "+50 de agua al instante", kind: "recurso", resource: "agua", amount: 50 },
-  { id: "pocion_salud", name: "Poción de salud", price: 78, desc: "+50 de salud a un orco (desde su tarjeta)", kind: "pocion" },
-  { id: "hacha_hierro", name: "Hacha de hierro", price: 195, desc: "+2 FUE al orco que la lleve", kind: "equipo", stat: "FUE" },
-  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 195, desc: "+2 INT al orco que lo lleve", kind: "equipo", stat: "INT" },
-  { id: "botas_rapidas", name: "Botas rápidas", price: 195, desc: "+2 AGI al orco que las lleve", kind: "equipo", stat: "AGI" },
-  { id: "collar_jefe", name: "Collar de jefe", price: 195, desc: "+2 CAR al orco que lo lleve", kind: "equipo", stat: "CAR" },
-  { id: "caja_sorpresa", name: "Caja sorpresa", price: 390, desc: "Equipo, poción, recursos u oro… a la suerte", kind: "sorpresa" },
+  // Equipo +2 (clásico) y variantes con efectos distintos
+  { id: "hacha_hierro", name: "Hacha de hierro", price: 195, desc: "+2 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", rare: true },
+  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 195, desc: "+2 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", rare: true },
+  { id: "botas_rapidas", name: "Botas rápidas", price: 195, desc: "+2 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", rare: true },
+  { id: "collar_jefe", name: "Collar de jefe", price: 195, desc: "+2 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", rare: true },
+  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 195, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" },
+  { id: "guantes_obrero", name: "Guantes de obrero", price: 260, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" },
+  { id: "escudo_hueso", name: "Escudo de hueso", price: 260, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 },
+  { id: "tambor_guerra", name: "Tambor de guerra", price: 240, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 },
+  // Equipo superior +3
+  { id: "hacha_guerra", name: "Hacha de guerra", price: 390, desc: "+3 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 3 },
+  { id: "cetro_arcano", name: "Cetro arcano", price: 390, desc: "+3 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 3 },
+  { id: "botas_viento", name: "Botas del viento", price: 390, desc: "+3 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 3 },
+  { id: "manto_jefe", name: "Manto de jefe", price: 390, desc: "+3 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 3 },
+  // Consumibles (inventario; se usan desde la ficha del orco o la tienda)
+  { id: "pocion_salud", name: "Poción de salud", price: 78, desc: "+50 de salud a un orco (desde su ficha)", kind: "pocion", category: "consumibles", icon: "pocion", targetOrc: true },
+  { id: "pocion_mayor", name: "Poción mayor", price: 150, desc: "+120 de salud y +20 de felicidad a un orco (desde su ficha)", kind: "consumible", category: "consumibles", icon: "pocion", targetOrc: true },
+  { id: "tonico_xp", name: "Tónico de experiencia", price: 180, desc: "+150 XP a un orco al instante (desde su ficha)", kind: "consumible", category: "consumibles", icon: "pergamino", targetOrc: true },
+  { id: "festin_tribu", name: "Festín de la tribu", price: 220, desc: "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "comida" },
+  { id: "kit_reparacion", name: "Kit de reparación", price: 170, desc: "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "martillo" },
+  { id: "antena_imant", name: "Antena imán", price: 260, desc: "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "antena" },
+  // Recursos instantáneos
+  { id: "caja_comida", name: "Caja de comida", price: 59, desc: "+50 de comida al instante", kind: "recurso", category: "recursos", icon: "comida", resource: "comida", amount: 50 },
+  { id: "caja_agua", name: "Caja de agua", price: 59, desc: "+50 de agua al instante", kind: "recurso", category: "recursos", icon: "agua", resource: "agua", amount: 50 },
+  { id: "caja_energia", name: "Batería de energía", price: 65, desc: "+50 de energía al instante", kind: "recurso", category: "recursos", icon: "energia", resource: "energia", amount: 50 },
+  { id: "caja_minerales", name: "Saco de minerales", price: 78, desc: "+25 minerales al instante (para la forja)", kind: "recurso", category: "recursos", icon: "minerales", resource: "minerales", amount: 25 },
+  { id: "banquete", name: "Banquete de hongos", price: 130, desc: "+120 de comida al instante", kind: "recurso", category: "recursos", icon: "comida", resource: "comida", amount: 120 },
+  { id: "barril_agua", name: "Barril de agua", price: 130, desc: "+120 de agua al instante", kind: "recurso", category: "recursos", icon: "agua", resource: "agua", amount: 120 },
+  // Cajas
+  { id: "caja_recursos", name: "Caja de provisiones", price: 200, desc: "+80 de comida, +80 de agua y +40 de energía al instante", kind: "sorpresa", category: "cajas", icon: "cofre" },
+  { id: "caja_sorpresa", name: "Caja sorpresa", price: 390, desc: "Equipo, poción, recursos u oro… a la suerte", kind: "sorpresa", category: "cajas", icon: "sorpresa" },
+  { id: "cofre_guerra", name: "Cofre de guerra", price: 590, desc: "Un equipo +3 al azar, una poción mayor y 100–300 de oro", kind: "sorpresa", category: "cajas", icon: "cofre" },
+  // Mejoras permanentes del refugio (con tope de compras)
+  { id: "antorchas_eternas", name: "Antorchas eternas", price: 300, desc: "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)", kind: "mejora", category: "mejoras", icon: "llama", maxStacks: 3 },
+  { id: "estandarte_clan", name: "Estandarte del clan", price: 450, desc: "Permanente: +5% de producción de oro (forja y taller) (máx. 2)", kind: "mejora", category: "mejoras", icon: "estandarte", maxStacks: 2 },
+  { id: "cristales_luz", name: "Cristales de luz", price: 350, desc: "Permanente: −10% de consumo de energía de las salas (máx. 2)", kind: "mejora", category: "mejoras", icon: "minerales", maxStacks: 2 },
 ];
 
 export const MARKET_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
@@ -143,7 +199,7 @@ export const REFERRAL_RATE = 0.05;
 export const REFERRAL_WELCOME_GOLD_MIN = 100;
 export const REFERRAL_WELCOME_GOLD_MAX = 2500;
 export const RARE_ITEM_IDS: string[] = SHOP.filter(
-  (i) => i.kind === "equipo",
+  (i) => i.rare,
 ).map((i) => i.id);
 
 const ORC_NAMES = [
@@ -356,6 +412,9 @@ export interface GameState {
   cells: (Room | null)[];
   orcs: Orc[];
   inventory: Record<string, number>;
+  /** Mejoras permanentes compradas en la tienda (id -> veces).
+   *  Ausente en partidas anteriores a 2026-12-21. */
+  upgrades?: Record<string, number>;
   counters: {
     produced: Record<Resource, number>;
     builtTypes: RoomType[];
@@ -485,6 +544,7 @@ export function newGame(now: number): GameState {
     cells,
     orcs,
     inventory: {},
+    upgrades: {},
     counters: {
       produced: { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 },
       builtTypes: ["cocina", "destileria", "generador", "dormitorio"],
@@ -569,6 +629,7 @@ export function ensureState(s: GameState): GameState {
   s.counters.built ??= 0;
   s.counters.upgraded ??= 0;
   s.candidates ??= [];
+  s.upgrades ??= {};
   s.combatFx ??= [];
   s.enemyFx ??= [];
   s.roomFx ??= [];
@@ -710,12 +771,23 @@ export function orcLocked(orc: Orc, now: number): boolean {
 }
 
 export function effectiveStat(orc: Orc, stat: Stat): number {
-  return orc.stats[stat] + (orc.equip[stat] ? 2 : 0);
+  const itemId = orc.equip[stat];
+  if (!itemId) return orc.stats[stat];
+  const item = SHOP.find((i) => i.id === itemId);
+  return orc.stats[stat] + (item?.bonus ?? 2);
+}
+
+/** Felicidad objetivo extra por el equipo puesto (tambor de guerra). */
+export function equipHappinessBonus(orc: Orc): number {
+  return Object.values(orc.equip).reduce((acc, itemId) => {
+    const item = itemId ? SHOP.find((i) => i.id === itemId) : undefined;
+    return acc + (item?.happinessBonus ?? 0);
+  }, 0);
 }
 
 /** Eficiencia: +2% de producción por punto en cualquier sala. */
 export function efficiencyFactor(orc: Orc): number {
-  return 1 + 0.02 * (orc.stats.EFI ?? 0);
+  return 1 + 0.02 * effectiveStat(orc, "EFI");
 }
 
 export function xpForLevel(level: number): number {
@@ -856,6 +928,11 @@ export function derived(s: GameState): Derived {
     }
   });
 
+  // Cristales de luz (mejora de la tienda): -10% de consumo de
+  // energía por compra, máx. 2. Se aplica antes de decidir qué
+  // salas se apagan por falta de energía.
+  energyUse *= 1 - 0.1 * Math.min(2, s.upgrades?.["cristales_luz"] ?? 0);
+
   // Sin energía almacenada y con balance negativo, las salas que
   // consumen se pausan (el generador sigue produciendo).
   const grossProd: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, minerales: 0 };
@@ -887,6 +964,10 @@ export function derived(s: GameState): Derived {
     }
   });
 
+  // Mejoras permanentes de la tienda: cristales de luz (-10% de
+  // consumo de energía por compra) y estandarte del clan (+5% de
+  // producción de oro por compra).
+  prod.oro *= 1 + 0.05 * Math.min(2, s.upgrades?.["estandarte_clan"] ?? 0);
   const pop = s.orcs.length;
   const net: Record<Resource, number> = {
     comida: prod.comida - CONSUMPTION * pop,
@@ -1392,7 +1473,9 @@ export function tick(s: GameState, dt: number, now: number) {
     orc.health = clamp(orc.health, 1, orc.maxHealth);
 
     // Felicidad hacia su objetivo
-    let target = 65 + Math.min(15, dormLevels * 2);
+    let target = 65 + Math.min(15, dormLevels * 2)
+      + 5 * Math.min(3, s.upgrades?.["antorchas_eternas"] ?? 0)
+      + equipHappinessBonus(orc);
     if (!room) target -= 15;
     else if (def?.stat && effectiveStat(orc, def.stat) >= 7) target += 15;
     else if (def?.stat && effectiveStat(orc, def.stat) <= 3) target -= 10;
@@ -1930,9 +2013,21 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
   if (s.resources.oro < item.price) {
     return { ok: false, msg: `Faltan ${item.price - Math.floor(s.resources.oro)} de oro.` };
   }
+  ensureState(s);
   const d = derived(s);
+  // Mejora permanente: se aplica al instante y tiene tope de compras.
+  if (item.kind === "mejora") {
+    const owned = s.upgrades?.[item.id] ?? 0;
+    if (owned >= (item.maxStacks ?? 1)) {
+      return { ok: false, msg: `${item.name}: ya tienes el máximo (${item.maxStacks}).` };
+    }
+    s.resources.oro -= item.price;
+    s.upgrades = { ...(s.upgrades ?? {}), [item.id]: owned + 1 };
+    logEvent(s, `Mejora instalada: ${item.name} (${owned + 1}/${item.maxStacks}).`);
+    return { ok: true, msg: `${item.name} instalada (${owned + 1}/${item.maxStacks}).` };
+  }
   if (item.kind === "recurso" && item.resource && item.amount) {
-    const r = item.resource as "comida" | "agua";
+    const r = item.resource as "comida" | "agua" | "energia" | "minerales";
     if (s.resources[r] >= d.storage[r]) {
       return { ok: false, msg: `Almacén de ${RESOURCE_NAMES[r].toLowerCase()} lleno.` };
     }
@@ -1944,9 +2039,29 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
   }
   s.resources.oro -= item.price;
   if (item.kind === "sorpresa") {
+    if (item.id === "caja_recursos") {
+      const gains: string[] = [];
+      for (const [r, amount] of [["comida", 80], ["agua", 80], ["energia", 40]] as const) {
+        const before = s.resources[r];
+        s.resources[r] = clamp(before + amount, 0, d.storage[r]);
+        gains.push(`+${Math.floor(s.resources[r] - before)} ${r}`);
+      }
+      return { ok: true, msg: `Provisiones: ${gains.join(", ")}.` };
+    }
+    if (item.id === "cofre_guerra") {
+      const gear = SHOP.filter((i) => i.kind === "equipo" && (i.bonus ?? 2) >= 3);
+      const got = gear[Math.floor(Math.random() * gear.length)] ?? gear[0]!;
+      s.inventory[got.id] = (s.inventory[got.id] ?? 0) + 1;
+      s.inventory["pocion_mayor"] = (s.inventory["pocion_mayor"] ?? 0) + 1;
+      const gold = 100 + Math.round(Math.random() * 200);
+      s.resources.oro += gold;
+      logEvent(s, `Cofre de guerra: ${got.name}, poción mayor y ${gold} de oro.`);
+      return { ok: true, msg: `¡El cofre traía ${got.name}, una poción mayor y ${gold} de oro!` };
+    }
     const roll = Math.random();
     if (roll < 0.3) {
-      const gear = SHOP.filter((i) => i.kind === "equipo");
+      // Solo equipo +2: el +3 es del cofre de guerra.
+      const gear = SHOP.filter((i) => i.kind === "equipo" && (i.bonus ?? 2) === 2);
       const got = gear[Math.floor(Math.random() * gear.length)] ?? gear[0]!;
       s.inventory[got.id] = (s.inventory[got.id] ?? 0) + 1;
       logEvent(s, `Caja sorpresa: ¡${got.name}!`);
@@ -1968,6 +2083,104 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
   }
   s.inventory[item.id] = (s.inventory[item.id] ?? 0) + 1;
   return { ok: true, msg: `${item.name} guardado en el inventario.` };
+}
+
+/**
+ * Usa un consumible del inventario. Los de un orco (pociones,
+ * tónico) piden orcId y se usan desde su ficha; los de tribu
+ * (festín, kit, antena) se usan desde la tienda. Solo se consume
+ * si el efecto se puede aplicar.
+ */
+export function useItem(
+  s: GameState, itemId: string, orcId?: number, now: number = Date.now(),
+): ActionResult {
+  const item = SHOP.find((i) => i.id === itemId);
+  if (!item || (item.kind !== "pocion" && item.kind !== "consumible")) {
+    return { ok: false, msg: "Eso no se puede usar." };
+  }
+  ensureState(s);
+  if ((s.inventory[itemId] ?? 0) <= 0) {
+    return { ok: false, msg: `No tienes ${item.name}. Compra en la tienda.` };
+  }
+  const consume = () => {
+    s.inventory[itemId] = (s.inventory[itemId] ?? 0) - 1;
+  };
+  if (item.targetOrc) {
+    const orc = s.orcs.find((o) => o.id === orcId);
+    if (!orc) return { ok: false, msg: "Orco no encontrado." };
+    if (item.id === "pocion_salud" || item.id === "pocion_mayor") {
+      if (orc.health >= orc.maxHealth) {
+        return { ok: false, msg: `${orc.name} ya está a plena salud.` };
+      }
+      consume();
+      orc.health = Math.min(
+        orc.maxHealth,
+        orc.health + (item.id === "pocion_mayor" ? 120 : 50),
+      );
+      if (item.id === "pocion_mayor") {
+        orc.happiness = Math.min(100, orc.happiness + 20);
+      }
+      return { ok: true, msg: `${orc.name} recupera salud.` };
+    }
+    if (item.id === "tonico_xp") {
+      if (orc.level >= ORC_MAX_LEVEL) {
+        return { ok: false, msg: `${orc.name} ya está al nivel máximo.` };
+      }
+      consume();
+      gainXp(s, orc, 150);
+      return { ok: true, msg: `${orc.name} gana 150 XP.` };
+    }
+    return { ok: false, msg: "Eso no se puede usar." };
+  }
+  if (item.id === "festin_tribu") {
+    consume();
+    for (const orc of s.orcs) {
+      orc.happiness = Math.min(100, orc.happiness + 25);
+      orc.health = Math.min(orc.maxHealth, orc.health + 15);
+    }
+    logEvent(s, "Festín de la tribu: todos más felices y curados.");
+    return { ok: true, msg: "¡Festín! Toda la tribu +25 de felicidad y +15 de salud." };
+  }
+  if (item.id === "kit_reparacion") {
+    const damaged = s.cells.filter(
+      (r) => r && !r.ruined && (r.hp ?? roomMaxHp(r.level)) < roomMaxHp(r.level),
+    );
+    if (!damaged.length) {
+      return { ok: false, msg: "Ninguna sala está dañada." };
+    }
+    consume();
+    for (const room of damaged) {
+      room!.hp = Math.min(roomMaxHp(room!.level), (room!.hp ?? 0) + 80);
+    }
+    logEvent(s, `Kit de reparación: ${damaged.length} sala(s) reparadas.`);
+    return { ok: true, msg: `${damaged.length} sala(s) reparadas (+80 de vida).` };
+  }
+  if (item.id === "antena_imant") {
+    const hasRadio = s.cells.some((r) => r?.type === "radio" && !r.ruined);
+    if (!hasRadio) {
+      return { ok: false, msg: "Necesitas una radio construida para atraer candidatos." };
+    }
+    if ((s.candidates?.length ?? 0) >= MAX_CANDIDATES) {
+      return { ok: false, msg: `Lista de espera llena (${MAX_CANDIDATES}/${MAX_CANDIDATES}).` };
+    }
+    consume();
+    const used = new Set([
+      ...s.orcs.map((o) => o.name),
+      ...(s.candidates ?? []).map((cand) => cand.name),
+    ]);
+    const orc = randomOrc(s.nextOrcId++, used);
+    s.candidates = [
+      ...(s.candidates ?? []),
+      {
+        id: orc.id, name: orc.name, level: orc.level, stats: orc.stats,
+        skin: orc.skin, hair: orc.hair, expiresAt: now + CANDIDATE_TTL_MS,
+      },
+    ];
+    s.radioProgress = 0;
+    logEvent(s, `${orc.name} captó la señal de la antena imán y espera ser aceptado.`);
+    return { ok: true, msg: `¡${orc.name} captó la señal y espera en la radio!` };
+  }
+  return { ok: false, msg: "Eso no se puede usar." };
 }
 
 export function sellResource(
@@ -1999,21 +2212,29 @@ export function equipItem(s: GameState, orcId: number, itemId: string): ActionRe
   }
   if ((s.inventory[itemId] ?? 0) <= 0) return { ok: false, msg: "No tienes ese ítem." };
   const previous = orc.equip[item.stat];
-  if (previous) s.inventory[previous] = (s.inventory[previous] ?? 0) + 1;
+  if (previous) {
+    s.inventory[previous] = (s.inventory[previous] ?? 0) + 1;
+    const prevItem = SHOP.find((i) => i.id === previous);
+    if (prevItem?.maxHealthBonus) {
+      orc.maxHealth = Math.max(1, orc.maxHealth - prevItem.maxHealthBonus);
+      orc.health = Math.min(orc.health, orc.maxHealth);
+    }
+  }
   s.inventory[itemId] = (s.inventory[itemId] ?? 0) - 1;
   orc.equip[item.stat] = itemId;
+  if (item.maxHealthBonus) {
+    orc.maxHealth += item.maxHealthBonus;
+    orc.health = Math.min(orc.maxHealth, orc.health + item.maxHealthBonus);
+  }
   s.counters.equipped++;
-  return { ok: true, msg: `${orc.name} equipa ${item.name} (+2 ${item.stat}).` };
+  return {
+    ok: true,
+    msg: `${orc.name} equipa ${item.name} (+${item.bonus ?? 2} ${item.stat}).`,
+  };
 }
 
 export function usePotion(s: GameState, orcId: number): ActionResult {
-  const orc = s.orcs.find((o) => o.id === orcId);
-  if (!orc) return { ok: false, msg: "Orco no encontrado." };
-  if ((s.inventory["pocion_salud"] ?? 0) <= 0) return { ok: false, msg: "No tienes pociones. Compra en la tienda." };
-  if (orc.health >= orc.maxHealth) return { ok: false, msg: `${orc.name} ya está a plena salud.` };
-  s.inventory["pocion_salud"] = (s.inventory["pocion_salud"] ?? 0) - 1;
-  orc.health = Math.min(orc.maxHealth, orc.health + 50);
-  return { ok: true, msg: `${orc.name} recupera salud.` };
+  return useItem(s, "pocion_salud", orcId);
 }
 
 // ------------------------------------------------------------- objetivos

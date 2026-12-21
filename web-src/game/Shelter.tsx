@@ -18,6 +18,7 @@ import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
 import { roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
+import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
 
 export interface Walker {
   id: number; // id del orco
@@ -151,6 +152,10 @@ export function Shelter({
   }, []);
 
   const cellsSig = game.cells.map((r) => (r ? `${r.type}:${r.level}` : "rock")).join("|");
+  // Fondos de sala cargados (carga perezosa): al llegar una imagen
+  // se reconstruye la capa estática con el fondo real.
+  const [bgVersion, setBgVersion] = useState(0);
+  useEffect(() => onRoomBgLoaded(() => setBgVersion((v) => v + 1)), []);
 
   // Bucle de animación.
   useEffect(() => {
@@ -178,7 +183,7 @@ export function Shelter({
     let slowFrames = 0;
 
     const buildStatic = (): HTMLCanvasElement => {
-      const key = `${Math.round(W)}x${Math.round(H)}@${dpr.toFixed(2)}:${cellsSig}`;
+      const key = `${Math.round(W)}x${Math.round(H)}@${dpr.toFixed(2)}:${cellsSig}:bg${bgVersion}`;
       if (staticRef.current?.key === key) return staticRef.current.canvas;
       const off = document.createElement("canvas");
       off.width = Math.round(W * dpr);
@@ -193,10 +198,37 @@ export function Shelter({
         g.cells.forEach((room, cell) => {
           const x = (cell % cols) * cellW;
           const y = Math.floor(cell / cols) * cellH;
-          const img = room
-            ? roomSceneCanvas(room.type, room.level, 0, cell)
-            : rockSceneCanvas(cell);
-          c.drawImage(img, x, y, cellW, cellH);
+          // Fondo completo de sala (imagen pixel art por tipo);
+          // mientras carga, la escena procedural de respaldo.
+          const bg = roomBgImage(room ? ROOM_BG_URL[room.type] : ROCK_BG_URL);
+          if (bg) {
+            // Cover anclado abajo: el suelo del fondo queda siempre
+            // bajo los pies de los orcos; se recorta el techo o los
+            // laterales según el aspecto de la celda.
+            const scale = Math.max(cellW / bg.naturalWidth, cellH / bg.naturalHeight);
+            const sw = cellW / scale;
+            const sh = cellH / scale;
+            c.imageSmoothingEnabled = true;
+            c.imageSmoothingQuality = "high";
+            c.drawImage(
+              bg,
+              (bg.naturalWidth - sw) / 2, bg.naturalHeight - sh, sw, sh,
+              x, y, cellW, cellH,
+            );
+            c.imageSmoothingEnabled = false;
+            // Nivel alto: filo dorado interior tenue (además de los
+            // puntos de la placa) para leer la mejora de un vistazo.
+            if (room && room.level >= 4) {
+              c.strokeStyle = "rgba(242,184,59,0.35)";
+              c.lineWidth = 2;
+              c.strokeRect(x + 1, y + 1, cellW - 2, cellH - 2);
+            }
+          } else {
+            const img = room
+              ? roomSceneCanvas(room.type, room.level, 0, cell)
+              : rockSceneCanvas(cell);
+            c.drawImage(img, x, y, cellW, cellH);
+          }
         });
         // Costuras de roca oscuras entre celdas (nada de bordes cian):
         // la pared se lee continua, con sombra y un filo tenue.
@@ -206,25 +238,6 @@ export function Shelter({
         c.fillStyle = "rgba(168,184,232,0.10)";
         for (let i = 1; i < cols; i++) c.fillRect(i * cellW + 1, 0, 1, H);
         for (let i = 1; i < TOTAL_CELLS / cols; i++) c.fillRect(0, i * cellH + 1, W, 1);
-        // Escaleras verticales de madera uniendo las filas, sobre las
-        // costuras entre columnas (como la referencia).
-        const ladderCols = [...new Set([Math.round(cols / 3), Math.round((2 * cols) / 3)])]
-          .filter((i) => i > 0 && i < cols);
-        for (const i of ladderCols) {
-          const lx = i * cellW - 8;
-          c.fillStyle = "rgba(11,8,32,0.45)";
-          c.fillRect(lx - 2, 0, 20, H);
-          c.fillStyle = "#3a1e0c";
-          c.fillRect(lx, 0, 4, H);
-          c.fillRect(lx + 12, 0, 4, H);
-          c.fillStyle = "#9a6530";
-          c.fillRect(lx + 1, 0, 2, H);
-          c.fillRect(lx + 13, 0, 2, H);
-          c.fillStyle = "#c08a44";
-          for (let y = 8; y < H; y += 16) c.fillRect(lx, y, 16, 4);
-          c.fillStyle = "#7a4a20";
-          for (let y = 11; y < H; y += 16) c.fillRect(lx, y, 16, 1);
-        }
         // Pozo de escalera a la derecha: por ahí suben y bajan los orcos.
         const shaftX = W - 15;
         c.globalAlpha = 0.85;
@@ -373,7 +386,7 @@ export function Shelter({
             mina: ["92,225,255", 0.24],
           };
           const [rgb, baseStrength] = LIGHT[room.type] ?? ["255,170,60", 0.18];
-          const strength = baseStrength * (working ? 1.15 : 0.6);
+          const strength = baseStrength * 0.55 * (working ? 1.15 : 0.6);
           const flicker = 0.85 + 0.15 * Math.sin(t * 0.01 + phase * 3);
           const hx = sx(cell, room.type === "forja" ? 34 : 64);
           const hy = sy(cell, 52);
@@ -396,46 +409,7 @@ export function Shelter({
           ctx.fill();
           ctx.globalAlpha = 1;
         }
-        // Cristales azules pulsando (en roca, la columna central).
-        if (!room || room.level >= 3) {
-          const cx = room ? sx(cell, 24 + (cell % 5) * 20) : sx(cell, 58 + (cell % 3) * 10);
-          const cy = room ? sy(cell, 22) : sy(cell, 54);
-          const pulse = 0.08 + 0.08 * (0.5 + 0.5 * Math.sin(t * 0.0022 + phase));
-          ctx.globalAlpha = pulse;
-          ctx.fillStyle = "#2fb9ff";
-          ctx.beginPath();
-          ctx.arc(cx, cy, cellW * 0.085, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.globalAlpha = 1;
-        }
         if (!room) return;
-
-        // Llamas de antorcha parpadeando con resplandor.
-        const torchXs = room.level >= 2 || cell % 3 === 0 ? [14, 114] : [14];
-        for (const tx of torchXs) {
-          const fx = sx(cell, tx);
-          const fy = sy(cell, 24);
-          const flick = Math.sin(t * 0.021 + phase + tx) + Math.sin(t * 0.047 + tx * 2);
-          const r = cellW * (0.075 + flick * 0.008);
-          const grad = ctx.createRadialGradient(fx, fy, 1, fx, fy, r * 2.4);
-          grad.addColorStop(0, "rgba(255,205,59,0.5)");
-          grad.addColorStop(0.5, "rgba(242,140,40,0.22)");
-          grad.addColorStop(1, "rgba(242,140,40,0)");
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(fx, fy, r * 2.4, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "#f28c28";
-          const fh = cellH * (0.085 + flick * 0.008);
-          ctx.beginPath();
-          ctx.moveTo(fx - r * 0.42, fy + fh * 0.5);
-          ctx.lineTo(fx + flick * 1.2, fy - fh * 0.7);
-          ctx.lineTo(fx + r * 0.42, fy + fh * 0.5);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = "#ffcd3b";
-          ctx.fillRect(fx - 2, fy - fh * 0.25, 4, fh * 0.6);
-        }
 
         // Humo / vapor subiendo (cocina, forja, destilería).
         const smokeAt: Record<string, [number, number]> = {
@@ -695,45 +669,14 @@ export function Shelter({
       }
       ctx.globalAlpha = 1;
 
-      // --- Profundidad de las salas (capa suelo, tras los orcos):
-      // suelo en perspectiva con tablones que convergen, franja de
-      // sombra al fondo junto a los muebles y luz rasante al frente.
+      // --- Sombra de contacto sobre el suelo del fondo (tras los
+      // orcos): banda suave que asienta los pies sin tapar la sala.
       g.cells.forEach((room, cell) => {
         if (!room) return;
         const { x: cellX, y: cellY } = cellXY(cell);
         if (!inView(cellY)) return;
-        const floorTop = cellY + cellH * 0.74;
-        const floorBot = cellY + cellH * 0.985;
-        // Sombra de fondo (detrás de los orcos del fondo).
-        ctx.fillStyle = "rgba(5,4,24,0.38)";
-        ctx.fillRect(cellX, cellY + cellH * 0.60, cellW, cellH * 0.16);
-        // Suelo trapezoidal: más estrecho y oscuro al fondo.
-        ctx.fillStyle = "rgba(24,16,52,0.30)";
-        ctx.beginPath();
-        ctx.moveTo(cellX + cellW * 0.06, floorTop);
-        ctx.lineTo(cellX + cellW * 0.94, floorTop);
-        ctx.lineTo(cellX + cellW, floorBot);
-        ctx.lineTo(cellX, floorBot);
-        ctx.closePath();
-        ctx.fill();
-        // Tablones en perspectiva (líneas que convergen al fondo).
-        ctx.strokeStyle = "rgba(11,8,32,0.45)";
-        ctx.lineWidth = 1.5;
-        for (let i = 0; i <= 6; i++) {
-          const fx = i / 6;
-          ctx.beginPath();
-          ctx.moveTo(cellX + cellW * (0.06 + fx * 0.88), floorTop);
-          ctx.lineTo(cellX + cellW * fx, floorBot);
-          ctx.stroke();
-        }
-        // Juntas horizontales del suelo, más juntas al fondo.
-        ctx.strokeStyle = "rgba(255,205,117,0.10)";
-        for (const fy of [0.80, 0.865, 0.93]) {
-          ctx.beginPath();
-          ctx.moveTo(cellX, cellY + cellH * fy);
-          ctx.lineTo(cellX + cellW, cellY + cellH * fy);
-          ctx.stroke();
-        }
+        ctx.fillStyle = "rgba(5,4,24,0.20)";
+        ctx.fillRect(cellX, cellY + cellH * 0.80, cellW, cellH * 0.20);
       });
 
       // --- Orcos en su puesto
@@ -744,7 +687,7 @@ export function Shelter({
         variant: number, pose: "work" | "walk",
         cx: number, feetY: number, flip: boolean, scale = 1,
       ) => {
-        const orcW = cellW * 0.225 * scale;
+        const orcW = cellW * 0.205 * scale;
         const orcH = (orcW * 56) / 48;
         // Sombra de contacto.
         ctx.globalAlpha = 0.42;
@@ -1113,126 +1056,6 @@ export function Shelter({
           ctx.lineWidth = 3;
           const pad = 3 + Math.sin(t * 0.008) * 2;
           ctx.strokeRect(cx - cellW * 0.12 - pad, feetY - orcH - pad, cellW * 0.24 + pad * 2, orcH + pad * 2);
-        }
-      });
-
-      // --- Primer plano de las salas (delante de los orcos):
-      // estalactitas y cadena colgando arriba, borde frontal del
-      // suelo con rocas/caja en las esquinas. Da la tercera capa de
-      // profundidad sin tapar el centro de la sala.
-      g.cells.forEach((room, cell) => {
-        if (!room) return;
-        const { x: cellX, y: cellY } = cellXY(cell);
-        if (!inView(cellY)) return;
-        // Estalactitas de primer plano en las esquinas superiores.
-        for (const [ox, len, wdt] of [[0.02, 0.20, 0.10], [0.90, 0.15, 0.08]] as const) {
-          const tx = cellX + cellW * ox;
-          ctx.fillStyle = "rgba(10,7,34,0.92)";
-          ctx.beginPath();
-          ctx.moveTo(tx, cellY);
-          ctx.lineTo(tx + cellW * wdt, cellY);
-          ctx.lineTo(tx + cellW * wdt * 0.5, cellY + cellH * len);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = "rgba(92,225,255,0.20)";
-          ctx.fillRect(tx + cellW * wdt * 0.5 - 1, cellY + cellH * len - 3, 2, 3);
-        }
-        // Cadena colgante en un lateral (alterna según la celda).
-        const chainX = cellX + cellW * (cell % 2 === 0 ? 0.965 : 0.035);
-        ctx.fillStyle = "rgba(16,12,44,0.9)";
-        for (let y = 0; y < cellH * 0.34; y += 7) {
-          ctx.fillRect(chainX - 2, cellY + y, 4, 4);
-        }
-        ctx.fillStyle = "rgba(168,184,232,0.35)";
-        for (let y = 0; y < cellH * 0.34; y += 7) {
-          ctx.fillRect(chainX - 2, cellY + y, 4, 1);
-        }
-        // Borde frontal del suelo: losa oscura con filo claro.
-        const ledgeY = cellY + cellH * 0.955;
-        ctx.fillStyle = "rgba(8,6,28,0.88)";
-        ctx.fillRect(cellX, ledgeY, cellW, cellH * 0.045);
-        ctx.fillStyle = "rgba(255,205,117,0.16)";
-        ctx.fillRect(cellX, ledgeY, cellW, 2);
-        // Prop de primer plano propio de cada sala en una esquina
-        // inferior, delante de los pies de los orcos: barril, sacos,
-        // cristales, libros, pesas o tubería según la sala.
-        const propX = cellX + cellW * (cell % 3 === 0 ? 0.008 : 0.905);
-        const propY = cellY + cellH * 0.885;
-        const pw = cellW * 0.085;
-        const ph = cellH * 0.09;
-        const fgKind = room.type === "mina" || room.type === "granja" ? "crystal"
-          : room.type === "biblioteca" ? "books"
-          : room.type === "entrenamiento" ? "weights"
-          : room.type === "generador" || room.type === "radio" || room.type === "destileria" ? "pipe"
-          : room.type === "almacen" || room.type === "cocina" ? "sacks"
-          : "barrel";
-        if (fgKind === "barrel") {
-          ctx.fillStyle = "rgba(42,26,14,0.96)";
-          ctx.beginPath();
-          ctx.ellipse(propX + pw / 2, propY + ph / 2, pw / 2, ph / 2, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(122,74,32,0.95)";
-          ctx.beginPath();
-          ctx.ellipse(propX + pw / 2, propY + ph / 2, pw * 0.38, ph * 0.42, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(20,16,38,0.9)";
-          ctx.fillRect(propX, propY + ph * 0.25, pw, 3);
-          ctx.fillRect(propX, propY + ph * 0.72, pw, 3);
-          ctx.fillStyle = "rgba(255,205,117,0.55)";
-          ctx.fillRect(propX + pw * 0.78, propY + ph * 0.12, 2, ph * 0.7);
-        } else if (fgKind === "sacks") {
-          ctx.fillStyle = "rgba(96,72,42,0.96)";
-          ctx.beginPath();
-          ctx.ellipse(propX + pw * 0.35, propY + ph * 0.62, pw * 0.36, ph * 0.38, 0, 0, Math.PI * 2);
-          ctx.ellipse(propX + pw * 0.72, propY + ph * 0.7, pw * 0.3, ph * 0.32, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(168,132,90,0.9)";
-          ctx.beginPath();
-          ctx.ellipse(propX + pw * 0.3, propY + ph * 0.5, pw * 0.2, ph * 0.2, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(232,213,168,0.9)";
-          ctx.fillRect(propX + pw * 0.22, propY + ph * 0.55, pw * 0.26, ph * 0.2);
-        } else if (fgKind === "crystal") {
-          ctx.fillStyle = "rgba(18,40,80,0.96)";
-          ctx.beginPath();
-          ctx.moveTo(propX, propY + ph);
-          ctx.lineTo(propX + pw * 0.3, propY);
-          ctx.lineTo(propX + pw * 0.55, propY + ph);
-          ctx.closePath();
-          ctx.moveTo(propX + pw * 0.45, propY + ph);
-          ctx.lineTo(propX + pw * 0.75, propY + ph * 0.3);
-          ctx.lineTo(propX + pw, propY + ph);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = "rgba(92,225,255,0.75)";
-          ctx.fillRect(propX + pw * 0.28, propY + ph * 0.25, 2, ph * 0.4);
-          ctx.fillRect(propX + pw * 0.72, propY + ph * 0.5, 2, ph * 0.3);
-        } else if (fgKind === "books") {
-          const cols = ["rgba(120,30,44,0.96)", "rgba(30,70,120,0.96)", "rgba(40,110,70,0.96)"];
-          cols.forEach((col, i) => {
-            ctx.fillStyle = col;
-            ctx.fillRect(propX + i * 3, propY + ph - (i + 1) * ph * 0.3, pw - i * 6, ph * 0.3);
-            ctx.fillStyle = "rgba(239,227,200,0.85)";
-            ctx.fillRect(propX + i * 3 + 3, propY + ph - (i + 1) * ph * 0.3 + 2, pw - i * 6 - 6, 2);
-          });
-        } else if (fgKind === "weights") {
-          ctx.fillStyle = "rgba(52,64,79,0.96)";
-          ctx.beginPath();
-          ctx.ellipse(propX + pw * 0.22, propY + ph * 0.55, pw * 0.24, ph * 0.42, 0, 0, Math.PI * 2);
-          ctx.ellipse(propX + pw * 0.8, propY + ph * 0.55, pw * 0.24, ph * 0.42, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(58,30,12,0.96)";
-          ctx.fillRect(propX + pw * 0.22, propY + ph * 0.45, pw * 0.58, ph * 0.18);
-          ctx.fillStyle = "rgba(201,217,230,0.6)";
-          ctx.fillRect(propX + pw * 0.14, propY + ph * 0.3, 2, ph * 0.4);
-        } else {
-          ctx.fillStyle = "rgba(26,20,56,0.96)";
-          ctx.fillRect(propX + pw * 0.3, propY - ph * 0.6, pw * 0.42, ph * 1.6);
-          ctx.fillStyle = "rgba(13,10,36,0.95)";
-          ctx.fillRect(propX + pw * 0.22, propY - ph * 0.2, pw * 0.58, 4);
-          ctx.fillRect(propX + pw * 0.22, propY + ph * 0.55, pw * 0.58, 4);
-          ctx.fillStyle = "rgba(92,225,255,0.5)";
-          ctx.fillRect(propX + pw * 0.62, propY - ph * 0.6, 2, ph * 1.6);
         }
       });
 
@@ -1686,7 +1509,7 @@ export function Shelter({
     };
     // cellsSig entra vía buildStatic; el bucle lee el estado por refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, cols, quality, cellsSig, reducedMotion, paused]);
+  }, [size.w, size.h, cols, quality, cellsSig, reducedMotion, paused, bgVersion]);
 
   return (
     <div ref={wrapRef} className="flex min-h-0 w-full flex-1 items-center justify-center">
@@ -1751,7 +1574,7 @@ export function Shelter({
           const post = postFrac(idx);
           const cellWpx = size.w / cols;
           const cellHpx = size.h / rows;
-          const orcHfrac = cellHpx ? (0.225 * post.scale * cellWpx * 56) / 48 / cellHpx : 0.35;
+          const orcHfrac = cellHpx ? (0.205 * post.scale * cellWpx * 56) / 48 / cellHpx : 0.35;
           return (
             <button
               key={orc.id}
@@ -1760,8 +1583,8 @@ export function Shelter({
               aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") })}
               className="absolute z-20"
               style={{
-                left: `${((col + post.x - 0.1125 * post.scale) / cols) * 100}%`,
-                width: `${((0.225 * post.scale) / cols) * 100}%`,
+                left: `${((col + post.x - 0.1025 * post.scale) / cols) * 100}%`,
+                width: `${((0.205 * post.scale) / cols) * 100}%`,
                 top: `${((row + post.feet - orcHfrac) / rows) * 100}%`,
                 height: `${(orcHfrac / rows) * 100}%`,
               }}
@@ -1877,7 +1700,7 @@ const CellOverlay = memo(function CellOverlay({
           </span>
         </span>
       )}
-      {noPower && (
+      {noPower && !ruined && (
         <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
           <img
             src={iconSprite("energia")}

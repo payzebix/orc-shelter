@@ -41,14 +41,6 @@ function persistGame(state: string) {
     // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
   }
 }
-function clearSavedGame() {
-  try {
-    window.localStorage.removeItem(SAVE_KEY);
-    window.localStorage.removeItem(SAVE_BACKUP_KEY);
-  } catch {
-    // Ídem.
-  }
-}
 import {
 BUILD_ORDER, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, ROOMS, STORAGE_PER_LEVEL, TRAIN_HOUR_SEC,
 SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
@@ -58,12 +50,14 @@ derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMi
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
 newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingGate, trainingOutcomes, upgradeCost,
-upgradeRoom, usePotion, xpForLevel,
+upgradeRoom, useItem, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
+type ShopCategory,
 } from "./game/engine";
 import {
-iconSprite, orcPortrait, orcSprite, roomIcon, roomScene,
+iconSprite, orcPortrait, orcSprite,
 } from "./game/sprites";
+import { ROOM_BG_URL } from "./game/roomImages";
 import {
 Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
@@ -116,6 +110,15 @@ const fmtRate = (n: number) =>
 // muestra en rojo en la barra superior (completa y oculta).
 const GOLD_LOW_PER_MIN = 1;
 
+/** Qué chip del HUD muestra su tarjeta de detalle (long-press). */
+type RateDetailKind = Resource | "poblacion" | "felicidad" | "vida";
+
+const fmtRateNum = (n: number) => {
+  const abs = Math.abs(n);
+  const text = abs >= 100 ? abs.toFixed(0) : abs >= 10 ? abs.toFixed(1) : abs.toFixed(2);
+  return `${n < 0 ? "−" : "+"}${text}`;
+};
+
 function Bar({ value, max, color }: { value: number; max: number; color: string }) {
   const pct = Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100));
   return (
@@ -150,7 +153,6 @@ export function App() {
   const [logBanner, setLogBanner] = useState("");
   const [logFading, setLogFading] = useState(false);
   const [offline, setOffline] = useState<OfflineSummary | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
   const [frame, setFrame] = useState(0);
   const [paused, setPaused] = useState(false);
   const [walkers, setWalkers] = useState<Walker[]>([]);
@@ -159,6 +161,31 @@ export function App() {
     { id: number; text: string; color: string; icon: string; offset: number }[]
   >([]);
   const [perf, setPerf] = useState<PerfInfo | null>(null);
+  // Detalle de tasas al dejar presionado un recurso del HUD:
+  // se cierra a los 10 s o al tocar cualquier otra cosa.
+  const [rateDetail, setRateDetail] = useState<RateDetailKind | null>(null);
+  const openRateDetail = useCallback((kind: RateDetailKind) => {
+    setRateDetail((prev) => (prev === kind ? null : kind));
+  }, []);
+  useEffect(() => {
+    if (!rateDetail) return undefined;
+    const timer = window.setTimeout(() => setRateDetail(null), 10_000);
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-hud-chip], [data-rate-detail]")) return;
+      setRateDetail(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setRateDetail(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [rateDetail]);
   // Privy (Base Sepolia testnet): sesión de wallet embebida. Sin
   // configurar no se carga el SDK y el juego funciona igual.
   const [privySession, setPrivySession] = useState<PrivySession | null>(
@@ -1014,26 +1041,6 @@ export function App() {
   // Sin botón ENTRENA inferior: al entrenamiento se entra tocando
   // la sala Gym en el refugio. El último botón es ANUNCIOS.
 
-  const doReset = () => {
-    clearSavedGame();
-    const fresh = newGame(Date.now());
-    fresh.settings = settingsRef.current;
-    fresh.playerName = gameRef.current?.playerName ?? "";
-    fresh.walletAddress = gameRef.current?.walletAddress ?? "";
-    prevRoomsRef.current = null;
-    setWalkers([]);
-    setBursts([]);
-    setFloaters([]);
-    gameRef.current = fresh;
-    setGame(fresh);
-    setSheet(null);
-    setAssigning(null);
-    setConfirmReset(false);
-    dirtyRef.current = true;
-    persistGame(JSON.stringify(fresh));
-    showToast(t(lang, "resetToast"));
-  };
-
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[#100c26] text-[#f4f4f4]">
       {/* HUD compacto en una sola fila: retrato del jefe, chips de
@@ -1041,9 +1048,26 @@ export function App() {
           borde fino brillante por recurso, objetivo integrado y
           pausa/ajustes azules. Agrupados: oro | comida/agua/energía
           | población/felicidad. */}
-      <header className="z-30 shrink-0 border-b-[3px] border-black pt-safe" style={{ background: "linear-gradient(180deg,rgba(59,93,201,0.92) 0%,rgba(26,42,94,0.94) 55%,rgba(16,23,54,0.96) 100%)", boxShadow: "inset 0 2px 0 rgba(255,255,255,0.4), inset 0 -2px 0 rgba(0,0,0,0.5)" }}>
-        <div className={`hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center gap-1 px-1.5 min-[760px]:flex-nowrap min-[760px]:gap-1.5 min-[760px]:px-2 ${hudHidden ? "hud-compact py-1" : "py-1.5"}`}>
-          {!hudHidden && (
+      <header className="relative z-30 shrink-0 border-b-[3px] border-black pt-safe" style={{ background: "linear-gradient(180deg,rgba(59,93,201,0.92) 0%,rgba(26,42,94,0.94) 55%,rgba(16,23,54,0.96) 100%)", boxShadow: "inset 0 2px 0 rgba(255,255,255,0.4), inset 0 -2px 0 rgba(0,0,0,0.5)" }}>
+        {hudHidden ? (
+          /* Modo ocultar: SOLO dos chips compactos (oro con su
+             +/min en rojo/verde y vida %) y el ojo, en una esquina.
+             Nada de barras enormes vacías: el tablero gana el alto. */
+          <div className="mx-auto flex max-w-[1600px] items-center justify-end gap-1.5 px-2 py-1">
+            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} rateAlways valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("oro")} />
+            <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
+            <button
+              type="button"
+              onClick={() => updateSettings({ hudHidden: false })}
+              aria-label={t(lang, "showHud")}
+              aria-pressed={true}
+              className="px-btn flex h-9 w-9 shrink-0 items-center justify-center bg-[#4a2d8f] text-white"
+            >
+              <EyeIcon hidden={true} />
+            </button>
+          </div>
+        ) : (
+        <div className="hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center gap-1 px-1.5 py-1.5 min-[760px]:flex-nowrap min-[760px]:gap-1.5 min-[760px]:px-2">
           <button
             type="button"
             onClick={() => setSheet({ kind: "perfil" })}
@@ -1062,29 +1086,21 @@ export function App() {
               {tribeLevel}
             </span>
           </button>
-          )}
-          {/* Oro: rojo si genera poco (<1/min neto), verde si genera
-              bien; su tasa se ve siempre, también con la barra oculta. */}
-          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} rateAlways valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} />
-          {!hudHidden && (<>
+          {/* En pantallas pequeñas cada recurso muestra solo icono y
+              cantidad; la tasa se ve en pantallas grandes y el
+              detalle completo (genera/consume por min y hora) sale
+              al dejar presionado el chip. Oro en rojo si genera
+              poco (<1/min neto), verde si genera bien. */}
+          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("oro")} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
-          <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
-          <HudChip grow={1.25} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
-          <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
+          <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
+          <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
+          <HudChip grow={1.25} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} onDetail={() => openRateDetail("energia")} />
+          <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} onDetail={() => openRateDetail("minerales")} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} />
-          </>)}
-          {/* Con la barra completa: felicidad. Con la barra oculta
-              queda la VIDA pedida: salud media de la tribu (%). */}
-          {hudHidden ? (
-            <HudChip grow={0.9} icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} capacity={[healthAvg, 100]} danger={healthAvg < 40} />
-          ) : (
-            <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
-          )}
-          {/* Objetivo actual integrado en la misma fila (pantallas anchas;
-              en horizontal móvil vive en la barra inferior) */}
-          {!hudHidden && (
+          <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} onDetail={() => openRateDetail("poblacion")} />
+          <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} onDetail={() => openRateDetail("felicidad")} />
+          {/* Objetivo actual integrado en la misma fila (pantallas anchas) */}
           <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 min-[1100px]:flex">
             <PxIcon name="pergamino" size={18} />
             <div className="min-w-0 flex-1">
@@ -1117,20 +1133,18 @@ export function App() {
               </span>
             )}
           </div>
-          )}
           <div className="ml-auto flex shrink-0 gap-1.5 min-[1100px]:ml-0">
-            {/* Ojo: oculta la barra completa y deja solo oro y vida;
-                al tocarlo de nuevo vuelve. Preferencia guardada. */}
+            {/* Ojo: oculta la barra completa y deja solo oro y vida
+                compactos; al tocarlo de nuevo vuelve. */}
             <button
               type="button"
-              onClick={() => updateSettings({ hudHidden: !hudHidden })}
-              aria-label={t(lang, hudHidden ? "showHud" : "hideHud")}
-              aria-pressed={hudHidden}
+              onClick={() => updateSettings({ hudHidden: true })}
+              aria-label={t(lang, "hideHud")}
+              aria-pressed={false}
               className="px-btn hud-gear flex items-center justify-center bg-[#4a2d8f] text-white"
             >
-              <EyeIcon hidden={hudHidden} />
+              <EyeIcon hidden={false} />
             </button>
-            {!hudHidden && (
             <button
               type="button"
               onClick={() => setSheet({ kind: "ajustes" })}
@@ -1139,9 +1153,21 @@ export function App() {
             >
               <PxIcon name="ajustes" size={24} />
             </button>
-            )}
           </div>
         </div>
+        )}
+        {rateDetail && (
+          <RateDetailCard
+            kind={rateDetail}
+            lang={lang}
+            game={game}
+            prod={d.prod}
+            net={d.net}
+            cap={d.cap}
+            happinessAvg={d.happinessAvg}
+            healthAvg={healthAvg}
+          />
+        )}
       </header>
 
       {/* Refugio: corte lateral de la cueva, salas grandes decoradas */}
@@ -1460,6 +1486,7 @@ export function App() {
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
               onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
+              onUseItem={(itemId) => update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" })}
               onBanish={() => {
                 update((s) => banishOrc(s, sheet.id, Date.now()), { sfx: "demolish" });
                 if (assigning === sheet.id) setAssigning(null);
@@ -1471,7 +1498,7 @@ export function App() {
             <OrcosSheet game={game} lang={lang} frame={frame} onOrc={(id) => setSheet({ kind: "orc", id })} />
           )}
           {sheet.kind === "tienda" && (
-            <TiendaSheet game={game} lang={lang} onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })} />
+            <TiendaSheet game={game} lang={lang} onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })} onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })} />
           )}
           {sheet.kind === "mercado" && (
             <MercadoSheet
@@ -1542,9 +1569,6 @@ export function App() {
               perf={perf}
               paused={paused}
               onTogglePause={togglePause}
-              confirmReset={confirmReset}
-              setConfirmReset={setConfirmReset}
-              onReset={doReset}
               privySession={privySession}
               privyBusy={privyBusy}
               privyError={privyError}
@@ -1603,7 +1627,7 @@ function EyeIcon({ hidden }: { hidden: boolean }) {
 
 function HudChip({
   icon, label, value, rate, danger, badge, accent, capacity, raw, grow = 1,
-  rateAlways, valueColor, ariaExtra,
+  rateAlways, valueColor, ariaExtra, compact, onDetail,
 }: {
   grow?: number;
   icon: string;
@@ -1618,6 +1642,10 @@ function HudChip({
   rateAlways?: boolean;
   valueColor?: string;
   ariaExtra?: string;
+  /** Chip del modo ocultar: ancho a medida, sin barra de capacidad. */
+  compact?: boolean;
+  /** Long-press (o toque): tarjeta con genera/consume por min y hora. */
+  onDetail?: () => void;
 }) {
   // Pulso breve del número cuando el contador salta (construir, vender…):
   // el cambio se nota al instante, sin esperar al tick.
@@ -1633,10 +1661,42 @@ function HudChip({
     prevRaw.current = raw;
     return undefined;
   }, [raw]);
+  // Long-press de 450 ms: abre el detalle sin esperar a soltar.
+  const pressTimer = useRef<number | null>(null);
+  const longPressed = useRef(false);
+  const clearPress = () => {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  };
   return (
-    <div
-      className="hud-chip flex items-center pb-1"
-      style={{ ["--chip" as string]: accent, flexGrow: grow }}
+    <button
+      type="button"
+      data-hud-chip={icon}
+      onClick={() => {
+        // Si ya abrió el long-press, el clic al soltar no lo cierra.
+        if (longPressed.current) {
+          longPressed.current = false;
+          return;
+        }
+        onDetail?.();
+      }}
+      onPointerDown={() => {
+        clearPress();
+        longPressed.current = false;
+        pressTimer.current = window.setTimeout(() => {
+          pressTimer.current = null;
+          longPressed.current = true;
+          onDetail?.();
+        }, 450);
+      }}
+      onPointerUp={clearPress}
+      onPointerLeave={clearPress}
+      onPointerCancel={clearPress}
+      onContextMenu={(e) => e.preventDefault()}
+      className={`hud-chip flex items-center pb-1 text-left ${compact ? "hud-chip-compact" : ""}`}
+      style={{ ["--chip" as string]: accent, flexGrow: compact ? 0 : grow }}
       aria-label={`${label} ${value}${rate !== undefined ? `, ${fmtRate(rate)}` : ""}${badge ? `, ${badge}` : ""}${ariaExtra ? `, ${ariaExtra}` : ""}`}
     >
       <PxIcon name={icon} size={24} className="hud-icon" />
@@ -1655,7 +1715,7 @@ function HudChip({
           </span>
         )}
       </span>
-      {capacity && (
+      {capacity && !compact && (
         <span className="capacity-track absolute inset-x-0 bottom-0 block h-[4px]" aria-hidden>
           <span
             className="capacity-fill block h-full"
@@ -1666,6 +1726,88 @@ function HudChip({
           />
         </span>
       )}
+    </button>
+  );
+}
+
+/**
+ * Tarjeta de detalle de un recurso (long-press en el HUD): cuánto
+ * se genera por minuto y por hora, cuánto se consume y el neto.
+ * Desaparece a los 10 s o al tocar cualquier otra cosa (lo maneja
+ * el efecto en App). Los valores se leen en vivo del motor.
+ */
+function RateDetailCard({
+  kind, lang, game, prod, net, cap, happinessAvg, healthAvg,
+}: {
+  kind: RateDetailKind;
+  lang: Lang;
+  game: GameState;
+  prod: Record<Resource, number>;
+  net: Record<Resource, number>;
+  cap: number;
+  happinessAvg: number;
+  healthAvg: number;
+}) {
+  const isResource = kind !== "poblacion" && kind !== "felicidad" && kind !== "vida";
+  const title = isResource
+    ? t(lang, "rateDetailTitle", {
+        resource: resourceName(lang, kind as Resource),
+        amount: fmt(game.resources[kind as Resource], lang),
+      })
+    : kind === "poblacion"
+      ? `${t(lang, "population")} · ${game.orcs.length}/${cap}`
+      : kind === "felicidad"
+        ? `${t(lang, "happiness")} · ${Math.round(happinessAvg)}%`
+        : `${t(lang, "health")} · ${Math.round(healthAvg)}%`;
+  const rows = isResource
+    ? (() => {
+        const produced = prod[kind as Resource];
+        const consumed = produced - net[kind as Resource];
+        return [
+          { label: t(lang, "rateProduced"), perMin: produced, color: "#a7f070" },
+          { label: t(lang, "rateConsumed"), perMin: -consumed, color: "#ef7d57" },
+          { label: t(lang, "rateNet"), perMin: net[kind as Resource], color: net[kind as Resource] >= 0 ? "#a7f070" : "#ff6b7a" },
+        ];
+      })()
+    : [];
+  return (
+    <div
+      data-rate-detail
+      role="status"
+      className="px-frame px-rise absolute left-1/2 top-full z-50 mt-1.5 w-[min(92vw,340px)] -translate-x-1/2 bg-[#1e1845] px-3 py-2.5"
+      style={{ ["--frame" as string]: "#ffcd75" }}
+    >
+      <p className="font-pixel text-center text-[10px] leading-4 text-[#ffcd75]">
+        {pxText(title.toUpperCase())}
+      </p>
+      {isResource ? (
+        <table className="mt-2 w-full text-lg leading-6">
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label}>
+                <td className="pr-2 text-[#cdbcf5]">{row.label}</td>
+                <td className="font-pixel whitespace-nowrap pr-3 text-right text-[10px]" style={{ color: row.color }}>
+                  {t(lang, "ratePerMin", { n: fmtRateNum(row.perMin) })}
+                </td>
+                <td className="font-pixel whitespace-nowrap text-right text-[10px]" style={{ color: row.color }}>
+                  {t(lang, "ratePerHour", { n: fmtRateNum(row.perMin * 60) })}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
+          {kind === "poblacion"
+            ? t(lang, "populationDetailBody", { n: game.orcs.length, cap })
+            : kind === "felicidad"
+              ? t(lang, "happinessDetailBody")
+              : t(lang, "healthDetailBody")}
+        </p>
+      )}
+      <p className="mt-1.5 text-center text-base leading-4 text-[#8fa3c9]">
+        {t(lang, "rateDetailHint")}
+      </p>
     </div>
   );
 }
@@ -1795,7 +1937,7 @@ function BuildSheet({
                 boxShadow: "inset 0 2px 0 rgba(255,255,255,0.22), inset 0 -3px 0 rgba(0,0,0,0.45)",
               }}
             >
-              <img src={roomIcon(type)} alt="" width={64} height={48} className="pixelated shrink-0 border-2 border-black" draggable={false} />
+              <img src={ROOM_BG_URL[type]} alt="" width={64} height={48} loading="lazy" className="h-12 w-16 shrink-0 border-2 border-black object-cover" draggable={false} />
               <div className="min-w-0 flex-1">
                 <p className="font-pixel text-[9px] leading-4 text-white">{pxText(roomName(lang, type).toUpperCase())}</p>
                 <p className="text-lg leading-5 text-[#f4f4f4]/85">{roomDesc(lang, type)}</p>
@@ -1899,7 +2041,7 @@ function RoomSheet({
   return (
     <div>
       <div className="flex items-start gap-3">
-        <img src={roomScene(room.type, room.level, frame, cell)} alt="" width={96} height={72} className="pixelated shrink-0 border-[3px] border-black" draggable={false} />
+        <img src={ROOM_BG_URL[room.type]} alt="" width={96} height={72} loading="lazy" className="h-[72px] w-24 shrink-0 border-[3px] border-black object-cover" draggable={false} />
         <div className="min-w-0 flex-1">
           <p className="font-pixel text-[10px] leading-5 text-white">
             {t(lang, "levelOf", { level: room.level })}
@@ -2415,7 +2557,7 @@ function CandidatesList({
 }
 
 function OrcSheet({
-  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion, onBanish,
+  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion, onUseItem, onBanish,
 }: {
   game: GameState;
   lang: Lang;
@@ -2426,6 +2568,7 @@ function OrcSheet({
   onUnassign: () => void;
   onEquip: (itemId: string) => void;
   onPotion: () => void;
+  onUseItem: (itemId: string) => void;
   onBanish: () => void;
 }) {
   const [confirmBanish, setConfirmBanish] = useState(false);
@@ -2435,6 +2578,9 @@ function OrcSheet({
   const shirt = room ? ROOMS[room.type].frame : "#4a5fc9";
   const potions = game.inventory["pocion_salud"] ?? 0;
   const gearInBag = SHOP.filter((i) => i.kind === "equipo" && (game.inventory[i.id] ?? 0) > 0);
+  const consumablesInBag = SHOP.filter(
+    (i) => i.targetOrc && i.id !== "pocion_salud" && (game.inventory[i.id] ?? 0) > 0,
+  );
   const roomsWithSpace = game.cells
     .map((r, i) => ({ r, i }))
     .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && i !== orc.room && roomWorkers(game, i).length < MAX_WORKERS);
@@ -2650,7 +2796,7 @@ function OrcSheet({
           <ul className="space-y-2">
             {gearInBag.map((item) => (
               <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
-                <PxIcon name={item.id === "hacha_hierro" ? "hacha" : item.id === "amuleto_chaman" ? "amuleto" : item.id === "botas_rapidas" ? "botas" : "collar"} size={32} />
+                <PxIcon name={item.icon} size={32} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
                     {pxText(shopName(lang, item.id).toUpperCase())} x{game.inventory[item.id]}
@@ -2664,6 +2810,33 @@ function OrcSheet({
                   className="px-btn font-pixel shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] text-[#100c26]"
                 >
                   {t(lang, "equip")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {consumablesInBag.length > 0 && (
+        <>
+          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "consumablesInBag")}</h3>
+          <ul className="space-y-2">
+            {consumablesInBag.map((item) => (
+              <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
+                <PxIcon name={item.icon} size={32} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-pixel text-[9px] leading-4 text-white">
+                    {pxText(shopName(lang, item.id).toUpperCase())} x{game.inventory[item.id]}
+                  </p>
+                  <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUseItem(item.id)}
+                  aria-label={t(lang, "useItemAria", { item: shopName(lang, item.id), name: orc.name, n: game.inventory[item.id] ?? 0 })}
+                  className="px-btn font-pixel shrink-0 bg-[#7c3aed] px-2.5 py-2.5 text-[8px] text-white"
+                >
+                  {t(lang, "shopUse")}
                 </button>
               </li>
             ))}
@@ -2736,62 +2909,171 @@ function OrcosSheet({
   );
 }
 
-const SHOP_ICONS: Record<string, string> = {
-  caja_comida: "comida",
-  caja_agua: "agua",
-  pocion_salud: "pocion",
-  hacha_hierro: "hacha",
-  amuleto_chaman: "amuleto",
-  botas_rapidas: "botas",
-  collar_jefe: "collar",
-  caja_sorpresa: "sorpresa",
-};
+const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: string }[] = [
+  { id: "todo", labelKey: "shopCatAll", color: "#4a5fc9" },
+  { id: "equipo", labelKey: "shopCatEquipo", color: "#b97e1e" },
+  { id: "consumibles", labelKey: "shopCatConsumibles", color: "#7c3aed" },
+  { id: "recursos", labelKey: "shopCatRecursos", color: "#1e8a4d" },
+  { id: "cajas", labelKey: "shopCatCajas", color: "#c026d3" },
+  { id: "mejoras", labelKey: "shopCatMejoras", color: "#1668b5" },
+];
 
 function TiendaSheet({
-  game, lang, onBuy,
+  game, lang, onBuy, onUse,
 }: {
   game: GameState;
   lang: Lang;
   onBuy: (id: string) => void;
+  onUse: (id: string) => void;
 }) {
-  const bag = SHOP.filter((i) => (game.inventory[i.id] ?? 0) > 0);
+  const [category, setCategory] = useState<ShopCategory | "todo">("todo");
+  const [query, setQuery] = useState("");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const gold = Math.floor(game.resources.oro);
+  const q = query.trim().toLowerCase();
+  const items = SHOP.filter((item) =>
+    (category === "todo" || item.category === category) &&
+    (!q || shopName(lang, item.id).toLowerCase().includes(q) ||
+      shopDesc(lang, item.id).toLowerCase().includes(q)),
+  );
+  const confirmItem = confirmId ? SHOP.find((i) => i.id === confirmId) : undefined;
   return (
     <div>
       <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
         <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
-        {bag.length > 0 && (
-          <span className="ml-2">
-            {t(lang, "inventory")} {bag.map((i) => `${shopName(lang, i.id)} x${game.inventory[i.id]}`).join(" · ")}
-          </span>
-        )}
       </p>
-      <ul className="space-y-2">
-        {SHOP.map((item) => {
-          const afford = game.resources.oro >= item.price;
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={t(lang, "shopSearch")}
+        aria-label={t(lang, "shopSearchAria")}
+        className="mb-2.5 w-full border-[3px] border-black bg-[#100c26] px-3 py-2 text-xl text-white outline-none focus:border-[#ffcd75]"
+      />
+      <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label={t(lang, "shop")}>
+        {SHOP_CATEGORIES.map((cat) => (
+          <button
+            key={cat.id}
+            type="button"
+            onClick={() => setCategory(cat.id)}
+            aria-pressed={category === cat.id}
+            className="px-btn font-pixel px-2.5 py-2 text-[8px] text-white"
+            style={{
+              backgroundColor: cat.color,
+              outline: category === cat.id ? "3px solid #ffcd75" : undefined,
+              outlineOffset: -3,
+              filter: category === cat.id ? undefined : "brightness(0.72)",
+            }}
+          >
+            {pxText(t(lang, cat.labelKey))}
+          </button>
+        ))}
+      </div>
+      {confirmItem && (
+        <div
+          className="px-frame mb-3 bg-[#2c2360] px-3 py-3 text-center"
+          style={{ ["--frame" as string]: "#ffcd75" }}
+          role="alertdialog"
+          aria-label={t(lang, "shopConfirmQ", { item: shopName(lang, confirmItem.id).toUpperCase() })}
+        >
+          <p className="font-pixel text-[10px] leading-5 text-white">
+            {pxText(t(lang, "shopConfirmQ", { item: shopName(lang, confirmItem.id).toUpperCase() }))}
+          </p>
+          <p className="mt-1 text-xl leading-6 text-[#cdbcf5]">
+            {shopDesc(lang, confirmItem.id)}
+          </p>
+          <p className="mt-1 flex items-center justify-center gap-2 text-xl leading-6 text-[#ffcd75]">
+            <PxIcon name="oro" size={18} />
+            {t(lang, "shopConfirmBody", {
+              price: fmt(confirmItem.price, lang),
+              gold: fmt(gold, lang),
+              after: fmt(gold - confirmItem.price, lang),
+            })}
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onBuy(confirmItem.id);
+                setConfirmId(null);
+              }}
+              aria-label={t(lang, "buyAria", { item: shopName(lang, confirmItem.id), price: confirmItem.price })}
+              className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+            >
+              {pxText(t(lang, "shopConfirmYes"))}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmId(null)}
+              className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[10px] text-white"
+            >
+              {t(lang, "cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-xl text-[#cdbcf5]">{t(lang, "shopNoResults")}</p>
+      ) : (
+      <ul className="grid gap-2 min-[640px]:grid-cols-2">
+        {items.map((item) => {
+          const afford = gold >= item.price;
+          const owned = item.kind === "mejora"
+            ? (game.upgrades?.[item.id] ?? 0)
+            : (game.inventory[item.id] ?? 0);
+          const maxed = item.kind === "mejora" && owned >= (item.maxStacks ?? 1);
+          const usableHere = (item.kind === "consumible" && !item.targetOrc) && owned > 0;
           return (
             <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
-              <PxIcon name={SHOP_ICONS[item.id] ?? "caja"} size={38} />
+              <PxIcon name={item.icon} size={38} />
               <div className="min-w-0 flex-1">
-                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(shopName(lang, item.id).toUpperCase())}</p>
+                <p className="font-pixel text-[9px] leading-4 text-white">
+                  {pxText(shopName(lang, item.id).toUpperCase())}
+                  {owned > 0 && (
+                    <span className="ml-2 text-[#a7f070]">
+                      {item.kind === "mejora"
+                        ? t(lang, "shopInstalled", { n: owned, max: item.maxStacks ?? 1 })
+                        : t(lang, "shopOwned", { n: owned })}
+                    </span>
+                  )}
+                </p>
                 <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
+                {!afford && !maxed && (
+                  <p className="text-base leading-4 text-[#ff6b7a]">
+                    {t(lang, "shopAffordNo", { n: fmt(item.price - gold, lang) })}
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                disabled={!afford}
-                onClick={() => onBuy(item.id)}
-                aria-label={t(lang, "buyAria", { item: shopName(lang, item.id), price: item.price })}
-                className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
-              >
-                {t(lang, "buy")}
-                <span className="mt-1 flex justify-center">
-                  <GoldCost amount={item.price} game={game} lang={lang} />
-                </span>
-              </button>
+              <div className="flex shrink-0 flex-col gap-1.5">
+                <button
+                  type="button"
+                  disabled={!afford || maxed}
+                  onClick={() => setConfirmId(item.id)}
+                  aria-label={t(lang, "buyAria", { item: shopName(lang, item.id), price: item.price })}
+                  className="px-btn font-pixel bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
+                >
+                  {t(lang, "buy")}
+                  <span className="mt-1 flex justify-center">
+                    <GoldCost amount={item.price} game={game} lang={lang} />
+                  </span>
+                </button>
+                {usableHere && (
+                  <button
+                    type="button"
+                    onClick={() => onUse(item.id)}
+                    aria-label={t(lang, "shopUseAria", { item: shopName(lang, item.id) })}
+                    className="px-btn font-pixel bg-[#7c3aed] px-2.5 py-2 text-[8px] text-white"
+                  >
+                    {t(lang, "shopUse")} x{owned}
+                  </button>
+                )}
+              </div>
             </li>
           );
         })}
       </ul>
+      )}
       <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
         {t(lang, "shopHint")}
       </p>
@@ -3020,6 +3302,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "08:52",
+    title: { es: "Salas con fondos completos, ocultar compacto, sin reinicio, detalle al mantener presionado y tienda nueva con más ítems", en: "Full room backgrounds, compact hide mode, no reset, long-press rates and a new shop with more items" },
+    body: {
+      es: "De tu reporte con capturas. 1) SALAS REHECHAS: cada sala tiene ahora un fondo completo en pixel art detallado estilo neo-retro 16-bit (13 fondos, uno por tipo, sin texto ni personajes): Cocina con fogón y ollas, Alquimia con alambiques y matraces brillantes, Generador con bobinas y chispas, Dormitorio con literas, Mina con túnel y vagoneta de cristales, Forja incandescente con yunque, Taller con banco de herramientas, Radio con consola y antena, Granja de hongos luminosos, Entrenamiento con pesas y saco, Biblioteca con estanterías, Enfermería con camas y Almacén con cajas y barriles; la roca sin excavar también es nueva. Los orcos animados trabajan encima sobre el suelo libre del fondo, la etiqueta y el nivel se leen igual, la sala vacía se apaga sobre el mismo fondo y la arruinada muestra escombros y grietas. Cada fondo pesa unos 38 KB y solo se descarga el de las salas que tienes. 2) OCULTAR ARREGLADO: ya no hay dos barras enormes casi vacías; quedan solo dos chips compactos en una esquina (oro con su +/min en rojo si genera menos de 1/min y en verde si genera bien, y vida %) más el botón de ojo, y el tablero gana casi todo el alto. 3) SIN REINICIO: fuera el botón REINICIAR PARTIDA de Configuración; la partida no se puede borrar desde la interfaz. 4) ESTADÍSTICAS AL MANTENER PRESIONADO: en pantallas pequeñas cada recurso muestra solo el icono y la cantidad que posees; si dejas presionado un recurso se muestra una tarjeta con cuánto se genera por minuto y por hora, cuánto se consume y el neto, y desaparece a los 10 segundos o al tocar cualquier otra cosa de la pantalla. En pantallas grandes la tasa sigue visible y el mantener presionado funciona igual. 5) TIENDA REORGANIZADA Y CON MÁS ÍTEMS: categorías (Equipo, Consumibles, Recursos, Cajas y Mejoras), buscador, y tarjetas con icono, nombre, efecto exacto, precio y cantidad que ya tienes; comprar pide confirmación mostrando tu saldo resultante. Ítems nuevos con efectos reales: equipo +2 de Suerte y Eficiencia, Escudo de hueso (+1 FUE y +40 de vida máxima), Tambor de guerra (+1 CAR y +10 de felicidad), equipo superior +3 (Hacha de guerra, Cetro arcano, Botas del viento, Manto de jefe), Poción mayor, Tónico de experiencia (+150 XP), Festín de la tribu, Kit de reparación de salas, Antena imán de candidatos, batería de energía, saco de minerales, banquete y barril grandes, Caja de provisiones, Cofre de guerra y mejoras permanentes del refugio (Antorchas eternas, Estandarte del clan y Cristales de luz). Precios auditados contra el mercado: nada comprable en la tienda se puede vender en el mercado por más. La guía /docs trae el catálogo completo con precios en inglés y español.",
+      en: "From your report with screenshots. 1) ROOMS REDONE: every room now has a complete detailed neo-retro 16-bit pixel art background (13 backgrounds, one per type, no text and no characters): Kitchen with stove and pots, Distillery with glowing stills and flasks, Generator with coils and sparks, Dormitory with bunk beds, Mine with tunnel and crystal cart, glowing Forge with anvil, Workshop with tool bench, Radio with console and antenna, glowing Mushroom Farm, Training with weights and punching bag, Library with bookshelves, Infirmary with beds and Storage with crates and barrels; unexcavated rock is new too. The animated orcs work on top over the background's open floor, the label and level read as before, an empty room goes dark over the same background and a ruined one shows rubble and cracks. Each background weighs about 38 KB and only the ones for rooms you own are downloaded. 2) HIDE MODE FIXED: no more two huge nearly-empty bars; only two compact chips in a corner (gold with its +/min in red under 1/min and green when generating well, and health %) plus the eye button, and the board gains almost all the height. 3) NO RESET: the RESET GAME button is gone from Settings; the save cannot be deleted from the interface. 4) LONG-PRESS STATS: on small screens each resource shows only its icon and the amount you own; long-press a resource to see a card with how much is generated per minute and per hour, how much is consumed and the net, and it disappears after 10 seconds or when you tap anything else on screen. On large screens the rate stays visible and long-press works the same. 5) SHOP REORGANIZED WITH MORE ITEMS: categories (Gear, Consumables, Resources, Crates and Upgrades), search, and cards with icon, name, exact effect, price and how many you own; buying asks for confirmation showing your resulting balance. New items with real effects: +2 Luck and Efficiency gear, Bone Shield (+1 STR and +40 max health), War Drum (+1 CHA and +10 happiness), superior +3 gear (War Axe, Arcane Scepter, Wind Boots, Chief's Mantle), Greater Potion, Experience Tonic (+150 XP), Tribe Feast, room Repair Kit, candidate Magnet Antenna, energy battery, mineral sack, large banquet and barrel, Supply Crate, War Chest and permanent shelter upgrades (Eternal Torches, Clan Banner and Light Crystals). Prices audited against the market: nothing buyable in the shop can be sold at the market for more. The /docs guide has the full catalog with prices in English and Spanish.",
+    },
+  },
   {
     date: "2026-12-21", time: "08:18",
     title: { es: "Pantalla completa de verdad, barra ocultable, oro en rojo, anuncios que caducan, XP solo trabajando, entrenamiento por nivel y salas con profundidad", en: "True full-screen board, hideable top bar, red gold, expiring news, XP only from work, level-gated training and rooms with depth" },
@@ -3790,10 +4080,11 @@ type PrivyPanelProps = {
   onRetryWallet: () => void;
 };
 
-// Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
-// registro y reinicio). Las misiones viven solo en el botón MISIONES.
+// Panel del engranaje: Configuración/Ajustes (pausa, rendimiento
+// y registro). Sin reinicio de partida: no se puede borrar desde
+// la UI (orden del usuario 2026-12-21).
 function AjustesSheet({
-  game, lang, settings, onSettings, perf, paused, onTogglePause, confirmReset, setConfirmReset, onReset,
+  game, lang, settings, onSettings, perf, paused, onTogglePause,
   privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
   onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
   onPrivyChangeEmail, onDisconnectPrivy,
@@ -3806,9 +4097,6 @@ function AjustesSheet({
   perf: PerfInfo | null;
   paused: boolean;
   onTogglePause: () => void;
-  confirmReset: boolean;
-  setConfirmReset: (v: boolean) => void;
-  onReset: () => void;
 } & PrivyPanelProps) {
   const sliders: { key: "music" | "sfx" | "ambience"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
@@ -3933,39 +4221,6 @@ function AjustesSheet({
         ))}
       </ul>
 
-      <div className="mt-8 border-t-[3px] border-black pt-4">
-        {!confirmReset ? (
-          <button
-            type="button"
-            onClick={() => setConfirmReset(true)}
-            className="px-btn font-pixel w-full bg-[#b13e53] py-3 text-[9px] text-white"
-          >
-            {t(lang, "resetGame")}
-          </button>
-        ) : (
-          <div className="border-[3px] border-[#b13e53] bg-[#100c26] p-3 text-center">
-            <p className="font-pixel text-[9px] leading-5 text-[#ef7d57]">
-              {pxText(t(lang, "resetConfirmQ"))}
-            </p>
-            <div className="mt-3 flex gap-2">
-              <button
-                type="button"
-                onClick={onReset}
-                className="px-btn font-pixel flex-1 bg-[#b13e53] py-3 text-[9px] text-white"
-              >
-                {t(lang, "yesReset")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[9px] text-white"
-              >
-                {t(lang, "cancel")}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

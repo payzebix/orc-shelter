@@ -1,13 +1,14 @@
 // Genera la versión ESTÁTICA autocontenida de Ghorzun para Vercel.
 //
 // Toma el cliente del Space (~/workspace/ts-spaces/orc-shelter/client/src),
-// sustituye la persistencia en servidor (acciones loadGame/saveGame/resetGame)
+// sustituye la persistencia en servidor (acciones loadGame/saveGame)
 // por localStorage, embebe las fuentes pixel (Press Start 2P + VT323) en
 // base64 y empaqueta JS+CSS+fuentes en un único web/index.html sin
 // dependencias de servidor ni de la plataforma.
 //
 // Uso: bun ~/workspace/orc-shelter/build-web.ts
 // Salida: ~/workspace/orc-shelter/web/index.html + web/docs.html
+//         + web/rooms/*.webp (fondos de sala, carga perezosa)
 //         (cleanUrls sirve /docs) + web/privy-sdk-<versión>.js
 //         (bundle propio del SDK de Privy, mismo dominio, solo
 //         para crear la wallet embebida; ver privy-config.ts).
@@ -187,9 +188,12 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts", "roomImages.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
+  // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
+  await mkdir(join(STAGE, "assets"), { recursive: true });
+  await cp(join(SPACE_SRC, "assets", "rooms"), join(STAGE, "assets", "rooms"), { recursive: true });
   if (!existsSync(join(STAGE, "node_modules"))) {
     await symlink(SPACE_MODULES, join(STAGE, "node_modules"), "dir");
   }
@@ -245,14 +249,6 @@ function persistGame(state: string) {
     // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
   }
 }
-function clearSavedGame() {
-  try {
-    window.localStorage.removeItem(SAVE_KEY);
-    window.localStorage.removeItem(SAVE_BACKUP_KEY);
-  } catch {
-    // Ídem.
-  }
-}
 `,
     "imports de plataforma",
   );
@@ -260,7 +256,6 @@ function clearSavedGame() {
     app,
     `  const load = useQuery({ queryKey: ["game"], queryFn: () => api.loadGame({}) });
   const save = useMutation({ mutationFn: (state: string) => api.saveGame({ state }) });
-  const reset = useMutation({ mutationFn: () => api.resetGame({}) });
 
 `,
     "",
@@ -305,20 +300,6 @@ function clearSavedGame() {
 `,
     "pantalla de carga",
   );
-  app = patch(
-    app,
-    `  const doReset = async () => {
-    await reset.mutateAsync().catch(() => undefined);`,
-    `  const doReset = () => {
-    clearSavedGame();`,
-    "reinicio",
-  );
-  app = patch(
-    app,
-    "    save.mutate(JSON.stringify(fresh));",
-    "    persistGame(JSON.stringify(fresh));",
-    "guardado tras reinicio",
-  );
   for (const token of [
     "@tanstack",
     "@hatch",
@@ -327,7 +308,8 @@ function clearSavedGame() {
     "load.isPending",
     "load.error",
     "save.mutate",
-    "reset.mutate",
+    "resetGame",
+    "doReset",
     "SafeAreaTopScrim",
   ]) {
     if (app.includes(token)) throw new Error(`Queda dependencia de plataforma: ${token}`);
@@ -369,6 +351,7 @@ createRoot(rootEl).render(
     minify: true,
     target: "browser",
     format: "iife",
+    naming: { asset: "rooms/[name]-[hash].[ext]" },
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
     plugins: [tailwindPlugin],
   });
@@ -378,11 +361,24 @@ createRoot(rootEl).render(
   }
   let js = "";
   let css = "";
+  // Fondos de sala: archivos sueltos en web/rooms/ (el JS los
+  // referencia como rooms/<nombre>-<hash>.webp y se descargan solo
+  // los de las salas presentes; deploy-vercel.py los sube).
+  await rm(join(OUT_DIR, "rooms"), { recursive: true, force: true });
+  await mkdir(join(OUT_DIR, "rooms"), { recursive: true });
+  let roomImages = 0;
   for (const output of result.outputs) {
     if (output.path.endsWith(".js")) js = await output.text();
     else if (output.path.endsWith(".css")) css = await output.text();
-    else throw new Error(`Salida inesperada del bundle: ${output.path}`);
+    else if (output.path.endsWith(".webp")) {
+      const name = output.path.split("/").pop() ?? "";
+      if (!name) throw new Error(`Asset sin nombre: ${output.path}`);
+      await writeFile(join(OUT_DIR, "rooms", name), Buffer.from(await output.arrayBuffer()));
+      roomImages++;
+    } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
+  if (roomImages !== 14) throw new Error(`Fondos de sala esperados 14, salieron ${roomImages}`);
+  console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala webp`);
   if (!js || !css) throw new Error("Bundle sin JS o sin CSS");
   js = js.replaceAll("</script", "<\\/script");
   css = css.replaceAll("</style", "<\\/style");
@@ -541,8 +537,8 @@ function docsBody(lang: Lang): string {
         "<b>Juega en horizontal.</b> Con el teléfono en vertical el juego te pide girarlo para que todo el refugio quepa en pantalla."),
       T(lang, "<b>Tap rock</b> (the pickaxe cells) to dig and build a room there. <b>Tap a built room</b> to assign orcs, upgrade it or demolish it.",
         "<b>Toca la roca</b> (las celdas con pico) para excavar y construir una sala. <b>Toca una sala construida</b> para asignar orcos, mejorarla o demolerla."),
-      T(lang, "<b>Top bar:</b> your avatar (player profile), resource chips with amount and net rate per minute, and the gear (settings: pause, audio, language, this guide, reset).",
-        "<b>Barra superior:</b> tu avatar (perfil del jugador), los recursos con cantidad y tasa neta por minuto, y el engranaje (configuración: pausa, audio, idioma, esta guía, reiniciar)."),
+      T(lang, "<b>Top bar:</b> your avatar (player profile), resource chips and the gear (settings: pause, audio, language, this guide). On small screens each resource shows only its icon and the amount you own; <b>long-press</b> a resource to see how much is generated per minute and per hour, how much is consumed and the net — the card disappears after 10 seconds or when you tap anything else. On large screens the net rate stays visible and long-press works the same.",
+        "<b>Barra superior:</b> tu avatar (perfil del jugador), los recursos y el engranaje (configuración: pausa, audio, idioma, esta guía). En pantallas pequeñas cada recurso muestra solo el icono y la cantidad que posees; <b>deja presionado</b> un recurso para ver cuánto se genera por minuto y por hora, cuánto se consume y el neto: la tarjeta desaparece a los 10 segundos o al tocar cualquier otra cosa. En pantallas grandes la tasa neta sigue visible y el dejar presionado funciona igual."),
       T(lang, "<b>Bottom buttons:</b> BUILD, ORCS, QUESTS, SHOP, MARKET, INVITE and NEWS, plus the current one-time objective and its progress.",
         "<b>Botones inferiores:</b> CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO, INVITAR y ANUNCIOS, más el objetivo único actual y su progreso."),
       T(lang, `Each room holds up to <b>${MAX_WORKERS} orcs</b>. Orcs walk to their post; a room with nobody in it has its lights off and uses no energy.`,
@@ -685,8 +681,8 @@ function docsBody(lang: Lang): string {
       `Asigna orcos a la Radio: cada barra de señal completa añade un <b>candidato</b> a la lista del panel de la Radio (nombre, nivel y stats visibles antes de decidir; hasta ${MAX_CANDIDATES} esperando: con la lista llena la radio no atrae más hasta aceptar, rechazar o que expire alguno). Tienes <b>${fmt(lang, CANDIDATE_TTL_MS / 3_600_000, 0)} horas reales</b> para aceptar o rechazar a cada uno: el plazo corre también sin conexión y los candidatos vencidos se marchan. Aceptar requiere cupo libre (base 4 + 4 por nivel de Dormitorio); sin cupo, el candidato sigue esperando hasta el plazo. Rechazar es gratis e instantáneo. Los orcos nuevos llegan sin asignar: mándalos a trabajar o solo comerán.`)),
     `<h3>${T(lang, "Gear & banishing", "Equipo y destierro")}</h3>`,
     p(T(lang,
-      `Gear from the shop gives <b>+2</b> to one stat, one item per stat per orc; equipping a replacement returns the old item to your inventory. Gear also decides how the orc fights (see Enemies). From an orc's card you can <b>banish</b> it forever: it frees capacity and its gear returns to inventory. You cannot banish an orc locked in a training session, nor your last orc. There is no undo.`,
-      `El equipo de la tienda da <b>+2</b> a un stat, un ítem por stat y orco; equipar un reemplazo devuelve el ítem anterior a tu inventario. El equipo también decide cómo pelea el orco (ver Enemigos). Desde la ficha de un orco puedes <b>desterrarlo</b> para siempre: libera cupo y su equipo vuelve al inventario. No puedes desterrar a un orco bloqueado en una sesión de entrenamiento ni a tu último orco. No hay deshacer.`)),
+      `Gear from the shop gives <b>+2 or +3</b> to one stat (some pieces also add max health or happiness), one item per orc; equipping a replacement returns the old item to your inventory. Gear also decides how the orc fights (see Enemies). From an orc's card you can <b>banish</b> it forever: it frees capacity and its gear returns to inventory. You cannot banish an orc locked in a training session, nor your last orc. There is no undo.`,
+      `El equipo de la tienda da <b>+2 o +3</b> a un stat (algunas piezas también dan vida máxima o felicidad), un ítem por orco; equipar un reemplazo devuelve el ítem anterior a tu inventario. El equipo también decide cómo pelea el orco (ver Enemigos). Desde la ficha de un orco puedes <b>desterrarlo</b> para siempre: libera cupo y su equipo vuelve al inventario. No puedes desterrar a un orco bloqueado en una sesión de entrenamiento ni a tu último orco. No hay deshacer.`)),
   ].join(""));
 
   // --------------------------------------------------- entrenamiento
@@ -715,6 +711,9 @@ function docsBody(lang: Lang): string {
   // ------------------------------------------------------------ ítems
   const itemsSec = sec("items", T(lang, "Shop & market", "Tienda y mercado"), [
     `<h3>${T(lang, "Shop", "Tienda")}</h3>`,
+    p(T(lang,
+      `The shop is organized in <b>categories</b> (Gear, Consumables, Resources, Crates and Upgrades) with a <b>search</b> box. Each card shows the icon, name, exact effect, price and how many you already own; buying asks for <b>confirmation showing your resulting balance</b>. Orc consumables (potions, tonic) are used from each orc's card; tribe consumables (feast, repair kit, magnet antenna) are used with the USE button right in the shop. Upgrades are permanent shelter improvements with a stack cap. Prices are audited against the market: nothing buyable in the shop can be sold at the market for more than it cost.`,
+      `La tienda está organizada en <b>categorías</b> (Equipo, Consumibles, Recursos, Cajas y Mejoras) con <b>buscador</b>. Cada tarjeta muestra el icono, el nombre, el efecto exacto, el precio y cuántos tienes ya; comprar pide <b>confirmación mostrando tu saldo resultante</b>. Los consumibles de orco (pociones, tónico) se usan desde la ficha de cada orco; los de la tribu (festín, kit de reparación, antena imán) se usan con el botón USAR en la propia tienda. Las mejoras son permanentes del refugio con tope de niveles. Los precios están auditados contra el mercado: nada comprable en la tienda se puede vender en el mercado por más de lo que costó.`)),
     table(
       [T(lang, "Item", "Ítem"), T(lang, "Price", "Precio"), T(lang, "Effect", "Efecto")],
       SHOP.map((i) => [
@@ -723,8 +722,8 @@ function docsBody(lang: Lang): string {
         esc(shopDesc(lang, i.id)),
       ])),
     p(T(lang,
-      `<b>Mystery Crate</b> (${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 300, 0)} gold) odds: 30% a random gear item, 20% two Health Potions, 30% +100 food or water, 20% 150–400 gold. It is a gamble: the average return is below the price, so buy it for fun or when you specifically want a chance at gear. Food/Water Crates cannot be bought when that storage is already full, and overflow over the cap is lost. Potions and gear go to your inventory and are used/equipped from each orc's card.`,
-      `<b>Caja sorpresa</b> (${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 300, 0)} de oro), probabilidades: 30% un ítem de equipo al azar, 20% dos Pociones de salud, 30% +100 de comida o agua, 20% 150–400 de oro. Es una apuesta: el retorno medio es menor que el precio, así que cómprala por diversión o si buscas específicamente la opción de equipo. Las cajas de comida/agua no se pueden comprar con ese almacenamiento ya lleno, y lo que exceda el tope se pierde. Pociones y equipo van a tu inventario y se usan/equipan desde la ficha de cada orco.`)),
+      `<b>Mystery Crate</b> (${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 300, 0)} gold) odds: 30% a random +2 gear item, 20% two Health Potions, 30% +100 food or water, 20% 150–400 gold. It is a gamble: the average return is below the price, so buy it for fun or when you specifically want a chance at gear. Resource crates cannot be bought when that storage is already full, and overflow over the cap is lost. The Supply Crate adds food, water and energy at once, and the War Chest always gives a superior +3 gear piece, a Greater Potion and 100–300 gold.`,
+      `<b>Caja sorpresa</b> (${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 300, 0)} de oro), probabilidades: 30% un ítem de equipo +2 al azar, 20% dos Pociones de salud, 30% +100 de comida o agua, 20% 150–400 de oro. Es una apuesta: el retorno medio es menor que el precio, así que cómprala por diversión o si buscas específicamente la opción de equipo. Las cajas de recursos no se pueden comprar con ese almacenamiento ya lleno, y lo que exceda el tope se pierde. La Caja de provisiones suma comida, agua y energía de una vez, y el Cofre de guerra siempre da una pieza de equipo superior +3, una Poción mayor y 100–300 de oro.`)),
     `<h3>${T(lang, "Market (selling)", "Mercado (vender)")}</h3>`,
     p(T(lang,
       `You can sell food, water, energy and minerals for gold. Each price moves every hour within ±${fmt(lang, MARKET_FLUCTUATION * 100, 0)}% of its base (table in Resources) and the market shows the trend versus last hour: sell minerals on a green hour, not a red one. Selling is instant and there is no fee, but you cannot buy resources back at the market — only shop crates — and selling food/water you still need is the fastest way to starve the tribe. Minerals are the best export: base ${fmt(lang, MARKET_BASE.minerales)} gold each, up to ${fmt(lang, MARKET_BASE.minerales * (1 + MARKET_FLUCTUATION))} on a good hour.`,
@@ -860,17 +859,17 @@ function docsBody(lang: Lang): string {
      T(lang, "No. Health floors at 1. Starving, thirsty or beaten orcs get weak and flee fights at 5 health or less, but they recover with food, water, rest, the Infirmary or potions.",
         "No. La salud tiene mínimo 1. Los orcos hambrientos, sedientos o golpeados se debilitan y huyen de los combates con 5 de salud o menos, pero se recuperan con comida, agua, descanso, la Enfermería o pociones.")],
     [T(lang, "Where is my save? What if I clear my browser?", "¿Dónde está mi partida? ¿Y si limpio el navegador?"),
-     T(lang, "On the web version your game and settings are stored in this browser's local storage on this device. Clearing site data deletes the save; a different browser or device starts fresh. Settings (language, volumes) survive a game reset.",
-        "En la versión web tu partida y ajustes se guardan en el almacenamiento local de este navegador en este dispositivo. Borrar los datos del sitio elimina la partida; otro navegador o dispositivo empieza de cero. Los ajustes (idioma, volúmenes) sobreviven al reinicio de partida.")],
+     T(lang, "On the web version your game and settings are stored in this browser's local storage on this device. Clearing site data deletes the save; a different browser or device starts fresh. There is no reset button in the game: the save cannot be deleted from the interface.",
+        "En la versión web tu partida y ajustes se guardan en el almacenamiento local de este navegador en este dispositivo. Borrar los datos del sitio elimina la partida; otro navegador o dispositivo empieza de cero. No hay botón de reinicio en el juego: la partida no se puede borrar desde la interfaz.")],
     [T(lang, "How do I pause, change language or mute?", "¿Cómo pauso, cambio el idioma o silencio?"),
-     T(lang, "The gear at the top right opens Settings: pause/resume, music/sound/ambience volumes, master mute, English/Español, this guide and reset. Your language choice also applies here in /docs.",
-        "El engranaje arriba a la derecha abre Configuración: pausa/reanudar, volúmenes de música/sonidos/ambiente, silencio general, English/Español, esta guía y reiniciar. Tu elección de idioma también se aplica aquí en /docs.")],
+     T(lang, "The gear at the top right opens Settings: pause/resume, music/sound/ambience volumes, master mute, English/Español, this guide. Your language choice also applies here in /docs.",
+        "El engranaje arriba a la derecha abre Configuración: pausa/reanudar, volúmenes de música/sonidos/ambiente, silencio general, English/Español, esta guía. Tu elección de idioma también se aplica aquí en /docs.")],
     [T(lang, "How do I hide the top bar? Why is my gold red?", "¿Cómo oculto la barra superior? ¿Por qué mi oro está en rojo?"),
-     T(lang, "Tap the <b>eye button</b> at the top right: the whole top bar hides and only <b>gold</b> and <b>health (%)</b> stay, so the board gets that space; tap the eye again to bring the full bar back. The choice is saved. Gold shows in <b>red</b> when your net gold generation is low — <b>under 1/min</b> (less than 60/hour, not enough to save for a room) — and in <b>green</b> at 1/min or more. The gold rate is always visible, in the full bar and in hidden mode, so you can see whether your Forge/Workshop is actually producing.",
-        "Toca el <b>botón de ojo</b> arriba a la derecha: se oculta toda la barra superior y quedan solo el <b>oro</b> y la <b>vida (%)</b>, y el tablero gana ese espacio; toca el ojo de nuevo para que vuelva la barra completa. La elección se guarda. El oro se muestra en <b>rojo</b> cuando tu generación neta de oro es baja —<b>menos de 1/min</b> (menos de 60/hora, no da para ahorrar para una sala)— y en <b>verde</b> con 1/min o más. La tasa del oro se ve siempre, en la barra completa y en el modo oculto, para que veas si tu Forja/Taller está produciendo de verdad.")],
-    [T(lang, "Why do rooms look deeper now?", "¿Por qué las salas se ven con más profundidad?"),
-     T(lang, "Every room is drawn in three planes: a shadowed far plane (excavated arch and room silhouettes), the work plane with room-specific details (stove and knives, bubbling still, gauges, scarecrow and furrows, bellows and ingots, candles and scrolls, infirmary curtain, storage labels…), and a foreground of barrels, sacks, crystals, books or weights overlapping the base, each room with its own warm or cool light. Empty rooms stay dark and ruined rooms show rubble and cracks until rebuilt.",
-        "Cada sala se dibuja en tres planos: un plano lejano en sombra (arco excavado y siluetas de la sala), el plano de trabajo con detalles propios (fogón y cuchillos, alambique con burbujas, medidores, espantapájaros y surcos, fuelle y lingotes, velas y pergaminos, cortina de enfermería, etiquetas de almacén…) y un primer plano de barriles, sacos, cristales, libros o pesas tapando la base, cada sala con su luz cálida o fría. Las salas vacías siguen oscuras y las arruinadas muestran escombros y grietas hasta reconstruirlas.")],
+     T(lang, "Tap the <b>eye button</b> at the top right: the whole top bar hides and only two compact chips stay in a corner — <b>gold with its +/min</b> and <b>health (%)</b> — so the board gains almost all the height; tap the eye again to bring the full bar back. The choice is saved. Gold shows in <b>red</b> when your net gold generation is low — <b>under 1/min</b> (less than 60/hour, not enough to save for a room) — and in <b>green</b> at 1/min or more. On small screens the full bar shows only icon and amount per resource; <b>long-press</b> any resource for its generated/consumed/net per minute and per hour (the card closes after 10 seconds or when you tap anything else).",
+        "Toca el <b>botón de ojo</b> arriba a la derecha: se oculta toda la barra superior y quedan solo dos chips compactos en una esquina —el <b>oro con su +/min</b> y la <b>vida (%)</b>— y el tablero gana casi todo el alto; toca el ojo de nuevo para que vuelva la barra completa. La elección se guarda. El oro se muestra en <b>rojo</b> cuando tu generación neta de oro es baja —<b>menos de 1/min</b> (menos de 60/hora, no da para ahorrar para una sala)— y en <b>verde</b> con 1/min o más. En pantallas pequeñas la barra completa muestra solo el icono y la cantidad de cada recurso; <b>deja presionado</b> cualquier recurso para ver su generado/consumido/neto por minuto y por hora (la tarjeta se cierra a los 10 segundos o al tocar cualquier otra cosa).")],
+    [T(lang, "Why does every room look different now?", "¿Por qué cada sala se ve distinta ahora?"),
+     T(lang, "Every room type has its own <b>complete detailed pixel-art background</b> (13 backgrounds, side cross-section, warm torch/forge light against indigo shadows): Kitchen with stove and pots, Distillery with glowing stills, Generator with coils, Dormitory with bunk beds, Mine with tunnel and cart, glowing Forge, Workshop bench, Radio console, glowing Mushroom Farm, Training weights, Library shelves, Infirmary beds and Storage crates; unexcavated rock has its own too. The animated orcs work on top over the open floor. Empty rooms go dark over the same background and ruined rooms show rubble and cracks until rebuilt. Each background weighs about 38 KB and only the ones for rooms you own are downloaded.",
+        "Cada tipo de sala tiene su <b>fondo completo en pixel art detallado</b> (13 fondos, corte transversal lateral, luz cálida de antorcha/forja contra sombras índigo): Cocina con fogón y ollas, Alquimia con alambiques brillantes, Generador con bobinas, Dormitorio con literas, Mina con túnel y vagoneta, Forja incandescente, banco del Taller, consola de Radio, Granja de hongos luminosos, pesas de Entrenamiento, estanterías de Biblioteca, camas de Enfermería y cajas del Almacén; la roca sin excavar también tiene el suyo. Los orcos animados trabajan encima sobre el suelo libre. Las salas vacías se apagan sobre el mismo fondo y las arruinadas muestran escombros y grietas hasta reconstruirlas. Cada fondo pesa unos 38 KB y solo se descargan los de las salas que tienes.")],
     [T(lang, "What is the number on the NEWS button? How long do announcements last?", "¿Qué es el número en el botón ANUNCIOS? ¿Cuánto duran los anuncios?"),
      T(lang, "It is how many <b>new announcements you have not read yet</b>. Opening NEWS marks them all read and the badge disappears. Each announcement stays for <b>3 days</b> from its date and time, then disappears from the list on its own — NEWS is for recent updates, not a permanent archive.",
         "Es la cantidad de <b>anuncios nuevos que aún no has leído</b>. Al abrir ANUNCIOS se marcan todos como leídos y la insignia desaparece. Cada anuncio se queda <b>3 días</b> desde su fecha y hora y luego desaparece solo de la lista: ANUNCIOS es para novedades recientes, no un archivo permanente.")],
