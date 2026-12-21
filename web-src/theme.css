@@ -416,8 +416,28 @@ button:focus-visible {
   height: auto;
 }
 .hud-value {
-  font-size: clamp(9px, 1.2cqw, 12px);
+  font-size: clamp(8px, 1.05cqw, 12px);
+  letter-spacing: -1px;
+}
+/* Aviso del chip (candidatos, sin agua…): letra que encoge con la
+   barra para que nunca se corte («1 CAND» en el teléfono). */
+.hud-badge {
+  font-size: clamp(5px, 0.72cqw, 7px) !important;
   letter-spacing: -0.5px;
+}
+/* Tasa del oro: siempre visible (es el aviso de generación baja),
+   aunque las demás tasas solo quepan en pantallas anchas. */
+.hud-rate-always { display: block; }
+/* Barra superior oculta (solo oro y vida): chips más bajos para
+   que el tablero gane ese alto. */
+.hud-compact .hud-chip {
+  height: 2.3rem;
+  flex: 0 1 220px;
+  max-width: 220px;
+}
+.hud-compact .hud-gear {
+  width: 2.3rem;
+  height: 2.3rem;
 }
 .hud-avatar img {
   width: clamp(34px, 5cqw, 44px);
@@ -485,6 +505,44 @@ button:focus-visible {
   }
   .nav-label { font-size: clamp(7px, 2.3cqw, 10px); }
   .nav-icon { width: clamp(22px, 7cqw, 30px); }
+}
+
+/* ---------------------------------------------------------------
+   Etiquetas de sala (2026-12-21): la celda es el contenedor y la
+   plaquita escala con su ancho real (cqw). Antes la letra era
+   fija (7-8px) y en celdas estrechas el nombre se cortaba a
+   mitad de palabra («GENERADO», «DORMITORI», «ALQUIMIF») porque
+   la plaquita desbordaba la celda y la vecina la tapaba.
+   Press Start 2P: cada carácter ≈ 1em de ancho; con 5.6cqw el
+   nombre más largo (10 letras) ocupa ~56% de la celda y queda
+   sitio para los puntos de nivel y el relleno. Nunca se corta:
+   la plaquita además se limita al 98% de la celda.
+   --------------------------------------------------------------- */
+.cell-box {
+  container-type: inline-size;
+}
+.room-plaque {
+  max-width: 98%;
+  gap: clamp(2px, 2.4cqw, 6px);
+  padding: clamp(1px, 1.1cqw, 4px) clamp(4px, 4.5cqw, 10px);
+}
+.plaque-name {
+  font-size: clamp(5px, 5.6cqw, 9px);
+  line-height: 1.5;
+  letter-spacing: -0.5px;
+}
+.plaque-pips {
+  gap: clamp(1px, 1cqw, 2px);
+}
+.plaque-pip {
+  width: clamp(3px, 2.6cqw, 6px);
+  height: clamp(3px, 2.6cqw, 6px);
+}
+/* «SIN ORCOS» y avisos de sala: misma escala por celda. */
+.cell-badge {
+  font-size: clamp(5px, 5cqw, 8px);
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 /* Paneles: casi toda la altura útil en horizontal bajo. */

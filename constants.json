@@ -329,7 +329,7 @@
         {
           "stat": "FUE",
           "min": 1,
-          "max": 2,
+          "max": 1,
           "chance": 80
         },
         {
@@ -343,28 +343,14 @@
         {
           "stat": "FUE",
           "min": 1,
-          "max": 3,
-          "chance": 75
+          "max": 1,
+          "chance": 70
         },
         {
           "stat": "AGI",
           "min": 1,
           "max": 1,
-          "chance": 25
-        }
-      ],
-      "4": [
-        {
-          "stat": "FUE",
-          "min": 1,
-          "max": 3,
-          "chance": 60
-        },
-        {
-          "stat": "AGI",
-          "min": 1,
-          "max": 2,
-          "chance": 30
+          "chance": 20
         },
         {
           "stat": "EFI",
@@ -373,24 +359,44 @@
           "chance": 10
         }
       ],
-      "5": [
+      "4": [
         {
           "stat": "FUE",
           "min": 1,
-          "max": 3,
-          "chance": 50
+          "max": 1,
+          "chance": 60
         },
         {
           "stat": "AGI",
           "min": 1,
-          "max": 3,
+          "max": 1,
           "chance": 25
         },
         {
           "stat": "EFI",
           "min": 1,
-          "max": 2,
-          "chance": 25
+          "max": 1,
+          "chance": 15
+        }
+      ],
+      "5": [
+        {
+          "stat": "FUE",
+          "min": 1,
+          "max": 1,
+          "chance": 50
+        },
+        {
+          "stat": "AGI",
+          "min": 1,
+          "max": 1,
+          "chance": 30
+        },
+        {
+          "stat": "EFI",
+          "min": 1,
+          "max": 1,
+          "chance": 20
         }
       ]
     },
@@ -407,7 +413,7 @@
         {
           "stat": "INT",
           "min": 1,
-          "max": 2,
+          "max": 1,
           "chance": 80
         },
         {
@@ -421,28 +427,14 @@
         {
           "stat": "INT",
           "min": 1,
-          "max": 3,
-          "chance": 75
+          "max": 1,
+          "chance": 70
         },
         {
           "stat": "CAR",
           "min": 1,
           "max": 1,
-          "chance": 25
-        }
-      ],
-      "4": [
-        {
-          "stat": "INT",
-          "min": 1,
-          "max": 3,
-          "chance": 60
-        },
-        {
-          "stat": "CAR",
-          "min": 1,
-          "max": 2,
-          "chance": 30
+          "chance": 20
         },
         {
           "stat": "SUE",
@@ -451,24 +443,44 @@
           "chance": 10
         }
       ],
-      "5": [
+      "4": [
         {
           "stat": "INT",
           "min": 1,
-          "max": 3,
-          "chance": 50
+          "max": 1,
+          "chance": 60
         },
         {
           "stat": "CAR",
           "min": 1,
-          "max": 3,
+          "max": 1,
           "chance": 25
         },
         {
           "stat": "SUE",
           "min": 1,
-          "max": 2,
-          "chance": 25
+          "max": 1,
+          "chance": 15
+        }
+      ],
+      "5": [
+        {
+          "stat": "INT",
+          "min": 1,
+          "max": 1,
+          "chance": 50
+        },
+        {
+          "stat": "CAR",
+          "min": 1,
+          "max": 1,
+          "chance": 30
+        },
+        {
+          "stat": "SUE",
+          "min": 1,
+          "max": 1,
+          "chance": 20
         }
       ]
     },
@@ -476,7 +488,15 @@
     "orc_locked_during_hour": true,
     "another_hour_requires_resend_and_repay": true,
     "capped_stat_refunds_prepaid": true,
-    "offline": "la sesion pagada corre en tiempo real; si la hora se cumple offline, la tirada se aplica al volver"
+    "offline": "la sesion pagada corre en tiempo real; si la hora se cumple offline, la tirada se aplica al volver",
+    "level_gate": {
+      "rule": "cada +1 de habilidad entrenando exige nivel del orco > valor actual de la habilidad (nivel requerido = habilidad + 1); la habilidad nunca supera el nivel del orco entrenando",
+      "level_1_orc": "no puede entrenar ninguna habilidad; primero sube de nivel trabajando",
+      "blocked_roll": "si la tirada cae en habilidad bloqueada por nivel, se devuelve el oro pagado y el registro avisa el nivel requerido",
+      "no_trainable_skill": "no se puede mandar al orco y no se cobra nada",
+      "since": "2026-12-21"
+    },
+    "gain": "exactamente +1 en una habilidad al azar por sesion completada (nunca +2/+3); solo entran en la tirada las habilidades elegibles por la puerta de nivel, probabilidades renormalizadas"
   },
   "grid": {
     "cols": 7,
@@ -625,5 +645,10 @@
         "25": 51.8
       }
     }
+  },
+  "orc_xp": {
+    "per_min_working_powered_room": 5,
+    "unassigned_or_unpowered_or_dormitory": 0,
+    "since": "2026-12-21"
   }
 }

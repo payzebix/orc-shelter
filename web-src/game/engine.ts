@@ -421,6 +421,7 @@ export interface GameState {
     sfx: number;
     ambience: number;
     muted: boolean;
+    hudHidden?: boolean;
   };
 }
 
@@ -1029,6 +1030,14 @@ export interface TrainOutcome {
   chance: number; // 0-100
 }
 
+/**
+ * Tabla de entrenamiento/estudio (orden del usuario 2026-12-21):
+ * cada sesión completada da EXACTAMENTE +1 en UNA habilidad al
+ * azar (nunca +2/+3), con estas probabilidades por nivel de sala.
+ * Solo entran en la tirada las habilidades elegibles por la puerta
+ * de nivel (nivel del orco > habilidad actual y habilidad < 20);
+ * las probabilidades se renormalizan entre las elegibles.
+ */
 export const TRAIN_TABLE: Record<
   "entrenamiento" | "biblioteca",
   Record<number, TrainOutcome[]>
@@ -1036,43 +1045,45 @@ export const TRAIN_TABLE: Record<
   entrenamiento: {
     1: [{ stat: "FUE", min: 1, max: 1, chance: 100 }],
     2: [
-      { stat: "FUE", min: 1, max: 2, chance: 80 },
+      { stat: "FUE", min: 1, max: 1, chance: 80 },
       { stat: "AGI", min: 1, max: 1, chance: 20 },
     ],
     3: [
-      { stat: "FUE", min: 1, max: 3, chance: 75 },
-      { stat: "AGI", min: 1, max: 1, chance: 25 },
-    ],
-    4: [
-      { stat: "FUE", min: 1, max: 3, chance: 60 },
-      { stat: "AGI", min: 1, max: 2, chance: 30 },
+      { stat: "FUE", min: 1, max: 1, chance: 70 },
+      { stat: "AGI", min: 1, max: 1, chance: 20 },
       { stat: "EFI", min: 1, max: 1, chance: 10 },
     ],
+    4: [
+      { stat: "FUE", min: 1, max: 1, chance: 60 },
+      { stat: "AGI", min: 1, max: 1, chance: 25 },
+      { stat: "EFI", min: 1, max: 1, chance: 15 },
+    ],
     5: [
-      { stat: "FUE", min: 1, max: 3, chance: 50 },
-      { stat: "AGI", min: 1, max: 3, chance: 25 },
-      { stat: "EFI", min: 1, max: 2, chance: 25 },
+      { stat: "FUE", min: 1, max: 1, chance: 50 },
+      { stat: "AGI", min: 1, max: 1, chance: 30 },
+      { stat: "EFI", min: 1, max: 1, chance: 20 },
     ],
   },
   biblioteca: {
     1: [{ stat: "INT", min: 1, max: 1, chance: 100 }],
     2: [
-      { stat: "INT", min: 1, max: 2, chance: 80 },
+      { stat: "INT", min: 1, max: 1, chance: 80 },
       { stat: "CAR", min: 1, max: 1, chance: 20 },
     ],
     3: [
-      { stat: "INT", min: 1, max: 3, chance: 75 },
-      { stat: "CAR", min: 1, max: 1, chance: 25 },
-    ],
-    4: [
-      { stat: "INT", min: 1, max: 3, chance: 60 },
-      { stat: "CAR", min: 1, max: 2, chance: 30 },
+      { stat: "INT", min: 1, max: 1, chance: 70 },
+      { stat: "CAR", min: 1, max: 1, chance: 20 },
       { stat: "SUE", min: 1, max: 1, chance: 10 },
     ],
+    4: [
+      { stat: "INT", min: 1, max: 1, chance: 60 },
+      { stat: "CAR", min: 1, max: 1, chance: 25 },
+      { stat: "SUE", min: 1, max: 1, chance: 15 },
+    ],
     5: [
-      { stat: "INT", min: 1, max: 3, chance: 50 },
-      { stat: "CAR", min: 1, max: 3, chance: 25 },
-      { stat: "SUE", min: 1, max: 2, chance: 25 },
+      { stat: "INT", min: 1, max: 1, chance: 50 },
+      { stat: "CAR", min: 1, max: 1, chance: 30 },
+      { stat: "SUE", min: 1, max: 1, chance: 20 },
     ],
   },
 };
@@ -1090,14 +1101,25 @@ export function trainingOutcomes(
   return TRAIN_TABLE[type][Math.max(1, Math.min(5, level))] ?? TRAIN_TABLE[type][1]!;
 }
 
-/** Una tirada de la tabla: stat y cantidad (uniforme min-max). */
+/**
+ * Una tirada de la tabla: exactamente +1 en una habilidad al azar.
+ * Si se pasa `eligible`, solo entran esas habilidades y las
+ * probabilidades se renormalizan entre ellas (p. ej. con FUE
+ * bloqueada por nivel en un gym nv5, AGI 30 y EFI 20 pasan a
+ * 60%/40%). Sin elegibles devuelve null.
+ */
 export function rollTraining(
   type: "entrenamiento" | "biblioteca",
   level: number,
   rng: () => number = Math.random,
-): { stat: Stat; amount: number } {
-  const outcomes = trainingOutcomes(type, level);
-  let roll = rng() * 100;
+  eligible?: ReadonlySet<Stat>,
+): { stat: Stat; amount: number } | null {
+  const outcomes = trainingOutcomes(type, level).filter(
+    (o) => !eligible || eligible.has(o.stat),
+  );
+  if (outcomes.length === 0) return null;
+  const total = outcomes.reduce((a, o) => a + o.chance, 0);
+  let roll = rng() * total;
   let picked = outcomes[outcomes.length - 1]!;
   for (const outcome of outcomes) {
     roll -= outcome.chance;
@@ -1106,9 +1128,7 @@ export function rollTraining(
       break;
     }
   }
-  const amount =
-    picked.min + Math.floor(rng() * (picked.max - picked.min + 1));
-  return { stat: picked.stat, amount };
+  return { stat: picked.stat, amount: 1 };
 }
 
 export interface TrainResult {
@@ -1116,13 +1136,59 @@ export interface TrainResult {
   stat?: Stat;
   amount?: number;
   cost: number;
-  reason?: "gold" | "cap";
+  reason?: "gold" | "cap" | "level";
+  requiredLevel?: number;
+}
+
+/**
+ * Puerta de nivel para entrenar (orden del usuario 2026-12-21):
+ * cada +1 de habilidad exige que el nivel del orco sea mayor que
+ * el valor actual de esa habilidad (nivel requerido = habilidad
+ * actual + 1), así una habilidad nunca supera el nivel del orco
+ * entrenando y no quedan entrenando siempre. Un orco nivel 1 no
+ * entrena nada: primero sube de nivel trabajando. Las habilidades
+ * iniciales altas no se reducen, pero no se pueden entrenar hasta
+ * que el nivel del orco supere su valor.
+ */
+export interface TrainGate {
+  stat: Stat;
+  current: number;
+  requiredLevel: number;
+  trainable: boolean;
+}
+
+export function trainingGate(
+  orc: Orc,
+  type: "entrenamiento" | "biblioteca",
+  level: number,
+): TrainGate[] {
+  return trainingOutcomes(type, level).map((outcome) => {
+    const current = orc.stats[outcome.stat] ?? 0;
+    return {
+      stat: outcome.stat,
+      current,
+      requiredLevel: Math.max(2, current + 1),
+      trainable:
+        orc.level >= 2 && current < orc.level && current < STAT_CAP,
+    };
+  });
+}
+
+/** ¿Puede este orco ganar algo entrenando en esta sala ahora? */
+export function canTrain(
+  orc: Orc,
+  type: "entrenamiento" | "biblioteca",
+  level: number,
+): boolean {
+  return trainingGate(orc, type, level).some((g) => g.trainable);
 }
 
 /** Resuelve el fin de una sesión de entrenamiento/estudio ya PAGADA
- *  por adelantado: tirada según el nivel de sala al pagar y mejora.
- *  Si el stat cae al tope (20) se devuelve el oro pagado. El orco
- *  queda libre: para otra hora hay que mandarlo (y pagar) de nuevo. */
+ *  por adelantado: tirada al azar según el nivel de sala al pagar,
+ *  solo entre las habilidades elegibles por la puerta de nivel
+ *  (probabilidades renormalizadas), y exactamente +1. Si al
+ *  resolver ya no queda ninguna elegible, se devuelve el oro. El
+ *  orco queda libre: otra hora exige mandarlo (y pagar) de nuevo. */
 export function resolveTrainingHour(
   s: GameState,
   orc: Orc,
@@ -1134,19 +1200,24 @@ export function resolveTrainingHour(
   fx = true,
 ): TrainResult {
   const studying = roomType === "biblioteca";
-  const { stat, amount } = rollTraining(roomType, level, rng);
-  const current = orc.stats[stat] ?? 0;
-  if (current >= STAT_CAP) {
+  const gate = trainingGate(orc, roomType, level);
+  const eligible = new Set(gate.filter((g) => g.trainable).map((g) => g.stat));
+  const rolled = rollTraining(roomType, level, rng, eligible);
+  if (!rolled) {
+    const first = gate.slice().sort((a, b) => a.requiredLevel - b.requiredLevel)[0]!;
     if (paid > 0) s.resources.oro += paid;
     logEvent(
       s,
-      paid > 0
-        ? `${orc.name} ya tiene ${stat} al máximo (${STAT_CAP}): se le devuelven los ${paid} de oro pagados.`
-        : `${orc.name} ya tiene ${stat} al máximo (${STAT_CAP}).`,
+      `${orc.name} necesita nivel ${first.requiredLevel} para subir ${first.stat} (nivel ${orc.level}, ${first.stat} en ${first.current}): no gana nada${paid > 0 ? ` y se le devuelven los ${paid} de oro pagados` : ""}. Sube de nivel trabajando primero.`,
     );
-    return { ok: false, stat, amount: 0, cost: paid, reason: "cap" };
+    return {
+      ok: false, stat: first.stat, amount: 0, cost: paid,
+      reason: "level", requiredLevel: first.requiredLevel,
+    };
   }
-  const gain = Math.min(amount, STAT_CAP - current);
+  const { stat } = rolled;
+  const current = orc.stats[stat] ?? 0;
+  const gain = 1;
   orc.stats[stat] = current + gain;
   logEvent(
     s,
@@ -1184,6 +1255,19 @@ export function startTraining(
   if (orc.room !== cell && roomWorkers(s, cell).length >= MAX_WORKERS) {
     return { ok: false, msg: `${ROOMS[room.type].name} está llena (${MAX_WORKERS} orcos).` };
   }
+  // Puerta de nivel: si ninguna habilidad de la sala puede subir,
+  // no se manda ni se cobra nada.
+  if (!canTrain(orc, room.type, room.level)) {
+    const gate = trainingGate(orc, room.type, room.level)
+      .slice()
+      .sort((a, b) => a.requiredLevel - b.requiredLevel)[0]!;
+    return {
+      ok: false,
+      msg: orc.level < 2
+        ? `${orc.name} es nivel 1 y aún no puede entrenar: primero sube de nivel trabajando en una sala.`
+        : `${orc.name} necesita nivel ${gate.requiredLevel} para subir ${gate.stat} (nivel ${orc.level}, ${gate.stat} en ${gate.current}). No se cobra nada: sube de nivel trabajando primero.`,
+    };
+  }
   const cost = trainCost(room.level);
   if (s.resources.oro < cost) {
     return {
@@ -1217,6 +1301,9 @@ export function startTraining(
 // ---------------------------------------------------------------- tick
 
 export const RADIO_THRESHOLD = 240;
+// XP de orco por minuto trabajando en una sala con energía
+// (sin sala, sin energía o en dormitorio: 0). Para /docs.
+export const ORC_XP_PER_MIN = 5;
 
 function gainXp(s: GameState, orc: Orc, amount: number) {
   if (orc.level >= ORC_MAX_LEVEL) return;
@@ -1263,9 +1350,14 @@ export function tick(s: GameState, dt: number, now: number) {
     const def = room ? ROOMS[room.type] : null;
     const powered = orc.room !== null && d.powered.has(orc.room);
 
-    // XP por trabajar
-    if (room && powered) gainXp(s, orc, min * 5);
-    else if (!room) gainXp(s, orc, min * 1);
+    // XP solo trabajando: sala de trabajo con energía, 5 XP/min.
+    // Sin sala asignada, en sala apagada/sin energía o descansando
+    // en el dormitorio gana 0 XP (orden del usuario 2026-12-21:
+    // «los orcos no deberían de subir de nivel si no están en una
+    // sala trabajo»). Antes: sin sala 1 XP/min y dormitorio 5.
+    if (room && powered && room.type !== "dormitorio") {
+      gainXp(s, orc, min * ORC_XP_PER_MIN);
+    }
 
     // Entrenamiento / biblioteca: sesión pagada por adelantado con
     // el orco bloqueado; al cumplirse la hora, tirada y libre.

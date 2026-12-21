@@ -102,18 +102,14 @@ export function Shelter({
   const [avail, setAvail] = useState({ w: 0, h: 0 });
   const cols = colsForAspect(avail.w, avail.h);
   const rows = TOTAL_CELLS / cols;
-  // Tamaño del refugio ajustado al hueco disponible (sin scroll).
-  const innerW = avail.w
-    ? Math.min(avail.w, avail.h ? avail.h * ((cols * cols) / 15.75) : avail.w)
-    : 0;
-  // Las celdas se estiran en vertical (hasta 1,4x su alto 4:3) para
-  // aprovechar el alto disponible sin bandas vacías: las salas se
-  // ven más grandes también en pantallas menos panorámicas.
-  const baseH = innerW ? (innerW * 15.75) / (cols * cols) : 0;
-  const size = {
-    w: innerW,
-    h: avail.h ? Math.min(avail.h, baseH * 1.4) : baseH,
-  };
+  // El tablero ocupa TODO el hueco disponible (ancho y alto) en
+  // cualquier pantalla: antes el ancho se limitaba por el alto
+  // (aspecto 4:3 por celda) y en el teléfono quedaban márgenes
+  // muertos enormes a los lados con la cuadrícula encogida. Las
+  // escenas de sala se dibujan por fracciones de celda, así que
+  // estirar la celda estira la sala sin deformar la jugabilidad.
+  const innerW = avail.w;
+  const size = { w: avail.w, h: avail.h };
 
   // Referencias vivas para el bucle (sin reiniciarlo en cada render).
   const stateRef = useRef({ game, lang, powered, assigning, paused, walkers, bursts });
@@ -1157,24 +1153,86 @@ export function Shelter({
         ctx.fillRect(cellX, ledgeY, cellW, cellH * 0.045);
         ctx.fillStyle = "rgba(255,205,117,0.16)";
         ctx.fillRect(cellX, ledgeY, cellW, 2);
-        // Rocas/caja de primer plano en una esquina inferior.
-        const propX = cellX + cellW * (cell % 3 === 0 ? 0.015 : 0.925);
-        const propY = cellY + cellH * 0.90;
-        if (cell % 3 === 1) {
-          ctx.fillStyle = "rgba(58,38,20,0.95)";
-          ctx.fillRect(propX, propY, cellW * 0.07, cellH * 0.075);
-          ctx.fillStyle = "rgba(192,138,68,0.8)";
-          ctx.fillRect(propX, propY, cellW * 0.07, 3);
-          ctx.fillRect(propX + cellW * 0.03, propY, 3, cellH * 0.075);
+        // Prop de primer plano propio de cada sala en una esquina
+        // inferior, delante de los pies de los orcos: barril, sacos,
+        // cristales, libros, pesas o tubería según la sala.
+        const propX = cellX + cellW * (cell % 3 === 0 ? 0.008 : 0.905);
+        const propY = cellY + cellH * 0.885;
+        const pw = cellW * 0.085;
+        const ph = cellH * 0.09;
+        const fgKind = room.type === "mina" || room.type === "granja" ? "crystal"
+          : room.type === "biblioteca" ? "books"
+          : room.type === "entrenamiento" ? "weights"
+          : room.type === "generador" || room.type === "radio" || room.type === "destileria" ? "pipe"
+          : room.type === "almacen" || room.type === "cocina" ? "sacks"
+          : "barrel";
+        if (fgKind === "barrel") {
+          ctx.fillStyle = "rgba(42,26,14,0.96)";
+          ctx.beginPath();
+          ctx.ellipse(propX + pw / 2, propY + ph / 2, pw / 2, ph / 2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(122,74,32,0.95)";
+          ctx.beginPath();
+          ctx.ellipse(propX + pw / 2, propY + ph / 2, pw * 0.38, ph * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(20,16,38,0.9)";
+          ctx.fillRect(propX, propY + ph * 0.25, pw, 3);
+          ctx.fillRect(propX, propY + ph * 0.72, pw, 3);
+          ctx.fillStyle = "rgba(255,205,117,0.55)";
+          ctx.fillRect(propX + pw * 0.78, propY + ph * 0.12, 2, ph * 0.7);
+        } else if (fgKind === "sacks") {
+          ctx.fillStyle = "rgba(96,72,42,0.96)";
+          ctx.beginPath();
+          ctx.ellipse(propX + pw * 0.35, propY + ph * 0.62, pw * 0.36, ph * 0.38, 0, 0, Math.PI * 2);
+          ctx.ellipse(propX + pw * 0.72, propY + ph * 0.7, pw * 0.3, ph * 0.32, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(168,132,90,0.9)";
+          ctx.beginPath();
+          ctx.ellipse(propX + pw * 0.3, propY + ph * 0.5, pw * 0.2, ph * 0.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(232,213,168,0.9)";
+          ctx.fillRect(propX + pw * 0.22, propY + ph * 0.55, pw * 0.26, ph * 0.2);
+        } else if (fgKind === "crystal") {
+          ctx.fillStyle = "rgba(18,40,80,0.96)";
+          ctx.beginPath();
+          ctx.moveTo(propX, propY + ph);
+          ctx.lineTo(propX + pw * 0.3, propY);
+          ctx.lineTo(propX + pw * 0.55, propY + ph);
+          ctx.closePath();
+          ctx.moveTo(propX + pw * 0.45, propY + ph);
+          ctx.lineTo(propX + pw * 0.75, propY + ph * 0.3);
+          ctx.lineTo(propX + pw, propY + ph);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "rgba(92,225,255,0.75)";
+          ctx.fillRect(propX + pw * 0.28, propY + ph * 0.25, 2, ph * 0.4);
+          ctx.fillRect(propX + pw * 0.72, propY + ph * 0.5, 2, ph * 0.3);
+        } else if (fgKind === "books") {
+          const cols = ["rgba(120,30,44,0.96)", "rgba(30,70,120,0.96)", "rgba(40,110,70,0.96)"];
+          cols.forEach((col, i) => {
+            ctx.fillStyle = col;
+            ctx.fillRect(propX + i * 3, propY + ph - (i + 1) * ph * 0.3, pw - i * 6, ph * 0.3);
+            ctx.fillStyle = "rgba(239,227,200,0.85)";
+            ctx.fillRect(propX + i * 3 + 3, propY + ph - (i + 1) * ph * 0.3 + 2, pw - i * 6 - 6, 2);
+          });
+        } else if (fgKind === "weights") {
+          ctx.fillStyle = "rgba(52,64,79,0.96)";
+          ctx.beginPath();
+          ctx.ellipse(propX + pw * 0.22, propY + ph * 0.55, pw * 0.24, ph * 0.42, 0, 0, Math.PI * 2);
+          ctx.ellipse(propX + pw * 0.8, propY + ph * 0.55, pw * 0.24, ph * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(58,30,12,0.96)";
+          ctx.fillRect(propX + pw * 0.22, propY + ph * 0.45, pw * 0.58, ph * 0.18);
+          ctx.fillStyle = "rgba(201,217,230,0.6)";
+          ctx.fillRect(propX + pw * 0.14, propY + ph * 0.3, 2, ph * 0.4);
         } else {
-          ctx.fillStyle = "rgba(20,16,54,0.95)";
-          ctx.beginPath();
-          ctx.ellipse(propX + cellW * 0.035, propY + cellH * 0.05, cellW * 0.04, cellH * 0.035, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(120,105,190,0.5)";
-          ctx.beginPath();
-          ctx.ellipse(propX + cellW * 0.025, propY + cellH * 0.035, cellW * 0.018, cellH * 0.016, 0, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.fillStyle = "rgba(26,20,56,0.96)";
+          ctx.fillRect(propX + pw * 0.3, propY - ph * 0.6, pw * 0.42, ph * 1.6);
+          ctx.fillStyle = "rgba(13,10,36,0.95)";
+          ctx.fillRect(propX + pw * 0.22, propY - ph * 0.2, pw * 0.58, 4);
+          ctx.fillRect(propX + pw * 0.22, propY + ph * 0.55, pw * 0.58, 4);
+          ctx.fillStyle = "rgba(92,225,255,0.5)";
+          ctx.fillRect(propX + pw * 0.62, propY - ph * 0.6, 2, ph * 1.6);
         }
       });
 
@@ -1742,7 +1800,7 @@ const CellOverlay = memo(function CellOverlay({
     // celda solo insinúa un contorno pulsante y un velo semitrans-
     // parente al pasar el dedo/ratón por encima.
     return (
-      <div className="relative h-full">
+      <div className="cell-box relative h-full">
         <button
           type="button"
           onClick={() => onTap(cell)}
@@ -1770,7 +1828,7 @@ const CellOverlay = memo(function CellOverlay({
   const noPower = !powered && def.energy > 0 && workers > 0;
 
   return (
-    <div className="relative h-full">
+    <div className="cell-box relative h-full">
       <button
         type="button"
         onClick={() => onTap(cell)}
@@ -1778,15 +1836,15 @@ const CellOverlay = memo(function CellOverlay({
         className="absolute inset-0"
       />
       <div
-        className="room-plaque pointer-events-none absolute left-1/2 top-0 flex -translate-x-1/2 items-center gap-1.5 px-2.5 py-1"
+        className="room-plaque pointer-events-none absolute left-1/2 top-0 flex -translate-x-1/2 items-center"
         title={roomName(lang, roomType as RoomType)}
       >
-        <span className="font-pixel whitespace-nowrap text-[7px] leading-3 text-[#ffe9b8] sm:text-[8px]" style={{ textShadow: "1px 1px 0 #241407" }}>
+        <span className="plaque-name font-pixel whitespace-nowrap text-[#ffe9b8]" style={{ textShadow: "1px 1px 0 #241407" }}>
           {roomShort(lang, roomType as RoomType)}
         </span>
-        <span className="flex shrink-0 gap-0.5" aria-hidden>
+        <span className="plaque-pips flex shrink-0" aria-hidden>
           {Array.from({ length: level }).map((_, i) => (
-            <span key={i} className="block h-1.5 w-1.5 bg-[#f2b83b]" />
+            <span key={i} className="plaque-pip block bg-[#f2b83b]" />
           ))}
         </span>
       </div>
@@ -1800,7 +1858,7 @@ const CellOverlay = memo(function CellOverlay({
         </span>
       )}
       {!ruined && workers === 0 && roomType !== "almacen" && (
-        <span className="iron-badge font-pixel pointer-events-none absolute bottom-[16%] left-1 px-1.5 py-0.5 text-[7px] text-[#ffcd75]">
+        <span className="iron-badge font-pixel cell-badge pointer-events-none absolute bottom-[16%] left-1 px-1.5 py-0.5 text-[#ffcd75]">
           {t(lang, "noOrcsBadge")}
         </span>
       )}
@@ -1814,7 +1872,7 @@ const CellOverlay = memo(function CellOverlay({
             className="pixelated px-blink"
             draggable={false}
           />
-          <span className="font-pixel text-[7px] text-[#ffcd75]">
+          <span className="font-pixel cell-badge text-[#ffcd75]">
             {t(lang, block === "sin_agua" ? "kitchenWaterBadge" : block === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge")}
           </span>
         </span>
@@ -1829,7 +1887,7 @@ const CellOverlay = memo(function CellOverlay({
             className="pixelated px-blink"
             draggable={false}
           />
-          <span className="font-pixel text-[7px] text-[#ffcd75]">{t(lang, "noEnergyBadge")}</span>
+          <span className="font-pixel cell-badge text-[#ffcd75]">{t(lang, "noEnergyBadge")}</span>
         </span>
       )}
       {incidentType && (

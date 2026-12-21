@@ -1318,7 +1318,24 @@ function contactShadow(c: Ctx, x: number, y: number, rx: number) {
   c.globalAlpha = 1;
 }
 
-function cave(c: Ctx, seed: number, tint: string, frame: number, level: number) {
+/** Fuente de luz propia de cada sala: posición y color (cálida/fría). */
+const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
+  cocina: { x: 68, y: 62, rgb: "255,150,60" },
+  destileria: { x: 70, y: 58, rgb: "90,210,200" },
+  generador: { x: 70, y: 56, rgb: "255,205,75" },
+  granja: { x: 64, y: 58, rgb: "190,120,255" },
+  forja: { x: 30, y: 60, rgb: "255,110,40" },
+  taller: { x: 70, y: 44, rgb: "255,190,110" },
+  dormitorio: { x: 64, y: 52, rgb: "200,150,255" },
+  entrenamiento: { x: 64, y: 50, rgb: "255,180,90" },
+  biblioteca: { x: 66, y: 58, rgb: "255,200,130" },
+  enfermeria: { x: 64, y: 48, rgb: "190,255,220" },
+  radio: { x: 66, y: 56, rgb: "110,240,220" },
+  almacen: { x: 64, y: 52, rgb: "255,200,110" },
+  mina: { x: 88, y: 50, rgb: "120,220,255" },
+};
+
+function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, type: RoomType) {
   const rnd = mulberry(seed * 7919 + 13);
   // Pared neo-retro: sombras índigo/pizarra en los bordes y centro
   // cálido iluminado por antorchas y hornos (nada de negro plano).
@@ -1337,9 +1354,10 @@ function cave(c: Ctx, seed: number, tint: string, frame: number, level: number) 
     R(c, 0, y, SW, 1, "rgba(11,8,32,0.35)");
   }
   // Luz cálida radial desde el centro de la sala (antorchas/hornos).
-  const glow = c.createRadialGradient(64, 50, 4, 64, 50, 82);
-  glow.addColorStop(0, "rgba(255,180,70,0.58)");
-  glow.addColorStop(0.45, "rgba(242,120,40,0.34)");
+  const li = ROOM_LIGHT[type];
+  const glow = c.createRadialGradient(li.x, li.y, 4, li.x, li.y, 84);
+  glow.addColorStop(0, `rgba(${li.rgb},0.55)`);
+  glow.addColorStop(0.45, `rgba(${li.rgb},0.28)`);
   glow.addColorStop(0.8, "rgba(74,45,143,0.12)");
   glow.addColorStop(1, "rgba(11,8,32,0.34)");
   c.fillStyle = glow;
@@ -2220,6 +2238,283 @@ function roomPropsExtra(c: Ctx, type: RoomType, frame: number, seed: number) {
   }
 }
 
+
+/** Plano lejano de cada sala: siluetas oscuras tras los muebles
+ *  (arcos, estanterías lejanas, ventana de cristal, túnel) que dan
+ *  la tercera capa de fondo sin competir con el plano de trabajo. */
+function roomBackdrop(c: Ctx, type: RoomType, seed: number) {
+  const rnd = mulberry(seed * 613 + type.length * 37);
+  const dark = "rgba(16,12,44,0.55)";
+  const darker = "rgba(10,8,32,0.65)";
+  // Arco excavado al fondo con luz lejana según la sala.
+  const archX = type === "mina" ? 88 : 64;
+  c.fillStyle = darker;
+  c.beginPath();
+  c.ellipse(archX, 58, 34, 40, 0, Math.PI, 0);
+  c.fillRect(archX - 34, 58, 68, FLOOR_Y - 58);
+  c.fill();
+  c.globalAlpha = 0.35;
+  ell(c, archX, 52, 22, 26, `rgb(${ROOM_LIGHT[type].rgb})`);
+  c.globalAlpha = 1;
+  // Siluetas lejanas específicas, desaturadas y en sombra.
+  c.fillStyle = dark;
+  switch (type) {
+    case "biblioteca": case "almacen": case "cocina": case "enfermeria":
+      for (const bx of [16, 92]) {
+        c.fillRect(bx, 26, 20, FLOOR_Y - 26);
+        for (let y = 34; y < FLOOR_Y - 6; y += 12) c.fillRect(bx - 1, y, 22, 2);
+      }
+      break;
+    case "mina":
+      c.beginPath(); c.ellipse(30, 60, 16, 24, 0, Math.PI, 0); c.fill();
+      c.fillRect(14, 60, 32, FLOOR_Y - 60);
+      break;
+    case "granja":
+      for (let i = 0; i < 5; i++) {
+        const x = 14 + i * 25 + rnd() * 6;
+        tri(c, x, 34 + rnd() * 8, 12, 26, dark, false);
+      }
+      break;
+    case "generador": case "radio": case "destileria":
+      for (const px of [18, 104]) {
+        c.fillRect(px, 14, 6, FLOOR_Y - 14);
+        c.fillRect(px - 2, 30, 10, 4);
+        c.fillRect(px - 2, 52, 10, 4);
+      }
+      c.fillRect(18, 14, 92, 5);
+      break;
+    case "dormitorio":
+      for (const bx of [18, 88]) c.fillRect(bx, 30, 22, FLOOR_Y - 30);
+      break;
+    case "forja": case "taller": case "entrenamiento":
+      c.fillRect(14, 22, 18, FLOOR_Y - 22);
+      c.fillRect(96, 22, 18, FLOOR_Y - 22);
+      c.fillRect(14, 22, 100, 5);
+      break;
+  }
+  // Sombra de contacto del plano lejano sobre el suelo.
+  c.globalAlpha = 0.35;
+  ell(c, archX, FLOOR_Y - 2, 36, 4, "#000000");
+  c.globalAlpha = 1;
+}
+
+/** Detalles específicos extra por sala (segunda pasada de props). */
+function roomDetails(c: Ctx, type: RoomType, frame: number, seed: number) {
+  const rnd = mulberry(seed * 271 + type.length * 101);
+  switch (type) {
+    case "cocina": {
+      // Cuchillos en imán, sartenes colgando, vapor de la olla.
+      R(c, 10, 26, 22, 3, WOOD_D);
+      for (let i = 0; i < 3; i++) {
+        limb(c, 14 + i * 7, 29, 15 + i * 7, 38, 2, "#c9d9e6");
+        R(c, 13 + i * 7, 36, 3, 4, WOOD_D);
+      }
+      for (const x of [104, 116]) {
+        R(c, x, 14, 1, 6, "#9fb4c4");
+        ell(c, x, 26, 6, 6, "#2e2e38");
+        ell(c, x, 26, 4, 4, "#48596a");
+      }
+      for (let i = 0; i < 3; i++) {
+        const yy = 40 - ((frame + i) % 2) * 4 - i * 2;
+        c.globalAlpha = 0.35;
+        ell(c, 62 + i * 6, yy, 3, 4, "#e8f2ff");
+        c.globalAlpha = 1;
+      }
+      break;
+    }
+    case "destileria": {
+      // Tubo con líquido y burbujas subiendo en el alambique.
+      R(c, 100, 20, 4, 26, "#173a36");
+      R(c, 101, 26, 2, 18, "#41a6f6");
+      for (let i = 0; i < 4; i++) {
+        const by = 62 - ((i * 9 + frame * 5) % 26);
+        ell(c, 62 + (i % 3) * 7, by, 2, 2, "#bdeaff");
+      }
+      limb(c, 40, 30, 52, 44, 3, "#9fb4c4");
+      R(c, 36, 24, 9, 8, "#48596a");
+      break;
+    }
+    case "generador": {
+      // Medidor con aguja, bobinas laterales y chispas.
+      ell(c, 24, 30, 8, 8, "#e8dcc0");
+      ell(c, 24, 30, 8, 8, "rgba(0,0,0,0)");
+      limb(c, 24, 30, 24 + (frame ? 5 : -4), 24, 2, "#c22e3e");
+      for (const bx of [40, 94]) {
+        for (let i = 0; i < 4; i++) R(c, bx, 52 + i * 6, 8, 3, i % 2 ? "#b6542a" : "#d97c3f");
+      }
+      if (frame) { R(c, 46, 44, 2, 2, "#73eff7"); R(c, 96, 40, 2, 2, "#fff3b0"); }
+      break;
+    }
+    case "granja": {
+      // Surcos en el suelo, espantapájaros y goteo de riego.
+      for (let i = 0; i < 6; i++) {
+        limb(c, 10 + i * 19, FLOOR_Y - 1, 16 + i * 19, FLOOR_Y - 9, 2, "rgba(20,12,6,0.6)");
+      }
+      R(c, 116, 30, 3, 30, WOOD_D);
+      R(c, 106, 38, 22, 3, WOOD_D);
+      ell(c, 117, 26, 5, 5, "#c9ae74");
+      tri(c, 110, 22, 14, 5, "#e8c04a");
+      R(c, 110, 40, 14, 12, "#7a4a20");
+      R(c, 8, 18, 112, 2, "#48596a");
+      for (let i = 0; i < 5; i++) R(c, 20 + i * 22, 22 + ((frame + i) % 2) * 6, 1, 3, "#73eff7");
+      break;
+    }
+    case "forja": {
+      // Fuelle, lingotes apilados y brasas.
+      tri(c, 50, 44, 16, 12, "#8a5a34");
+      R(c, 64, 48, 8, 3, "#48596a");
+      limb(c, 52, 44, 46, 36, 3, WOOD_L);
+      for (let i = 0; i < 3; i++) R(c, 100 + (i % 2) * 4, FLOOR_Y - 6 - i * 4, 14, 4, i === 2 ? GOLD_L : "#9fb4c4");
+      for (let i = 0; i < 5; i++) R(c, 14 + rnd() * 28, FLOOR_Y - 4 - rnd() * 3, 2, 2, frame ? "#ff8a3b" : "#e05a1e");
+      break;
+    }
+    case "taller": {
+      // Lámpara de banco con luz, piezas y tornillos.
+      limb(c, 92, 58, 84, 42, 3, "#33424f");
+      tri(c, 76, 34, 16, 10, "#37955f");
+      c.globalAlpha = 0.3;
+      ell(c, 84, 52, 14, 10, "#ffcd75");
+      c.globalAlpha = 1;
+      R(c, 80, 44, 3, 3, "#fff3b0");
+      for (let i = 0; i < 6; i++) R(c, 48 + rnd() * 40, 56, 3, 2, "#c9d9e6");
+      ell(c, 30, FLOOR_Y - 5, 7, 5, "#48596a");
+      break;
+    }
+    case "dormitorio": {
+      // Lámpara colgante cálida, baúl con manta y zapatillas.
+      R(c, 63, 12, 2, 10, "#33424f");
+      tri(c, 56, 22, 16, 9, "#e8a8b8");
+      c.globalAlpha = 0.35;
+      ell(c, 64, 36, 16, 12, "#ffcd75");
+      c.globalAlpha = 1;
+      R(c, 62, 30, 4, 4, "#fff3b0");
+      R(c, 44, FLOOR_Y - 12, 20, 12, WOOD);
+      R(c, 44, FLOOR_Y - 12, 20, 4, "#6b2d8f");
+      R(c, 52, FLOOR_Y - 9, 4, 5, GOLD);
+      ell(c, 92, FLOOR_Y - 2, 5, 2, "#c22e3e");
+      ell(c, 102, FLOOR_Y - 2, 5, 2, "#c22e3e");
+      break;
+    }
+    case "entrenamiento": {
+      // Saco de boxeo colgando y marcas de tiza en el suelo.
+      R(c, 28, 12, 2, 12, "#9fb4c4");
+      ell(c, 29, 38, 8, 15, "#7a3b16");
+      ell(c, 29, 36, 6, 12, "#9e4a20");
+      R(c, 23, 30, 12, 3, "#e8dcc0");
+      for (let i = 0; i < 4; i++) {
+        limb(c, 52 + i * 14, FLOOR_Y - 2, 58 + i * 14, FLOOR_Y - 2, 1, "rgba(232,220,192,0.7)");
+      }
+      ell(c, 70, FLOOR_Y - 3, 16, 2, "rgba(232,220,192,0.35)");
+      break;
+    }
+    case "biblioteca": {
+      // Velas en la mesa, pergaminos enrollados y marcapáginas.
+      for (const x of [56, 78]) {
+        R(c, x, 56, 3, 7, "#e8dcc0");
+        tri(c, x - 1, 49, 5, 7, frame ? "#ffcd3b" : "#f28c28");
+        c.globalAlpha = 0.3;
+        ell(c, x + 1, 54, 8, 6, "#ffcd75");
+        c.globalAlpha = 1;
+      }
+      for (let i = 0; i < 3; i++) {
+        ell(c, 92 + i * 7, FLOOR_Y - 4, 3, 3, "#e8d5a8");
+        R(c, 90 + i * 7, FLOOR_Y - 7, 5, 4, "#efe3c8");
+      }
+      break;
+    }
+    case "enfermeria": {
+      // Cortina de camilla, biombo y lámpara de cruz.
+      R(c, 64, 30, 2, 34, "#9fb4c4");
+      for (let i = 0; i < 4; i++) R(c, 66 + i * 4, 32, 3, 30, i % 2 ? "#7cc2a8" : "#a8dcc8");
+      R(c, 104, 16, 2, 8, "#33424f");
+      R(c, 98, 24, 14, 10, "#e8e0cc");
+      R(c, 103, 26, 4, 6, "#c22e3e");
+      R(c, 101, 28, 8, 3, "#c22e3e");
+      c.globalAlpha = 0.3;
+      ell(c, 105, 30, 12, 9, "#c8ffe8");
+      c.globalAlpha = 1;
+      break;
+    }
+    case "radio": {
+      // Ondas saliendo, cables al suelo y taza junto a la consola.
+      for (let i = 0; i < 3; i++) {
+        c.globalAlpha = frame === i % 2 ? 0.8 : 0.35;
+        ell(c, 112 + i * 5, 10 - i * 2, 3 + i * 2, 3 + i * 2, "rgba(92,225,255,0.5)");
+        c.globalAlpha = 1;
+      }
+      limb(c, 52, 78, 40, FLOOR_Y - 2, 2, "#1c1c22");
+      limb(c, 80, 78, 96, FLOOR_Y - 2, 2, "#1c1c22");
+      R(c, 86, 42, 7, 6, "#c22e3e");
+      R(c, 87, 40, 5, 2, "#6b3410");
+      break;
+    }
+    case "almacen": {
+      // Etiquetas en cajas y sacos, báscula y cuerda con gancho.
+      for (const [x, y] of [[20, FLOOR_Y - 36], [48, FLOOR_Y - 14], [94, FLOOR_Y - 18]] as const) {
+        R(c, x, y, 10, 7, "#e8d5a8");
+        R(c, x + 2, y + 2, 6, 1, "#8a6a3a");
+        R(c, x + 2, y + 4, 4, 1, "#8a6a3a");
+      }
+      R(c, 62, 14, 2, 16, "#9fb4c4");
+      limb(c, 63, 30, 58, 36, 2, "#9fb4c4");
+      limb(c, 63, 30, 68, 36, 2, "#9fb4c4");
+      R(c, 56, 36, 14, 10, WOOD);
+      break;
+    }
+    case "mina": {
+      // Faroles extra, vetas con brillo y carril con tope.
+      for (const x of [18, 118]) {
+        R(c, x, 20, 2, 6, "#33424f");
+        R(c, x - 4, 26, 10, 12, "#48596a");
+        R(c, x - 2, 28, 6, 8, frame ? "#ffe0a0" : "#ffcd75");
+        c.globalAlpha = 0.22;
+        ell(c, x + 1, 32, 11, 9, "#ffcd75");
+        c.globalAlpha = 1;
+      }
+      R(c, 112, FLOOR_Y - 10, 4, 10, WOOD_D);
+      for (let i = 0; i < 6; i++) R(c, 8 + rnd() * 40, 24 + rnd() * 44, 2, 2, "#ffffff");
+      break;
+    }
+  }
+}
+
+/** Primer plano estático: props grandes y oscuros recortados en las
+ *  esquinas inferiores, con filo de luz de la sala. Tapan la base
+ *  del plano de trabajo y venden la profundidad. */
+function roomForeground(c: Ctx, type: RoomType, seed: number) {
+  const rim = `rgba(${ROOM_LIGHT[type].rgb},0.5)`;
+  const dark = "#141033";
+  const left = seed % 2 === 0;
+  const bx = left ? -8 : SW - 20;
+  // Barril/caja grande recortado en una esquina.
+  ell(c, bx + 14, SH - 8, 15, 18, dark);
+  ell(c, bx + 14, SH - 8, 12, 15, "#241a4d");
+  R(c, bx + 2, SH - 18, 24, 3, "#0d0a24");
+  R(c, bx + 2, SH - 6, 24, 3, "#0d0a24");
+  c.fillStyle = rim;
+  c.fillRect(left ? bx + 24 : bx + 2, SH - 24, 2, 20);
+  // Tubería/roca recortada en la esquina opuesta.
+  const px = left ? SW - 12 : 0;
+  if (type === "generador" || type === "destileria" || type === "radio") {
+    R(c, px, 30, 12, SH - 30, "#1a1438");
+    R(c, px, 44, 12, 5, "#0d0a24");
+    R(c, px, 68, 12, 5, "#0d0a24");
+    c.fillStyle = rim;
+    c.fillRect(left ? px : px + 10, 30, 2, SH - 30);
+  } else {
+    ell(c, px + 6, SH - 4, 14, 10, dark);
+    ell(c, px + 2, SH - 10, 9, 7, "#241a4d");
+    c.fillStyle = rim;
+    c.fillRect(px + 4, SH - 16, 6, 2);
+  }
+  // Viñeta inferior: el frente de la sala cae en sombra.
+  const vg = c.createLinearGradient(0, SH - 26, 0, SH);
+  vg.addColorStop(0, "rgba(8,6,28,0)");
+  vg.addColorStop(1, "rgba(8,6,28,0.5)");
+  c.fillStyle = vg;
+  c.fillRect(0, SH - 26, SW, 26);
+}
+
 /** Decoración de nivel: alfombra, estandarte y remates dorados. */
 function levelDecor(c: Ctx, level: number, seed: number) {
   if (level >= 3) {
@@ -2244,8 +2539,9 @@ export function roomSceneCanvas(
   seed: number,
 ): HTMLCanvasElement {
   const f = ((frame % 2) + 2) % 2;
-  return cachedCanvas(`room6-${type}-${level}-${f}-${seed}`, SW, SH, (c) => {
-    cave(c, seed, TINTS[type], f, level);
+  return cachedCanvas(`room7-${type}-${level}-${f}-${seed}`, SW, SH, (c) => {
+    cave(c, seed, TINTS[type], f, level, type);
+    roomBackdrop(c, type, seed);
     platform(c, seed);
     // Mobiliario grande a altura completa de la celda: los props se
     // escalan anclados al suelo (horno, caldero, literas y cajas de
@@ -2256,7 +2552,9 @@ export function roomSceneCanvas(
     c.translate(-64, -FLOOR_Y);
     roomProps(c, type, f, seed);
     roomPropsExtra(c, type, f, seed);
+    roomDetails(c, type, f, seed);
     c.restore();
+    roomForeground(c, type, seed);
     levelDecor(c, level, seed);
     if (seed % 3 === 1) ladder(c, SW - 15, FLOOR_Y + 2, SH);
   });
@@ -2269,7 +2567,7 @@ export function roomScene(
   seed: number,
 ): string {
   const f = ((frame % 2) + 2) % 2;
-  const key = `room6-${type}-${level}-${f}-${seed}`;
+  const key = `room7-${type}-${level}-${f}-${seed}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const url = roomSceneCanvas(type, level, f, seed).toDataURL("image/png");

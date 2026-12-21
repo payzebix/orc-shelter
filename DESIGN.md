@@ -113,3 +113,23 @@ validadas, verificación visual en retrato móvil).
 - Código único de 6 caracteres alfanuméricos (sin 0/O/1/I) + link `https://orc-shelter.vercel.app/?ref=CODIGO` con copiar, en panel INVITAR (botón inferior y perfil).
 - Quien entra con un código: caja aleatoria de 100 a 2.500 de oro (crypto, apertura mostrada) + 1 ítem raro (equipo de tienda: hacha de hierro, amuleto de chamán, botas rápidas, collar de jefe). Una vez por cuenta, sin auto-referido, código inmutable.
 - Quien refiere gana el 5% del oro GENERADO por sus referidos (producción forja/taller incl. offline, ventas de mercado, recompensas de objetivos/misiones, botín; no reembolsos, caja sorpresa, bienvenida ni reclamos). Contador `goldGeneratedTotal` en la partida; el cliente reporta cada minuto y el servidor acredita el incremento con tope por tiempo (3.000 + 3.000/hora) y base inicial sin acreditar el pasado. Saldo reclamable con botón RECLAMAR ORO DE REFERIDOS, reclamo idempotente con id único. Panel con nombre/correo, fecha de registro y oro generado/ganado por referido. Textos EN/ES; /docs con sección de referidos y backend.
+
+## Pantalla completa, barra ocultable, oro en rojo, anuncios que caducan, XP y entrenamiento por nivel (2026-12-21)
+- Tablero 7×3 (3×7 en vertical) ocupa TODO el ancho y alto disponibles en cualquier pantalla, sin márgenes muertos ni encogerse (antes el ancho se limitaba por el aspecto 4:3 de celda). Etiquetas de sala escalan con el ancho real de la celda (container queries), nunca cortadas a mitad de palabra. Banda de incendio/invasión y aviso de asignación superpuestos sobre el tablero: no desplazan ni comprimen la cuadrícula.
+- Botón ojo en la barra superior: oculta toda la información y deja solo oro y vida (salud %); el tablero gana ese alto; preferencia guardada en ajustes.
+- Oro en rojo si la generación neta es baja (<1/min), en verde con 1/min o más; tasa del oro siempre visible (barra completa y modo oculto).
+- ANUNCIOS: insignia con la cantidad sin leer (abrir el panel marca leídos); cada anuncio dura 3 días desde su fecha/hora y desaparece solo.
+- XP de orco solo trabajando: 5 XP/min en sala de trabajo con energía; sin sala, en sala sin energía o en dormitorio, 0 XP.
+- Entrenamiento con puerta de nivel: cada +1 de habilidad exige nivel del orco > valor actual (requerido = habilidad + 1); la habilidad nunca supera el nivel del orco entrenando; orco nivel 1 no entrena. Sin habilidad entrenable no se manda ni se cobra; tirada bloqueada devuelve el oro y avisa el nivel requerido. UI muestra «requiere nivel X» y bloquea el envío.
+- Entrenamiento al azar reajustado (2026-12-21): cada sesión da exactamente +1 en una habilidad al azar. Entrenamiento por nivel de sala: nv1 FUE 100%; nv2 80/20 FUE/AGI; nv3 70/20/10 FUE/AGI/EFI; nv4 60/25/15; nv5 50/30/20. Biblioteca espejo INT/CAR/SUE. Solo entran en la tirada las elegibles por la puerta de nivel, renormalizadas; sin elegibles no se envía ni se cobra.
+- Salas con profundidad (2026-12-21): plano lejano en sombra por sala
+  (arco excavado con luz lejana + siluetas propias), plano de trabajo
+  con segunda pasada de detalles específicos (cuchillos/sartenes/vapor,
+  burbujas y tubo de líquido, medidor con aguja y bobinas, surcos/
+  espantapájaros/riego, fuelle/lingotes, lámpara de banco, lámpara
+  colgante/baúl, saco de boxeo/marcas de tiza, velas/pergaminos,
+  cortina/biombo/lámpara de cruz, ondas/cables, etiquetas/gancho,
+  faroles extra), primer plano estático recortado en esquinas con filo
+  de luz y prop de primer plano por sala delante de los pies de los
+  orcos (barril/sacos/cristales/libros/pesas/tubería), y fuente de luz
+  propia cálida/fría por sala (ROOM_LIGHT). Caché de escena room7.

@@ -17,6 +17,8 @@ export interface Settings {
   sfx: number; // 0-100
   ambience: number; // 0-100
   muted: boolean;
+  // Barra superior oculta: solo oro y vida (salud %) + botón ojo.
+  hudHidden: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sfx: 80,
   ambience: 60,
   muted: false,
+  hudHidden: false,
 };
 
 const SETTINGS_KEY = "orc-shelter-settings-v1";
@@ -42,6 +45,7 @@ export function loadSettings(): { settings: Settings; stored: boolean } {
           sfx: clampVol(parsed.sfx, DEFAULT_SETTINGS.sfx),
           ambience: clampVol(parsed.ambience, DEFAULT_SETTINGS.ambience),
           muted: parsed.muted === true,
+          hudHidden: parsed.hudHidden === true,
         },
       };
     }
@@ -243,6 +247,10 @@ const STR: Record<Lang, Record<string, string>> = {
     rejectAria: "Reject candidate {name}",
     candidateBadge: "{n} CANDIDATE",
     candidatesBadge: "{n} CANDIDATES",
+    hideHud: "Hide top bar (gold and health only)",
+    showHud: "Show full top bar",
+    goldLowAria: "low gold generation (under 1/min)",
+    newsUnreadAria: "News, {n} unread",
     tabDaily: "DAILY",
     tabWeekly: "WEEKLY",
     tabUnique: "ONE-TIME",
@@ -365,13 +373,17 @@ const STR: Record<Lang, Record<string, string>> = {
     trainCostLine2: "Paid up front when you send an orc: {cost} gold per orc. Locked for 1 hour; another hour means sending (and paying) again. Cap 20 per stat.",
     trainNoGoldWarn2: "Not enough gold: sending an orc costs {cost} gold up front.",
     assignTrainHint: "Assigning here charges {cost} gold up front and locks the orc for 1 hour.",
+    trainReqLine: "Each +1 needs the orc's level above the skill: a skill can never exceed the orc's level by training. Level 1 orcs cannot train — level them up working first. Exactly +1 in one random eligible skill per session; blocked skills do not enter the roll.",
+    trainBlockedLine: "{name} (lv {level}) needs level {req} to raise {stat} (now {cur}). No charge.",
+    trainGateLine: "{stat} {cur} · needs orc level {req}",
     incidentArriving: "{incident} IS COMING TO {room} — GET READY",
     qualityHigh: "HIGH",
     qualityMedium: "MEDIUM",
     qualityLow: "LOW",
     forgeMineralsUse2: "Uses {n} minerals/min ({per}/orc at lv {level}) + energy",
     newsTitle: "NEWS",
-    newsIntro: "Every update, with its release date and time.",
+    newsIntro: "Every update, with its release date and time. Announcements disappear after 3 days.",
+    newsEmpty: "No announcements right now. Each one stays here for 3 days after it is posted.",
     banish: "BANISH",
     banishAria: "Banish {name} from the shelter forever",
     banishQ: "BANISH {name}?",
@@ -568,6 +580,10 @@ const STR: Record<Lang, Record<string, string>> = {
     rejectAria: "Rechazar al candidato {name}",
     candidateBadge: "{n} CANDIDATO",
     candidatesBadge: "{n} CANDIDATOS",
+    hideHud: "Ocultar barra superior (solo oro y vida)",
+    showHud: "Mostrar barra superior completa",
+    goldLowAria: "generación de oro baja (menos de 1/min)",
+    newsUnreadAria: "Anuncios, {n} sin leer",
     tabDaily: "DIARIAS",
     tabWeekly: "SEMANALES",
     tabUnique: "UNICAS",
@@ -690,13 +706,17 @@ const STR: Record<Lang, Record<string, string>> = {
     trainCostLine2: "Se cobra por adelantado al mandar al orco: {cost} de oro por orco. Bloqueado 1 hora; otra hora es mandarlo (y pagar) de nuevo. Tope 20 por stat.",
     trainNoGoldWarn2: "Sin oro suficiente: mandar un orco cuesta {cost} de oro por adelantado.",
     assignTrainHint: "Asignar aquí cobra {cost} de oro por adelantado y bloquea al orco 1 hora.",
+    trainReqLine: "Cada +1 exige el nivel del orco por encima de la habilidad: una habilidad nunca supera el nivel del orco entrenando. Los orcos nivel 1 no entrenan: primero suben de nivel trabajando. Exactamente +1 en una habilidad elegible al azar por sesión; las bloqueadas no entran en la tirada.",
+    trainBlockedLine: "{name} (nv {level}) requiere nivel {req} para subir {stat} (ahora {cur}). Sin cobro.",
+    trainGateLine: "{stat} {cur} · requiere nivel {req}",
     incidentArriving: "{incident} VIENE HACIA {room} — PREPARATE",
     qualityHigh: "ALTA",
     qualityMedium: "MEDIA",
     qualityLow: "BAJA",
     forgeMineralsUse2: "Consume {n} minerales/min ({per}/orco a nv {level}) + energía",
     newsTitle: "ANUNCIOS",
-    newsIntro: "Cada actualización, con su fecha y hora de lanzamiento.",
+    newsIntro: "Cada actualización, con su fecha y hora de lanzamiento. Los anuncios desaparecen a los 3 días.",
+    newsEmpty: "No hay anuncios ahora. Cada anuncio se queda aquí 3 días desde su publicación.",
     banish: "DESTERRAR",
     banishAria: "Desterrar a {name} del refugio para siempre",
     banishQ: "¿DESTERRAR A {name}?",
@@ -1074,6 +1094,14 @@ const RULES_EN: Rule[] = [
     (m) => `${m[1]} already has ${STAT_ES_TO_EN[m[2] ?? ""] ?? m[2]} at max (20): the ${m[3]} gold paid is refunded.`],
   [/^(.+) ya tiene (FUE|AGI|INT|CAR|SUE|EFI) al máximo \(20\)\.$/,
     (m) => `${m[1]} already has ${STAT_ES_TO_EN[m[2] ?? ""] ?? m[2]} at max (20).`],
+  [/^(.+) necesita nivel (\d+) para subir (FUE|AGI|INT|CAR|SUE|EFI) \(nivel (\d+), (?:FUE|AGI|INT|CAR|SUE|EFI) en (\d+)\): no gana nada y se le devuelven los (\d+) de oro pagados\. Sube de nivel trabajando primero\.$/,
+    (m) => `${m[1]} needs level ${m[2]} to raise ${STAT_ES_TO_EN[m[3] ?? ""] ?? m[3]} (level ${m[4]}, now ${m[5]}): gains nothing and the ${m[6]} gold paid is refunded. Level up working first.`],
+  [/^(.+) necesita nivel (\d+) para subir (FUE|AGI|INT|CAR|SUE|EFI) \(nivel (\d+), (?:FUE|AGI|INT|CAR|SUE|EFI) en (\d+)\): no gana nada\. Sube de nivel trabajando primero\.$/,
+    (m) => `${m[1]} needs level ${m[2]} to raise ${STAT_ES_TO_EN[m[3] ?? ""] ?? m[3]} (level ${m[4]}, now ${m[5]}): gains nothing. Level up working first.`],
+  [/^(.+) necesita nivel (\d+) para subir (FUE|AGI|INT|CAR|SUE|EFI) \(nivel (\d+), (?:FUE|AGI|INT|CAR|SUE|EFI) en (\d+)\)\. No se cobra nada: sube de nivel trabajando primero\.$/,
+    (m) => `${m[1]} needs level ${m[2]} to raise ${STAT_ES_TO_EN[m[3] ?? ""] ?? m[3]} (level ${m[4]}, now ${m[5]}). Nothing is charged: level up working first.`],
+  [/^(.+) es nivel 1 y aún no puede entrenar: primero sube de nivel trabajando en una sala\.$/,
+    (m) => `${m[1]} is level 1 and cannot train yet: level up working in a room first.`],
   [/^(.+) reubicada al estrechar el refugio\.$/,
     (m) => `${roomEn(m[1] ?? "")} relocated as the shelter narrowed.`],
   [/^(.+) no cabía en el refugio estrechado: \+(\d+) de oro \(100% de lo invertido\)\.$/,

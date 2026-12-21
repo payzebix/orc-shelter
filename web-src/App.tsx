@@ -51,13 +51,13 @@ function clearSavedGame() {
 }
 import {
 BUILD_ORDER, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, ROOMS, STORAGE_PER_LEVEL, TRAIN_HOUR_SEC,
-SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom,
+SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
 demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
-newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingOutcomes, upgradeCost,
+newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingGate, trainingOutcomes, upgradeCost,
 upgradeRoom, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
 } from "./game/engine";
@@ -112,6 +112,9 @@ const fmtCountdown = (seconds: number) => {
 };
 const fmtRate = (n: number) =>
   `${n >= 0 ? "+" : "−"}${Math.abs(n) >= 10 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(2)}/min`;
+// Umbral de «oro generando poco»: neto por debajo de 1/min se
+// muestra en rojo en la barra superior (completa y oculta).
+const GOLD_LOW_PER_MIN = 1;
 
 function Bar({ value, max, color }: { value: number; max: number; color: string }) {
   const pct = Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100));
@@ -138,6 +141,9 @@ function PxIcon({ name, size = 20, alt = "", className = "" }: { name: string; s
 export function App() {
   const [game, setGame] = useState<GameState | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
+  // Anuncios: instante en que se abrió ANUNCIOS por última vez
+  // (persistido); los publicados después cuentan como no leídos.
+  const [newsReadAt, setNewsReadAt] = useState<number>(() => loadNewsReadAt());
   const [assigning, setAssigning] = useState<number | null>(null);
   const [toast, setToast] = useState("");
   const [toastFading, setToastFading] = useState(false);
@@ -391,8 +397,9 @@ export function App() {
       }
     }
     if (!initialSettingsRef.current?.stored && state?.settings) {
-      setSettingsState(state.settings);
-      settingsRef.current = state.settings;
+      const merged: Settings = { hudHidden: false, ...state.settings };
+      setSettingsState(merged);
+      settingsRef.current = merged;
     }
     if (!state) {
       state = newGame(now);
@@ -986,6 +993,24 @@ export function App() {
     if (firstEmpty >= 0) setSheet({ kind: "build", cell: firstEmpty });
     else showToast(t(lang, "noRock"));
   };
+  // Oro en rojo si genera poco: neto < 1/min (menos de 60/hora; una
+  // sala cuesta 150+, así que por debajo de eso el oro no da para
+  // construir). En verde cuando genera 1/min o más. Ver /docs.
+  const goldLow = d.net.oro < GOLD_LOW_PER_MIN;
+  const healthAvg = game.orcs.length
+    ? game.orcs.reduce((a, o) => a + (o.maxHealth > 0 ? (o.health / o.maxHealth) * 100 : 100), 0) / game.orcs.length
+    : 100;
+  const hudHidden = settings.hudHidden === true;
+  // Anuncios vigentes (3 días) y sin leer para la insignia.
+  const newsUnread = visibleNews(now).filter(
+    (entry) => newsTimestamp(entry) > newsReadAt,
+  ).length;
+  const openNews = () => {
+    const readAt = Date.now();
+    setNewsReadAt(readAt);
+    saveNewsReadAt(readAt);
+    setSheet({ kind: "anuncios" });
+  };
   // Sin botón ENTRENA inferior: al entrenamiento se entra tocando
   // la sala Gym en el refugio. El último botón es ANUNCIOS.
 
@@ -1017,7 +1042,8 @@ export function App() {
           pausa/ajustes azules. Agrupados: oro | comida/agua/energía
           | población/felicidad. */}
       <header className="z-30 shrink-0 border-b-[3px] border-black pt-safe" style={{ background: "linear-gradient(180deg,rgba(59,93,201,0.92) 0%,rgba(26,42,94,0.94) 55%,rgba(16,23,54,0.96) 100%)", boxShadow: "inset 0 2px 0 rgba(255,255,255,0.4), inset 0 -2px 0 rgba(0,0,0,0.5)" }}>
-        <div className="hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center gap-1 px-1.5 py-1.5 min-[760px]:flex-nowrap min-[760px]:gap-1.5 min-[760px]:px-2">
+        <div className={`hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center gap-1 px-1.5 min-[760px]:flex-nowrap min-[760px]:gap-1.5 min-[760px]:px-2 ${hudHidden ? "hud-compact py-1" : "py-1.5"}`}>
+          {!hudHidden && (
           <button
             type="button"
             onClick={() => setSheet({ kind: "perfil" })}
@@ -1036,7 +1062,11 @@ export function App() {
               {tribeLevel}
             </span>
           </button>
-          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent="#f2b83b" value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} />
+          )}
+          {/* Oro: rojo si genera poco (<1/min neto), verde si genera
+              bien; su tasa se ve siempre, también con la barra oculta. */}
+          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} rateAlways valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} />
+          {!hudHidden && (<>
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
           <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
           <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
@@ -1044,9 +1074,17 @@ export function App() {
           <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
           <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} />
-          <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
+          </>)}
+          {/* Con la barra completa: felicidad. Con la barra oculta
+              queda la VIDA pedida: salud media de la tribu (%). */}
+          {hudHidden ? (
+            <HudChip grow={0.9} icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} capacity={[healthAvg, 100]} danger={healthAvg < 40} />
+          ) : (
+            <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
+          )}
           {/* Objetivo actual integrado en la misma fila (pantallas anchas;
               en horizontal móvil vive en la barra inferior) */}
+          {!hudHidden && (
           <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 min-[1100px]:flex">
             <PxIcon name="pergamino" size={18} />
             <div className="min-w-0 flex-1">
@@ -1079,8 +1117,20 @@ export function App() {
               </span>
             )}
           </div>
+          )}
           <div className="ml-auto flex shrink-0 gap-1.5 min-[1100px]:ml-0">
-            {/* Solo ajustes: pausa y silencio viven en Configuración */}
+            {/* Ojo: oculta la barra completa y deja solo oro y vida;
+                al tocarlo de nuevo vuelve. Preferencia guardada. */}
+            <button
+              type="button"
+              onClick={() => updateSettings({ hudHidden: !hudHidden })}
+              aria-label={t(lang, hudHidden ? "showHud" : "hideHud")}
+              aria-pressed={hudHidden}
+              className="px-btn hud-gear flex items-center justify-center bg-[#4a2d8f] text-white"
+            >
+              <EyeIcon hidden={hudHidden} />
+            </button>
+            {!hudHidden && (
             <button
               type="button"
               onClick={() => setSheet({ kind: "ajustes" })}
@@ -1089,40 +1139,9 @@ export function App() {
             >
               <PxIcon name="ajustes" size={24} />
             </button>
+            )}
           </div>
         </div>
-        {game.incident && (
-          <div className="border-t-2 border-black bg-[#b13e53] px-3 py-1.5 text-center" role="alert">
-            <span className="font-pixel px-blink text-[9px] text-white">
-              {pxText(t(lang, game.incident.phase === "arriving"
-                ? "incidentArriving"
-                : roomWorkers(game, game.incident.cell).some(
-                      (o) => o.health > 5 && (o.arrivesAt ?? 0) <= Date.now(),
-                    )
-                  ? "incidentBanner"
-                  : "incidentRoomHit", {
-                incident: incidentName(lang, game.incident.type),
-                room: game.cells[game.incident.cell]
-                  ? roomName(lang, game.cells[game.incident.cell]!.type).toUpperCase()
-                  : t(lang, "aRoom"),
-              }))}
-            </span>
-          </div>
-        )}
-        {assigningOrc && (
-          <div className="flex items-center justify-between gap-2 border-t-2 border-black bg-[#2c2360] px-3 py-1.5">
-            <span className="font-pixel text-[9px] leading-4 text-[#5ce1ff]">
-              {pxText(t(lang, "assignPrompt", { name: assigningOrc.name.toUpperCase() }))}
-            </span>
-            <button
-              type="button"
-              onClick={() => setAssigning(null)}
-              className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1.5 text-[8px] text-white"
-            >
-              {t(lang, "cancel")}
-            </button>
-          </div>
-        )}
       </header>
 
       {/* Refugio: corte lateral de la cueva, salas grandes decoradas */}
@@ -1140,6 +1159,46 @@ export function App() {
           onWalkDone={onWalkDone}
           onPerf={onPerf}
         />
+        {/* Banda de invasión/incendio y aviso de asignación:
+            SUPERPUESTOS sobre el tablero. Antes vivían en el flujo
+            de la cabecera y al aparecer desplazaban y comprimían
+            toda la cuadrícula en el teléfono. */}
+        {(game.incident || assigningOrc) && (
+          <div className="pointer-events-none absolute inset-x-1.5 top-1.5 z-30 flex flex-col gap-1">
+            {game.incident && (
+              <div className="border-2 border-black bg-[#b13e53]/92 px-3 py-1.5 text-center" role="alert" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.35), 3px 3px 0 rgba(0,0,0,0.55)" }}>
+                <span className="font-pixel px-blink text-[9px] leading-4 text-white">
+                  {pxText(t(lang, game.incident.phase === "arriving"
+                    ? "incidentArriving"
+                    : roomWorkers(game, game.incident.cell).some(
+                          (o) => o.health > 5 && (o.arrivesAt ?? 0) <= Date.now(),
+                        )
+                      ? "incidentBanner"
+                      : "incidentRoomHit", {
+                    incident: incidentName(lang, game.incident.type),
+                    room: game.cells[game.incident.cell]
+                      ? roomName(lang, game.cells[game.incident.cell]!.type).toUpperCase()
+                      : t(lang, "aRoom"),
+                  }))}
+                </span>
+              </div>
+            )}
+            {assigningOrc && (
+              <div className="pointer-events-auto flex items-center justify-between gap-2 border-2 border-black bg-[#2c2360]/94 px-3 py-1.5" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.25), 3px 3px 0 rgba(0,0,0,0.55)" }}>
+                <span className="font-pixel text-[9px] leading-4 text-[#5ce1ff]">
+                  {pxText(t(lang, "assignPrompt", { name: assigningOrc.name.toUpperCase() }))}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAssigning(null)}
+                  className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1.5 text-[8px] text-white"
+                >
+                  {t(lang, "cancel")}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {logBanner && (
           <p
             className={`pointer-events-none absolute bottom-2 left-1/2 z-20 max-w-[92%] -translate-x-1/2 truncate border border-[#ffcd75]/50 bg-[#0d1226]/78 px-2.5 py-0.5 text-center text-lg leading-5 text-[#ffcd75] transition-opacity duration-500 ${logFading ? "opacity-0" : "opacity-100"}`}
@@ -1163,7 +1222,7 @@ export function App() {
           <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <NavBtn icon="regalo" label={t(lang, "navInvite")} color="#c026d3" badge={referrals && referrals.pending >= 1 ? Math.floor(referrals.pending) : undefined} active={sheet?.kind === "referidos"} onClick={() => setSheet({ kind: "referidos" })} />
-          <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" active={sheet?.kind === "anuncios"} onClick={() => setSheet({ kind: "anuncios" })} />
+          <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" badge={newsUnread > 0 ? newsUnread : undefined} ariaLabel={newsUnread > 0 ? t(lang, "newsUnreadAria", { n: newsUnread }) : undefined} active={sheet?.kind === "anuncios"} onClick={openNews} />
         </div>
       </nav>
 
@@ -1531,8 +1590,20 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
   }
 }
 
+/** Ojo pixel para ocultar/mostrar la barra superior. */
+function EyeIcon({ hidden }: { hidden: boolean }) {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden focusable="false" style={{ imageRendering: "pixelated" }}>
+      <path d="M2 12 L6 6 H18 L22 12 L18 18 H6 Z" fill="#f4f4f4" stroke="#0b0820" strokeWidth="2" />
+      <rect x="9" y="9" width="6" height="6" fill={hidden ? "#8fa3c9" : "#2b7fd4"} stroke="#0b0820" strokeWidth="1.5" />
+      {hidden && <path d="M3 21 L21 3" stroke="#ff6b7a" strokeWidth="3" />}
+    </svg>
+  );
+}
+
 function HudChip({
   icon, label, value, rate, danger, badge, accent, capacity, raw, grow = 1,
+  rateAlways, valueColor, ariaExtra,
 }: {
   grow?: number;
   icon: string;
@@ -1544,6 +1615,9 @@ function HudChip({
   accent: string;
   capacity?: [number, number];
   raw?: number;
+  rateAlways?: boolean;
+  valueColor?: string;
+  ariaExtra?: string;
 }) {
   // Pulso breve del número cuando el contador salta (construir, vender…):
   // el cambio se nota al instante, sin esperar al tick.
@@ -1563,17 +1637,20 @@ function HudChip({
     <div
       className="hud-chip flex items-center pb-1"
       style={{ ["--chip" as string]: accent, flexGrow: grow }}
-      aria-label={`${label} ${value}${rate !== undefined ? `, ${fmtRate(rate)}` : ""}${badge ? `, ${badge}` : ""}`}
+      aria-label={`${label} ${value}${rate !== undefined ? `, ${fmtRate(rate)}` : ""}${badge ? `, ${badge}` : ""}${ariaExtra ? `, ${ariaExtra}` : ""}`}
     >
       <PxIcon name={icon} size={24} className="hud-icon" />
       <span className="flex min-w-0 flex-col justify-center">
-        <span className={`hud-value font-pixel whitespace-nowrap leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"} ${pop ? "px-chip-pop" : ""}`} style={{ textShadow: "2px 2px 0 #0b0820" }}>
+        <span className={`hud-value font-pixel whitespace-nowrap leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"} ${pop ? "px-chip-pop" : ""}`} style={{ textShadow: "2px 2px 0 #0b0820", color: danger ? undefined : valueColor }}>
           {value.includes("/") && value.length >= 6 ? (
             <>{value.split("/")[0]}<span className="hud-cap">/{value.split("/")[1]}</span></>
           ) : value}
         </span>
         {(rate !== undefined || badge) && (
-          <span className={`font-pixel whitespace-nowrap text-[7px] leading-3 ${badge ? "hud-badge px-blink text-[#ffcd75]" : `hud-rate ${rate !== undefined && rate >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}`}`}>
+          <span
+            className={`font-pixel whitespace-nowrap text-[7px] leading-3 ${badge ? "hud-badge px-blink text-[#ffcd75]" : `${rateAlways ? "hud-rate-always" : "hud-rate"} ${rate !== undefined && rate >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}`}`}
+            style={!badge && valueColor ? { color: valueColor } : undefined}
+          >
             {badge ?? (rate !== undefined ? fmtRate(rate) : "")}
           </span>
         )}
@@ -1594,7 +1671,7 @@ function HudChip({
 }
 
 function NavBtn({
-  icon, label, color, active, badge, onClick,
+  icon, label, color, active, badge, onClick, ariaLabel,
 }: {
   icon: string;
   label: string;
@@ -1602,12 +1679,13 @@ function NavBtn({
   active?: boolean;
   badge?: number;
   onClick: () => void;
+  ariaLabel?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-label={label}
+      aria-label={ariaLabel ?? label}
       aria-current={active ? "page" : undefined}
       className="px-btn nav-btn relative flex flex-col items-center justify-center gap-1 px-0.5 py-1.5"
       style={{
@@ -1996,6 +2074,9 @@ function RoomSheet({
             <PxIcon name="oro" size={16} />
             {t(lang, "trainCostLine2", { cost: trainCost(room.level) })}
           </p>
+          <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+            {t(lang, "trainReqLine")}
+          </p>
           {game.resources.oro < trainCost(room.level) && (
             <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
               {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCost(room.level) }).toUpperCase())}
@@ -2021,6 +2102,20 @@ function RoomSheet({
                       max={TRAIN_HOUR_SEC}
                       color={locked ? "#e879f9" : "#ffcd75"}
                     />
+                    {!locked && isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level) && (
+                      <p className="mt-0.5 text-lg leading-5 text-[#ff6b7a]" role="alert">
+                        {(() => {
+                          const gate = trainingGate(orc, room.type, room.level)
+                            .slice()
+                            .sort((a, b) => a.requiredLevel - b.requiredLevel)[0]!;
+                          return t(lang, "trainBlockedLine", {
+                            name: orc.name, level: orc.level,
+                            req: gate.requiredLevel,
+                            stat: statCode(lang, gate.stat), cur: gate.current,
+                          });
+                        })()}
+                      </p>
+                    )}
                   </li>
                 );
               })}
@@ -2157,7 +2252,7 @@ function RoomSheet({
                         {isTrainingRoom(room.type) && (
                           <button
                             type="button"
-                            disabled={game.resources.oro < trainCost(room.level)}
+                            disabled={game.resources.oro < trainCost(room.level) || !canTrain(orc, room.type, room.level)}
                             onClick={() => onAssign(orc.id)}
                             aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCost(room.level) })}
                             className="px-btn font-pixel bg-[#8b2fc9] px-2 py-2 text-[8px] text-white"
@@ -2204,6 +2299,7 @@ function RoomSheet({
                     action={
                       <button
                         type="button"
+                        disabled={isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level)}
                         onClick={() => onAssign(orc.id)}
                         aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
                         className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
@@ -2430,6 +2526,32 @@ function OrcSheet({
             <PxIcon name="oro" size={16} />
             {t(lang, "trainCostLine2", { cost: trainCost(room.level) })}
           </p>
+          <ul className="mt-1 space-y-0.5">
+            {trainingGate(orc, room.type, room.level).map((gate) => (
+              <li
+                key={gate.stat}
+                className={`text-lg leading-5 ${gate.trainable ? "text-[#a7f070]" : "text-[#ff6b7a]"}`}
+              >
+                {t(lang, "trainGateLine", {
+                  stat: statCode(lang, gate.stat), cur: gate.current,
+                  req: gate.requiredLevel,
+                })}
+              </li>
+            ))}
+          </ul>
+          {!orcLocked(orc, Date.now()) && !canTrain(orc, room.type, room.level) && (
+            <p className="mt-1 text-lg leading-5 text-[#ff6b7a]" role="alert">
+              {(() => {
+                const gate = trainingGate(orc, room.type, room.level)
+                  .slice()
+                  .sort((a, b) => a.requiredLevel - b.requiredLevel)[0]!;
+                return t(lang, "trainBlockedLine", {
+                  name: orc.name, level: orc.level, req: gate.requiredLevel,
+                  stat: statCode(lang, gate.stat), cur: gate.current,
+                });
+              })()}
+            </p>
+          )}
           {!orcLocked(orc, Date.now()) && game.resources.oro < trainCost(room.level) && (
             <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
               {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCost(room.level) }).toUpperCase())}
@@ -2899,6 +3021,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-21", time: "08:18",
+    title: { es: "Pantalla completa de verdad, barra ocultable, oro en rojo, anuncios que caducan, XP solo trabajando, entrenamiento por nivel y salas con profundidad", en: "True full-screen board, hideable top bar, red gold, expiring news, XP only from work, level-gated training and rooms with depth" },
+    body: {
+      es: "De tu reporte con capturas. 1) PANTALLA: la cuadrícula 7×3 ahora ocupa todo el ancho y alto disponibles en cualquier pantalla, sin márgenes muertos a los lados ni encogerse; las etiquetas de sala (GENERADOR, DORMITORIO, ALQUIMIA…) escalan con el ancho real de cada celda y ya no se cortan a mitad de palabra; y la banda roja de incendio/invasión (y el aviso de asignar orco) va superpuesta sobre el tablero: ya no desplaza ni comprime la cuadrícula cuando aparece. 2) BARRA SUPERIOR OCULTABLE: nuevo botón de ojo arriba a la derecha; al tocarlo se oculta toda la información y quedan solo ORO y VIDA (salud %), el tablero gana ese espacio, y al tocarlo de nuevo vuelve la barra completa. La preferencia se guarda. 3) ORO EN ROJO: si tu generación neta de oro es baja (menos de 1/min), el oro y su tasa se muestran en rojo; en verde cuando genera 1/min o más. Vale en la barra completa y en el modo oculto, y la tasa del oro ahora se ve siempre. 4) ANUNCIOS: el botón ANUNCIOS muestra una insignia con la cantidad de anuncios nuevos sin leer; al abrirlo se marcan leídos y la insignia desaparece. Cada anuncio dura 3 días desde su fecha y hora y luego desaparece solo. 5) XP SOLO TRABAJANDO: un orco solo gana XP (5/min) trabajando en una sala con energía; sin sala asignada, en sala apagada o descansando en el dormitorio gana 0 XP y no sube de nivel. 6) ENTRENAMIENTO POR NIVEL: cada +1 de habilidad exige que el nivel del orco sea mayor que esa habilidad (requerido = habilidad + 1), así no quedan entrenando siempre: un orco nivel 2 solo puede subir una habilidad que esté en 1 (y tras subirla a 2 necesita nivel 3 para seguir), y un orco nivel 1 no entrena nada hasta subir de nivel trabajando. Las habilidades iniciales altas no se reducen, pero no se entrenan hasta que el nivel las supere. Si ninguna habilidad de la sala puede subir, no se manda ni se cobra; si la tirada cae en una bloqueada, se devuelve el oro y se avisa qué nivel hace falta. El panel muestra «requiere nivel X». Y sigue siendo AL AZAR, con probabilidades reajustadas y exactamente +1 por sesión (nunca +2/+3): Entrenamiento nv1 FUE 100%; nv2 FUE 80/AGI 20; nv3 70/20/Eficiencia 10; nv4 60/25/15; nv5 50/30/20. Biblioteca espejo con INT/CAR/SUE. Solo entran en la tirada las habilidades elegibles por nivel, con probabilidades renormalizadas entre ellas. 7) SALAS CON PROFUNDIDAD: cada sala tiene plano lejano en sombra, plano de trabajo con muchos más detalles propios (fogón y cuchillos en Cocina, alambique con burbujas, medidores en Generador, espantapájaros y surcos en Granja, fuelle y lingotes en Forja, velas y pergaminos en Biblioteca, cortina en Enfermería, etiquetas en Almacén…), primer plano con barriles, sacos, cristales, libros o pesas según la sala tapando la base, y luz propia cálida o fría por sala.",
+      en: "From your report with screenshots. 1) SCREEN: the 7×3 grid now fills all the available width and height on every screen, with no dead side margins and no shrinking; room labels (GENERATOR, DORMITORY, DISTILL.…) scale with each cell's real width and are never cut mid-word; and the red fire/invasion banner (and the assign-orc prompt) now overlays the board instead of pushing and squeezing the grid when it appears. 2) HIDEABLE TOP BAR: new eye button at the top right; tap it to hide all the information and keep only GOLD and HEALTH (%), giving the board that space back, and tap it again to bring the full bar back. The preference is saved. 3) RED GOLD: when your net gold generation is low (under 1/min), the gold and its rate show in red; green when it generates 1/min or more. It applies to the full bar and the hidden mode, and the gold rate is now always visible. 4) NEWS: the NEWS button shows a badge with how many new announcements are unread; opening it marks them read and the badge disappears. Each announcement lasts 3 days from its date and time, then disappears on its own. 5) XP ONLY FROM WORK: an orc only gains XP (5/min) while working in a powered room; with no room assigned, in an unpowered room, or resting in the dormitory it gains 0 XP and does not level up. 6) LEVEL-GATED TRAINING: each +1 to a skill requires the orc's level to be above that skill (required = skill + 1), so they cannot train forever: a level 2 orc can only raise a skill sitting at 1 (and after raising it to 2 needs level 3 to continue), and a level 1 orc trains nothing until it levels up working. High starting skills are not reduced, but cannot be trained until the level passes them. If no skill in the room can go up, the orc is not sent and nothing is charged; if the roll lands on a blocked skill, the gold is refunded and the needed level is shown. The panel shows “requires level X”. And it stays RANDOM, with rebalanced chances and exactly +1 per session (never +2/+3): Training lv1 STR 100%; lv2 STR 80/AGI 20; lv3 70/20/Efficiency 10; lv4 60/25/15; lv5 50/30/20. Library mirrors it with INT/CHA/LCK. Only level-eligible skills enter the roll, with chances renormalized among them. 7) ROOMS WITH DEPTH: every room now has a shadowed far plane, a work plane with many more room-specific details (stove and knives in the Kitchen, bubbling still, gauges in the Generator, scarecrow and furrows in the Farm, bellows and ingots in the Forge, candles and scrolls in the Library, curtain in the Infirmary, labels in Storage…), a foreground of barrels, sacks, crystals, books or weights per room overlapping the base, and its own warm or cool light.",
+    },
+  },
+  {
     date: "2026-12-21", time: "07:27",
     title: { es: "Wallet creada, reclamo de referidos desbloqueado y barra inferior limpia", en: "Wallet creation fixed, referral claim unblocked and a cleaner bottom bar" },
     body: {
@@ -3028,7 +3158,43 @@ const NEWS: NewsEntry[] = [
   },
 ];
 
+// Cada anuncio vive 3 días desde su fecha/hora y luego desaparece
+// solo de la lista. La insignia de ANUNCIOS cuenta los vigentes
+// publicados después de la última vez que se abrió el panel
+// (instante guardado en localStorage; abrirlo marca todo leído).
+const NEWS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const NEWS_READ_KEY = "ghorzun-news-read-at";
+
+function newsTimestamp(entry: NewsEntry): number {
+  const [y = 2026, m = 1, d = 1] = entry.date.split("-").map(Number);
+  const [hh = 0, mm = 0] = entry.time.split(":").map(Number);
+  return new Date(y, m - 1, d, hh, mm).getTime();
+}
+
+function visibleNews(now: number): NewsEntry[] {
+  return NEWS.filter((entry) => now - newsTimestamp(entry) < NEWS_TTL_MS);
+}
+
+function loadNewsReadAt(): number {
+  try {
+    const raw = window.localStorage.getItem(NEWS_READ_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveNewsReadAt(readAt: number) {
+  try {
+    window.localStorage.setItem(NEWS_READ_KEY, String(readAt));
+  } catch {
+    // Sin almacenamiento: la insignia vuelve al recargar.
+  }
+}
+
 function AnunciosSheet({ lang }: { lang: Lang }) {
+  const entries = visibleNews(Date.now());
   const fmtDate = (date: string, time: string) => {
     const [y = 2026, m = 1, d = 1] = date.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
@@ -3043,8 +3209,13 @@ function AnunciosSheet({ lang }: { lang: Lang }) {
         <PxIcon name="megafono" size={24} />
         {t(lang, "newsIntro")}
       </p>
+      {entries.length === 0 && (
+        <p className="border-[3px] border-black bg-[#100c26] px-3 py-4 text-center text-xl leading-6 text-[#cdbcf5]">
+          {t(lang, "newsEmpty")}
+        </p>
+      )}
       <ol className="space-y-2.5">
-        {NEWS.map((entry) => (
+        {entries.map((entry) => (
           <li
             key={`${entry.date}-${entry.time}-${entry.title.en}`}
             className="border-[3px] border-black bg-[#100c26] px-3 py-2.5"
