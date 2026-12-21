@@ -1731,7 +1731,7 @@
   "insignia": "no leidos igual que antes"
  },
  "version_banner": {
-  "version_actual": "0.123",
+  "version_actual": "0.124",
   "regla": "+0.001 normal, +0.01 grande",
   "diagnostico_0_101": "el comprobador nacio en la propia 0.101: el cliente anterior no podia anunciarla y al recargar ya coincidia embebida=desplegada",
   "chequeos": "al abrir con reintentos 2/8/30s, cada 5 min, visibilitychange, focus, pageshow (bfcache), online; banner tambien sobre login/carga; cierre por sesion"
@@ -2143,5 +2143,25 @@
    }
   },
   "anuncio_24h": "v0.123 — Tienda de oro aparte / Toca el icono de oro para abrir su tienda, ahora en ETH de Base Sepolia: cada oro vale 0,05 ETH. Tu perfil ya permite copiar la wallet. Sin radio ya no aparecen candidatos."
+ },
+ "compra_oro_eth_sepolia_0_124": {
+  "version": "0.124 (normal, +0.001 desde 0.123; precio del oro y limite diario por paquete, banda de ataque compacta)",
+  "precio_base": "1 oro = 0.005 ETH de Base Sepolia (testnet, sin valor real; antes 0.05 en v0.123)",
+  "paquetes": [
+   { "id": "oro_20", "oro": 20, "eth": 0.1, "wei": "100000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 },
+   { "id": "oro_110", "oro": 110, "eth": 0.55, "wei": "550000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 },
+   { "id": "oro_240", "oro": 240, "eth": 1.2, "wei": "1200000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 },
+   { "id": "oro_650", "oro": 650, "eth": 3.25, "wei": "3250000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 }
+  ],
+  "limite_diario": {
+   "regla": "cada usuario puede comprar cada paquete 1 vez por dia (dia UTC, reinicio 00:00 UTC); paquetes distintos el mismo dia si se pueden",
+   "aplicacion": "servidor /api/gold por cuenta autenticada (JWT Privy): segunda compra del mismo paquete el mismo dia UTC se rechaza con daily_limit sin acreditar, aunque el pago exista on-chain; chequeo temprano y repetido dentro de la mutacion atomica del Blob (sin carreras)",
+   "dia": "dia UTC de verifiedAt del servidor; la compra guarda dayUtc; compras antiguas del mismo paquete hoy (USDC u otro precio) tambien cuentan",
+   "ui": "tienda de oro con cuenta atras HH:MM:SS hasta el reinicio (reloj del servidor: history devuelve serverNow/nextResetAt), paquete comprado hoy bloqueado con COMPRADO HOY y aviso claro antes de firmar; sin historial verificado no se firma",
+   "historial": "history y verify devuelven serverNow y nextResetAt"
+  },
+  "verificacion_servidor": "igual que v0.123 (recibo exitoso, destino tesoreria, monto exacto en wei con los precios nuevos, sin calldata, remitente = wallet embebida autenticada, idempotente por hash) + limite diario",
+  "banda_ataque": "pastilla compacta semitransparente centrada arriba (ya no banda roja a todo ancho): tipo/nivel, sala, ataque especial y tiempo restante legibles sin tapar el combate de las salas superiores, en todas las resoluciones",
+  "anuncio_24h": "v0.124 — Oro a 0,005 ETH, 1 paquete al dia / El oro baja a 0,005 ETH: 20 por 0,1, 110 por 0,55, 240 por 1,2 y 650 por 3,25. Cada paquete se puede comprar 1 vez por dia. La banda roja de ataque ya no tapa las salas superiores."
  }
 }

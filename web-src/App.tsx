@@ -95,10 +95,11 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  clearPendingGoldPurchase, confirmGoldApplied, estimateTransferGasWei,
-  explorerTxUrl, fetchGoldHistory, fetchWalletBalances,
-  loadPendingGoldPurchase, payGoldPackage, verifyGoldPurchase,
-  waitForReceipt, type GoldPurchase,
+  boughtTodayPackageIds, clearPendingGoldPurchase, confirmGoldApplied,
+  estimateTransferGasWei, explorerTxUrl, fetchGoldHistory,
+  fetchWalletBalances, loadPendingGoldPurchase, nextUtcResetMs,
+  payGoldPackage, verifyGoldPurchase, waitForReceipt,
+  type GoldPurchase,
 } from "./game/gold";
 import {
   GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
@@ -295,6 +296,9 @@ export function App() {
   // Tienda de oro en ETH Sepolia (v0.123, testnet): historial verificado
   // por el servidor (/api/gold) y su error/carga para la tienda.
   const [goldPurchases, setGoldPurchases] = useState<GoldPurchase[] | null>(null);
+  // Desfase reloj del servidor − reloj del teléfono (ms): el día
+  // UTC del límite diario y su cuenta atrás usan hora de servidor.
+  const [goldServerOffsetMs, setGoldServerOffsetMs] = useState(0);
   const [goldHistoryError, setGoldHistoryError] = useState<string | null>(null);
   const [goldHistoryBusy, setGoldHistoryBusy] = useState(false);
   const goldInitForRef = useRef<string>("");
@@ -928,6 +932,7 @@ export function App() {
         }
       }
       const history = await fetchGoldHistory();
+      setGoldServerOffsetMs(history.serverNow - Date.now());
       setGoldHistoryError(null);
       applyGoldPurchases(history.purchases);
     } catch (error) {
@@ -1640,10 +1645,15 @@ export function App() {
             de la cabecera y al aparecer desplazaban y comprimían
             toda la cuadrícula en el teléfono. */}
         {(game.incident || assigningOrc) && (
-          <div className="pointer-events-none absolute inset-x-1.5 top-1.5 z-30 flex flex-col gap-1">
+          <div className="pointer-events-none absolute inset-x-1.5 top-1 z-30 flex flex-col items-center gap-1">
             {game.incident && (
-              <div className={`border-2 border-black px-3 py-1.5 text-center ${game.incident.level === 3 ? "bg-[#7a1f2b]/95" : "bg-[#b13e53]/92"}`} role="alert" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.35), 3px 3px 0 rgba(0,0,0,0.55)" }}>
-                <span className="font-pixel px-blink text-[9px] leading-4 text-white">
+              /* Banda de ataque COMPACTA y semitransparente
+                 (v0.124, orden del usuario): pastilla centrada
+                 que ya no tapa el combate de las salas de la
+                 fila superior; tipo/nivel, sala, ataque especial
+                 y tiempo restante legibles con sombra de texto. */
+              <div className={`w-fit max-w-[94%] border border-black/70 px-2 py-0.5 text-center ${game.incident.level === 3 ? "bg-[#7a1f2b]/72" : "bg-[#b13e53]/68"}`} role="alert" style={{ boxShadow: "inset 0 1px 0 rgba(255,255,255,0.30), 2px 2px 0 rgba(0,0,0,0.45)" }}>
+                <span className="font-pixel px-blink text-[8px] leading-3.5 text-white" style={{ textShadow: "1px 1px 0 #000, -1px 0 0 rgba(0,0,0,0.7)" }}>
                   {pxText(t(lang, game.incident.phase === "arriving"
                     ? "incidentArriving"
                     : roomWorkers(game, game.incident.cell).some(
@@ -1664,11 +1674,20 @@ export function App() {
                       ).toUpperCase())}!
                     </span>
                   )}
+                  <span className="text-[#ffd9de]">
+                    {" · "}{(() => {
+                      const left = Math.max(
+                        0,
+                        Math.ceil((game.incident.deadline - Date.now()) / 1000),
+                      );
+                      return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+                    })()}
+                  </span>
                 </span>
               </div>
             )}
             {assigningOrc && (
-              <div className="pointer-events-auto flex items-center justify-between gap-2 border-2 border-black bg-[#2c2360]/94 px-3 py-1.5" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.25), 3px 3px 0 rgba(0,0,0,0.55)" }}>
+              <div className="pointer-events-auto flex w-full items-center justify-between gap-2 border-2 border-black bg-[#2c2360]/94 px-3 py-1.5" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.25), 3px 3px 0 rgba(0,0,0,0.55)" }}>
                 <span className="font-pixel text-[9px] leading-4 text-[#5ce1ff]">
                   {pxText(t(lang, "assignPrompt", { name: assigningOrc.name.toUpperCase() }))}
                 </span>
@@ -2051,6 +2070,7 @@ export function App() {
               walletPending={authState.walletPending}
               onCreateWallet={onRetryWallet}
               purchases={goldPurchases}
+              serverOffsetMs={goldServerOffsetMs}
               historyError={goldHistoryError}
               historyBusy={goldHistoryBusy}
               onPurchases={applyGoldPurchases}
@@ -3954,10 +3974,11 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 
 
 // -------------------------------------------------- tienda de oro
-// TIENDA DE ORO aparte (v0.123, orden del usuario): solo oro,
+// TIENDA DE ORO aparte (v0.124, orden del usuario): solo oro,
 // se abre tocando el icono de oro de la barra superior (también
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
-// en ETH de Base Sepolia testnet (1 oro = 0,05 ETH) pagados con
+// en ETH de Base Sepolia testnet (1 oro = 0,005 ETH; cada
+// paquete, 1 vez por día UTC aplicado en servidor) pagados con
 // la wallet embebida Privy. Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
@@ -3966,11 +3987,13 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 type GoldBuyPhase =
   | "idle" | "preview" | "signing" | "confirming" | "verifying" | "done" | "error";
 
-/** ETH con decimal según idioma: 5.5 en EN, 5,5 en ES. */
+/** ETH con decimal según idioma: 0.005 en EN, 0,005 en ES
+ *  (hasta 3 decimales exactos: 0,1 / 0,55 / 1,2 / 3,25). */
 function fmtEthAmount(eth: number, lang: Lang): string {
-  const text = Number.isInteger(eth) ? String(eth) : eth.toFixed(2).replace(/0$/, "");
+  const text = eth.toFixed(3).replace(/\.?0+$/, "");
   return lang === "es" ? text.replace(".", ",") : text;
 }
+
 
 function fmtEthWei(wei: bigint): string {
   const scaled = Number(wei) / 1e18;
@@ -3979,7 +4002,8 @@ function fmtEthWei(wei: bigint): string {
 
 function GoldShopSheet({
   game, lang, walletAddress, walletPending, onCreateWallet,
-  purchases, historyError, historyBusy, onPurchases, onRefreshHistory,
+  purchases, serverOffsetMs, historyError, historyBusy,
+  onPurchases, onRefreshHistory,
 }: {
   game: GameState;
   lang: Lang;
@@ -3987,6 +4011,8 @@ function GoldShopSheet({
   walletPending: boolean;
   onCreateWallet: () => void;
   purchases: GoldPurchase[] | null;
+  /** Desfase reloj servidor − teléfono: día UTC y cuenta atrás. */
+  serverOffsetMs: number;
   historyError: string | null;
   historyBusy: boolean;
   onPurchases: (purchases: GoldPurchase[]) => GoldPurchase[];
@@ -4001,6 +4027,20 @@ function GoldShopSheet({
   const [errorHash, setErrorHash] = useState<string | null>(null);
   const [creditedGold, setCreditedGold] = useState(0);
   const busy = phase === "signing" || phase === "confirming" || phase === "verifying";
+  // Límite diario (v0.124): 1 compra por paquete y día UTC,
+  // aplicado en servidor. Aquí se avisa ANTES de firmar con el
+  // historial verificado y la cuenta atrás hasta el reinicio.
+  const [tickMs, setTickMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setTickMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const serverNowMs = tickMs + serverOffsetMs;
+  const boughtToday = boughtTodayPackageIds(purchases, serverNowMs);
+  const resetInMs = nextUtcResetMs(serverNowMs) - serverNowMs;
+  // Sin historial verificado no se firma: no se puede avisar del
+  // límite diario y el servidor rechazaría sin acreditar.
+  const historyReady = purchases !== null;
 
   const loadBalances = useCallback(async () => {
     if (!walletAddress) return;
@@ -4039,6 +4079,14 @@ function GoldShopSheet({
   const onConfirm = async () => {
     if (!selected || !walletAddress || busy) return;
     const pkg = selected;
+    // Aviso claro ANTES de firmar si ya compró este paquete hoy:
+    // no se abre la firma ni se cobra nada.
+    if (!historyReady || boughtToday.has(pkg.id)) {
+      fail(t(lang, "buyGoldDailyLimitWarn", {
+        time: fmtCountdown(resetInMs / 1000),
+      }));
+      return;
+    }
     setError(null);
     setErrorHash(null);
     // Sin ETH para el paquete + gas: mensaje claro con faucet
@@ -4068,7 +4116,18 @@ function GoldShopSheet({
       await waitForReceipt(txHash);
       await verifyAndCredit(txHash, pkg);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e), txHash || null);
+      const message = e instanceof Error ? e.message : String(e);
+      // Rechazo del servidor por límite diario: aviso claro en el
+      // idioma del juego (no se acreditó nada), con el hash.
+      fail(
+        message.startsWith("daily_limit")
+          ? t(lang, "buyGoldDailyLimitWarn", {
+              time: fmtCountdown(resetInMs / 1000),
+            })
+          : message,
+        txHash || null,
+      );
+      onRefreshHistory();
     }
   };
 
@@ -4140,22 +4199,34 @@ function GoldShopSheet({
         </div>
       )}
 
-      <ul className="mt-3 grid grid-cols-2 gap-2 min-[640px]:grid-cols-4">
-        {cfg.packages.map((pkg) => (
+      <p className="mt-2 text-lg leading-5 text-[#5ce1ff]" role="status">
+        {historyReady
+          ? t(lang, "buyGoldDailyReset", { time: fmtCountdown(resetInMs / 1000) })
+          : t(lang, "buyGoldCheckingToday")}
+      </p>
+      <ul className="mt-2 grid grid-cols-2 gap-2 min-[640px]:grid-cols-4">
+        {cfg.packages.map((pkg) => {
+          const alreadyToday = boughtToday.has(pkg.id);
+          return (
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={!walletAddress || busy}
+              disabled={!walletAddress || busy || !historyReady || alreadyToday}
               onClick={() => {
                 setSelected(pkg);
                 setPhase("preview");
                 setError(null);
                 setErrorHash(null);
               }}
-              aria-label={t(lang, "buyGoldPackageAria", {
-                gold: pkg.gold,
-                eth: fmtEthAmount(pkg.eth, lang),
-              })}
+              aria-label={alreadyToday
+                ? t(lang, "buyGoldBoughtTodayAria", {
+                    gold: pkg.gold,
+                    eth: fmtEthAmount(pkg.eth, lang),
+                  })
+                : t(lang, "buyGoldPackageAria", {
+                    gold: pkg.gold,
+                    eth: fmtEthAmount(pkg.eth, lang),
+                  })}
               aria-pressed={selected?.id === pkg.id}
               className="px-btn flex w-full flex-col items-center gap-1 bg-[#3b2d7a] px-2 py-3 text-white"
               style={{
@@ -4171,14 +4242,16 @@ function GoldShopSheet({
               </span>
               <span className="font-pixel text-[10px]">{fmtEthAmount(pkg.eth, lang)} ETH</span>
               <span className="text-base leading-4 text-[#cdbcf5]">
-                {pkg.bonusPct > 0
-                  ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
-                  : ""}
-                {t(lang, "buyGoldPerGold", { price: perGold(pkg) })}
+                {alreadyToday
+                  ? t(lang, "buyGoldBoughtToday")
+                  : `${pkg.bonusPct > 0
+                      ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
+                      : ""}${t(lang, "buyGoldPerGold", { price: perGold(pkg) })}`}
               </span>
             </button>
           </li>
-        ))}
+          );
+        })}
       </ul>
 
       {selected && phase !== "done" && (
@@ -4805,6 +4878,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "14:05",
+    title: { es: "v0.124 — Oro a 0,005 ETH, 1 paquete al día", en: "v0.124 — Gold at 0.005 ETH, 1 package a day" },
+    body: {
+      es: "El oro baja a 0,005 ETH: 20 por 0,1, 110 por 0,55, 240 por 1,2 y 650 por 3,25. Cada paquete se puede comprar 1 vez por día. La banda roja de ataque ya no tapa las salas superiores.",
+      en: "Gold drops to 0.005 ETH: 20 for 0.1, 110 for 0.55, 240 for 1.2 and 650 for 3.25. Each package can be bought once per day. The red attack banner no longer covers the top rooms.",
+    },
+  },
   {
     date: "2026-12-21", time: "12:46",
     title: { es: "v0.123 — Tienda de oro aparte", en: "v0.123 — Separate gold shop" },
