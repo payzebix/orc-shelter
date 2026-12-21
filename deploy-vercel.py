@@ -63,6 +63,16 @@ room_entries = [{
 } for f in room_files]
 print('room backgrounds', len(room_entries), 'webp,',
       sum(len(e['data']) for e in room_entries) * 3 // 4, 'bytes')
+# JS/CSS del juego en archivos con hash (v0.134, peso de carga):
+# el index ya no los lleva embebidos; caché inmutable por nombre.
+app_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/app-*.js')) +
+                   glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/app-*.css')))
+assert len(app_files) == 2, f'faltan app-*.js/css en web/ ({app_files}): regenera con bun build-web.ts'
+app_entries = [{
+    'file': os.path.basename(f),
+    'data': open(f, encoding='utf-8').read(),
+} for f in app_files]
+print('app assets', [(e['file'], len(e['data'])) for e in app_entries])
 vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'source': '/' + sdk_name,
     'headers': [
@@ -80,6 +90,10 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'source': '/rooms/(.*)',
     'headers': [
         {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
+    ]}, {
+    'source': '/app-(.*)',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
     ]}]})
 s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
@@ -89,7 +103,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': sdk_name, 'data': sdk_js},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'api/gold.js', 'data': gold_fn},
-              {'file': 'vercel.json', 'data': vercel_json}] + room_entries,
+              {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
 dep = out['id']

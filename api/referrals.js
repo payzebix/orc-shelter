@@ -83,11 +83,21 @@ const CODE_LENGTH = 6;
 // desde el último reporte (anti-trampa básico: ni la mejor forja
 // genera esto por hora; el excedente no se acredita ni se pierde
 // la base: la base avanza igual).
-const MAX_GENERATED_PER_HOUR = 3000;
+const MAX_GENERATED_PER_HOUR = 1000;
 // Ventana para fijar el código de referido tras crear la cuenta:
 // pasado esto, la caja de bienvenida ya no se concede.
 const WELCOME_GRACE_MS = 60 * 60_000;
-const MAX_GENERATED_ALLOWANCE = 3000;
+const MAX_GENERATED_ALLOWANCE = 500;
+// Anti-alt (v0.134, alto 3): máximo 3 cajas de bienvenida por
+// referidor y día UTC; la caja se libera por tramos ligados a
+// progreso real (20% al instante, +40% con 24 h de cuenta y
+// 500 de hierro generado acreditado, resto con 72 h y 2000);
+// y el 5% acredita como máximo 2000 de hierro generado por
+// referido y día (máx. 100 de hierro/día por referido para
+// quien refiere; antes ~150/hora por cuenta alterna). Los
+// saldos ya ganados se conservan intactos.
+const MAX_WELCOMES_PER_REFERRER_DAY = 3;
+const MAX_CREDITED_PER_REFERRAL_DAY = 2000;
 
 // ------------------------------------------------------------------
 // Privy JWT (ES256) contra JWKS público
@@ -342,6 +352,30 @@ async function supabaseAction(userId, action, body) {
         // Sin Blob legible: la cuenta nace limpia en Supabase.
       }
     }
+    if (action === "report" && row) {
+      // Anti-alt también contra la función SQL antigua: se
+      // recorta el total reportado a lo acreditable por tiempo
+      // (500 + 1000/h) antes del RPC, que acreditaría 3000/h.
+      try {
+        const rows = await supabaseGet(
+          cfg,
+          `ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=gold_reported,gold_reported_at`,
+        );
+        const r = rows[0];
+        const total = Number(body.goldGeneratedTotal);
+        if (r && r.gold_reported !== null && Number.isFinite(total)) {
+          const hours = Math.max(
+            0,
+            (Date.now() - Date.parse(r.gold_reported_at || new Date().toISOString())) / 3_600_000,
+          );
+          const cap = MAX_GENERATED_ALLOWANCE + MAX_GENERATED_PER_HOUR * hours;
+          if (total - Number(r.gold_reported) > cap)
+            body = { ...body, goldGeneratedTotal: Number(r.gold_reported) + cap };
+        }
+      } catch {
+        // Sin lectura: el RPC aplica su propio tope.
+      }
+    }
     if (
       action === "me" &&
       typeof body.refCode === "string" &&
@@ -364,6 +398,19 @@ async function supabaseAction(userId, action, body) {
       );
       const ownerId = owners[0] && owners[0].user_id;
       if (ownerId && ownerId !== userId) {
+        // Tope anti-alt (v0.134): máximo 3 bienvenidas por
+        // referidor y día UTC también en la vía Supabase.
+        const todayIso = new Date().toISOString().slice(0, 10) + "T00:00:00Z";
+        const todays = await supabaseGet(
+          cfg,
+          `ghorzun_users?referred_by=eq.${encodeURIComponent(ownerId)}&created_at=gte.${encodeURIComponent(todayIso)}&select=user_id`,
+        );
+        if (todays.length >= MAX_WELCOMES_PER_REFERRER_DAY) {
+          delete body.refCode;
+          refErrorOverride = "ref_daily_cap";
+        }
+      }
+      if (ownerId && ownerId !== userId && !refErrorOverride) {
         const welcome = await supabaseGet(
           cfg,
           `ghorzun_welcome?user_id=eq.${encodeURIComponent(userId)}&select=user_id`,
@@ -505,7 +552,49 @@ function ensureUser(db, userId, profile, now) {
   return user;
 }
 
-function publicState(db, userId) {
+function utcDayKey(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Cajas de bienvenida creadas hoy (UTC) para este referidor. */
+function welcomesTodayFor(db, referrerId, now) {
+  const today = utcDayKey(now);
+  let count = 0;
+  for (const u of Object.values(db.users)) {
+    if (!u || u.referredBy !== referrerId || !u.welcome) continue;
+    const at = u.welcome.createdAt || u.createdAt || 0;
+    if (utcDayKey(at) === today) count++;
+  }
+  return count;
+}
+
+/** Fracción de la caja desbloqueada por progreso real: edad de
+ *  la cuenta + hierro generado acreditado a su referidor. Las
+ *  cajas anteriores a v0.134 (sin tramos) van enteras. */
+function welcomeUnlockedFrac(user, now) {
+  const w = user.welcome;
+  if (!w || !w.tranches) return 1;
+  const ageMs = now - (user.createdAt || now);
+  const generated = user.generatedCredited || 0;
+  let frac = 0.2;
+  if (ageMs >= 24 * 3_600_000 && generated >= 500) frac = 0.6;
+  if (ageMs >= 72 * 3_600_000 && generated >= 2000) frac = 1;
+  return frac;
+}
+
+/** Importe de la caja disponible ahora (tramo desbloqueado
+ *  menos lo ya entregado), con mínimo de 100 en el primer
+ *  tramo. 0 si aún no toca nada nuevo. */
+function welcomeAvailable(user, now) {
+  const w = user.welcome;
+  if (!w || w.claimed) return 0;
+  const released = w.released || 0;
+  let unlocked = Math.floor(w.gold * welcomeUnlockedFrac(user, now));
+  if (released === 0) unlocked = Math.max(unlocked, Math.min(100, w.gold));
+  return Math.max(0, Math.min(w.gold - released, unlocked - released));
+}
+
+function publicState(db, userId, now = Date.now()) {
   const user = db.users[userId];
   const referrals = Object.entries(db.users)
     .filter(([, u]) => u.referredBy === userId)
@@ -521,14 +610,23 @@ function publicState(db, userId) {
     code: user.code,
     inviteUrl: `https://orc-shelter.vercel.app/?ref=${user.code}`,
     referredByCode: referrer ? referrer.code : null,
-    welcome:
-      user.welcome && !user.welcome.claimed
-        ? {
-            id: user.welcome.id,
-            gold: user.welcome.gold,
-            itemId: user.welcome.itemId,
-          }
-        : null,
+    welcome: (() => {
+      const available = welcomeAvailable(user, now);
+      if (!user.welcome || available <= 0) return null;
+      const firstRelease = !(user.welcome.released > 0);
+      return {
+        id: user.welcome.id,
+        gold: available,
+        // El ítem raro va solo en el primer tramo.
+        itemId: firstRelease ? user.welcome.itemId : "",
+        firstRelease,
+        released: user.welcome.released || 0,
+        locked: Math.max(
+          0,
+          user.welcome.gold - (user.welcome.released || 0) - available,
+        ),
+      };
+    })(),
     welcomeClaimed: !!(user.welcome && user.welcome.claimed),
     referrals,
     pending: round2(user.pending || 0),
@@ -569,12 +667,34 @@ function cleanProfile(body) {
 // Acciones
 // ------------------------------------------------------------------
 
+function newWelcome(now) {
+  return {
+    id: crypto.randomUUID(),
+    gold:
+      WELCOME_GOLD_MIN +
+      crypto.randomInt(WELCOME_GOLD_MAX - WELCOME_GOLD_MIN + 1),
+    itemId: RARE_ITEM_IDS[crypto.randomInt(RARE_ITEM_IDS.length)],
+    claimed: false,
+    createdAt: now,
+    tranches: true,
+    released: 0,
+  };
+}
+
 const actions = {
   /** Estado propio; crea la cuenta (y su código) si es nueva y
    *  aplica el código de referido pendiente si viene uno válido. */
   me(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     let refError = null;
+    // Bienvenida diferida por el tope diario del referidor: en
+    // cuanto haya hueco otro día, la caja se crea sola.
+    if (user.welcomeDeferred && user.referredBy && !user.welcome) {
+      if (welcomesTodayFor(db, user.referredBy, now) < MAX_WELCOMES_PER_REFERRER_DAY) {
+        user.welcome = newWelcome(now);
+        user.welcomeDeferred = false;
+      }
+    }
     const refCode =
       typeof body.refCode === "string"
         ? body.refCode.trim().toUpperCase()
@@ -589,29 +709,29 @@ const actions = {
         refError = "ref_existing_account";
       } else {
         user.referredBy = referrerId;
-        const gold =
-          WELCOME_GOLD_MIN +
-          crypto.randomInt(WELCOME_GOLD_MAX - WELCOME_GOLD_MIN + 1);
-        const itemId =
-          RARE_ITEM_IDS[crypto.randomInt(RARE_ITEM_IDS.length)];
-        user.welcome = {
-          id: crypto.randomUUID(),
-          gold,
-          itemId,
-          claimed: false,
-        };
+        if (welcomesTodayFor(db, referrerId, now) >= MAX_WELCOMES_PER_REFERRER_DAY) {
+          // Tope anti-alt: máximo 3 bienvenidas por referidor y
+          // día. La caja queda diferida, no perdida.
+          user.welcomeDeferred = true;
+          refError = "ref_daily_cap";
+        } else {
+          user.welcome = newWelcome(now);
+        }
       }
     }
-    return { ...publicState(db, userId), refError };
+    return { ...publicState(db, userId, now), refError };
   },
 
   /** El cliente aplicó la caja de bienvenida a su partida. */
   welcomeClaimed(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     if (user.welcome && user.welcome.id === body.welcomeId) {
-      user.welcome.claimed = true;
+      const available = welcomeAvailable(user, now);
+      user.welcome.released = (user.welcome.released || 0) + available;
+      if (user.welcome.released >= user.welcome.gold)
+        user.welcome.claimed = true;
     }
-    return publicState(db, userId);
+    return publicState(db, userId, now);
   },
 
   /** Reporte del contador acumulado de hierro generado: acredita el
@@ -633,8 +753,17 @@ const actions = {
     user.goldReported = total;
     user.goldReportedAt = now;
     if (delta > 0 && user.referredBy) {
-      const cap = MAX_GENERATED_ALLOWANCE + MAX_GENERATED_PER_HOUR * hours;
+      const today = utcDayKey(now);
+      if (user.creditedDayKey !== today) {
+        user.creditedDayKey = today;
+        user.creditedToday = 0;
+      }
+      const cap = Math.min(
+        MAX_GENERATED_ALLOWANCE + MAX_GENERATED_PER_HOUR * hours,
+        Math.max(0, MAX_CREDITED_PER_REFERRAL_DAY - (user.creditedToday || 0)),
+      );
       const credited = Math.min(delta, cap);
+      user.creditedToday = round2((user.creditedToday || 0) + credited);
       const earn = credited * REFERRAL_RATE;
       const referrer = db.users[user.referredBy];
       if (referrer) {
@@ -755,4 +884,6 @@ module.exports = async (req, res) => {
 module.exports._test = {
   actions, emptyDb, verifyPrivyToken, publicState, mutateDb, normalizeState,
   supabaseAction, etagVariants, maskedId, WELCOME_GRACE_MS,
+  MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
+  welcomeAvailable, welcomesTodayFor,
 };

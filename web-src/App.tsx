@@ -54,7 +54,7 @@ import {
 BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
 REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
 RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
-SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
+SHOP, STATS, acceptCandidate, addGold, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
 demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
@@ -95,10 +95,12 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  boughtTodayPackageIds, clearPendingGoldPurchase, confirmGoldApplied,
-  estimateTransferGasWei, explorerTxUrl, fetchGoldHistory,
-  fetchWalletBalances, loadPendingGoldPurchase, nextUtcResetMs,
-  payGoldPackage, verifyGoldPurchase, waitForReceipt,
+  DAILY_GOLD_CAP, boughtTodayPackageIds, clearPendingGoldPurchase,
+  confirmGoldApplied, estimateTransferGasWei, explorerTxUrl,
+  fetchGoldHistory, fetchWalletBalances, goldBoughtToday,
+  loadPendingGoldPurchase, nextUtcResetMs, payGoldPackage,
+  registerGoldIntent, syncGoldBalance, verifyGoldPurchase,
+  waitForReceipt,
   type GoldPurchase,
 } from "./game/gold";
 import {
@@ -682,19 +684,37 @@ export function App() {
       if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current) return [];
       if (state.welcome) {
         const welcome = state.welcome;
-        if (g.referralWelcomeId !== welcome.id) {
+        // Tramos v0.134: la caja se libera por progreso real
+        // (20% ya, resto a las 24/72 h con hierro generado).
+        // Se aplica solo lo no aplicado de este tramo: si la
+        // confirmación se pierde, el servidor repite el tramo
+        // y aquí no se suma dos veces.
+        const appliedBefore =
+          g.referralWelcomeId === welcome.id
+            ? (g.referralWelcomeApplied ?? 0)
+            : 0;
+        const trancheTotal = (welcome.released ?? 0) + welcome.gold;
+        const ironDelta = Math.max(0, trancheTotal - appliedBefore);
+        if (ironDelta > 0) {
+          const first = welcome.firstRelease !== false && appliedBefore === 0;
           // Dos monedas: el importe de la caja (campo `gold` del
           // servidor, por compatibilidad) ahora es HIERRO; rara
-          // vez (10%) suma 2-5 de oro, determinista por id.
-          const goldBonus = welcomeGoldBonus(welcome.id);
+          // vez (10%) suma 2-5 de oro, determinista por id, solo
+          // en el primer tramo.
+          const goldBonus = first ? welcomeGoldBonus(welcome.id) : 0;
           update((s) => {
-            s.resources.hierro += welcome.gold;
-            s.resources.oro += goldBonus;
-            s.inventory[welcome.itemId] =
-              (s.inventory[welcome.itemId] ?? 0) + 1;
+            s.resources.hierro += ironDelta;
+            if (goldBonus > 0) addGold(s, goldBonus);
+            if (first && welcome.itemId)
+              s.inventory[welcome.itemId] =
+                (s.inventory[welcome.itemId] ?? 0) + 1;
             s.referralWelcomeId = welcome.id;
+            s.referralWelcomeApplied = trancheTotal;
           }, { sfx: "objective" });
-          setWelcomeBox({ iron: welcome.gold, goldBonus, itemId: welcome.itemId });
+          setWelcomeBox({
+            iron: ironDelta, goldBonus,
+            itemId: first ? welcome.itemId : "",
+          });
         }
         void confirmWelcomeClaimed(referralProfile(), welcome.id)
           .then(setReferrals)
@@ -867,6 +887,57 @@ export function App() {
   // que aún no estén anotadas por hash (idempotencia doble: el
   // servidor guarda la compra por hash y la partida anota los
   // hashes ya sumados; el mismo pago nunca acredita dos veces).
+  // Libro mayor de oro en servidor (v0.134, crítico 1): el
+  // saldo autoritativo vive en /api/gold. Se sincroniza al
+  // entrar, cada minuto y tras comprar: envía lo ganado/
+  // gastado desde la última vez y la partida adopta el saldo
+  // del servidor (editar la partida ya no da oro gratis). La
+  // primera vez el servidor registra el saldo actual como
+  // inicial verificado, sin castigar.
+  const goldSyncBusyRef = useRef(false);
+  const syncGoldLedger = useCallback(async () => {
+    const g = gameRef.current;
+    if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current)
+      return;
+    if (goldSyncBusyRef.current) return;
+    goldSyncBusyRef.current = true;
+    const sentEarned = g.goldPendingEarned ?? 0;
+    const sentSpent = g.goldPendingSpent ?? 0;
+    try {
+      const result = await syncGoldBalance({
+        clientBalance: g.resources.oro,
+        pendingEarned: sentEarned,
+        pendingSpent: sentSpent,
+        snapshot: { ...g.resources },
+      });
+      setGoldServerOffsetMs(result.serverNow - Date.now());
+      update((state) => {
+        // Cambios durante la petición se conservan encima del
+        // saldo autoritativo.
+        const earnedDuring =
+          (state.goldPendingEarned ?? 0) - sentEarned;
+        const spentDuring =
+          (state.goldPendingSpent ?? 0) - sentSpent;
+        state.resources.oro = Math.max(
+          0,
+          result.balance + earnedDuring - spentDuring,
+        );
+        state.goldPendingEarned = Math.max(0, earnedDuring);
+        state.goldPendingSpent = Math.max(0, spentDuring);
+        state.goldLedgerSynced = true;
+        for (const [resource, cap] of Object.entries(result.clamp)) {
+          const key = resource as Resource;
+          if (state.resources[key] > cap) state.resources[key] = cap;
+        }
+      });
+    } catch {
+      // Sin servidor no se toca el saldo local: se reintenta en
+      // la siguiente sincronización y lo pendiente se conserva.
+    } finally {
+      goldSyncBusyRef.current = false;
+    }
+  }, [update]);
+
   const applyGoldPurchases = useCallback(
     (purchases: GoldPurchase[]): GoldPurchase[] => {
       const g = gameRef.current;
@@ -881,7 +952,9 @@ export function App() {
       if (fresh.length) {
         const total = fresh.reduce((sum, purchase) => sum + purchase.gold, 0);
         update((state) => {
-          state.resources.oro += total;
+          // v0.134: el oro comprado lo suma el servidor a su
+          // libro mayor y llega con syncGoldLedger; sumarlo
+          // aquí también lo duplicaría. Solo se anota el hash.
           state.goldPurchaseTxHashes = [
             ...new Set([
               ...(state.goldPurchaseTxHashes ?? []),
@@ -892,6 +965,7 @@ export function App() {
         showToast(
           t(settingsRef.current.lang, "buyGoldCreditedToast", { gold: total }),
         );
+        void syncGoldLedger();
         for (const purchase of fresh)
           appliedHashes.add(purchase.txHash.toLowerCase());
       }
@@ -910,7 +984,7 @@ export function App() {
       setGoldPurchases(next);
       return next;
     },
-    [showToast, update],
+    [showToast, syncGoldLedger, update],
   );
 
   const refreshGoldHistory = useCallback(async () => {
@@ -952,7 +1026,23 @@ export function App() {
     if (!userId || goldInitForRef.current === userId) return;
     goldInitForRef.current = userId;
     void refreshGoldHistory();
-  }, [authenticated, game, authState.session, refreshGoldHistory]);
+    void syncGoldLedger();
+  }, [authenticated, game, authState.session, refreshGoldHistory, syncGoldLedger]);
+
+  // Sincronización periódica del libro mayor (cada minuto) y
+  // al volver a la pestaña: lo ganado/gastado no se acumula.
+  useEffect(() => {
+    if (!authenticated) return;
+    const id = window.setInterval(() => void syncGoldLedger(), 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void syncGoldLedger();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [authenticated, syncGoldLedger]);
 
   // Al abrir la tienda de oro se refresca el historial (y
   // cualquier pago pendiente de verificar).
@@ -4037,6 +4127,8 @@ function GoldShopSheet({
   }, []);
   const serverNowMs = tickMs + serverOffsetMs;
   const boughtToday = boughtTodayPackageIds(purchases, serverNowMs);
+  const boughtGoldToday = goldBoughtToday(purchases, serverNowMs);
+  const remainingToday = Math.max(0, DAILY_GOLD_CAP - boughtGoldToday);
   const resetInMs = nextUtcResetMs(serverNowMs) - serverNowMs;
   // Sin historial verificado no se firma: no se puede avisar del
   // límite diario y el servidor rechazaría sin acreditar.
@@ -4087,6 +4179,33 @@ function GoldShopSheet({
       }));
       return;
     }
+    if (pkg.gold > remainingToday) {
+      fail(t(lang, "buyGoldDailyCapWarn", {
+        bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
+        time: fmtCountdown(resetInMs / 1000),
+      }));
+      return;
+    }
+    // Intención registrada en el servidor antes de firmar
+    // (v0.134): si el servidor dice que no, no se firma nada.
+    try {
+      await registerGoldIntent(pkg.id);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      fail(
+        message.startsWith("daily_cap")
+          ? t(lang, "buyGoldDailyCapWarn", {
+              bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
+              time: fmtCountdown(resetInMs / 1000),
+            })
+          : message.startsWith("daily_limit")
+            ? t(lang, "buyGoldDailyLimitWarn", {
+                time: fmtCountdown(resetInMs / 1000),
+              })
+            : message,
+      );
+      return;
+    }
     setError(null);
     setErrorHash(null);
     // Sin ETH para el paquete + gas: mensaje claro con faucet
@@ -4124,7 +4243,14 @@ function GoldShopSheet({
           ? t(lang, "buyGoldDailyLimitWarn", {
               time: fmtCountdown(resetInMs / 1000),
             })
-          : message,
+          : message.startsWith("daily_cap")
+            ? t(lang, "buyGoldDailyCapWarn", {
+                bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
+                time: fmtCountdown(resetInMs / 1000),
+              })
+            : message.startsWith("tx_too_old")
+              ? t(lang, "buyGoldTxTooOld")
+              : message,
         txHash || null,
       );
       onRefreshHistory();
@@ -4201,17 +4327,22 @@ function GoldShopSheet({
 
       <p className="mt-2 text-lg leading-5 text-[#5ce1ff]" role="status">
         {historyReady
-          ? t(lang, "buyGoldDailyReset", { time: fmtCountdown(resetInMs / 1000) })
+          ? t(lang, "buyGoldDailyCapLine", {
+              bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
+              remaining: remainingToday,
+              time: fmtCountdown(resetInMs / 1000),
+            })
           : t(lang, "buyGoldCheckingToday")}
       </p>
       <ul className="mt-2 grid grid-cols-2 gap-2 min-[640px]:grid-cols-4">
-        {cfg.packages.map((pkg) => {
+        {cfg.packages.filter((pkg) => pkg.gold <= DAILY_GOLD_CAP).map((pkg) => {
           const alreadyToday = boughtToday.has(pkg.id);
+          const overCap = !alreadyToday && pkg.gold > remainingToday;
           return (
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={!walletAddress || busy || !historyReady || alreadyToday}
+              disabled={!walletAddress || busy || !historyReady || alreadyToday || overCap}
               onClick={() => {
                 setSelected(pkg);
                 setPhase("preview");
@@ -4244,7 +4375,9 @@ function GoldShopSheet({
               <span className="text-base leading-4 text-[#cdbcf5]">
                 {alreadyToday
                   ? t(lang, "buyGoldBoughtToday")
-                  : `${pkg.bonusPct > 0
+                  : overCap
+                    ? t(lang, "buyGoldOverCap")
+                    : `${pkg.bonusPct > 0
                       ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
                       : ""}${t(lang, "buyGoldPerGold", { price: perGold(pkg) })}`}
               </span>
@@ -4254,6 +4387,9 @@ function GoldShopSheet({
         })}
       </ul>
 
+      <p className="mt-1.5 text-base leading-5 text-[#cdbcf5]">
+        {t(lang, "buyGoldCapNote", { cap: DAILY_GOLD_CAP })}
+      </p>
       {selected && phase !== "done" && (
         <div
           className="px-frame mt-3 bg-[#2c2360] px-3 py-3 text-center"
@@ -4878,6 +5014,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "14:14",
+    title: { es: "v0.134 — Economía segura y justa", en: "v0.134 — Safe, fair economy" },
+    body: {
+      es: "Tu oro ahora se guarda en el servidor y comprar tiene tope de 240 al día. Cajas, salas nivel 5, botín temprano y referidos quedan rebalanceados sin perder tu partida ni saldos.",
+      en: "Your gold is now kept on the server and buying is capped at 240 a day. Boxes, level-5 rooms, early loot and referrals are rebalanced without losing your game or balances.",
+    },
+  },
   {
     date: "2026-12-21", time: "14:05",
     title: { es: "v0.124 — Oro a 0,005 ETH, 1 paquete al día", en: "v0.124 — Gold at 0.005 ETH, 1 package a day" },

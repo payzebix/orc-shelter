@@ -164,7 +164,7 @@
  "xp_curve": "round(60 * level^1.6)",
  "shop": {
   "hacha_hierro": {
-   "precio": 12,
+   "precio": 8,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 FUE al orco que la lleve",
@@ -174,7 +174,7 @@
    "moneda": "oro"
   },
   "amuleto_chaman": {
-   "precio": 12,
+   "precio": 8,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 INT al orco que lo lleve",
@@ -184,7 +184,7 @@
    "moneda": "oro"
   },
   "botas_rapidas": {
-   "precio": 12,
+   "precio": 8,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 AGI al orco que las lleve",
@@ -194,7 +194,7 @@
    "moneda": "oro"
   },
   "collar_jefe": {
-   "precio": 12,
+   "precio": 8,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 CAR al orco que lo lleve",
@@ -204,7 +204,7 @@
    "moneda": "oro"
   },
   "colmillo_suerte": {
-   "precio": 10,
+   "precio": 7,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)",
@@ -213,7 +213,7 @@
    "moneda": "oro"
   },
   "guantes_obrero": {
-   "precio": 11,
+   "precio": 8,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)",
@@ -222,7 +222,7 @@
    "moneda": "oro"
   },
   "escudo_hueso": {
-   "precio": 14,
+   "precio": 10,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+1 FUE y +40 de vida máxima mientras lo lleve puesto",
@@ -231,7 +231,7 @@
    "moneda": "oro"
   },
   "tambor_guerra": {
-   "precio": 12,
+   "precio": 8,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+1 CAR y +10 de felicidad al orco que lo lleve",
@@ -240,7 +240,7 @@
    "moneda": "oro"
   },
   "hacha_guerra": {
-   "precio": 25,
+   "precio": 18,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 FUE al orco que la lleve",
@@ -249,7 +249,7 @@
    "moneda": "oro"
   },
   "cetro_arcano": {
-   "precio": 25,
+   "precio": 18,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 INT al orco que lo lleve",
@@ -258,7 +258,7 @@
    "moneda": "oro"
   },
   "botas_viento": {
-   "precio": 25,
+   "precio": 18,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 AGI al orco que las lleve",
@@ -267,7 +267,7 @@
    "moneda": "oro"
   },
   "manto_jefe": {
-   "precio": 25,
+   "precio": 18,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 CAR al orco que lo lleve",
@@ -276,24 +276,24 @@
    "moneda": "oro"
   },
   "pocion_salud": {
-   "precio": 3,
+   "precio": 2,
    "categoria": "consumibles",
    "tipo": "pocion",
-   "efecto": "+50 de salud a un orco; en un orco caido lo revive con el 15% de vida (desde su ficha, con confirmacion)",
+   "efecto": "+50 de salud a un orco (desde su ficha). Revive a un orco caído con el 15% de vida",
    "moneda": "oro"
   },
   "pocion_mayor": {
-   "precio": 6,
+   "precio": 4,
    "categoria": "consumibles",
    "tipo": "consumible",
-   "efecto": "+120 de salud y +20 de felicidad a un orco; en un orco caido lo revive con el 30% de vida (desde su ficha, con confirmacion)",
+   "efecto": "+120 de salud y +20 de felicidad a un orco (desde su ficha). Revive a un caído con el 30% de vida",
    "moneda": "oro"
   },
   "festin_tribu": {
-   "precio": 5,
+   "precio": 8,
    "categoria": "consumibles",
    "tipo": "consumible",
-   "efecto": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio según el tamaño de la tribu: 100 + 5 por orco",
+   "efecto": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos",
    "moneda": "oro",
    "precio_formula": "4 + ceil(orcos/8) oro (5 con 6 orcos)"
   },
@@ -354,24 +354,24 @@
    "moneda": "oro"
   },
   "caja_recursos": {
-   "precio": 10,
+   "precio": 8,
    "categoria": "cajas",
    "tipo": "sorpresa",
    "efecto": "+80 de comida, +80 de agua y +40 de energía al instante",
    "moneda": "oro"
   },
   "caja_sorpresa": {
-   "precio": 20,
+   "precio": 18,
    "categoria": "cajas",
    "tipo": "sorpresa",
-   "efecto": "30% equipo +3 · 25% 300-600 oro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes (valor esperado ~380)",
+   "efecto": "30% equipo +3 · 25% 100-250 de hierro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes. Valor esperado ~11 de oro en ítems + ~44 de hierro: por debajo del precio, comprar directo sale mejor",
    "moneda": "oro"
   },
   "cofre_guerra": {
    "precio": 35,
    "categoria": "cajas",
    "tipo": "sorpresa",
-   "efecto": "Un equipo +3 al azar, una poción mayor y 100–300 de oro",
+   "efecto": "Un equipo +3 al azar, una poción mayor y 50–150 de hierro. Valor esperado ~22 de oro en ítems + ~100 de hierro: por debajo del precio, comprar directo sale mejor",
    "moneda": "oro"
   },
   "antorchas_eternas": {
@@ -386,7 +386,7 @@
    "precio": 28,
    "categoria": "mejoras",
    "tipo": "mejora",
-   "efecto": "Permanente: +5% de producción de oro (forja y taller) (máx. 2)",
+   "efecto": "Permanente: +5% de producción de hierro (forja y taller) (máx. 2)",
    "max_compras": 2,
    "moneda": "oro"
   },
@@ -420,7 +420,7 @@
    "precio": 75,
    "categoria": "mejoras",
    "tipo": "mejora",
-   "efecto": "Permanente: +2% de producción de oro (forja y taller) (máx. 5, precio creciente)",
+   "efecto": "Permanente: +2% de producción de hierro (forja y taller) (máx. 5, precio creciente)",
    "max_compras": 5,
    "precio_creciente_x_por_compra": 1.8,
    "moneda": "oro"
@@ -566,7 +566,7 @@
    },
    "goblin": {
     "1": "Punalada: 25% critico x2",
-    "2": "Robo: roba 2+0.5*ataque oro (max 15), recuperable al vencer",
+    "2": "Robo: roba como máximo 3 de oro en todo el incidente, recuperable entero al vencerlo (v0.134)",
     "3": "Bomba: defensores al 50%, sala objetivo 150% del area"
    },
    "murcielago": {
@@ -595,7 +595,7 @@
   }
  },
  "missions": {
-  "version_juego": "0.112",
+  "version_juego": "0.134",
   "version_regla": "cada actualización normal +0,001; cada actualización grande +0,01 (base 0.100; misiones 5/7 + banner = 0.101). Banner «Actualización disponible» comparando la versión embebida contra /version.json sin caché; versión visible al final de Configuración",
   "diarias": 5,
   "semanales": 7,
@@ -803,8 +803,8 @@
     }
    },
    "oro_prod": {
-    "texto_diario": "Produce {n} de oro (forja/taller) hoy",
-    "texto_semanal": "Produce {n} de oro (forja/taller) esta semana",
+    "texto_diario": "Produce {n} de hierro (forja/taller) hoy",
+    "texto_semanal": "Produce {n} de hierro (forja/taller) esta semana",
     "meta_base": 30,
     "crecimiento_meta": 1.42,
     "multiplicador_semanal_meta": 5,
@@ -841,8 +841,8 @@
     }
    },
    "oro_ganado": {
-    "texto_diario": "Gana {n} de oro (producción, mercado y botín) hoy",
-    "texto_semanal": "Gana {n} de oro (producción, mercado y botín) esta semana",
+    "texto_diario": "Gana {n} de hierro (producción, mercado y botín) hoy",
+    "texto_semanal": "Gana {n} de hierro (producción, mercado y botín) esta semana",
     "meta_base": 320,
     "crecimiento_meta": 1.42,
     "multiplicador_semanal_meta": 5,
@@ -1606,9 +1606,37 @@
   "on_break": 0
  },
  "caja_sorpresa": {
-  "precio_oro": 20,
-  "premio_monedas": "300-600 de HIERRO (nunca oro)",
-  "nota": "v0.112: la caja cuesta oro escaso y devuelve hierro/equipo/pociones/recursos; tabla visible en tienda y /docs"
+  "precio_oro": 18,
+  "tabla": [
+   {
+    "probabilidad_pct": 30,
+    "premio": "equipo_mas3",
+    "valor": 18
+   },
+   {
+    "probabilidad_pct": 25,
+    "premio": "hierro_100_250",
+    "valor": 175
+   },
+   {
+    "probabilidad_pct": 20,
+    "premio": "equipo_mas2",
+    "valor": 8
+   },
+   {
+    "probabilidad_pct": 15,
+    "premio": "pociones_mayores",
+    "valor": 12
+   },
+   {
+    "probabilidad_pct": 10,
+    "premio": "recursos_grandes",
+    "valor": 23
+   }
+  ],
+  "ev_items_oro": 11.1,
+  "ev_hierro": 43.75,
+  "nota": "v0.134: EV por debajo del precio (antes 15 de oro con ~11,1 en ítems + ~112,5 de hierro dominaba comprar directo). Comprar directo sale mejor; la caja es azar, no descuento."
  },
  "tonico_xp": "retirado 2026-12-21 (rompia XP solo trabajando); inventario convertido a 180 de hierro/unidad en ensureState",
  "overflow_storage": {
@@ -1695,10 +1723,10 @@
    "estudiando": 0.15
   },
   "cansancio_recupera_por_min": {
-   "dormitorio": 2.0,
+   "dormitorio": 2,
    "break": 2.5,
    "sin_sala": 0.6,
-   "paciente": 1.0
+   "paciente": 1
   },
   "break": {
    "umbral": "80-94 segun orco, -15 si felicidad <35",
@@ -1731,7 +1759,7 @@
   "insignia": "no leidos igual que antes"
  },
  "version_banner": {
-  "version_actual": "0.124",
+  "version_actual": "0.134",
   "regla": "+0.001 normal, +0.01 grande",
   "diagnostico_0_101": "el comprobador nacio en la propia 0.101: el cliente anterior no podia anunciarla y al recargar ya coincidia embebida=desplegada",
   "chequeos": "al abrir con reintentos 2/8/30s, cada 5 min, visibilitychange, focus, pageshow (bfcache), online; banner tambien sobre login/carga; cierre por sesion"
@@ -1820,7 +1848,15 @@
    "enfermeria": 0.005,
    "unidad": "oro/min solo con orcos presentes y sala con energia",
    "sin_oro": "rendimiento a la mitad (forja/taller producen 50%, radio senal 50%, enfermeria cura 50%) con aviso SIN ORO en sala y chip",
-   "ejemplo": "las 4 salas nv5 trabajando: 0,033 oro/min = ~2 oro/h"
+   "ejemplo": "las 4 salas nv5 trabajando: 0,033 oro/min = ~2 oro/h",
+   "oro_por_min": {
+    "forja": 0.005,
+    "taller": 0.005,
+    "radio": 0.004,
+    "enfermeria": 0.0025
+   },
+   "total_4_salas_oro_por_hora": 0.99,
+   "nota": "v0.134: mitad que antes (~1,98 oro/h) contra ingreso ~7 oro/día de misiones difíciles."
   },
   "migracion": {
    "regla": "oro guardado <=10 queda en oro; si es mayor: oro conservado = min(100, 10+floor(5% del total)), resto a hierro 1:1; fraccion conservada en oro; aviso unico en el juego",
@@ -1960,173 +1996,173 @@
     {
      "id": "hacha_hierro",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "amuleto_chaman",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "botas_rapidas",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "collar_jefe",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "colmillo_suerte",
      "price_gold": 7,
-     "eth_equiv": 0.35
+     "eth_equiv": 0.035
     },
     {
      "id": "guantes_obrero",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "escudo_hueso",
      "price_gold": 10,
-     "eth_equiv": 0.5
+     "eth_equiv": 0.05
     },
     {
      "id": "tambor_guerra",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "hacha_guerra",
      "price_gold": 18,
-     "eth_equiv": 0.9
+     "eth_equiv": 0.09
     },
     {
      "id": "cetro_arcano",
      "price_gold": 18,
-     "eth_equiv": 0.9
+     "eth_equiv": 0.09
     },
     {
      "id": "botas_viento",
      "price_gold": 18,
-     "eth_equiv": 0.9
+     "eth_equiv": 0.09
     },
     {
      "id": "manto_jefe",
      "price_gold": 18,
-     "eth_equiv": 0.9
+     "eth_equiv": 0.09
     },
     {
      "id": "pocion_salud",
      "price_gold": 2,
-     "eth_equiv": 0.1
+     "eth_equiv": 0.01
     },
     {
      "id": "pocion_mayor",
      "price_gold": 4,
-     "eth_equiv": 0.2
+     "eth_equiv": 0.02
     },
     {
      "id": "festin_tribu",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "kit_reparacion",
      "price_gold": 10,
-     "eth_equiv": 0.5
+     "eth_equiv": 0.05
     },
     {
      "id": "antena_imant",
      "price_gold": 15,
-     "eth_equiv": 0.75
+     "eth_equiv": 0.075
     },
     {
      "id": "caja_comida",
      "price_gold": 3,
-     "eth_equiv": 0.15
+     "eth_equiv": 0.015
     },
     {
      "id": "caja_agua",
      "price_gold": 3,
-     "eth_equiv": 0.15
+     "eth_equiv": 0.015
     },
     {
      "id": "caja_energia",
      "price_gold": 3,
-     "eth_equiv": 0.15
+     "eth_equiv": 0.015
     },
     {
      "id": "caja_minerales",
      "price_gold": 4,
-     "eth_equiv": 0.2
+     "eth_equiv": 0.02
     },
     {
      "id": "banquete",
      "price_gold": 6,
-     "eth_equiv": 0.3
+     "eth_equiv": 0.03
     },
     {
      "id": "barril_agua",
      "price_gold": 6,
-     "eth_equiv": 0.3
+     "eth_equiv": 0.03
     },
     {
      "id": "caja_recursos",
      "price_gold": 8,
-     "eth_equiv": 0.4
+     "eth_equiv": 0.04
     },
     {
      "id": "caja_sorpresa",
      "price_gold": 15,
-     "eth_equiv": 0.75
+     "eth_equiv": 0.075
     },
     {
      "id": "cofre_guerra",
      "price_gold": 28,
-     "eth_equiv": 1.4
+     "eth_equiv": 0.14
     },
     {
      "id": "antorchas_eternas",
      "price_gold": 18,
-     "eth_equiv": 0.9
+     "eth_equiv": 0.09
     },
     {
      "id": "estandarte_clan",
      "price_gold": 28,
-     "eth_equiv": 1.4
+     "eth_equiv": 0.14
     },
     {
      "id": "cristales_luz",
      "price_gold": 22,
-     "eth_equiv": 1.1
+     "eth_equiv": 0.11
     },
     {
      "id": "decoracion_cueva",
      "price_gold": 40,
-     "eth_equiv": 2,
+     "eth_equiv": 0.2,
      "price_growth": 1.45,
      "max_stacks": 8
     },
     {
      "id": "almacen_reforzado",
      "price_gold": 60,
-     "eth_equiv": 3,
+     "eth_equiv": 0.3,
      "price_growth": 1.7,
      "max_stacks": 5
     },
     {
      "id": "sala_trofeos",
      "price_gold": 75,
-     "eth_equiv": 3.75,
+     "eth_equiv": 0.375,
      "price_growth": 1.8,
      "max_stacks": 5
     },
     {
      "id": "corazon_montana",
      "price_gold": 180,
-     "eth_equiv": 9,
+     "eth_equiv": 0.9,
      "price_growth": 2.2,
      "max_stacks": 3
     }
@@ -2142,16 +2178,45 @@
     }
    }
   },
-  "anuncio_24h": "v0.123 — Tienda de oro aparte / Toca el icono de oro para abrir su tienda, ahora en ETH de Base Sepolia: cada oro vale 0,05 ETH. Tu perfil ya permite copiar la wallet. Sin radio ya no aparecen candidatos."
+  "anuncio_24h": "v0.123 — Tienda de oro aparte / Toca el icono de oro para abrir su tienda, ahora en ETH de Base Sepolia: cada oro vale 0,05 ETH. Tu perfil ya permite copiar la wallet. Sin radio ya no aparecen candidatos.",
+  "precio_base_vigente": "1 oro = 0.005 ETH de Base Sepolia (testnet, sin valor real; vigente desde v0.124, confirmado en v0.134)"
  },
  "compra_oro_eth_sepolia_0_124": {
   "version": "0.124 (normal, +0.001 desde 0.123; precio del oro y limite diario por paquete, banda de ataque compacta)",
   "precio_base": "1 oro = 0.005 ETH de Base Sepolia (testnet, sin valor real; antes 0.05 en v0.123)",
   "paquetes": [
-   { "id": "oro_20", "oro": 20, "eth": 0.1, "wei": "100000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 },
-   { "id": "oro_110", "oro": 110, "eth": 0.55, "wei": "550000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 },
-   { "id": "oro_240", "oro": 240, "eth": 1.2, "wei": "1200000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 },
-   { "id": "oro_650", "oro": 650, "eth": 3.25, "wei": "3250000000000000000", "bonus_pct": 0, "eth_por_oro": 0.005 }
+   {
+    "id": "oro_20",
+    "oro": 20,
+    "eth": 0.1,
+    "wei": "100000000000000000",
+    "bonus_pct": 0,
+    "eth_por_oro": 0.005
+   },
+   {
+    "id": "oro_110",
+    "oro": 110,
+    "eth": 0.55,
+    "wei": "550000000000000000",
+    "bonus_pct": 0,
+    "eth_por_oro": 0.005
+   },
+   {
+    "id": "oro_240",
+    "oro": 240,
+    "eth": 1.2,
+    "wei": "1200000000000000000",
+    "bonus_pct": 0,
+    "eth_por_oro": 0.005
+   },
+   {
+    "id": "oro_650",
+    "oro": 650,
+    "eth": 3.25,
+    "wei": "3250000000000000000",
+    "bonus_pct": 0,
+    "eth_por_oro": 0.005
+   }
   ],
   "limite_diario": {
    "regla": "cada usuario puede comprar cada paquete 1 vez por dia (dia UTC, reinicio 00:00 UTC); paquetes distintos el mismo dia si se pueden",
@@ -2162,6 +2227,47 @@
   },
   "verificacion_servidor": "igual que v0.123 (recibo exitoso, destino tesoreria, monto exacto en wei con los precios nuevos, sin calldata, remitente = wallet embebida autenticada, idempotente por hash) + limite diario",
   "banda_ataque": "pastilla compacta semitransparente centrada arriba (ya no banda roja a todo ancho): tipo/nivel, sala, ataque especial y tiempo restante legibles sin tapar el combate de las salas superiores, en todas las resoluciones",
-  "anuncio_24h": "v0.124 — Oro a 0,005 ETH, 1 paquete al dia / El oro baja a 0,005 ETH: 20 por 0,1, 110 por 0,55, 240 por 1,2 y 650 por 3,25. Cada paquete se puede comprar 1 vez por dia. La banda roja de ataque ya no tapa las salas superiores."
- }
+  "anuncio_24h": "v0.124 — Oro a 0,005 ETH, 1 paquete al dia / El oro baja a 0,005 ETH: 20 por 0,1, 110 por 0,55, 240 por 1,2 y 650 por 3,25. Cada paquete se puede comprar 1 vez por dia. La banda roja de ataque ya no tapa las salas superiores.",
+  "precio_base_vigente": "1 oro = 0.005 ETH de Base Sepolia (testnet, sin valor real; vigente desde v0.124, confirmado en v0.134)"
+ },
+ "cofre_guerra": {
+  "precio_oro": 35,
+  "contenido": "equipo +3 al azar + poción mayor + 50-150 de hierro",
+  "ev_items_oro": 22,
+  "ev_hierro": 100,
+  "nota": "v0.134: EV por debajo del precio (antes 28 con ~22 en ítems + ~200 de hierro)."
+ },
+ "correcciones_auditoria_0_134": {
+  "version": "0.134 (grande, +0.01 desde 0.124; correcciones de la auditoría v0.124: críticos, altos y medios)",
+  "anuncio_24h": "v0.134 — Economía segura y justa / Tu oro ahora se guarda en el servidor y comprar tiene tope de 240 al día. Cajas, salas nivel 5, botín temprano y referidos quedan rebalanceados sin perder tu partida ni saldos.",
+  "critico_1_saldo_oro_servidor": {
+   "libro_mayor": "/api/gold db.balances por cuenta: compras verificadas suman al momento; oro ganado jugando se acredita en syncBalance con tope 25 + 12/h desde la última sincronización (máx 400); gastos tienda/premium/upkeep/robo se descuentan; el cliente adopta el saldo autoritativo cada minuto, al entrar y tras comprar",
+   "migracion": "primera sincronización registra el saldo actual del jugador como inicial verificado una sola vez, más compras verificadas sin aplicar; sin castigar",
+   "plausibilidad": "syncBalance recorta hierro imposible (previo + 5000 + 9000/h) y recursos >50000; el guardado del Space (server actions) recorta saltos imposibles de oro (previo + 400 + 300/h), hierro (previo + 8000 + 9000/h) y recursos",
+   "resultado": "editar la partida ya no da oro ni hierro gratis"
+  },
+  "critico_2_anti_acaparamiento": {
+   "antiguedad": "verify rechaza tx_too_old si el bloque no es del día UTC actual o tiene más de 1 hora",
+   "intencion": "la tienda registra intención de compra (action intent) antes de firmar; el servidor avisa de límites sin cobrar",
+   "tope_total_diario": "máximo 240 de oro comprado/día entre todos los paquetes (daily_cap), además de 1 vez por paquete/día; visible en la tienda de oro con comprado/restante y cuenta atrás; el paquete de 650 supera el tope y queda bloqueado",
+   "precio": "1 oro = 0.005 ETH Base Sepolia (sin cambios, sin mainnet)"
+  },
+  "alto_3_anti_alt_referidos": {
+   "tope_bienvenidas": "máximo 3 cajas de bienvenida por referidor/día UTC; la 4ª queda diferida al día siguiente, no perdida",
+   "tramos": "caja 100-2500 hierro liberada por progreso real: 20% al instante (mín 100) + ítem raro, +40% a las 24 h con 500 de hierro generado acreditado, resto a las 72 h con 2000; cajas anteriores enteras",
+   "cinco_por_ciento": "tope 2000 de hierro generado acreditado por referido/día (máx 100 hierro/día por referido) y 500 + 1000/h por reporte (antes 3000 + 3000/h, ~150/h por alt)",
+   "saldos": "ganados/reclamados/por reclamar intactos"
+  },
+  "alto_4_cajas_ev": "caja sorpresa 18 de oro, EV ~11,1 en ítems + ~43,8 hierro; cofre de guerra 35, EV ~22 en ítems + ~100 hierro; EV publicado en tienda y /docs; comprar directo sale mejor",
+  "alto_5_upkeep_nv5": "forja/taller 0,005, radio 0,004, enfermería 0,0025 oro/min; total 4 salas ~0,99 oro/h (antes ~1,98) contra ~7 oro/día",
+  "alto_6_botin_temprano": {
+   "factor": "enemyLootFactor(escala): 0,5 hasta escala 2, +0,5 por punto después, tope 3,1 (antes 0,85+0,3*escala)",
+   "simulacion": "inicio escala 1,81: ~77 -> ~27 hierro/enemigo (~760/h -> ~300/h con aleatorio); media escala 3,89: factor 1.45 (antes 2,02); avanzada escala 7,06: factor 3.03 (antes 2,97, igual)"
+  },
+  "medio_7_constants_docs": "constants.json y /docs regenerados desde el motor real: precios tienda (equipo +2 = 8, +3 = 18, pociones 2/4, caja 18, cofre 35), misiones de hierro en forja/taller (sin textos de producir oro), estandarte/trofeos +producción de hierro, eth_equiv a 0,005",
+  "medio_8_peso_carga": "JS/CSS fuera del index en archivos app-<hash>.js/css con caché inmutable y fuentes solo latin; Privy sigue diferido (solo crear wallet/firmar, precarga al enviar el código) y fondos de sala perezosos por tipo presente; medido antes/después en el informe de la ronda",
+  "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
+  "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
+ },
+ "anuncio_24h_vigente": "v0.134 — Economía segura y justa / Tu oro ahora se guarda en el servidor y comprar tiene tope de 240 al día. Cajas, salas nivel 5, botín temprano y referidos quedan rebalanceados sin perder tu partida ni saldos."
 }

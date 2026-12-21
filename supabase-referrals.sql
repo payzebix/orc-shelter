@@ -13,6 +13,16 @@
 --                    así dos peticiones a la vez no se pisan y no
 --                    hay blob_conflict.
 --
+-- v0.134 (auditoría v0.124, alto 3, anti-alt): máximo 3 cajas
+-- de bienvenida por referidor y día UTC (diferida si se supera),
+-- caja liberada por tramos según progreso real (20% al instante,
+-- +40% a las 24 h con 500 de hierro generado acreditado, resto
+-- a las 72 h con 2000) y 5% con tope de 2000 de hierro generado
+-- acreditado por referido y día (máx. 100/día por referido) y
+-- 500 + 1000/h por reporte. Saldos ya ganados intactos. La vía
+-- Blob (api/referrals.js) ya lo aplica; re-pegar este archivo
+-- actualiza la vía Supabase igual.
+--
 -- Corrección 2026-12-21 (auditoría): la caja de bienvenida es
 -- solo para cuentas recién creadas (gracia de 1 h desde el alta;
 -- cuenta vieja con código válido = ref_existing_account, sin
@@ -53,8 +63,20 @@ create table if not exists public.ghorzun_welcome (
   id uuid not null unique,
   gold integer not null,
   item_id text not null,
-  claimed boolean not null default false
+  claimed boolean not null default false,
+  created_at timestamptz not null default now(),
+  released integer not null default 0,
+  tranches boolean not null default false
 );
+-- Columnas v0.134 en tablas ya creadas (idempotente).
+alter table public.ghorzun_welcome
+  add column if not exists created_at timestamptz not null default now(),
+  add column if not exists released integer not null default 0,
+  add column if not exists tranches boolean not null default false;
+alter table public.ghorzun_users
+  add column if not exists credited_day date,
+  add column if not exists credited_today numeric not null default 0,
+  add column if not exists welcome_deferred boolean not null default false;
 
 create table if not exists public.ghorzun_claims (
   id uuid primary key,
@@ -83,6 +105,8 @@ declare
   w public.ghorzun_welcome%rowtype;
   c public.ghorzun_claims%rowtype;
   ref_code text;
+  w_frac numeric := 1;
+  w_available integer := 0;
 begin
   select * into u from public.ghorzun_users where user_id = p_user_id;
   if not found then return null; end if;
@@ -94,12 +118,33 @@ begin
     order by created_at asc limit 1;
   select code into ref_code from public.ghorzun_users
     where user_id = u.referred_by;
+  -- Tramo disponible de la caja (v0.134): fracción por edad de
+  -- cuenta + hierro generado acreditado, menos lo ya entregado.
+  if w.user_id is not null and not w.claimed then
+      if w.tranches then
+        w_frac := 0.2;
+        if u.created_at < now() - interval '24 hours'
+           and u.generated_credited >= 500 then w_frac := 0.6; end if;
+        if u.created_at < now() - interval '72 hours'
+           and u.generated_credited >= 2000 then w_frac := 1; end if;
+      end if;
+      w_available := greatest(0, least(
+        w.gold - w.released,
+        greatest(floor(w.gold * w_frac)::integer,
+                 case when w.released = 0 then least(100, w.gold) else 0 end)
+        - w.released));
+  end if;
   return jsonb_build_object(
     'code', u.code,
     'inviteUrl', 'https://orc-shelter.vercel.app/?ref=' || u.code,
     'referredByCode', ref_code,
-    'welcome', case when w.user_id is not null and not w.claimed
-      then jsonb_build_object('id', w.id, 'gold', w.gold, 'itemId', w.item_id)
+    'welcome', case when w_available > 0
+      then jsonb_build_object(
+        'id', w.id, 'gold', w_available,
+        'itemId', case when w.released = 0 then w.item_id else '' end,
+        'firstRelease', w.released = 0,
+        'released', w.released,
+        'locked', greatest(0, w.gold - w.released - w_available))
       else null end,
     'welcomeClaimed', coalesce(w.claimed, false),
     'referrals', coalesce((
@@ -227,6 +272,23 @@ begin
   end if;
 
   if p_action = 'me' then
+    -- Bienvenida diferida por el tope diario: se crea en cuanto
+    -- haya hueco otro día.
+    if u.welcome_deferred and u.referred_by is not null
+       and not exists (select 1 from public.ghorzun_welcome
+                       where user_id = p_user_id)
+       and (select count(*) from public.ghorzun_users r
+            join public.ghorzun_welcome rw on rw.user_id = r.user_id
+            where r.referred_by = u.referred_by
+              and rw.created_at >= date_trunc('day', now() at time zone 'utc')) < 3 then
+      insert into public.ghorzun_welcome (user_id, id, gold, item_id, tranches)
+      values (p_user_id, gen_random_uuid(),
+        100 + floor(random() * 2401)::integer,
+        (array['hacha_hierro','amuleto_chaman','botas_rapidas','collar_jefe'])
+          [1 + floor(random() * 4)::integer], true);
+      update public.ghorzun_users set welcome_deferred = false
+        where user_id = p_user_id;
+    end if;
     if coalesce(p_body->>'refCode', '') <> ''
        and u.referred_by is null
        and not exists (select 1 from public.ghorzun_welcome
@@ -244,11 +306,20 @@ begin
       else
         update public.ghorzun_users set referred_by = referrer_id
           where user_id = p_user_id;
-        insert into public.ghorzun_welcome (user_id, id, gold, item_id)
-        values (p_user_id, gen_random_uuid(),
-          100 + floor(random() * 2401)::integer,
-          (array['hacha_hierro','amuleto_chaman','botas_rapidas','collar_jefe'])
-            [1 + floor(random() * 4)::integer]);
+        if (select count(*) from public.ghorzun_users r
+            join public.ghorzun_welcome rw on rw.user_id = r.user_id
+            where r.referred_by = referrer_id
+              and rw.created_at >= date_trunc('day', now() at time zone 'utc')) >= 3 then
+          update public.ghorzun_users set welcome_deferred = true
+            where user_id = p_user_id;
+          ref_error := 'ref_daily_cap';
+        else
+          insert into public.ghorzun_welcome (user_id, id, gold, item_id, tranches)
+          values (p_user_id, gen_random_uuid(),
+            100 + floor(random() * 2401)::integer,
+            (array['hacha_hierro','amuleto_chaman','botas_rapidas','collar_jefe'])
+              [1 + floor(random() * 4)::integer], true);
+        end if;
       end if;
     end if;
 
@@ -269,7 +340,18 @@ begin
         set gold_reported = total, gold_reported_at = now()
         where user_id = p_user_id;
       if delta > 0 and u.referred_by is not null then
-        credited := least(delta, 3000 + 3000 * hours);
+        if u.credited_day is distinct from (now() at time zone 'utc')::date then
+          update public.ghorzun_users
+            set credited_day = (now() at time zone 'utc')::date,
+                credited_today = 0
+            where user_id = p_user_id;
+          u.credited_today := 0;
+        end if;
+        credited := least(delta, 500 + 1000 * hours,
+                          greatest(0, 2000 - u.credited_today));
+        update public.ghorzun_users
+          set credited_today = credited_today + credited
+          where user_id = p_user_id;
         earn := credited * 0.05;
         update public.ghorzun_users set
           pending = round(pending + earn, 2),
@@ -309,9 +391,34 @@ begin
     end if;
 
   elsif p_action = 'welcomeClaimed' then
-    update public.ghorzun_welcome set claimed = true
-      where user_id = p_user_id
-        and id = (p_body->>'welcomeId')::uuid;
+    -- Libera el tramo disponible; claimed solo al entregar todo.
+    update public.ghorzun_welcome w set
+      released = least(w.gold, w.released + greatest(0, least(
+        w.gold - w.released,
+        greatest(floor(w.gold * (case
+          when not w.tranches then 1
+          when u.created_at < now() - interval '72 hours'
+               and u.generated_credited >= 2000 then 1
+          when u.created_at < now() - interval '24 hours'
+               and u.generated_credited >= 500 then 0.6
+          else 0.2 end))::integer,
+          case when w.released = 0 then least(100, w.gold) else 0 end)
+        - w.released))),
+      claimed = (least(w.gold, w.released + greatest(0, least(
+        w.gold - w.released,
+        greatest(floor(w.gold * (case
+          when not w.tranches then 1
+          when u.created_at < now() - interval '72 hours'
+               and u.generated_credited >= 2000 then 1
+          when u.created_at < now() - interval '24 hours'
+               and u.generated_credited >= 500 then 0.6
+          else 0.2 end))::integer,
+          case when w.released = 0 then least(100, w.gold) else 0 end)
+        - w.released))) >= w.gold)
+    from public.ghorzun_users u
+    where u.user_id = p_user_id
+      and w.user_id = p_user_id
+      and w.id = (p_body->>'welcomeId')::uuid;
 
   elsif p_action = 'claimApplied' then
     update public.ghorzun_claims set applied = true
