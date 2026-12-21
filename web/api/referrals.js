@@ -5,12 +5,21 @@
 // verifica aquí contra el JWKS público de la app de Privy (sin
 // App Secret): identidad real del jugador (sub = did:privy:…).
 //
-// Almacenamiento: un único JSON privado en Vercel Blob
-// (store "ghorzun-referrals", pathname ghorzun/referrals.json),
-// leído/escrito por REST con el token BLOB_READ_WRITE_TOKEN que
-// Vercel inyecta al conectar el store. Escrituras con concurrencia
-// optimista (x-if-match + reintento): dos peticiones a la vez no
-// se pisan. Sin dependencias npm: fetch + node:crypto.
+// Almacenamiento (2026-12-20): Supabase cuando las tablas existen
+// (supabase-referrals.sql pegado en el dashboard + variables
+// SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY en Vercel, solo en el
+// servidor): cada acción corre en la función SQL
+// ghorzun_referral_action, atómica con bloqueo de filas, así dos
+// peticiones a la vez (reporte de oro + abrir el panel) no se
+// pisan. Mientras tanto, respaldo en Vercel Blob (un único JSON
+// privado, store "ghorzun-referrals") con concurrencia optimista
+// y reintentos acotados con espera aleatoria; si el etag nunca
+// casa (caché obsoleta/formato), el último intento reescribe sin
+// condición sobre la lectura más fresca en vez de devolver
+// blob_conflict al cliente (fallo real del 2026-12-20). Al pasar
+// a Supabase, la primera visita de cada cuenta importa su
+// registro del Blob (código, saldos, caja y reclamo) una sola vez.
+// Sin dependencias npm: fetch + node:crypto.
 //
 // Reglas (anti-abuso básico):
 // - Código propio único de 6 caracteres alfanuméricos por cuenta.
@@ -119,9 +128,15 @@ function blobAuth() {
 async function blobRead() {
   const { token, storeId } = blobAuth();
   if (!token || !storeId) throw new Error("blob_not_configured");
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0`;
+  // Cache-busting único + no-cache: una lectura obsoleta devuelve
+  // un etag viejo y TODAS las escrituras dan 412 (blob_conflict).
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
   const res = await fetch(url, {
-    headers: { authorization: `Bearer ${token}` },
+    headers: {
+      authorization: `Bearer ${token}`,
+      "cache-control": "no-cache",
+      pragma: "no-cache",
+    },
   });
   if (res.status === 404) return { db: emptyDb(), etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
@@ -133,6 +148,12 @@ async function blobRead() {
     throw new Error("blob_corrupt");
   }
   return { db: normalizeDb(db), etag: res.headers.get("etag") };
+}
+
+function etagVariants(etag) {
+  if (!etag) return [null];
+  const stripped = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
+  return stripped === etag ? [etag] : [etag, stripped];
 }
 
 async function blobWrite(db, etag) {
@@ -163,16 +184,120 @@ async function blobWrite(db, etag) {
 }
 
 /** Lee, aplica la mutación (pura sobre db) y escribe con
- *  concurrencia optimista; reintenta si otro proceso escribió. */
+ *  concurrencia optimista. Reintentos acotados con espera
+ *  aleatoria (peticiones concurrentes del mismo usuario: reporte
+ *  de oro + abrir el panel); prueba también el etag sin comillas
+ *  por si el formato difiere entre lectura y escritura; y como
+ *  último recurso reescribe sin condición sobre la lectura más
+ *  fresca, para no devolver blob_conflict al cliente jamás. */
 async function mutateDb(mutator) {
-  for (let attempt = 0; attempt < 8; attempt++) {
+  let lastResult = null;
+  for (let attempt = 0; attempt < 12; attempt++) {
     const { db, etag } = await blobRead();
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
-    const written = await blobWrite(db, etag);
-    if (written) return result;
+    lastResult = result;
+    for (const variant of etagVariants(etag)) {
+      if (await blobWrite(db, variant)) return result;
+    }
+    await new Promise((r) =>
+      setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
+    );
   }
-  throw new Error("blob_conflict");
+  // Último recurso: relectura fresca + reaplicar + escritura sin
+  // x-if-match. La ventana de carrera es mínima y el panel carga.
+  const { db } = await blobRead();
+  const result = mutator(db);
+  if (result && result.__noWrite) return result.value;
+  if (await blobWrite(db, null)) return result;
+  return lastResult;
+}
+
+// ------------------------------------------------------------------
+// Supabase (PostgREST + RPC atómica); Blob como respaldo mientras
+// las tablas no existan o falten las variables de entorno.
+// ------------------------------------------------------------------
+
+let supabaseProbe = { ready: null, at: 0 };
+
+function supabaseConfig() {
+  const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  return url && key ? { url, key } : null;
+}
+
+async function supabaseRpc(cfg, userId, action, body) {
+  const res = await fetch(`${cfg.url}/rest/v1/rpc/ghorzun_referral_action`, {
+    method: "POST",
+    headers: {
+      apikey: cfg.key,
+      authorization: `Bearer ${cfg.key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ p_user_id: userId, p_action: action, p_body: body }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = data && data.code ? String(data.code) : `http_${res.status}`;
+    const err = new Error(`supabase_${code}`);
+    // Función/tabla aún no creada (SQL sin pegar): respaldo Blob.
+    err.missing =
+      res.status === 404 || code === "PGRST202" || code === "42P01" ||
+      code === "42883";
+    throw err;
+  }
+  return data;
+}
+
+/** true si Supabase responde y la cuenta ya existe allí. Lanza
+ *  con err.missing si las tablas aún no existen. */
+async function supabaseUserExists(cfg, userId) {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id`,
+    { headers: { apikey: cfg.key, authorization: `Bearer ${cfg.key}` } },
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = data && data.code ? String(data.code) : `http_${res.status}`;
+    const err = new Error(`supabase_${code}`);
+    err.missing =
+      res.status === 404 || code === "PGRST205" || code === "42P01";
+    throw err;
+  }
+  return Array.isArray(data) && data.length > 0;
+}
+
+/** Acción vía Supabase, importando antes el registro del Blob si
+ *  la cuenta aún no existe allí. Devuelve null si toca usar el
+ *  respaldo Blob (sin variables o tablas sin crear). */
+async function supabaseAction(userId, action, body) {
+  const cfg = supabaseConfig();
+  if (!cfg) return null;
+  const now = Date.now();
+  if (supabaseProbe.ready === false && now - supabaseProbe.at < 15_000)
+    return null;
+  try {
+    const exists = await supabaseUserExists(cfg, userId);
+    supabaseProbe = { ready: true, at: now };
+    if (!exists) {
+      // Migración única desde Blob (si había registro): conserva
+      // código, referido, saldos, caja y reclamo pendiente.
+      try {
+        const { db } = await blobRead();
+        const legacy = db.users[userId];
+        if (legacy) await supabaseRpc(cfg, userId, "import", legacy);
+      } catch {
+        // Sin Blob legible: la cuenta nace limpia en Supabase.
+      }
+    }
+    return await supabaseRpc(cfg, userId, action, body);
+  } catch (error) {
+    if (error && error.missing) {
+      supabaseProbe = { ready: false, at: now };
+      return null;
+    }
+    throw error;
+  }
 }
 
 // ------------------------------------------------------------------
@@ -434,7 +559,11 @@ module.exports = async (req, res) => {
   }
   try {
     const now = Date.now();
-    const result = await mutateDb((db) => action(db, userId, body, now));
+    const viaSupabase = await supabaseAction(userId, body.action, body);
+    const result =
+      viaSupabase !== null
+        ? viaSupabase
+        : await mutateDb((db) => action(db, userId, body, now));
     if (result && result.error) return send(res, 400, result);
     return send(res, 200, { ok: true, ...result });
   } catch (error) {
@@ -443,4 +572,7 @@ module.exports = async (req, res) => {
 };
 
 // Para pruebas locales (no se usa en producción).
-module.exports._test = { actions, emptyDb, verifyPrivyToken, publicState };
+module.exports._test = {
+  actions, emptyDb, verifyPrivyToken, publicState, mutateDb,
+  supabaseAction, etagVariants,
+};

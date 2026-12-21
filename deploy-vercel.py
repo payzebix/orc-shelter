@@ -29,13 +29,28 @@ docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encodin
 # web/api/). Necesita el store privado de Vercel Blob
 # "ghorzun-referrals" conectado al proyecto (BLOB_READ_WRITE_TOKEN).
 referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referrals.js'), encoding='utf-8').read()
+# Bundle propio del SDK de Privy (mismo dominio, generado por
+# build-web.ts): crear la wallet ya no depende del CDN jsDelivr.
+import glob
+sdk_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/privy-sdk-*.js')))
+assert sdk_files, 'falta web/privy-sdk-*.js: regenera con bun build-web.ts'
+sdk_name = os.path.basename(sdk_files[-1])
+sdk_js = open(sdk_files[-1], encoding='utf-8').read()
 # cleanUrls: /docs sirve docs.html y / sirve index.html. La wallet
-# Privy no necesita páginas de callback.
-vercel_json = json.dumps({'cleanUrls': True})
+# Privy no necesita páginas de callback. El bundle del SDK lleva
+# caché inmutable (nombre versionado) y CORS abierto solo para
+# ese archivo (el Space lo carga desde este dominio).
+vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
+    'source': '/' + sdk_name,
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
+        {'key': 'Access-Control-Allow-Origin', 'value': '*'},
+    ]}]})
 s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
+              {'file': sdk_name, 'data': sdk_js},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'vercel.json', 'data': vercel_json}],
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})

@@ -19,17 +19,19 @@
 // of undefined (reading 'createWallet'), de los chunks diferidos
 // del CDN con su propio contexto interno) sin formulario.
 //
-// El SDK oficial (@privy-io/react-auth, jsDelivr +esm fijado,
-// import map anti-React-duplicado en privy-config.ts) queda solo
-// para lo que REST no puede hacer desde el cliente: CREAR la
-// wallet embebida (las claves viven en el iframe seguro de
-// Privy). Se carga en segundo plano tras el login si la cuenta
+// El SDK oficial (@privy-io/react-auth) queda solo para lo que
+// REST no puede hacer desde el cliente: CREAR la wallet
+// embebida (las claves viven en el iframe seguro de Privy).
+// Desde 2026-12-20 se carga de un bundle propio servido desde
+// el mismo dominio (privy-sdk-<versión>.js, generado por
+// build-web.ts; ver privy-config.ts), NO del CDN: en el teléfono
+// del usuario el cierre +esm del CDN (124 módulos en cadena) no
+// llegaba a ready ni en 90 s. Se precarga al enviar el código de
+// correo y se monta en segundo plano tras el login si la cuenta
 // aún no tiene wallet, con reintentos que remontan el proveedor
 // de verdad; si falla, el detalle real queda en el perfil con
 // botón de reintento y el juego NO se bloquea (la identidad es
 // la cuenta Privy; la wallet se vincula en cuanto aparece).
-// Empaquetar el SDK se midió y no es viable (árbol npm >500
-// paquetes y conflictos transitivos; ver privy-config.ts).
 //
 // Sesión: tokens guardados en localStorage (clave propia +
 // espejo en las claves privy:* del SDK, para que el SDK vea la
@@ -40,8 +42,8 @@
 import {
   BASE_SEPOLIA,
   PRIVY_CONFIG,
-  PRIVY_SDK_URLS,
   isPrivyConfigured,
+  privySdkBundleUrl,
 } from "./privy-config";
 
 export { isPrivyConfigured };
@@ -429,6 +431,9 @@ export function preloadPrivy(
 /** Paso 1: Privy envía un código de un solo uso al correo. REST
  *  directo: no espera a que ningún SDK cargue. */
 export async function sendPrivyCode(email: string): Promise<void> {
+  // Precarga del bundle de la wallet mientras el código viaja al
+  // correo: al verificar, el SDK ya está descargado y parseado.
+  preloadWalletSdk();
   await privyApi("/passwordless/init", {
     method: "POST",
     body: { email: email.trim() },
@@ -520,6 +525,8 @@ function emitSdk() {
   for (const fn of sdkListeners) fn();
 }
 
+/** Bundle propio privy-sdk-<versión>.js: SDK + React + react-dom
+ *  en un solo archivo mismo-dominio (ver privy-config.ts). */
 interface PrivySdkModule {
   PrivyProvider: (props: Record<string, unknown>) => unknown;
   usePrivy: () => {
@@ -529,8 +536,6 @@ interface PrivySdkModule {
     logout: () => Promise<void>;
   };
   useCreateWallet?: () => { createWallet?: () => Promise<unknown> } | undefined;
-}
-interface ReactModule {
   createElement: (
     type: unknown,
     props?: Record<string, unknown> | null,
@@ -542,12 +547,28 @@ interface ReactModule {
     state: Record<string, unknown>;
     setState: (state: Record<string, unknown>) => void;
   };
-}
-interface ReactDomClientModule {
   createRoot: (container: HTMLElement) => {
     render: (node: unknown) => void;
     unmount: () => void;
   };
+}
+
+let sdkModulePromise: Promise<PrivySdkModule> | null = null;
+function loadWalletSdk(): Promise<PrivySdkModule> {
+  if (!sdkModulePromise) {
+    sdkModulePromise = dynamicImport(privySdkBundleUrl()) as Promise<PrivySdkModule>;
+    sdkModulePromise.catch(() => {
+      sdkModulePromise = null;
+    });
+  }
+  return sdkModulePromise;
+}
+
+/** Descarga y parsea el bundle de la wallet en segundo plano
+ *  (sin montar el proveedor) para que crearla tras el login sea
+ *  inmediato. Falla en silencio: ensureWallet lo reintenta. */
+export function preloadWalletSdk(): void {
+  void loadWalletSdk().catch(() => undefined);
 }
 
 const dynamicImport = (url: string): Promise<unknown> =>
@@ -579,12 +600,8 @@ async function mountPrivySdk(): Promise<void> {
   if (!sdkMountPromise) {
     sdkBridge.mountError = null;
     sdkMountPromise = (async () => {
-      const [privyMod, reactMod, reactDomMod] = (await Promise.all([
-        dynamicImport(PRIVY_SDK_URLS.privy),
-        dynamicImport(PRIVY_SDK_URLS.react),
-        dynamicImport(PRIVY_SDK_URLS.reactDomClient),
-      ])) as [PrivySdkModule, ReactModule, ReactDomClientModule];
-      const React = reactMod;
+      const privyMod = await loadWalletSdk();
+      const React = privyMod;
 
       function Bridge() {
         const privy = privyMod.usePrivy();
@@ -634,7 +651,7 @@ async function mountPrivySdk(): Promise<void> {
         container.id = "ghorzun-privy-root";
         document.body.appendChild(container);
       }
-      sdkRoot = reactDomMod.createRoot(container);
+      sdkRoot = privyMod.createRoot(container);
       sdkRoot.render(
         React.createElement(
           PrivyErrorBoundary,
@@ -704,11 +721,11 @@ export function ensureWallet(): Promise<PrivySession> {
         await mountPrivySdk();
         const ready = await waitForSdk(
           () => (sdkBridge.ready && sdkBridge.authenticated) || !!sdkBridge.mountError,
-          90_000,
+          45_000,
         );
         if (sdkBridge.mountError)
           throw new Error(`provider_failed: ${sdkBridge.mountError}`);
-        if (!ready) throw new Error("privy_sdk_not_ready (90s timeout)");
+        if (!ready) throw new Error("privy_sdk_not_ready (45s timeout)");
         // Margen por si createOnLogin está en curso.
         await waitForSdk(() => !!sdkBridge.address, 8_000);
         if (!sdkBridge.address) {

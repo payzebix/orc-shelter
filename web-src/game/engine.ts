@@ -393,6 +393,12 @@ export interface GameState {
    *  producido y el primer reporte fija la base sin acreditar el
    *  pasado. */
   goldGeneratedTotal?: number;
+  /** Nivel de refugio ya alcanzado con la curva anterior: el
+   *  nivel nunca baja aunque la curva nueva pida más puntos para
+   *  el siguiente. Ausente en partidas anteriores a 2026-12-20:
+   *  ensureState lo fija con la fórmula vieja para conservar el
+   *  nivel que ya tenía el jugador. */
+  levelFloor?: number;
   /** Id de la caja de bienvenida de referidos ya aplicada a esta
    *  partida (idempotencia: nunca se suma dos veces). */
   referralWelcomeId?: string;
@@ -488,6 +494,7 @@ export function newGame(now: number): GameState {
     lastSeen: now,
     startedAt: now,
     goldGeneratedTotal: 0,
+    levelFloor: 1,
     log: ["La tribu excava su refugio. ¡A trabajar!"],
   };
 }
@@ -503,6 +510,12 @@ export function addGeneratedGold(s: GameState, amount: number) {
 /** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
  *  minerales, añadido con la mina) para que no queden undefined. */
 export function ensureState(s: GameState): GameState {
+  if (s.levelFloor === undefined) {
+    // Partida anterior a la curva nueva (2026-12-20): se conserva
+    // el nivel que ya tenía con la fórmula vieja (10 puntos por
+    // nivel); la curva nueva solo encarece los niveles siguientes.
+    s.levelFloor = legacyPlayerLevel(s);
+  }
   // Migración de rejilla 8x3 (24 celdas) a 7x3 (21): se elimina la
   // columna lateral derecha (índices 7, 15 y 23 en la vista de 8).
   // Las salas de esa columna se reubican en celdas libres; si no hay
@@ -594,25 +607,69 @@ export function ensureState(s: GameState): GameState {
   return s;
 }
 
-/** Nivel del jugador/refugio: crece con salas, niveles de sala,
- *  reclutas, enemigos derrotados y objetivos reclamados. */
-export function playerLevel(s: GameState): number {
+/**
+ * Puntos de progreso del refugio: salas (2 c/u), niveles de sala
+ * (1 c/u), reclutas (2 c/u), enemigos derrotados (1 c/u) y
+ * objetivos reclamados (3 c/u). La partida inicial ya suma 12
+ * (4 salas de nivel 1). */
+export function playerPoints(s: GameState): number {
   const rooms = s.cells.filter(Boolean);
-  const points =
+  return (
     rooms.length * 2 +
     rooms.reduce((a, r) => a + (r?.level ?? 0), 0) +
     s.counters.recruited * 2 +
     s.counters.incidentsWon +
-    s.objectivesClaimed.length * 3;
-  return 1 + Math.floor(Math.max(0, points - 12) / 10);
+    s.objectivesClaimed.length * 3
+  );
 }
 
-/** Nivel de usuario requerido para excavar la SIGUIENTE sala:
- *  hasta 6 salas sin requisito extra (nivel 1), la 7ª pide nivel 2,
- *  la 8ª nivel 3, la 9ª nivel 4, y así (salas tras excavar − 5). */
+/** Fórmula vieja (hasta 2026-12-20): 10 puntos planos por nivel,
+ *  se subía demasiado rápido (nivel 4 con 8 salas recién hechas).
+ *  Solo se usa para conservar el nivel de las partidas guardadas. */
+function legacyPlayerLevel(s: GameState): number {
+  return 1 + Math.floor(Math.max(0, playerPoints(s) - 12) / 10);
+}
+
+/** Curva nueva (2026-12-20): cada nivel pide más puntos que el
+ *  anterior — llegar al nivel L cuesta 14 + 2·(L−2) puntos sobre
+ *  el nivel anterior (L2: +14, L3: +16, L4: +18, L5: +20,
+ *  L10: +30, L15: +40, L20: +50, L25: +60). Puntos acumulados:
+ *  L5 = 80 (antes 52), L10 = 210 (antes 102), L15 = 390
+ *  (antes 152), L20 = 620, L25 = 900. Simulación de juego
+ *  activo (incidente/5 min, sala/25 min, mejora/20 min,
+ *  recluta/30 min, objetivo/35 min): L5 ≈ 2,3 h (antes 1,4 h),
+ *  L10 ≈ 6,4 h (antes 3,0 h), L15 ≈ 14,6 h (antes 4,6 h),
+ *  L20 ≈ 28,5 h, L25 ≈ 51,8 h. */
+export const LEVEL_POINTS_BASE = 12;
+export function levelPointsRequired(level: number): number {
+  if (level <= 1) return LEVEL_POINTS_BASE;
+  let total = LEVEL_POINTS_BASE;
+  for (let l = 2; l <= level; l++) total += 14 + 2 * (l - 2);
+  return total;
+}
+
+/** Nivel del jugador/refugio con la curva creciente. Nunca baja
+ *  del nivel ya alcanzado (levelFloor): quien ya era nivel 25 con
+ *  la curva vieja sigue siendo 25 y el siguiente nivel le pide
+ *  los puntos de la curva nueva. */
+export function playerLevel(s: GameState): number {
+  const points = playerPoints(s);
+  let level = 1;
+  while (points >= levelPointsRequired(level + 1)) level++;
+  return Math.max(level, s.levelFloor ?? 1);
+}
+
+/** Nivel de usuario requerido para excavar la SIGUIENTE sala.
+ *  Con la curva nueva el requisito crece cada 3 salas para no
+ *  bloquear la excavación (antes subía en cada sala y la 21ª
+ *  pedía nivel 16): hasta 6 salas nivel 1, 7ª–9ª nivel 2,
+ *  10ª–12ª nivel 3, 13ª–15ª nivel 4, 16ª–18ª nivel 5 y
+ *  19ª–21ª nivel 6. El coste en oro sigue siendo la puerta
+ *  principal; el nivel solo marca el ritmo. */
 export function digRequiredLevel(s: GameState): number {
-  const built = s.cells.filter(Boolean).length;
-  return Math.max(1, built + 1 - 5);
+  const next = s.cells.filter(Boolean).length + 1;
+  if (next <= 6) return 1;
+  return 1 + Math.ceil((next - 6) / 3);
 }
 
 /** Tiempo (ms) que tarda un orco en caminar de una celda a otra y

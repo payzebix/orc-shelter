@@ -585,5 +585,45 @@
       "first report sets baseline only",
       "credited generation capped by elapsed time (3000 + 3000/hour)"
     ]
+  },
+  "player_level": {
+    "points": {
+      "room": 2,
+      "room_level": 1,
+      "recruit": 2,
+      "incident_won": 1,
+      "objective_claimed": 3,
+      "starting_points": 12
+    },
+    "curve": "cumulative points to reach level L: 12 + sum_{k=2..L} (14 + 2*(k-2)); each level costs 2 more points than the previous (since 2026-12-20; before: flat 10/level)",
+    "cumulative_points": {
+      "2": 26,
+      "3": 42,
+      "4": 60,
+      "5": 80,
+      "10": 210,
+      "15": 390,
+      "20": 620,
+      "25": 900
+    },
+    "level_never_drops": "levelFloor keeps a level earned under the old curve",
+    "dig_required_level": "rooms 1-6: 1; 7-9: 2; 10-12: 3; 13-15: 4; 16-18: 5; 19-21: 6",
+    "simulated_active_hours": {
+      "assumptions": "incident won/5min, room built/25min, upgrade/20min, recruit/30min, objective/35min",
+      "before": {
+        "5": 1.4,
+        "10": 3.0,
+        "15": 4.6,
+        "20": 6.3,
+        "25": 8.0
+      },
+      "after": {
+        "5": 2.3,
+        "10": 6.4,
+        "15": 14.6,
+        "20": 28.5,
+        "25": 51.8
+      }
+    }
   }
 }

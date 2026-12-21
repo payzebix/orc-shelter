@@ -1,0 +1,303 @@
+-- Ghorzun — referidos en Supabase (pegar entero en el SQL Editor
+-- del dashboard de Supabase y ejecutar; es idempotente, se puede
+-- pegar más de una vez sin miedo).
+--
+-- Qué crea:
+--   ghorzun_users    una fila por cuenta Privy (código único de 6
+--                    caracteres, referido por, saldo reclamable,
+--                    totales y base del reporte de oro generado)
+--   ghorzun_welcome  caja de bienvenida (una por cuenta)
+--   ghorzun_claims   registro de reclamos de oro de referidos
+--   ghorzun_referral_action(...)  función que aplica cada acción
+--                    del panel de forma atómica (bloqueo de filas),
+--                    así dos peticiones a la vez no se pisan y no
+--                    hay blob_conflict.
+--
+-- Seguridad: RLS activado en las tres tablas y SIN políticas
+-- públicas: nadie puede leer ni escribir con la clave anon. Solo
+-- el servidor (función /api/referrals de Vercel) accede, con la
+-- service role key guardada en variables de entorno de Vercel
+-- (SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY), nunca en el cliente.
+-- La identidad del jugador la verifica el servidor contra el JWT
+-- de Privy antes de llamar a la función.
+
+create table if not exists public.ghorzun_users (
+  user_id text primary key,               -- did:privy:…
+  code text not null unique,              -- código de invitación (6)
+  email text not null default '',
+  name text not null default '',
+  created_at timestamptz not null default now(),
+  referred_by text,                       -- user_id de quien lo refirió
+  pending numeric not null default 0,     -- saldo reclamable (5%)
+  total_earned numeric not null default 0,
+  total_claimed numeric not null default 0,
+  gold_reported numeric,                  -- base del contador reportado
+  gold_reported_at timestamptz,
+  generated_credited numeric not null default 0,
+  earned_for_referrer numeric not null default 0
+);
+create index if not exists ghorzun_users_referred_by_idx
+  on public.ghorzun_users (referred_by);
+
+create table if not exists public.ghorzun_welcome (
+  user_id text primary key references public.ghorzun_users(user_id),
+  id uuid not null unique,
+  gold integer not null,
+  item_id text not null,
+  claimed boolean not null default false
+);
+
+create table if not exists public.ghorzun_claims (
+  id uuid primary key,
+  user_id text not null references public.ghorzun_users(user_id),
+  amount numeric not null,
+  applied boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists ghorzun_claims_user_idx
+  on public.ghorzun_claims (user_id, created_at desc);
+
+alter table public.ghorzun_users enable row level security;
+alter table public.ghorzun_welcome enable row level security;
+alter table public.ghorzun_claims enable row level security;
+-- Sin políticas a propósito: solo la service role (servidor) entra.
+
+-- Estado público que consume el panel INVITAR.
+create or replace function public.ghorzun_referral_state(p_user_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  u public.ghorzun_users%rowtype;
+  w public.ghorzun_welcome%rowtype;
+  c public.ghorzun_claims%rowtype;
+  ref_code text;
+begin
+  select * into u from public.ghorzun_users where user_id = p_user_id;
+  if not found then return null; end if;
+  select * into w from public.ghorzun_welcome where user_id = p_user_id;
+  select * into c from public.ghorzun_claims
+    where user_id = p_user_id and not applied
+    order by created_at desc limit 1;
+  select code into ref_code from public.ghorzun_users
+    where user_id = u.referred_by;
+  return jsonb_build_object(
+    'code', u.code,
+    'inviteUrl', 'https://orc-shelter.vercel.app/?ref=' || u.code,
+    'referredByCode', ref_code,
+    'welcome', case when w.user_id is not null and not w.claimed
+      then jsonb_build_object('id', w.id, 'gold', w.gold, 'itemId', w.item_id)
+      else null end,
+    'welcomeClaimed', coalesce(w.claimed, false),
+    'referrals', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'name', r.name,
+        'email', r.email,
+        'registeredAt', extract(epoch from r.created_at) * 1000,
+        'generated', round(r.generated_credited, 2),
+        'earned', round(r.earned_for_referrer, 2)
+      ) order by r.created_at)
+      from public.ghorzun_users r where r.referred_by = p_user_id
+    ), '[]'::jsonb),
+    'pending', round(u.pending, 2),
+    'totalEarned', round(u.total_earned, 2),
+    'totalClaimed', round(u.total_claimed, 2),
+    'lastClaim', case when c.id is not null
+      then jsonb_build_object('id', c.id, 'amount', round(c.amount, 2))
+      else null end
+  );
+end;
+$$;
+
+-- Aplica una acción del panel de forma atómica y devuelve el
+-- estado. p_action: me | report | claim | welcomeClaimed |
+-- claimApplied | import (migración única desde Vercel Blob).
+create or replace function public.ghorzun_referral_action(
+  p_user_id text,
+  p_action text,
+  p_body jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  u public.ghorzun_users%rowtype;
+  alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  new_code text;
+  ref_error text := null;
+  referrer_id text;
+  total numeric;
+  delta numeric;
+  hours numeric;
+  credited numeric;
+  earn numeric;
+  claim_amount numeric;
+  i integer;
+begin
+  -- Importación única desde el respaldo en Vercel Blob: solo si la
+  -- cuenta aún no existe en Supabase (conserva código y saldos).
+  if p_action = 'import' then
+    if exists (select 1 from public.ghorzun_users where user_id = p_user_id) then
+      return public.ghorzun_referral_state(p_user_id);
+    end if;
+    insert into public.ghorzun_users (
+      user_id, code, email, name, created_at, referred_by, pending,
+      total_earned, total_claimed, gold_reported, gold_reported_at,
+      generated_credited, earned_for_referrer)
+    values (
+      p_user_id,
+      p_body->>'code',
+      coalesce(p_body->>'email', ''),
+      coalesce(p_body->>'name', ''),
+      coalesce(to_timestamp((p_body->>'createdAt')::bigint / 1000.0), now()),
+      p_body->>'referredBy',
+      coalesce((p_body->>'pending')::numeric, 0),
+      coalesce((p_body->>'totalEarned')::numeric, 0),
+      coalesce((p_body->>'totalClaimed')::numeric, 0),
+      (p_body->>'goldReported')::numeric,
+      case when p_body->>'goldReportedAt' is null then null
+        else to_timestamp((p_body->>'goldReportedAt')::bigint / 1000.0) end,
+      coalesce((p_body->>'generatedCredited')::numeric, 0),
+      coalesce((p_body->>'earnedForReferrer')::numeric, 0))
+    on conflict (user_id) do nothing;
+    if p_body->'welcome' is not null and p_body->'welcome' <> 'null'::jsonb then
+      insert into public.ghorzun_welcome (user_id, id, gold, item_id, claimed)
+      values (p_user_id, (p_body->'welcome'->>'id')::uuid,
+        (p_body->'welcome'->>'gold')::integer,
+        p_body->'welcome'->>'itemId',
+        coalesce((p_body->'welcome'->>'claimed')::boolean, false))
+      on conflict (user_id) do nothing;
+    end if;
+    if p_body->'lastClaim' is not null and p_body->'lastClaim' <> 'null'::jsonb then
+      insert into public.ghorzun_claims (id, user_id, amount, applied)
+      values ((p_body->'lastClaim'->>'id')::uuid, p_user_id,
+        (p_body->'lastClaim'->>'amount')::numeric,
+        coalesce((p_body->'lastClaim'->>'applied')::boolean, false))
+      on conflict (id) do nothing;
+    end if;
+    return public.ghorzun_referral_state(p_user_id);
+  end if;
+
+  -- Alta de la cuenta si es nueva (con código único), o refresco
+  -- de nombre/correo. La fila queda bloqueada para esta acción.
+  select * into u from public.ghorzun_users
+    where user_id = p_user_id for update;
+  if not found then
+    loop
+      new_code := '';
+      for i in 1..6 loop
+        new_code := new_code || substr(alphabet, 1 + floor(random() * 32)::integer, 1);
+      end loop;
+      exit when not exists (
+        select 1 from public.ghorzun_users where code = new_code);
+    end loop;
+    insert into public.ghorzun_users (user_id, code, email, name)
+    values (p_user_id, new_code,
+      coalesce(p_body->>'email', ''), coalesce(p_body->>'name', ''))
+    on conflict (user_id) do nothing;
+    select * into u from public.ghorzun_users
+      where user_id = p_user_id for update;
+  else
+    update public.ghorzun_users set
+      email = case when coalesce(p_body->>'email', '') <> ''
+        then p_body->>'email' else email end,
+      name = case when coalesce(p_body->>'name', '') <> ''
+        then p_body->>'name' else name end
+    where user_id = p_user_id;
+  end if;
+
+  if p_action = 'me' then
+    if coalesce(p_body->>'refCode', '') <> ''
+       and u.referred_by is null
+       and not exists (select 1 from public.ghorzun_welcome
+                       where user_id = p_user_id) then
+      select user_id into referrer_id from public.ghorzun_users
+        where code = upper(p_body->>'refCode');
+      if referrer_id is null then
+        ref_error := 'ref_not_found';
+      elsif referrer_id = p_user_id then
+        ref_error := 'ref_self';
+      else
+        update public.ghorzun_users set referred_by = referrer_id
+          where user_id = p_user_id;
+        insert into public.ghorzun_welcome (user_id, id, gold, item_id)
+        values (p_user_id, gen_random_uuid(),
+          100 + floor(random() * 2401)::integer,
+          (array['hacha_hierro','amuleto_chaman','botas_rapidas','collar_jefe'])
+            [1 + floor(random() * 4)::integer]);
+      end if;
+    end if;
+
+  elsif p_action = 'report' then
+    total := (p_body->>'goldGeneratedTotal')::numeric;
+    if total is null or total < 0 then
+      return jsonb_build_object('error', 'bad_total');
+    end if;
+    if u.gold_reported is null then
+      update public.ghorzun_users
+        set gold_reported = total, gold_reported_at = now()
+        where user_id = p_user_id;
+    else
+      delta := total - u.gold_reported;
+      hours := greatest(0,
+        extract(epoch from (now() - coalesce(u.gold_reported_at, now()))) / 3600.0);
+      update public.ghorzun_users
+        set gold_reported = total, gold_reported_at = now()
+        where user_id = p_user_id;
+      if delta > 0 and u.referred_by is not null then
+        credited := least(delta, 3000 + 3000 * hours);
+        earn := credited * 0.05;
+        update public.ghorzun_users set
+          pending = round(pending + earn, 2),
+          total_earned = round(total_earned + earn, 2)
+          where user_id = u.referred_by;
+        if found then
+          update public.ghorzun_users set
+            generated_credited = round(generated_credited + credited, 2),
+            earned_for_referrer = round(earned_for_referrer + earn, 2)
+            where user_id = p_user_id;
+        end if;
+      end if;
+    end if;
+
+  elsif p_action = 'claim' then
+    if not exists (select 1 from public.ghorzun_claims
+                   where user_id = p_user_id and not applied) then
+      select pending into claim_amount from public.ghorzun_users
+        where user_id = p_user_id;
+      claim_amount := round(coalesce(claim_amount, 0), 2);
+      if claim_amount > 0 then
+        update public.ghorzun_users set
+          pending = 0,
+          total_claimed = round(total_claimed + claim_amount, 2)
+          where user_id = p_user_id;
+        insert into public.ghorzun_claims (id, user_id, amount)
+        values (gen_random_uuid(), p_user_id, claim_amount);
+      end if;
+    end if;
+
+  elsif p_action = 'welcomeClaimed' then
+    update public.ghorzun_welcome set claimed = true
+      where user_id = p_user_id
+        and id = (p_body->>'welcomeId')::uuid;
+
+  elsif p_action = 'claimApplied' then
+    update public.ghorzun_claims set applied = true
+      where user_id = p_user_id
+        and id = (p_body->>'claimId')::uuid;
+  end if;
+
+  return public.ghorzun_referral_state(p_user_id)
+    || jsonb_build_object('refError', ref_error);
+end;
+$$;
+
+-- Solo el servidor (service role) puede ejecutar la función.
+revoke all on function public.ghorzun_referral_action(text, text, jsonb)
+  from public, anon, authenticated;
+revoke all on function public.ghorzun_referral_state(text)
+  from public, anon, authenticated;

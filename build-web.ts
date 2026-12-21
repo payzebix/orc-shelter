@@ -8,8 +8,11 @@
 //
 // Uso: bun ~/workspace/orc-shelter/build-web.ts
 // Salida: ~/workspace/orc-shelter/web/index.html + web/docs.html
-//         (cleanUrls sirve /docs). La wallet Privy no necesita
-//         páginas de callback: el login vive en el propio juego.
+//         (cleanUrls sirve /docs) + web/privy-sdk-<versión>.js
+//         (bundle propio del SDK de Privy, mismo dominio, solo
+//         para crear la wallet embebida; ver privy-config.ts).
+//         La wallet Privy no necesita páginas de callback: el
+//         login vive en el propio juego.
 // (/docs: guía completa generada desde las constantes reales del
 // motor, así los números de la guía son siempre los del juego).
 
@@ -29,7 +32,7 @@ import {
   ROOM_HP, ROOMS, ROOM_MAX_LEVEL, SHOP,
   START, STATS, STAT_CAP, STORAGE_BASE, STORAGE_PER_LEVEL, TOTAL_CELLS, TRAIN_COST, TRAIN_TABLE,
   UPGRADE_COST_MULT, UPGRADE_PROD_MULT, WEEKLY_MISSIONS, cocinaWaterPerWorker,
-  derived, forjaMineralPerWorker, newGame, xpForLevel,
+  derived, forjaMineralPerWorker, levelPointsRequired, newGame, xpForLevel,
   type EnemyType, type RoomType,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/engine.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
@@ -38,7 +41,7 @@ import {
   shopDesc, shopName, statCode, statName, type Lang,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/i18n.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
-import { PRIVY_IMPORT_MAP } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
+import { PRIVY_SDK_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
 
 const HOME = "/home/hatch";
 const SPACE_SRC = join(HOME, "workspace/ts-spaces/orc-shelter/client/src");
@@ -82,6 +85,101 @@ async function embeddedFonts(): Promise<string> {
   return out;
 }
 
+async function buildPrivySdkBundle(outPath: string): Promise<number> {
+  const CDN = "https://cdn.jsdelivr.net";
+  const REACT = `${CDN}/npm/react@19.3.1/+esm`;
+  const REACT_JSX = `${CDN}/npm/react@19.3.1/jsx-runtime/+esm`;
+  const RDOM = `${CDN}/npm/react-dom@19.3.1/+esm`;
+  const RDOM_CLIENT = `${CDN}/npm/react-dom@19.3.1/client/+esm`;
+  const dedupe = (url: string): string => {
+    if (/\/npm\/react@[^/]+\/jsx-runtime\/\+esm$/.test(url)) return REACT_JSX;
+    if (/\/npm\/react@[^/]+\/\+esm$/.test(url)) return REACT;
+    if (/\/npm\/react-dom@[^/]+\/client\/\+esm$/.test(url)) return RDOM_CLIENT;
+    if (/\/npm\/react-dom@[^/]+\/\+esm$/.test(url)) return RDOM;
+    return url;
+  };
+  // Caché de módulos en /tmp: reconstruir no vuelve a descargar
+  // los 124 módulos del cierre.
+  const { createHash } = await import("node:crypto");
+  const { tmpdir } = await import("node:os");
+  const cacheDir = join(tmpdir(), "ghorzun-privy-cache");
+  await mkdir(cacheDir, { recursive: true });
+  const cache = new Map<string, string>();
+  async function fetchModule(url: string): Promise<string> {
+    const hit = cache.get(url);
+    if (hit) return hit;
+    const file = join(cacheDir, createHash("sha256").update(url).digest("hex") + ".js");
+    if (existsSync(file)) {
+      const text = await readFile(file, "utf8");
+      cache.set(url, text);
+      return text;
+    }
+    let last: unknown;
+    for (let i = 0; i < 5; i++) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`fetch ${url} -> ${res.status}`);
+        const text = await res.text();
+        await writeFile(file, text);
+        cache.set(url, text);
+        return text;
+      } catch (e) {
+        last = e;
+        await new Promise((r) => setTimeout(r, 800 * (i + 1)));
+      }
+    }
+    throw last;
+  }
+  const plugin = {
+    name: "privy-https-cdn",
+    setup(build: any) {
+      build.onResolve({ filter: /^(https?:\/\/|\/npm\/)/ }, (args: any) => {
+        let url = args.path.startsWith("/npm/") ? CDN + args.path : args.path;
+        url = dedupe(url);
+        if (args.kind === "dynamic-import") return { path: url, external: true };
+        return { path: url, namespace: "https" };
+      });
+      // Dependencias solo-Node que el +esm deja como bare imports
+      // (ws para WalletConnect): en navegador va WebSocket nativo.
+      build.onResolve(
+        { filter: /^(ws|node:.*|buffer|util|events|stream|crypto|http|https|net|tls|zlib|url|path|fs|os|assert|process)$/ },
+        (args: any) => ({ path: args.path, namespace: "stub" }),
+      );
+      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+        contents: "export default {}; export const WebSocket = globalThis.WebSocket;",
+        loader: "js",
+      }));
+      build.onLoad({ filter: /.*/, namespace: "https" }, async (args: any) => ({
+        contents: await fetchModule(args.path),
+        loader: "js",
+      }));
+    },
+  };
+  const entry = join(cacheDir, "entry.js");
+  await writeFile(entry, [
+    `export { PrivyProvider, usePrivy, useCreateWallet } from "${CDN}/npm/@privy-io/react-auth@${PRIVY_SDK_VERSION}/+esm";`,
+    `export { createElement, Component, useEffect } from "${REACT}";`,
+    `export { createRoot } from "${RDOM_CLIENT}";`,
+    "",
+  ].join("\n"));
+  const result = await Bun.build({
+    entrypoints: [entry],
+    minify: true,
+    target: "browser",
+    format: "esm",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [plugin],
+  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    throw new Error("Bundle del SDK de Privy falló");
+  }
+  const text = await result.outputs[0].text();
+  if (text.length < 500_000) throw new Error(`Bundle Privy sospechosamente pequeño: ${text.length}`);
+  await writeFile(outPath, text);
+  return Buffer.byteLength(text);
+}
+
 async function main() {
   // 1. Copia fresca del cliente del Space a la zona de trabajo.
   await rm(STAGE, { recursive: true, force: true });
@@ -107,9 +205,35 @@ import { api } from "./api";
 `,
     `// Versión estática: la partida se guarda en localStorage del navegador.
 const SAVE_KEY = "orc-shelter-partida-v1";
+// Respaldo de la partida tal como estaba al abrir el juego: si la
+// principal se corrompe o desaparece, se restaura esta en vez de
+// empezar de cero y pisar lo que hubiera. La partida local previa
+// se vincula a la primera cuenta Privy que entre: nunca se borra
+// al iniciar sesión.
+const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
+function validSave(raw: string | null): raw is string {
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown; cells?: unknown };
+    return parsed.version === 1 && Array.isArray(parsed.cells) &&
+      (parsed.cells.length === 21 || parsed.cells.length === 24);
+  } catch {
+    return false;
+  }
+}
 function loadSavedGame(): string | null {
   try {
-    return window.localStorage.getItem(SAVE_KEY);
+    const main = window.localStorage.getItem(SAVE_KEY);
+    if (validSave(main)) {
+      window.localStorage.setItem(SAVE_BACKUP_KEY, main);
+      return main;
+    }
+    const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+    if (validSave(backup)) {
+      window.localStorage.setItem(SAVE_KEY, backup);
+      return backup;
+    }
+    return main;
   } catch {
     return null;
   }
@@ -124,6 +248,7 @@ function persistGame(state: string) {
 function clearSavedGame() {
   try {
     window.localStorage.removeItem(SAVE_KEY);
+    window.localStorage.removeItem(SAVE_BACKUP_KEY);
   } catch {
     // Ídem.
   }
@@ -281,12 +406,9 @@ createRoot(rootEl).render(
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" href="${favicon}" />
     <title>Ghorzun</title>
-    <!-- Privy SDK (CDN jsDelivr): su cierre +esm arrastra varias copias
-         duplicadas de React/react-dom; este import map (antes de
-         cualquier módulo) las unifica en 19.3.1, si no PrivyProvider
-         explota al renderizar y el login muere. Fuente única:
-         PRIVY_IMPORT_MAP en privy-config.ts. -->
-    <script type="importmap">${JSON.stringify(PRIVY_IMPORT_MAP)}</script>
+    <!-- Privy SDK: bundle propio mismo-dominio
+         (privy-sdk-${PRIVY_SDK_VERSION}.js), cargado solo para crear
+         la wallet embebida. Sin CDN ni import map. -->
     <style>${css}</style>
   </head>
   <body>
@@ -316,6 +438,18 @@ createRoot(rootEl).render(
   await mkdir(join(OUT_DIR, "api"), { recursive: true });
   await cp(join(ROOT, "api", "referrals.js"), join(OUT_DIR, "api", "referrals.js"));
   console.log(`OK ${join(OUT_DIR, "api", "referrals.js")}: función de referidos copiada`);
+
+  // 7c. Bundle propio del SDK de Privy (mismo dominio): cierre
+  // estático del +esm de jsDelivr empaquetado con bun en UN
+  // archivo, React/react-dom unificados dentro. En runtime el
+  // juego no depende del CDN para crear la wallet (en el teléfono
+  // del usuario los 124 módulos en cadena no llegaban a ready ni
+  // en 90 s). Los chunks dinámicos (modal/conectores, no usados
+  // en este flujo headless) quedan externos: incluirlos inflaba
+  // el bundle a ~20 MB.
+  const sdkPath = join(OUT_DIR, `privy-sdk-${PRIVY_SDK_VERSION}.js`);
+  const sdkBytes = await buildPrivySdkBundle(sdkPath);
+  console.log(`OK ${sdkPath}: ${sdkBytes} bytes (SDK Privy ${PRIVY_SDK_VERSION} mismo-dominio)`);
 
   // 8. Estado de Privy según la misma config que usa el juego.
   const privyCfg = await readFile(join(SPACE_SRC, "game", "privy-config.ts"), "utf8");
@@ -524,8 +658,8 @@ function docsBody(lang: Lang): string {
       `Rooms go from level 1 to ${ROOM_MAX_LEVEL}. Upgrading multiplies production by <b>${fmt(lang, UPGRADE_PROD_MULT)}</b> per level (lv1 ×1, lv2 ×${fmt(lang, UPGRADE_PROD_MULT)}, lv3 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 2))}, lv4 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 3))}, lv5 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 4))}) and also raises energy use, which is ${fmt(lang, ENERGY_PER_LEVEL)} × room weight × level per minute <b>only while at least one orc is assigned</b>. An empty room uses no energy and shows its lights off (Storage and Dormitory keep their structural bonus while empty).`,
       `Las salas van del nivel 1 al ${ROOM_MAX_LEVEL}. Mejorar multiplica la producción por <b>${fmt(lang, UPGRADE_PROD_MULT)}</b> por nivel (nv1 ×1, nv2 ×${fmt(lang, UPGRADE_PROD_MULT)}, nv3 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 2))}, nv4 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 3))}, nv5 ×${fmt(lang, Math.pow(UPGRADE_PROD_MULT, 4))}) y también sube el consumo de energía, que es ${fmt(lang, ENERGY_PER_LEVEL)} × peso de sala × nivel por minuto <b>solo mientras haya al menos un orco asignado</b>. Una sala vacía no consume energía y se ve con las luces apagadas (Almacén y Dormitorio mantienen su bono estructural vacíos).`)),
     p(T(lang,
-      `<b>Build cost</b> = base cost × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, BUILD_COST_GROWTH)}<sup>rooms already built − 1</sup>, rounded (the base costs below already include the ×${fmt(lang, PRICE_MULT)}). With your 4 starting rooms, the next room costs base × ${fmt(lang, nextBuildMult)}; every extra room makes the next one ${fmt(lang, (BUILD_COST_GROWTH - 1) * 100, 0)}% dearer, so build order matters. <b>Upgrade cost</b> from level L = base × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, UPGRADE_COST_MULT)}<sup>L−1</sup> (listed per room below). <b>Digging requires user level</b>: up to 6 rooms with no extra requirement, the 7th room requires level 2, the 8th level 3, the 9th level 4, and so on (required level = rooms after digging − 5). Your user level grows with rooms, room levels, recruits, defeated enemies and claimed objectives; the dig list shows the requirement and locks if you do not meet it. <b>Demolishing</b> any room (tap it → DEMOLISH) refunds <b>${fmt(lang, DEMOLISH_REFUND * 100, 0)}%</b> of everything invested in it (build + upgrades), frees its orcs and returns the cell to diggable rock. It warns you first if it is your only source of a resource, your only mine with a Forge, or if capacity/storage would drop below what you hold. A room with a locked training orc cannot be demolished until the hour ends.`,
-      `<b>Coste de construir</b> = coste base × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, BUILD_COST_GROWTH)}<sup>salas ya construidas − 1</sup>, redondeado (los costes base de abajo ya incluyen el ×${fmt(lang, PRICE_MULT)}). Con tus 4 salas iniciales, la siguiente cuesta base × ${fmt(lang, nextBuildMult)}; cada sala extra encarece la siguiente un ${fmt(lang, (BUILD_COST_GROWTH - 1) * 100, 0)}%, así que el orden importa. <b>Coste de mejorar</b> desde el nivel N = base × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, UPGRADE_COST_MULT)}<sup>N−1</sup> (listado en cada sala). <b>Excavar requiere nivel de usuario</b>: hasta 6 salas sin requisito extra, la 7ª pide nivel 2, la 8ª nivel 3, la 9ª nivel 4, y así (nivel requerido = salas tras excavar − 5). Tu nivel de usuario crece con salas, niveles de sala, reclutas, enemigos derrotados y objetivos reclamados; la lista de excavar muestra el requisito y bloquea si no lo cumples. <b>Demoler</b> cualquier sala (tócala → DEMOLER) devuelve el <b>${fmt(lang, DEMOLISH_REFUND * 100, 0)}%</b> de todo lo invertido (construcción + mejoras), libera a sus orcos y la celda vuelve a roca excavable. Antes avisa si es tu única fuente de un recurso, tu única mina con una Forja, o si el cupo/almacenamiento bajaría de lo que tienes. Una sala con un orco bloqueado entrenando no se puede demoler hasta que acabe la hora.`)),
+      `<b>Build cost</b> = base cost × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, BUILD_COST_GROWTH)}<sup>rooms already built − 1</sup>, rounded (the base costs below already include the ×${fmt(lang, PRICE_MULT)}). With your 4 starting rooms, the next room costs base × ${fmt(lang, nextBuildMult)}; every extra room makes the next one ${fmt(lang, (BUILD_COST_GROWTH - 1) * 100, 0)}% dearer, so build order matters. <b>Upgrade cost</b> from level L = base × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, UPGRADE_COST_MULT)}<sup>L−1</sup> (listed per room below). <b>Digging requires user level</b>: up to 6 rooms with no extra requirement; rooms 7–9 require level 2, 10–12 level 3, 13–15 level 4, 16–18 level 5 and 19–21 level 6. Your shelter level grows with <b>progress points</b>: rooms (2 each), room levels (1 each), recruits (2 each), defeated enemies (1 each) and claimed objectives (3 each); you start with 12. The curve rises (since 2026-12-20; it used to be a flat 10 points per level and levels came too fast): level 2 needs ${levelPointsRequired(2)} cumulative points, level 5 needs ${levelPointsRequired(5)}, level 10 needs ${levelPointsRequired(10)}, level 15 needs ${levelPointsRequired(15)}, level 20 needs ${levelPointsRequired(20)} and level 25 needs ${levelPointsRequired(25)} — each level costs 2 points more than the previous one. Your level never drops: a level earned under the old curve is kept, and only the next level asks for the new points. The dig list shows the requirement and locks if you do not meet it. <b>Demolishing</b> any room (tap it → DEMOLISH) refunds <b>${fmt(lang, DEMOLISH_REFUND * 100, 0)}%</b> of everything invested in it (build + upgrades), frees its orcs and returns the cell to diggable rock. It warns you first if it is your only source of a resource, your only mine with a Forge, or if capacity/storage would drop below what you hold. A room with a locked training orc cannot be demolished until the hour ends.`,
+      `<b>Coste de construir</b> = coste base × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, BUILD_COST_GROWTH)}<sup>salas ya construidas − 1</sup>, redondeado (los costes base de abajo ya incluyen el ×${fmt(lang, PRICE_MULT)}). Con tus 4 salas iniciales, la siguiente cuesta base × ${fmt(lang, nextBuildMult)}; cada sala extra encarece la siguiente un ${fmt(lang, (BUILD_COST_GROWTH - 1) * 100, 0)}%, así que el orden importa. <b>Coste de mejorar</b> desde el nivel N = base × ${fmt(lang, PRICE_MULT)} × ${fmt(lang, UPGRADE_COST_MULT)}<sup>N−1</sup> (listado en cada sala). <b>Excavar requiere nivel de usuario</b>: hasta 6 salas sin requisito extra; la 7ª–9ª pide nivel 2, la 10ª–12ª nivel 3, la 13ª–15ª nivel 4, la 16ª–18ª nivel 5 y la 19ª–21ª nivel 6. Tu nivel de refugio crece con <b>puntos de progreso</b>: salas (2 c/u), niveles de sala (1 c/u), reclutas (2 c/u), enemigos derrotados (1 c/u) y objetivos reclamados (3 c/u); empiezas con 12. La curva es creciente (desde el 2026-12-20, antes eran 10 puntos planos por nivel y se subía demasiado rápido): llegar al nivel 2 pide ${levelPointsRequired(2)} puntos acumulados, al 5 pide ${levelPointsRequired(5)}, al 10 pide ${levelPointsRequired(10)}, al 15 pide ${levelPointsRequired(15)}, al 20 pide ${levelPointsRequired(20)} y al 25 pide ${levelPointsRequired(25)} — cada nivel cuesta 2 puntos más que el anterior. Tu nivel nunca baja: si ya tenías un nivel con la curva vieja, lo conservas y solo el siguiente nivel pide los puntos nuevos. La lista de excavar muestra el requisito y bloquea si no lo cumples. <b>Demoler</b> cualquier sala (tócala → DEMOLER) devuelve el <b>${fmt(lang, DEMOLISH_REFUND * 100, 0)}%</b> de todo lo invertido (construcción + mejoras), libera a sus orcos y la celda vuelve a roca excavable. Antes avisa si es tu única fuente de un recurso, tu única mina con una Forja, o si el cupo/almacenamiento bajaría de lo que tienes. Una sala con un orco bloqueado entrenando no se puede demoler hasta que acabe la hora.`)),
     `<div class="rooms">${roomCards}</div>`,
   ].join(""));
 
@@ -745,10 +879,10 @@ function docsBody(lang: Lang): string {
         "<b>Qué no hace:</b> sin minteo, sin transacciones, sin compras. El oro, los recursos y la producción quedan exactamente igual: la economía del juego no se toca, y los activos de testnet no tienen valor real."),
       T(lang, "<b>Not optional:</b> without a Privy session the game does not start. That account is what makes invite codes, welcome boxes and the 5% referral gold work across devices.",
         "<b>No es opcional:</b> sin sesión de Privy el juego no arranca. Esa cuenta es lo que hace que los códigos de invitación, las cajas de bienvenida y el 5% de oro de referidos funcionen entre dispositivos."),
-      T(lang, "<b>Under the hood (sign-in route, fixed 2026-12-20):</b> the email form shows <b>right away</b> and the code is sent/verified through Privy's <b>passwordless REST API</b> (auth.privy.io) directly — no SDK has to load first, and your saved session is checked in the background the same way. The official SDK (@privy-io/react-auth, jsDelivr +esm pinned to 3.54.0; full closure measured 2026-12-20 at 133 modules / 3,877,971 bytes uncompressed) is now loaded <b>only in the background, only if your account has no embedded wallet yet</b>, because creating that wallet needs Privy's secure iframe; it retries by remounting from scratch and never blocks the gate or the game. Packing the SDK into the game file was measured and rejected (npm tree over the 500-package approval limit, unresolvable transitive conflicts), and waiting for it before showing the form is what left the gate stuck on “CHECKING YOUR SESSION…” with a provider crash (reading 'createWallet') on a real phone. If anything fails, the gate and the profile show the real error detail and RETRY truly re-checks the session / remounts the wallet creation.",
-        "<b>Por dentro (vía de inicio, arreglada el 2026-12-20):</b> el formulario de correo se muestra <b>al instante</b> y el código se envía/verifica por la <b>API REST passwordless</b> de Privy (auth.privy.io) directamente: ningún SDK tiene que cargar antes, y tu sesión guardada se comprueba en segundo plano igual. El SDK oficial (@privy-io/react-auth, jsDelivr +esm fijado a 3.54.0; cierre completo medido el 2026-12-20: 133 módulos / 3.877.971 bytes sin comprimir) ahora se carga <b>solo en segundo plano y solo si tu cuenta aún no tiene wallet embebida</b>, porque crear esa wallet necesita el iframe seguro de Privy; reintenta remontando desde cero y nunca bloquea la puerta ni el juego. Empaquetar el SDK en el archivo del juego se midió y se descartó (árbol npm sobre el límite de 500 paquetes por aprobación, conflictos transitivos sin resolver), y esperarlo antes de mostrar el formulario es lo que dejaba la puerta en «COMPROBANDO TU SESIÓN…» con un crash del proveedor (reading 'createWallet') en un teléfono real. Si algo falla, la puerta y el perfil muestran el detalle real del error y REINTENTAR vuelve a comprobar la sesión / remonta la creación de la wallet de verdad."),
-      T(lang, "<b>Fixed on 2026-12-20:</b> CONNECT WALLET failed with “Privy could not connect” because jsDelivr's +esm bundles resolve each package's peer dependencies separately, so the SDK closure loaded six extra copies of React (18.2.0–19.2.4) besides Privy's 19.3.1, and the provider crashed while rendering before ever becoming ready; Privy's own login modal also would not render from the CDN (its lazy screens bundle their own internal context and stay empty). The page now carries an import map that redirects every duplicate React/react-dom URL to the single 19.3.1 copy, and sign-in uses the game's own email-code UI (headless Privy) instead of their modal. Bundling the SDK into the game was measured and rejected: its npm tree exceeds the package-approval limit (615 new packages on v2.25.0) with unresolvable transitive version conflicts on v3.54.0. Verified in a browser from the game's origin against Privy's real API: the provider initializes, sending a code answers 200, and a wrong code returns invalid_credentials. If connecting ever fails again, the panel shows the real error detail (Privy code/message) instead of a generic message.",
-        "<b>Arreglado el 2026-12-20:</b> CONECTAR WALLET fallaba con «Privy no pudo conectar» porque los bundles +esm de jsDelivr resuelven las dependencias peer de cada paquete por separado, así que el cierre del SDK cargaba seis copias extra de React (18.2.0–19.2.4) además de la 19.3.1 de Privy, y el proveedor explotaba al renderizar sin llegar nunca a estar listo; el modal de login de Privy tampoco renderizaba desde el CDN (sus pantallas diferidas empaquetan su propio contexto interno y quedan vacías). La página lleva ahora un import map que redirige cada URL duplicada de React/react-dom a la única copia 19.3.1, y el inicio de sesión usa la UI propia del juego de correo + código (Privy headless) en vez de su modal. Empaquetar el SDK en el juego se midió y se descartó: su árbol npm supera el límite de aprobación de paquetes (615 paquetes nuevos en v2.25.0) con conflictos de versiones transitivas sin resolver en v3.54.0. Verificado en navegador desde el origen del juego contra la API real de Privy: el proveedor inicializa, enviar un código responde 200 y un código erróneo devuelve invalid_credentials. Si conectar volviera a fallar, el panel muestra el detalle real del error (código/mensaje de Privy) en vez de un mensaje genérico."),
+      T(lang, "<b>Under the hood (sign-in route, fixed 2026-12-20):</b> the email form shows <b>right away</b> and the code is sent/verified through Privy's <b>passwordless REST API</b> (auth.privy.io) directly — no SDK has to load first, and your saved session is checked in the background the same way. The official SDK (@privy-io/react-auth 3.54.0) is loaded <b>only in the background, only if your account has no embedded wallet yet</b>, because creating that wallet needs Privy's secure iframe; it retries by remounting from scratch and never blocks the gate or the game. Since 2026-12-20 (late) it ships as <b>our own bundle served from the game's domain</b> (privy-sdk-3.54.0.js, ~2.5 MB minified / ~745 KB gzip, one request, immutable cache, preloaded while your code travels to your inbox): loading it from the jsDelivr CDN meant 124 chained module requests that on a real phone never reached ready within 90 s (privy_sdk_not_ready), and waiting for it before showing the form is what had left the gate stuck on “CHECKING YOUR SESSION…” with a provider crash (reading 'createWallet'). If anything fails, the gate and the profile show the real error detail and RETRY truly re-checks the session / remounts the wallet creation.",
+        "<b>Por dentro (vía de inicio, arreglada el 2026-12-20):</b> el formulario de correo se muestra <b>al instante</b> y el código se envía/verifica por la <b>API REST passwordless</b> de Privy (auth.privy.io) directamente: ningún SDK tiene que cargar antes, y tu sesión guardada se comprueba en segundo plano igual. El SDK oficial (@privy-io/react-auth 3.54.0) se carga <b>solo en segundo plano y solo si tu cuenta aún no tiene wallet embebida</b>, porque crear esa wallet necesita el iframe seguro de Privy; reintenta remontando desde cero y nunca bloquea la puerta ni el juego. Desde el 2026-12-20 (noche) va como <b>bundle propio servido desde el dominio del juego</b> (privy-sdk-3.54.0.js, ~2,5 MB minificado / ~745 KB gzip, una sola petición, caché inmutable, precargado mientras tu código viaja al correo): cargarlo del CDN jsDelivr eran 124 peticiones de módulos en cadena que en un teléfono real no llegaban a ready ni en 90 s (privy_sdk_not_ready), y esperarlo antes de mostrar el formulario es lo que había dejado la puerta en «COMPROBANDO TU SESIÓN…» con un crash del proveedor (reading 'createWallet'). Si algo falla, la puerta y el perfil muestran el detalle real del error y REINTENTAR vuelve a comprobar la sesión / remonta la creación de la wallet de verdad."),
+      T(lang, "<b>Fixed on 2026-12-20:</b> CONNECT WALLET failed with “Privy could not connect” because jsDelivr's +esm bundles resolve each package's peer dependencies separately, so the SDK closure loaded six extra copies of React (18.2.0–19.2.4) besides Privy's 19.3.1, and the provider crashed while rendering before ever becoming ready; Privy's own login modal also would not render from the CDN (its lazy screens bundle their own internal context and stay empty). That was first fixed with an import map unifying React on 19.3.1 plus the game's own email-code UI (headless Privy) instead of their modal; the definitive fix (same night) bundles the SDK's static closure into one same-domain file with a single React copy inside, so no CDN and no import map are involved in creating your wallet. Installing the SDK as an npm dependency of the game was measured and rejected (tree over the 500-package approval limit, transitive conflicts), which is why the bundle is generated at build time from the pinned +esm closure. Verified in a browser against Privy's real API: the provider initializes, sending a code answers 200, and a wrong code returns invalid_credentials. If connecting ever fails again, the panel shows the real error detail (Privy code/message) instead of a generic message.",
+        "<b>Arreglado el 2026-12-20:</b> CONECTAR WALLET fallaba con «Privy no pudo conectar» porque los bundles +esm de jsDelivr resuelven las dependencias peer de cada paquete por separado, así que el cierre del SDK cargaba seis copias extra de React (18.2.0–19.2.4) además de la 19.3.1 de Privy, y el proveedor explotaba al renderizar sin llegar nunca a estar listo; el modal de login de Privy tampoco renderizaba desde el CDN (sus pantallas diferidas empaquetan su propio contexto interno y quedan vacías). Eso se arregló primero con un import map que unificaba React en 19.3.1 y la UI propia del juego de correo + código (Privy headless) en vez de su modal; el arreglo definitivo (esa misma noche) empaqueta el cierre estático del SDK en un solo archivo del mismo dominio con una única copia de React dentro, sin CDN ni import map para crear tu wallet. Instalar el SDK como dependencia npm del juego se midió y se descartó (árbol sobre el límite de 500 paquetes por aprobación, conflictos transitivos), por eso el bundle se genera en tiempo de build desde el cierre +esm fijado. Verificado en navegador contra la API real de Privy: el proveedor inicializa, enviar un código responde 200 y un código erróneo devuelve invalid_credentials. Si conectar volviera a fallar, el panel muestra el detalle real del error (código/mensaje de Privy) en vez de un mensaje genérico."),
     ]),
   ].join(""));
 
@@ -764,8 +898,8 @@ function docsBody(lang: Lang): string {
         `<b>Ganas el ${fmt(lang, REFERRAL_RATE * 100, 0)}%</b> de todo el oro que <b>generen</b> tus referidos: producción de forja/taller (incluida la offline), ventas en el mercado, recompensas de objetivos únicos y misiones diarias/semanales, y botín de enemigos. No cuentan los reembolsos (demolición, entrenamiento), la caja sorpresa, las cajas de bienvenida ni los propios reclamos de referidos. El ${fmt(lang, REFERRAL_RATE * 100, 0)}% se acumula como saldo reclamable: no se suma solo.`),
       T(lang, "<b>Panel:</b> INVITE shows your code and link, the gold waiting to claim, and your referral list with each player's username or email, their join date, the gold they have generated and what they have earned you. <b>CLAIM REFERRAL GOLD</b> adds the balance to your gold and leaves it at zero; double-tapping cannot duplicate it.",
         "<b>Panel:</b> INVITAR muestra tu código y tu link, el oro esperando reclamo y tu lista de referidos con el nombre de usuario o correo de cada jugador, su fecha de registro, el oro que ha generado y lo que te ha generado a ti. <b>RECLAMAR ORO DE REFERIDOS</b> suma el saldo a tu oro y lo deja en cero; el doble toque no lo duplica."),
-      T(lang, "<b>Backend (real, shared between players):</b> a serverless function on the game's own Vercel deployment (<b>/api/referrals</b>) with a private Vercel Blob store (<b>ghorzun-referrals</b>, one JSON document: accounts, codes, welcome boxes, balances and claims). Your identity is your Privy access token, verified on the server against Privy's public JWKS — no app secret in the game, and nobody can act as your account without your session. Writes use optimistic concurrency (ETag), so simultaneous requests cannot overwrite each other.",
-        "<b>Backend (real, compartido entre jugadores):</b> una función serverless en el propio despliegue de Vercel del juego (<b>/api/referrals</b>) con un almacén privado de Vercel Blob (<b>ghorzun-referrals</b>, un documento JSON: cuentas, códigos, cajas de bienvenida, saldos y reclamos). Tu identidad es tu token de acceso de Privy, verificado en el servidor contra el JWKS público de Privy: sin secreto de app en el juego, y nadie puede actuar como tu cuenta sin tu sesión. Las escrituras usan concurrencia optimista (ETag), así que peticiones simultáneas no se pisan."),
+      T(lang, "<b>Backend (real, shared between players):</b> a serverless function on the game's own Vercel deployment (<b>/api/referrals</b>). Storage is migrating to <b>Supabase</b> (tables for accounts/codes, referral links, claimable balance and claim log, row-level security on with no public policies, and one atomic SQL function per action so simultaneous requests — gold report plus opening the panel — can never overwrite each other or fail with a conflict). Until the owner pastes <b>supabase-referrals.sql</b> into the Supabase SQL Editor and sets the <b>SUPABASE_SERVICE_ROLE_KEY</b> environment variable in Vercel (SUPABASE_URL is already set; the service key lives only on the server, never in the game), the function keeps using the private Vercel Blob store (<b>ghorzun-referrals</b>) as fallback, with bounded retries so a write conflict never reaches your screen; each account's Blob record is imported into Supabase once, keeping its code and balances. Your identity is your Privy access token, verified on the server against Privy's public JWKS — no app secret in the game, and nobody can act as your account without your session.",
+        "<b>Backend (real, compartido entre jugadores):</b> una función serverless en el propio despliegue de Vercel del juego (<b>/api/referrals</b>). El almacenamiento se está migrando a <b>Supabase</b> (tablas de cuentas/códigos, relaciones de referido, saldo reclamable y registro de reclamos, con RLS activado sin políticas públicas y una función SQL atómica por acción, así peticiones simultáneas — reporte de oro + abrir el panel — nunca se pisan ni fallan por conflicto). Hasta que el dueño pegue <b>supabase-referrals.sql</b> en el SQL Editor de Supabase y ponga la variable <b>SUPABASE_SERVICE_ROLE_KEY</b> en Vercel (SUPABASE_URL ya está puesta; la service key vive solo en el servidor, nunca en el juego), la función sigue usando el almacén privado de Vercel Blob (<b>ghorzun-referrals</b>) como respaldo, con reintentos acotados para que un conflicto de escritura nunca llegue a tu pantalla; el registro de cada cuenta se importa a Supabase una sola vez, conservando su código y saldos. Tu identidad es tu token de acceso de Privy, verificado en el servidor contra el JWKS público de Privy: sin secreto de app en el juego, y nadie puede actuar como tu cuenta sin tu sesión."),
       T(lang, "<b>Anti-abuse limits, honestly:</b> one code per account, no self-referral, welcome box once, the joined-with code is immutable, claims are idempotent (unique claim id applied once), the first gold report only sets the baseline (the past is never credited), and credited generation is capped by elapsed time so a tampered client cannot mint referral gold out of thin air. Gold generation itself is reported by the game client (the simulation runs on your device), so treat the 5% as a friendly bonus system, not a bank.",
         "<b>Límites anti-abuso, con honestidad:</b> un código por cuenta, sin auto-referido, caja de bienvenida una sola vez, el código de entrada es inmutable, los reclamos son idempotentes (id único aplicado una vez), el primer reporte de oro solo fija la base (el pasado nunca se acredita) y la generación acreditada tiene tope por tiempo transcurrido, así que un cliente manipulado no puede acuñar oro de referidos de la nada. La generación de oro la reporta el cliente del juego (la simulación corre en tu dispositivo), así que trata el 5% como un bonus amistoso, no como un banco."),
     ]),

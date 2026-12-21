@@ -1,9 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 // Versión estática: la partida se guarda en localStorage del navegador.
 const SAVE_KEY = "orc-shelter-partida-v1";
+// Respaldo de la partida tal como estaba al abrir el juego: si la
+// principal se corrompe o desaparece, se restaura esta en vez de
+// empezar de cero y pisar lo que hubiera. La partida local previa
+// se vincula a la primera cuenta Privy que entre: nunca se borra
+// al iniciar sesión.
+const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
+function validSave(raw: string | null): raw is string {
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown; cells?: unknown };
+    return parsed.version === 1 && Array.isArray(parsed.cells) &&
+      (parsed.cells.length === 21 || parsed.cells.length === 24);
+  } catch {
+    return false;
+  }
+}
 function loadSavedGame(): string | null {
   try {
-    return window.localStorage.getItem(SAVE_KEY);
+    const main = window.localStorage.getItem(SAVE_KEY);
+    if (validSave(main)) {
+      window.localStorage.setItem(SAVE_BACKUP_KEY, main);
+      return main;
+    }
+    const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+    if (validSave(backup)) {
+      window.localStorage.setItem(SAVE_KEY, backup);
+      return backup;
+    }
+    return main;
   } catch {
     return null;
   }
@@ -18,6 +44,7 @@ function persistGame(state: string) {
 function clearSavedGame() {
   try {
     window.localStorage.removeItem(SAVE_KEY);
+    window.localStorage.removeItem(SAVE_BACKUP_KEY);
   } catch {
     // Ídem.
   }
@@ -934,34 +961,34 @@ export function App() {
           pausa/ajustes azules. Agrupados: oro | comida/agua/energía
           | población/felicidad. */}
       <header className="z-30 shrink-0 border-b-[3px] border-black pt-safe" style={{ background: "linear-gradient(180deg,rgba(59,93,201,0.92) 0%,rgba(26,42,94,0.94) 55%,rgba(16,23,54,0.96) 100%)", boxShadow: "inset 0 2px 0 rgba(255,255,255,0.4), inset 0 -2px 0 rgba(0,0,0,0.5)" }}>
-        <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 min-[760px]:flex-nowrap">
+        <div className="hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center gap-1 px-1.5 py-1.5 min-[760px]:flex-nowrap min-[760px]:gap-1.5 min-[760px]:px-2">
           <button
             type="button"
             onClick={() => setSheet({ kind: "perfil" })}
             aria-label={t(lang, "profileAria", { level: tribeLevel })}
-            className="relative shrink-0"
+            className="hud-avatar relative shrink-0"
           >
             <img
               src={orcPortrait(chief?.skin ?? 0, chief?.hair ?? 2)}
               alt=""
               width={44}
               height={44}
-              className="pixelated block h-11 w-11 rounded-full border-[3px] border-[#f2b83b] bg-[#241a4d]" style={{ boxShadow: "0 0 0 2px #0b0820, 0 0 10px rgba(242,184,59,0.45)" }}
+              className="pixelated block rounded-full border-[3px] border-[#f2b83b] bg-[#241a4d]" style={{ boxShadow: "0 0 0 2px #0b0820, 0 0 10px rgba(242,184,59,0.45)" }}
               draggable={false}
             />
             <span className="font-pixel absolute -bottom-1 -right-1 border-2 border-black bg-[#2b7fd4] px-1 py-px text-[9px] text-white" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.5)" }}>
               {tribeLevel}
             </span>
           </button>
-          <HudChip icon="oro" label={resourceName(lang, "oro")} accent="#f2b83b" value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} />
+          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent="#f2b83b" value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
-          <HudChip icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
-          <HudChip icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
-          <HudChip icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
+          <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} />
+          <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} />
+          <HudChip grow={1.25} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} />
+          <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} />
           <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
-          <HudChip icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} />
-          <HudChip icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
+          <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} />
+          <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} />
           {/* Objetivo actual integrado en la misma fila (pantallas anchas;
               en horizontal móvil vive en la barra inferior) */}
           <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 min-[1100px]:flex">
@@ -1002,7 +1029,7 @@ export function App() {
               type="button"
               onClick={() => setSheet({ kind: "ajustes" })}
               aria-label={t(lang, "settings")}
-              className="px-btn flex h-11 w-11 items-center justify-center bg-[#2b9df4]"
+              className="px-btn hud-gear flex items-center justify-center bg-[#2b9df4]"
             >
               <PxIcon name="ajustes" size={24} />
             </button>
@@ -1073,7 +1100,7 @@ export function App() {
         className="z-30 shrink-0 border-t-4 border-black pb-safe" style={{ background: "linear-gradient(180deg,#241a4d 0%,#171233 40%,#0b0820 100%)", boxShadow: "inset 0 3px 0 rgba(92,225,255,0.35)" }}
         aria-label={t(lang, "sectionsAria")}
       >
-        <div className="mx-auto flex max-w-6xl flex-wrap items-stretch gap-1.5 px-2 py-2 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:gap-1.5 [@media(orientation:landscape)_and_(max-height:540px)]:py-1.5">
+        <div className="nav-bar mx-auto flex max-w-6xl flex-wrap items-stretch gap-1.5 px-2 py-2 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:py-1.5">
           <NavBtn icon="martillo" label={t(lang, "navBuild")} color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
           <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
           <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
@@ -1081,7 +1108,7 @@ export function App() {
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <div
             aria-label={nextObjective ? t(lang, "currentObjectiveAria", { text: objectiveText(lang, nextObjective.id) }) : t(lang, "objectivesDoneAria")}
-            className="order-7 flex h-11 min-w-0 basis-full items-center gap-1.5 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2 min-[760px]:order-none min-[760px]:h-auto min-[760px]:basis-auto min-[760px]:flex-[1.05] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-auto [@media(orientation:landscape)_and_(max-height:540px)]:basis-auto [@media(orientation:landscape)_and_(max-height:540px)]:flex-[1.05]"
+            className="nav-objective flex min-w-0 items-center gap-1.5 border-2 border-[#2b7fd4]/80 bg-[#0d1226]/88 px-2"
             style={{ boxShadow: "0 0 8px rgba(43,127,212,0.35), inset 0 2px 0 rgba(255,255,255,0.25), inset 0 -3px 0 rgba(0,0,0,0.45)" }}
           >
             <PxIcon name="pergamino" size={18} />
@@ -1479,8 +1506,9 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
 }
 
 function HudChip({
-  icon, label, value, rate, danger, badge, accent, capacity, raw,
+  icon, label, value, rate, danger, badge, accent, capacity, raw, grow = 1,
 }: {
+  grow?: number;
   icon: string;
   label: string;
   value: string;
@@ -1507,17 +1535,19 @@ function HudChip({
   }, [raw]);
   return (
     <div
-      className="hud-chip flex h-10 shrink-0 items-center gap-1.5 px-2 pb-1"
-      style={{ ["--chip" as string]: accent }}
+      className="hud-chip flex items-center pb-1"
+      style={{ ["--chip" as string]: accent, flexGrow: grow }}
       aria-label={`${label} ${value}${rate !== undefined ? `, ${fmtRate(rate)}` : ""}${badge ? `, ${badge}` : ""}`}
     >
-      <PxIcon name={icon} size={24} />
-      <span className="flex flex-col justify-center">
-        <span className={`font-pixel whitespace-nowrap text-[12px] leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"} ${pop ? "px-chip-pop" : ""}`} style={{ textShadow: "2px 2px 0 #0b0820" }}>
-          {value}
+      <PxIcon name={icon} size={24} className="hud-icon" />
+      <span className="flex min-w-0 flex-col justify-center">
+        <span className={`hud-value font-pixel whitespace-nowrap leading-4 ${danger ? "px-blink text-[#ff6b7a]" : "text-white"} ${pop ? "px-chip-pop" : ""}`} style={{ textShadow: "2px 2px 0 #0b0820" }}>
+          {value.includes("/") && value.length >= 6 ? (
+            <>{value.split("/")[0]}<span className="hud-cap">/{value.split("/")[1]}</span></>
+          ) : value}
         </span>
         {(rate !== undefined || badge) && (
-          <span className={`font-pixel whitespace-nowrap text-[7px] leading-3 max-[899px]:hidden ${badge ? "px-blink text-[#ffcd75]" : rate !== undefined && rate >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}`}>
+          <span className={`font-pixel whitespace-nowrap text-[7px] leading-3 ${badge ? "hud-badge px-blink text-[#ffcd75]" : `hud-rate ${rate !== undefined && rate >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}`}`}>
             {badge ?? (rate !== undefined ? fmtRate(rate) : "")}
           </span>
         )}
@@ -1553,15 +1583,15 @@ function NavBtn({
       onClick={onClick}
       aria-label={label}
       aria-current={active ? "page" : undefined}
-      className="px-btn relative order-6 flex h-16 min-w-[52px] flex-1 basis-0 flex-col items-center justify-center gap-1 px-1 py-1.5 min-[760px]:order-none min-[760px]:max-w-[132px] [@media(orientation:landscape)_and_(max-height:540px)]:order-none [@media(orientation:landscape)_and_(max-height:540px)]:h-14 [@media(orientation:landscape)_and_(max-height:540px)]:max-w-[124px]"
+      className="px-btn nav-btn relative flex flex-col items-center justify-center gap-1 px-0.5 py-1.5"
       style={{
         backgroundColor: color,
         outline: active ? "3px solid #ffcd75" : undefined,
         outlineOffset: -3,
       }}
     >
-      <PxIcon name={icon} size={30} className="[@media(orientation:landscape)_and_(max-height:540px)]:h-7 [@media(orientation:landscape)_and_(max-height:540px)]:w-7" />
-      <span className="font-pixel whitespace-nowrap px-0.5 text-[clamp(6px,1.25vw,10px)] leading-3 text-white" style={{ textShadow: "1px 1px 0 #000" }}>
+      <PxIcon name={icon} size={30} className="nav-icon" />
+      <span className="nav-label font-pixel whitespace-nowrap leading-3 text-white" style={{ textShadow: "1px 1px 0 #000" }}>
         {pxText(label.toUpperCase())}
       </span>
       {badge !== undefined && (
@@ -1592,7 +1622,7 @@ function SheetShell({
         className="px-backdrop absolute inset-0 h-full w-full bg-[#0b0820]/75"
       />
       <section
-        className="px-frame px-rise absolute inset-x-0 bottom-0 mx-auto max-h-[86dvh] w-full max-w-3xl overflow-y-auto bg-[#1e1845] pb-safe"
+        className="px-frame px-rise sheet-shell absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl overflow-y-auto bg-[#1e1845] pb-safe"
         style={{ ["--frame" as string]: "#2b7fd4" }}
         aria-label={title}
       >
@@ -2842,6 +2872,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-20", time: "22:41",
+    title: { es: "Wallet sin CDN, pantalla que se adapta, referidos y niveles más lentos", en: "Wallet without CDN, adaptive screen, referrals and slower levels" },
+    body: {
+      es: "Cuatro arreglos de esta noche. 1) WALLET: crear tu wallet embebida ya no depende del CDN de jsDelivr (124 módulos en cadena que en el teléfono no llegaban a estar listos ni en 90 s, error privy_sdk_not_ready): el SDK de Privy va ahora en un archivo propio servido desde el dominio del juego, precargado mientras tu código viaja al correo, y tu wallet se muestra abreviada en tu perfil; si algo falla, detalle real y REINTENTAR que remonta de verdad. 2) PANTALLA: el juego se optimiza automáticamente para cada tamaño de pantalla: la barra inferior (CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO, INVITAR, ANUNCIOS) y el HUD superior escalan con el ancho disponible, sin etiquetas solapadas ni cortadas en horizontal, vertical, tablet o escritorio, y la tira de objetivo ya no aplasta los botones. 3) INVITAR: el panel ya no puede fallar con blob_conflict al abrirlo (las escrituras del backend reintentan solas) y el almacenamiento de referidos se está migrando a Supabase. 4) NIVELES: subir de nivel de refugio ahora es bastante más lento y progresivo — cada nivel pide más puntos que el anterior (nivel 5: 80 puntos acumulados en vez de 52; nivel 10: 210 en vez de 102; nivel 15: 390 en vez de 152) y excavar pide nivel cada 3 salas (7ª–9ª nivel 2, 10ª–12ª nivel 3, hasta la 19ª–21ª nivel 6). Tu nivel actual se conserva tal cual; solo el siguiente nivel pide los puntos nuevos. Tu partida guardada se vincula a tu cuenta y no se pierde, con copia de respaldo automática.",
+      en: "Four fixes tonight. 1) WALLET: creating your embedded wallet no longer depends on the jsDelivr CDN (124 chained modules that on a phone never became ready within 90 s, privy_sdk_not_ready): the Privy SDK now ships as our own file served from the game's domain, preloaded while your code travels to your inbox, and your wallet shows shortened in your profile; if anything fails, real detail and a RETRY that truly remounts. 2) SCREEN: the game now adapts automatically to every screen size: the bottom bar (BUILD, ORCS, QUESTS, SHOP, MARKET, INVITE, NEWS) and the top HUD scale with the available width, with no overlapping or clipped labels in landscape, portrait, tablet or desktop, and the objective strip no longer crushes the buttons. 3) INVITE: the panel can no longer fail with blob_conflict when opened (backend writes retry on their own) and referral storage is migrating to Supabase. 4) LEVELS: shelter levels are now much slower and progressive — each level needs more points than the previous one (level 5: 80 cumulative points instead of 52; level 10: 210 instead of 102; level 15: 390 instead of 152) and digging asks for a level every 3 rooms (rooms 7–9 level 2, 10–12 level 3, up to 19–21 level 6). Your current level is kept exactly as is; only the next level asks for the new points. Your saved game stays linked to your account and is not lost, with an automatic backup copy.",
+    },
+  },
   {
     date: "2026-12-20", time: "22:10",
     title: { es: "Puerta de login arreglada: formulario al instante", en: "Sign-in gate fixed: form right away" },
