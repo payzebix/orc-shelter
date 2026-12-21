@@ -94,6 +94,15 @@ import {
   confirmClaimApplied, confirmWelcomeClaimed, fetchReferralState,
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
+import {
+  clearPendingGoldPurchase, confirmGoldApplied, estimateTransferGasWei,
+  explorerTxUrl, fetchGoldHistory, fetchWalletBalances,
+  loadPendingGoldPurchase, payGoldPackage, verifyGoldPurchase,
+  waitForReceipt, type GoldPurchase,
+} from "./game/gold";
+import {
+  GOLD_PURCHASE_CONFIG, usdcAmountUnits, type GoldPackage,
+} from "./game/gold-config";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -282,6 +291,12 @@ export function App() {
   const authenticated =
     authState.authenticated && !!authState.session?.userId;
   // Referidos: estado del backend compartido + caja de bienvenida.
+  // Compra de oro por USDC (v0.122, testnet): historial verificado
+  // por el servidor (/api/gold) y su error/carga para la tienda.
+  const [goldPurchases, setGoldPurchases] = useState<GoldPurchase[] | null>(null);
+  const [goldHistoryError, setGoldHistoryError] = useState<string | null>(null);
+  const [goldHistoryBusy, setGoldHistoryBusy] = useState(false);
+  const goldInitForRef = useRef<string>("");
   const [referrals, setReferrals] = useState<ReferralState | null>(null);
   const [referralsError, setReferralsError] = useState<string | null>(null);
   const [referralsBusy, setReferralsBusy] = useState(false);
@@ -842,6 +857,103 @@ export function App() {
       setReferralsBusy(false);
     }
   }, [applyReferralPending, referralProfile]);
+
+  // Aplica a la partida las compras verificadas por el servidor
+  // que aún no estén anotadas por hash (idempotencia doble: el
+  // servidor guarda la compra por hash y la partida anota los
+  // hashes ya sumados; el mismo pago nunca acredita dos veces).
+  const applyGoldPurchases = useCallback(
+    (purchases: GoldPurchase[]): GoldPurchase[] => {
+      const g = gameRef.current;
+      if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current)
+        return purchases;
+      const appliedHashes = new Set(
+        (g.goldPurchaseTxHashes ?? []).map((h) => h.toLowerCase()),
+      );
+      const fresh = purchases.filter(
+        (purchase) => !appliedHashes.has(purchase.txHash.toLowerCase()),
+      );
+      if (fresh.length) {
+        const total = fresh.reduce((sum, purchase) => sum + purchase.gold, 0);
+        update((state) => {
+          state.resources.oro += total;
+          state.goldPurchaseTxHashes = [
+            ...new Set([
+              ...(state.goldPurchaseTxHashes ?? []),
+              ...fresh.map((purchase) => purchase.txHash.toLowerCase()),
+            ]),
+          ];
+        }, { sfx: "objective" });
+        showToast(
+          t(settingsRef.current.lang, "buyGoldCreditedToast", { gold: total }),
+        );
+        for (const purchase of fresh)
+          appliedHashes.add(purchase.txHash.toLowerCase());
+      }
+      // Confirmar (o re-confirmar) al servidor las ya aplicadas.
+      const next = purchases.map((purchase) =>
+        appliedHashes.has(purchase.txHash.toLowerCase())
+          ? { ...purchase, applied: true }
+          : purchase,
+      );
+      for (const purchase of purchases) {
+        if (purchase.applied) continue;
+        if (!appliedHashes.has(purchase.txHash.toLowerCase())) continue;
+        clearPendingGoldPurchase(purchase.txHash);
+        void confirmGoldApplied(purchase.txHash).catch(() => undefined);
+      }
+      setGoldPurchases(next);
+      return next;
+    },
+    [showToast, update],
+  );
+
+  const refreshGoldHistory = useCallback(async () => {
+    setGoldHistoryBusy(true);
+    try {
+      // Pago firmado sin acreditar (cerró el juego tras firmar):
+      // se verifica ahora; el servidor decide, nunca el cliente.
+      const pending = loadPendingGoldPurchase();
+      if (pending) {
+        try {
+          const purchase = await verifyGoldPurchase(
+            pending.txHash,
+            pending.packageId,
+          );
+          applyGoldPurchases([purchase]);
+        } catch {
+          // Sigue pendiente: el historial y el panel lo muestran
+          // con su hash para reintentar; no se acredita nada.
+        }
+      }
+      const history = await fetchGoldHistory();
+      setGoldHistoryError(null);
+      applyGoldPurchases(history.purchases);
+    } catch (error) {
+      setGoldHistoryError(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setGoldHistoryBusy(false);
+    }
+  }, [applyGoldPurchases]);
+
+  // Al entrar (partida cargada): historial de compras y crédito
+  // de cualquier compra verificada sin aplicar, una vez por cuenta.
+  useEffect(() => {
+    if (!authenticated || !game) return;
+    const userId = authState.session?.userId ?? "";
+    if (!userId || goldInitForRef.current === userId) return;
+    goldInitForRef.current = userId;
+    void refreshGoldHistory();
+  }, [authenticated, game, authState.session, refreshGoldHistory]);
+
+  // Al abrir la tienda se refresca el historial (y cualquier
+  // pago pendiente de verificar).
+  useEffect(() => {
+    if (sheet?.kind === "tienda" && authenticated)
+      void refreshGoldHistory();
+  }, [sheet, authenticated, refreshGoldHistory]);
 
   const copyText = useCallback(
     async (text: string) => {
@@ -1923,7 +2035,20 @@ export function App() {
             <OrcosSheet game={game} lang={lang} frame={frame} onOrc={(id) => setSheet({ kind: "orc", id })} />
           )}
           {sheet.kind === "tienda" && (
-            <TiendaSheet game={game} lang={lang} onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })} onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })} />
+            <TiendaSheet
+              game={game}
+              lang={lang}
+              onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })}
+              onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })}
+              walletAddress={authState.session?.address || privySession?.address || game.walletAddress || ""}
+              walletPending={authState.walletPending}
+              onCreateWallet={onRetryWallet}
+              goldPurchases={goldPurchases}
+              goldHistoryError={goldHistoryError}
+              goldHistoryBusy={goldHistoryBusy}
+              onGoldPurchases={applyGoldPurchases}
+              onRefreshGoldHistory={() => void refreshGoldHistory()}
+            />
           )}
           {sheet.kind === "mercado" && (
             <MercadoSheet
@@ -3822,13 +3947,423 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
   { id: "mejoras", labelKey: "shopCatMejoras", color: "#1668b5" },
 ];
 
+
+// ------------------------------------------------------- comprar oro
+// Panel COMPRAR ORO en la tienda (v0.122): paquetes en USDC de
+// testnet (Base Sepolia) pagados con la wallet embebida Privy.
+// Vista previa + confirmación explícita antes de firmar; el oro
+// se acredita SOLO tras la verificación del servidor (/api/gold),
+// idempotente por hash. Sin USDC o sin ETH para gas no se cobra
+// nada y se enlaza a los faucets de testnet.
+type GoldBuyPhase =
+  | "idle" | "preview" | "signing" | "confirming" | "verifying" | "done" | "error";
+
+function fmtUsdcUnits(units: bigint): string {
+  const whole = units / 1_000_000n;
+  const frac = (units % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
+function fmtEthWei(wei: bigint): string {
+  const scaled = Number(wei) / 1e18;
+  return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
+}
+
+function BuyGoldPanel({
+  lang, walletAddress, walletPending, onCreateWallet,
+  purchases, historyError, historyBusy, onPurchases, onRefreshHistory,
+}: {
+  lang: Lang;
+  walletAddress: string;
+  walletPending: boolean;
+  onCreateWallet: () => void;
+  purchases: GoldPurchase[] | null;
+  historyError: string | null;
+  historyBusy: boolean;
+  onPurchases: (purchases: GoldPurchase[]) => GoldPurchase[];
+  onRefreshHistory: () => void;
+}) {
+  const cfg = GOLD_PURCHASE_CONFIG;
+  const [selected, setSelected] = useState<GoldPackage | null>(null);
+  const [phase, setPhase] = useState<GoldBuyPhase>("idle");
+  const [balances, setBalances] = useState<
+    { ethWei: bigint; usdcUnits: bigint } | null
+  >(null);
+  const [balancesError, setBalancesError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [errorHash, setErrorHash] = useState<string | null>(null);
+  const [creditedGold, setCreditedGold] = useState(0);
+  const busy = phase === "signing" || phase === "confirming" || phase === "verifying";
+
+  const loadBalances = useCallback(async () => {
+    if (!walletAddress) return;
+    try {
+      setBalances(await fetchWalletBalances(walletAddress));
+      setBalancesError(null);
+    } catch (e) {
+      setBalancesError(e instanceof Error ? e.message : String(e));
+    }
+  }, [walletAddress]);
+
+  useEffect(() => {
+    void loadBalances();
+  }, [loadBalances]);
+
+  const fail = (message: string, hash?: string | null) => {
+    setError(message);
+    setErrorHash(hash ?? null);
+    setPhase("error");
+    gameAudio.play("error");
+  };
+
+  const verifyAndCredit = async (txHash: string, pkg: GoldPackage) => {
+    setPhase("verifying");
+    const purchase = await verifyGoldPurchase(txHash, pkg.id);
+    onPurchases([purchase, ...(purchases ?? []).filter(
+      (p) => p.txHash.toLowerCase() !== purchase.txHash.toLowerCase(),
+    )]);
+    setCreditedGold(purchase.gold);
+    setPhase("done");
+    setSelected(null);
+    void loadBalances();
+    onRefreshHistory();
+  };
+
+  const onConfirm = async () => {
+    if (!selected || !walletAddress || busy) return;
+    const pkg = selected;
+    setError(null);
+    setErrorHash(null);
+    // Sin USDC o sin ETH para gas: mensaje claro con faucet y
+    // sin cobrar nada (ni siquiera se abre la firma).
+    let current = balances;
+    try {
+      current = await fetchWalletBalances(walletAddress);
+      setBalances(current);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const needUsdc = usdcAmountUnits(pkg);
+    if (current.usdcUnits < needUsdc) {
+      fail(t(lang, "buyGoldNoUsdc", {
+        have: fmtUsdcUnits(current.usdcUnits),
+        need: fmtUsdcUnits(needUsdc),
+      }));
+      return;
+    }
+    const gasWei = await estimateTransferGasWei(walletAddress, pkg);
+    if (current.ethWei === 0n || (gasWei !== null && current.ethWei < gasWei)) {
+      fail(t(lang, "buyGoldNoEth"));
+      return;
+    }
+    let txHash = "";
+    try {
+      setPhase("signing");
+      txHash = await payGoldPackage(pkg, walletAddress);
+      setPhase("confirming");
+      await waitForReceipt(txHash);
+      await verifyAndCredit(txHash, pkg);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e), txHash || null);
+    }
+  };
+
+  const onRetryVerify = async () => {
+    if (!errorHash || busy) return;
+    const pending = loadPendingGoldPurchase();
+    const pkg =
+      selected ??
+      cfg.packages.find((p) => p.id === pending?.packageId) ??
+      cfg.packages[0];
+    if (!pkg) return;
+    setError(null);
+    try {
+      await waitForReceipt(errorHash, 30_000);
+      await verifyAndCredit(errorHash, pkg);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e), errorHash);
+    }
+  };
+
+  const perGold = (pkg: GoldPackage) =>
+    (pkg.usdc / pkg.gold).toFixed(pkg.usdc / pkg.gold < 0.05 ? 4 : 2);
+
+  return (
+    <section
+      className="px-frame mb-4 bg-[#241a52] px-3 py-3"
+      style={{ ["--frame" as string]: "#f2b83b" }}
+      aria-label={t(lang, "buyGoldTitle")}
+    >
+      <h3 className="font-pixel flex items-center gap-2 text-[11px] leading-5 text-[#ffcd75]">
+        <PxIcon name="oro" size={22} />
+        {pxText(t(lang, "buyGoldTitle"))}
+        <span className="ml-auto text-[8px] text-[#5ce1ff]">
+          {cfg.networkName.toUpperCase()} · TESTNET
+        </span>
+      </h3>
+      <p className="mt-1.5 text-lg leading-5 text-[#e6defc]">
+        {t(lang, "buyGoldIntro", { network: cfg.networkName })}
+      </p>
+      {walletAddress ? (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
+          {" · "}
+          {balances
+            ? t(lang, "buyGoldBalances", {
+                usdc: fmtUsdcUnits(balances.usdcUnits),
+                eth: fmtEthWei(balances.ethWei),
+              })
+            : balancesError
+              ? balancesError
+              : t(lang, "buyGoldBalancesLoading")}
+        </p>
+      ) : (
+        <div className="mt-2">
+          <p className="text-lg leading-5 text-[#ffcd75]">
+            {t(lang, "buyGoldNoWallet")}
+          </p>
+          <button
+            type="button"
+            disabled={walletPending}
+            onClick={onCreateWallet}
+            className="px-btn font-pixel mt-2 bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]"
+          >
+            {pxText(t(lang, "buyGoldCreateWallet"))}
+          </button>
+        </div>
+      )}
+
+      <ul className="mt-3 grid grid-cols-2 gap-2 min-[640px]:grid-cols-4">
+        {cfg.packages.map((pkg) => (
+          <li key={pkg.id}>
+            <button
+              type="button"
+              disabled={!walletAddress || busy}
+              onClick={() => {
+                setSelected(pkg);
+                setPhase("preview");
+                setError(null);
+                setErrorHash(null);
+              }}
+              aria-label={t(lang, "buyGoldPackageAria", {
+                gold: pkg.gold,
+                usdc: pkg.usdc,
+              })}
+              aria-pressed={selected?.id === pkg.id}
+              className="px-btn flex w-full flex-col items-center gap-1 bg-[#3b2d7a] px-2 py-3 text-white"
+              style={{
+                outline: selected?.id === pkg.id ? "3px solid #ffcd75" : undefined,
+                outlineOffset: -3,
+              }}
+            >
+              <span className="flex items-center gap-1.5">
+                <PxIcon name="oro" size={20} />
+                <span className="font-pixel text-[12px] text-[#ffcd75]">
+                  {pkg.gold}
+                </span>
+              </span>
+              <span className="font-pixel text-[10px]">{pkg.usdc} USDC</span>
+              <span className="text-base leading-4 text-[#cdbcf5]">
+                {pkg.bonusPct > 0
+                  ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
+                  : ""}
+                {t(lang, "buyGoldPerGold", { price: perGold(pkg) })}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {selected && phase !== "done" && (
+        <div
+          className="px-frame mt-3 bg-[#2c2360] px-3 py-3 text-center"
+          style={{ ["--frame" as string]: "#ffcd75" }}
+          role="alertdialog"
+          aria-label={t(lang, "buyGoldPreviewTitle")}
+        >
+          <p className="font-pixel text-[10px] leading-5 text-white">
+            {pxText(t(lang, "buyGoldPreviewTitle"))}
+          </p>
+          <p className="mt-1 text-xl leading-6 text-[#e6defc]">
+            {t(lang, "buyGoldPreviewBody", {
+              gold: selected.gold,
+              usdc: selected.usdc,
+              network: cfg.networkName,
+              from: shortAddress(walletAddress),
+              treasury: shortAddress(cfg.treasury),
+            })}
+          </p>
+          {busy ? (
+            <p className="font-pixel px-blink mt-3 text-[10px] leading-5 text-[#5ce1ff]" role="status">
+              {pxText(t(lang,
+                phase === "signing"
+                  ? "buyGoldSigning"
+                  : phase === "confirming"
+                    ? "buyGoldConfirming"
+                    : "buyGoldVerifying",
+              ))}
+            </p>
+          ) : (
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void onConfirm()}
+                aria-label={t(lang, "buyGoldConfirmAria", {
+                  gold: selected.gold,
+                  usdc: selected.usdc,
+                  network: cfg.networkName,
+                })}
+                className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+              >
+                {pxText(t(lang, "buyGoldConfirm"))}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelected(null);
+                  setPhase("idle");
+                }}
+                className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[10px] text-white"
+              >
+                {t(lang, "cancel")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {phase === "done" && (
+        <p className="mt-3 border-[3px] border-black bg-[#123524] px-3 py-2.5 text-center text-xl leading-6 text-[#a7f070]" role="status">
+          {t(lang, "buyGoldCredited", { gold: creditedGold })}
+        </p>
+      )}
+
+      {phase === "error" && error && (
+        <div className="mt-3 border-[3px] border-black bg-[#3d1420] px-3 py-2.5" role="alert">
+          <p className="text-xl leading-6 text-[#ffb3ba]">
+            {t(lang, "buyGoldError", { error })}
+          </p>
+          {errorHash && (
+            <p className="mt-1 break-all text-lg leading-5 text-[#e6defc]">
+              {t(lang, "buyGoldErrorHash", { hash: errorHash })}{" "}
+              <a
+                href={explorerTxUrl(errorHash)}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={t(lang, "buyGoldTxAria", { hash: shortAddress(errorHash) })}
+                className="text-[#5ce1ff] underline"
+              >
+                {shortAddress(errorHash)}
+              </a>
+            </p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {errorHash && (
+              <button
+                type="button"
+                onClick={() => void onRetryVerify()}
+                className="px-btn font-pixel bg-[#f2b83b] px-3 py-2.5 text-[9px] text-[#100c26]"
+              >
+                {pxText(t(lang, "buyGoldRetryVerify"))}
+              </button>
+            )}
+            <a
+              href={cfg.usdcFaucetUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="px-btn font-pixel bg-[#2b7fd4] px-3 py-2.5 text-[9px] text-white"
+            >
+              {pxText(t(lang, "buyGoldUsdcFaucet"))}
+            </a>
+            <a
+              href={cfg.ethFaucetUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="px-btn font-pixel bg-[#4a5fc9] px-3 py-2.5 text-[9px] text-white"
+            >
+              {pxText(t(lang, "buyGoldEthFaucet"))}
+            </a>
+          </div>
+        </div>
+      )}
+
+      <h4 className="font-pixel mt-4 text-[9px] leading-4 text-[#cdbcf5]">
+        {pxText(t(lang, "buyGoldHistoryTitle"))}
+      </h4>
+      {purchases === null && historyBusy ? (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "buyGoldHistoryLoading")}
+        </p>
+      ) : historyError && !purchases?.length ? (
+        <p className="mt-1 text-lg leading-5 text-[#ffb3ba]">
+          {t(lang, "buyGoldHistoryError", { error: historyError })}
+        </p>
+      ) : !purchases?.length ? (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "buyGoldHistoryEmpty")}
+        </p>
+      ) : (
+        <ul className="mt-1.5 space-y-1.5">
+          {purchases.map((purchase) => (
+            <li
+              key={purchase.txHash}
+              className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
+            >
+              <span>
+                {new Date(purchase.verifiedAt).toLocaleDateString(
+                  lang === "es" ? "es-ES" : "en-US",
+                  { day: "numeric", month: "short", year: "numeric" },
+                )}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <PxIcon name="oro" size={16} />
+                {t(lang, "buyGoldHistoryLine", {
+                  gold: purchase.gold,
+                  usdc: purchase.usdc,
+                })}
+              </span>
+              {!purchase.applied && (
+                <span className="text-[#ffcd75]">
+                  {t(lang, "buyGoldHistoryPending")}
+                </span>
+              )}
+              <a
+                href={explorerTxUrl(purchase.txHash)}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={t(lang, "buyGoldTxAria", {
+                  hash: shortAddress(purchase.txHash),
+                })}
+                className="ml-auto text-[#5ce1ff] underline"
+              >
+                {shortAddress(purchase.txHash)}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function TiendaSheet({
-  game, lang, onBuy, onUse,
+  game, lang, onBuy, onUse, walletAddress, walletPending, onCreateWallet,
+  goldPurchases, goldHistoryError, goldHistoryBusy, onGoldPurchases,
+  onRefreshGoldHistory,
 }: {
   game: GameState;
   lang: Lang;
   onBuy: (id: string) => void;
   onUse: (id: string) => void;
+  walletAddress: string;
+  walletPending: boolean;
+  onCreateWallet: () => void;
+  goldPurchases: GoldPurchase[] | null;
+  goldHistoryError: string | null;
+  goldHistoryBusy: boolean;
+  onGoldPurchases: (purchases: GoldPurchase[]) => GoldPurchase[];
+  onRefreshGoldHistory: () => void;
 }) {
   const [category, setCategory] = useState<ShopCategory | "todo">("todo");
   const [query, setQuery] = useState("");
@@ -3848,6 +4383,17 @@ function TiendaSheet({
         {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
         <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
       </p>
+      <BuyGoldPanel
+        lang={lang}
+        walletAddress={walletAddress}
+        walletPending={walletPending}
+        onCreateWallet={onCreateWallet}
+        purchases={goldPurchases}
+        historyError={goldHistoryError}
+        historyBusy={goldHistoryBusy}
+        onPurchases={onGoldPurchases}
+        onRefreshHistory={onRefreshGoldHistory}
+      />
       <input
         type="search"
         value={query}
@@ -4277,6 +4823,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "12:27",
+    title: { es: "v0.122 — Comprar oro con USDC", en: "v0.122 — Buy gold with USDC" },
+    body: {
+      es: "Ya puedes comprar monedas de oro: 20 por 1 USDC, 110 por 5, 240 por 10 y 650 por 25. Por ahora en Base Sepolia testnet, con confirmación antes de firmar y oro acreditado solo tras verificar el pago. Además, pociones, revivir y equipo bajan de precio en oro.",
+      en: "You can now buy gold coins: 20 for 1 USDC, 110 for 5, 240 for 10 and 650 for 25. For now on Base Sepolia testnet, with confirmation before signing and gold credited only after the payment is verified. Potions, reviving and gear also cost less gold.",
+    },
+  },
   {
     date: "2026-12-21", time: "11:38",
     title: { es: "v0.112 — Dos monedas: hierro y oro", en: "v0.112 — Two coins: iron and gold" },

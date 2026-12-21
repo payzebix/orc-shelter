@@ -178,24 +178,34 @@ export interface ShopItem {
  * sala), Escudo 260 -> 220, Tambor 240 -> 190 y Colmillo
  * 195 -> 160 (SUE solo suma +2 de oro por punto y enemigo).
  */
+// Revisión de precios v0.122 (contra ingreso ~0,78 oro/día nv1,
+// ~5,69 nv10, ~7,06 nv26 y 1 oro = 0,05 USDC): equipo +2 de 12
+// a 8 de oro (0,40 USDC; un usuario nuevo con 10 de oro ya puede
+// comprar una pieza), +3 de 25 a 18 (0,90 USDC), poción de salud
+// 3->2, poción mayor 6->4, caja de provisiones 10->8 (valía
+// menos que las cajas sueltas), caja sorpresa 20->15 y cofre de
+// guerra 35->28 (su contenido en oro bajó con el equipo). El
+// resto (recursos de emergencia, mejoras permanentes y
+// sumideros tardíos) se mantiene: son compras ocasionales o
+// permanentes, no gasto diario. Tabla final oro/USDC en /docs.
 export const SHOP: ShopItem[] = [
   // Equipo +2 (clásico) y variantes con efectos distintos
-  { id: "hacha_hierro", name: "Hacha de hierro", price: 12, desc: "+2 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", rare: true },
-  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 12, desc: "+2 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", rare: true },
-  { id: "botas_rapidas", name: "Botas rápidas", price: 12, desc: "+2 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", rare: true },
-  { id: "collar_jefe", name: "Collar de jefe", price: 12, desc: "+2 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", rare: true },
-  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 10, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" },
-  { id: "guantes_obrero", name: "Guantes de obrero", price: 11, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" },
-  { id: "escudo_hueso", name: "Escudo de hueso", price: 14, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 },
-  { id: "tambor_guerra", name: "Tambor de guerra", price: 12, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 },
+  { id: "hacha_hierro", name: "Hacha de hierro", price: 8, desc: "+2 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", rare: true },
+  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 8, desc: "+2 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", rare: true },
+  { id: "botas_rapidas", name: "Botas rápidas", price: 8, desc: "+2 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", rare: true },
+  { id: "collar_jefe", name: "Collar de jefe", price: 8, desc: "+2 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", rare: true },
+  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 7, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" },
+  { id: "guantes_obrero", name: "Guantes de obrero", price: 8, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" },
+  { id: "escudo_hueso", name: "Escudo de hueso", price: 10, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 },
+  { id: "tambor_guerra", name: "Tambor de guerra", price: 8, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 },
   // Equipo superior +3
-  { id: "hacha_guerra", name: "Hacha de guerra", price: 25, desc: "+3 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 3 },
-  { id: "cetro_arcano", name: "Cetro arcano", price: 25, desc: "+3 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 3 },
-  { id: "botas_viento", name: "Botas del viento", price: 25, desc: "+3 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 3 },
-  { id: "manto_jefe", name: "Manto de jefe", price: 25, desc: "+3 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 3 },
+  { id: "hacha_guerra", name: "Hacha de guerra", price: 18, desc: "+3 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 3 },
+  { id: "cetro_arcano", name: "Cetro arcano", price: 18, desc: "+3 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 3 },
+  { id: "botas_viento", name: "Botas del viento", price: 18, desc: "+3 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 3 },
+  { id: "manto_jefe", name: "Manto de jefe", price: 18, desc: "+3 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 3 },
   // Consumibles (inventario; se usan desde la ficha del orco o la tienda)
-  { id: "pocion_salud", name: "Poción de salud", price: 3, desc: "+50 de salud a un orco (desde su ficha). Revive a un orco caído con el 15% de vida", kind: "pocion", category: "consumibles", icon: "pocion", targetOrc: true },
-  { id: "pocion_mayor", name: "Poción mayor", price: 6, desc: "+120 de salud y +20 de felicidad a un orco (desde su ficha). Revive a un caído con el 30% de vida", kind: "consumible", category: "consumibles", icon: "pocion", targetOrc: true },
+  { id: "pocion_salud", name: "Poción de salud", price: 2, desc: "+50 de salud a un orco (desde su ficha). Revive a un orco caído con el 15% de vida", kind: "pocion", category: "consumibles", icon: "pocion", targetOrc: true },
+  { id: "pocion_mayor", name: "Poción mayor", price: 4, desc: "+120 de salud y +20 de felicidad a un orco (desde su ficha). Revive a un caído con el 30% de vida", kind: "consumible", category: "consumibles", icon: "pocion", targetOrc: true },
   // Tónico de XP retirado 2026-12-21: rompía la regla del jugador
   // «XP solo trabajando». Los que queden en inventarios se
   // convierten en 180 de oro en ensureState, sin perder valor.
@@ -210,9 +220,9 @@ export const SHOP: ShopItem[] = [
   { id: "banquete", name: "Banquete de hongos", price: 6, desc: "+120 de comida al instante", kind: "recurso", category: "recursos", icon: "comida", resource: "comida", amount: 120 },
   { id: "barril_agua", name: "Barril de agua", price: 6, desc: "+120 de agua al instante", kind: "recurso", category: "recursos", icon: "agua", resource: "agua", amount: 120 },
   // Cajas
-  { id: "caja_recursos", name: "Caja de provisiones", price: 10, desc: "+80 de comida, +80 de agua y +40 de energía al instante", kind: "sorpresa", category: "cajas", icon: "cofre" },
-  { id: "caja_sorpresa", name: "Caja sorpresa", price: 20, desc: "30% equipo +3 · 25% 300-600 de hierro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes", kind: "sorpresa", category: "cajas", icon: "sorpresa" },
-  { id: "cofre_guerra", name: "Cofre de guerra", price: 35, desc: "Un equipo +3 al azar, una poción mayor y 100–300 de hierro", kind: "sorpresa", category: "cajas", icon: "cofre" },
+  { id: "caja_recursos", name: "Caja de provisiones", price: 8, desc: "+80 de comida, +80 de agua y +40 de energía al instante", kind: "sorpresa", category: "cajas", icon: "cofre" },
+  { id: "caja_sorpresa", name: "Caja sorpresa", price: 15, desc: "30% equipo +3 · 25% 300-600 de hierro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes", kind: "sorpresa", category: "cajas", icon: "sorpresa" },
+  { id: "cofre_guerra", name: "Cofre de guerra", price: 28, desc: "Un equipo +3 al azar, una poción mayor y 100–300 de hierro", kind: "sorpresa", category: "cajas", icon: "cofre" },
   // Mejoras permanentes del refugio (con tope de compras)
   { id: "antorchas_eternas", name: "Antorchas eternas", price: 18, desc: "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)", kind: "mejora", category: "mejoras", icon: "llama", maxStacks: 3 },
   { id: "estandarte_clan", name: "Estandarte del clan", price: 28, desc: "Permanente: +5% de producción de hierro (forja y taller) (máx. 2)", kind: "mejora", category: "mejoras", icon: "estandarte", maxStacks: 2 },
@@ -244,14 +254,16 @@ export function shopPrice(s: GameState, item: ShopItem): number {
  * 112,5 y lo vendible en mercado de la mejor tirada de recursos
  * vale como mucho ~293 al precio máximo del mercado.
  */
-/** Tabla de la caja sorpresa (v0.112): cuesta 20 de oro;
+/** Tabla de la caja sorpresa (v0.122): cuesta 15 de oro;
  *  `value` es el valor en tienda del premio (el de hierro es
- *  hierro, no oro: EV ~112,5 de hierro + ~15 de oro en ítems). */
+ *  hierro, no oro: EV ~112,5 de hierro + ~11,1 de oro en
+ *  ítems, tras bajar equipo +3 a 18, +2 a 8 y la poción mayor
+ *  a 4; antes 20 de oro con EV ~15 en ítems). */
 export const CAJA_SORPRESA_TABLE = [
-  { chance: 30, prize: "equipo_mas3", value: 25 },
+  { chance: 30, prize: "equipo_mas3", value: 18 },
   { chance: 25, prize: "hierro_300_600", value: 450 },
-  { chance: 20, prize: "equipo_mas2", value: 12 },
-  { chance: 15, prize: "pociones_mayores", value: 18 },
+  { chance: 20, prize: "equipo_mas2", value: 8 },
+  { chance: 15, prize: "pociones_mayores", value: 12 },
   { chance: 10, prize: "recursos_grandes", value: 23 },
 ] as const;
 export const CAJA_SORPRESA_EV = Math.round(
@@ -321,7 +333,15 @@ export function goldUpkeepPerMin(room: Room): number {
 
 /** Servicios premium que se pagan solo con ORO (v0.112): darle
  *  valor al oro sin romper la economía de hierro. */
-export const REVIVE_GOLD_COST = 5;
+/** Revivir premium sin poción (v0.122, revisión de precios):
+ *  3 de oro y revive al 25% de vida. Antes costaba 5 y revivía
+ *  al 15%, peor compra que llevar una poción de salud (ahora 2
+ *  de oro, revive al 15%) o una mayor (4 de oro, revive al
+ *  30%): el premium paga la conveniencia de no tener poción,
+ *  no un castigo. En USDC (1 oro = 0,05): poción 0,10, premium
+ *  0,15, mayor 0,20. */
+export const REVIVE_GOLD_COST = 3;
+export const REVIVE_GOLD_FRAC = 0.25;
 export const FINISH_TRAIN_GOLD_COST = 3;
 export const REROLL_CANDIDATES_GOLD_COST = 2;
 export const REROLL_MISSIONS_GOLD_COST = { daily: 3, weekly: 5 } as const;
@@ -879,6 +899,12 @@ export interface GameState {
    *  reclamo aplicado pero sin confirmar bloqueaba el saldo
    *  nuevo, arreglo 2026-12-21). */
   referralClaimIds?: string[];
+  /** Hashes de compras de oro por USDC ya aplicadas a esta
+   *  partida (v0.122, idempotencia: el servidor verifica el
+   *  pago y guarda la compra por hash; aquí se anota al sumar
+   *  el oro para que el mismo hash nunca acredite dos veces,
+   *  aunque la confirmación al servidor se pierda). */
+  goldPurchaseTxHashes?: string[];
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -4140,7 +4166,8 @@ export function usePotion(s: GameState, orcId: number): ActionResult {
 // y el mantenimiento de salas nivel 5.
 
 /** Revive a un orco caído pagando oro, sin poción: vuelve con
- *  el 15% de vida y corre a la enfermería si existe. */
+ *  el 25% de vida (REVIVE_GOLD_FRAC) y corre a la enfermería
+ *  si existe. */
 export function reviveWithGold(
   s: GameState, orcId: number, now: number = Date.now(),
 ): ActionResult {
@@ -4152,7 +4179,7 @@ export function reviveWithGold(
   }
   s.resources.oro -= REVIVE_GOLD_COST;
   orc.down = false;
-  orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_HEALTH_FRAC));
+  orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_GOLD_FRAC));
   s.counters.healed = (s.counters.healed ?? 0) + orc.health;
   const went = sendToInfirmary(s, orc, orc.room, now);
   logEvent(

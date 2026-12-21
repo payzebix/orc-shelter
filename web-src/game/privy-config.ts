@@ -1,8 +1,10 @@
 // Ghorzun — Privy (embedded wallets) en Base Sepolia (testnet).
 //
-// Sin minteo ni transacciones: solo login con correo, wallet
-// embebida creada al iniciar sesión y sesión persistente. La
-// economía del juego no se toca. Google NO es obligatorio: el
+// Sin minteo: login con correo, wallet embebida creada al
+// iniciar sesión y sesión persistente. Desde v0.122 la wallet
+// también firma el pago USDC de TESTNET al comprar oro (ver
+// gold-config.ts; sin dinero real y con verificación en
+// servidor antes de acreditar). Google NO es obligatorio: el
 // único método de login es el correo (código de un solo uso).
 //
 // El App ID es público (va en el cliente). El App Secret de Privy
@@ -63,7 +65,16 @@ export const PRIVY_CHAIN_ID = 84532;
 // En el Space (otro origen) se carga el mismo archivo desde el
 // dominio del juego, con CORS abierto solo para ese archivo.
 export const PRIVY_SDK_VERSION = "3.54.0";
-export const PRIVY_SDK_BUNDLE_PATH = `/privy-sdk-${PRIVY_SDK_VERSION}.js`;
+// Revisión del bundle propio: sube cuando cambia su contenido
+// sin cambiar la versión del SDK (r2 = añade useSendTransaction
+// para firmar el pago USDC de la compra de oro, v0.122). El
+// archivo se sirve con caché inmutable, así que un contenido
+// nuevo necesita nombre nuevo o los teléfonos seguirían con el
+// bundle viejo sin el hook de firma.
+export const PRIVY_SDK_BUNDLE_REV = "r2";
+export const PRIVY_SDK_BUNDLE_FILE =
+  `privy-sdk-${PRIVY_SDK_VERSION}-${PRIVY_SDK_BUNDLE_REV}.js`;
+export const PRIVY_SDK_BUNDLE_PATH = `/${PRIVY_SDK_BUNDLE_FILE}`;
 export function privySdkBundleUrl(): string {
   try {
     const host = window.location.hostname;

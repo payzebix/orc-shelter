@@ -1731,7 +1731,7 @@
   "insignia": "no leidos igual que antes"
  },
  "version_banner": {
-  "version_actual": "0.112",
+  "version_actual": "0.122",
   "regla": "+0.001 normal, +0.01 grande",
   "diagnostico_0_101": "el comprobador nacio en la propia 0.101: el cliente anterior no podia anunciarla y al recargar ya coincidia embebida=desplegada",
   "chequeos": "al abrir con reintentos 2/8/30s, cada 5 min, visibilitychange, focus, pageshow (bfcache), online; banner tambien sobre login/carga; cierre por sesion"
@@ -1834,5 +1834,312 @@
   },
   "barras_vida": "visible siempre que vida <100% (tambien enfermeria y tras combate); desaparece solo al 100%",
   "dialogos": "4 pares pregunta/respuesta por sala (13 salas, ES/EN); un orco habla de su sala y otro de la misma sala responde ~1,4 s despues; +3 felicidad como antes"
+ },
+ "compra_oro_usdc_0_122": {
+  "version": "0.122 (grande, +0.01 desde 0.112)",
+  "precio_base": "1 oro = 0.05 USDC",
+  "red": {
+   "nombre": "Base Sepolia",
+   "chain_id": 84532,
+   "testnet": true,
+   "rpc": "https://sepolia.base.org",
+   "explorador": "https://sepolia.basescan.org",
+   "mainnet_activado": false
+  },
+  "usdc": {
+   "contrato": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+   "decimales": 6,
+   "simbolo": "USDC",
+   "nota": "USDC de testnet oficial de Circle en Base Sepolia; verificado on-chain (decimals()=6, symbol()=USDC)"
+  },
+  "tesoreria": "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
+  "paquetes": [
+   {
+    "id": "oro_20",
+    "oro": 20,
+    "usdc": 1,
+    "bonus_pct": 0,
+    "usdc_por_oro": 0.05
+   },
+   {
+    "id": "oro_110",
+    "oro": 110,
+    "usdc": 5,
+    "bonus_pct": 10,
+    "usdc_por_oro": 0.0455
+   },
+   {
+    "id": "oro_240",
+    "oro": 240,
+    "usdc": 10,
+    "bonus_pct": 20,
+    "usdc_por_oro": 0.0417
+   },
+   {
+    "id": "oro_650",
+    "oro": 650,
+    "usdc": 25,
+    "bonus_pct": 30,
+    "usdc_por_oro": 0.0385
+   }
+  ],
+  "flujo": "panel COMPRAR ORO en la tienda -> vista previa (paquete, USDC, red testnet, tesoreria abreviada) -> confirmacion explicita -> firma Privy (wallet embebida) -> espera recibo on-chain -> verificacion en servidor -> credito",
+  "verificacion_servidor": {
+   "backend": "POST /api/gold (api/gold.js, funcion serverless Vercel; identidad JWT Privy ES256 contra JWKS)",
+   "comprobaciones": [
+    "recibo exitoso (status 0x1) en Base Sepolia",
+    "transaccion al contrato USDC correcto",
+    "transfer() a la tesoreria",
+    "monto exacto del paquete (unidades 6 decimales)",
+    "evento Transfer coincidente (from/to/monto)",
+    "remitente = wallet embebida del jugador autenticado (leida de Privy users/me con su token, nunca del body)"
+   ],
+   "idempotencia": "por hash de transaccion: el servidor guarda la compra por hash y la partida anota goldPurchaseTxHashes ya aplicados; el mismo hash nunca acredita dos veces",
+   "fallo": "no se acredita y la UI muestra el error real con el hash para soporte + reintento de verificacion",
+   "almacenamiento": "Vercel Blob privado (pathname ghorzun/gold-purchases.json), concurrencia optimista como referidos"
+  },
+  "historial": "visible en el panel: fecha, paquete (oro/USDC), hash abreviado con enlace al explorador Base Sepolia",
+  "oro_comprado": "no se transfiere entre jugadores ni se convierte de vuelta a USDC",
+  "sin_fondos": "sin USDC de testnet o sin ETH para gas: mensaje claro, sin cobrar nada, enlaces a faucet Circle USDC (https://faucet.circle.com, elegir Base Sepolia) y faucet ETH (https://www.alchemy.com/faucets/base-sepolia)",
+  "configuracion": "cliente client/src/game/gold-config.ts + servidor api/gold.js (mismos valores); pasar a Base mainnet solo por orden del dueno cambiando chainId/RPC/contrato USDC/explorador/tesoreria en ambos + supportedChains en privy",
+  "bundle_privy": "privy-sdk-3.54.0-r2.js (anade useSendTransaction; nombre nuevo por cache inmutable)",
+  "revision_precios_0_122": {
+   "ingreso_oro_dia": {
+    "nv1": 0.78,
+    "nv10": 5.69,
+    "nv26": 7.06
+   },
+   "inconsistencia_corregida": "revivir premium costaba 5 oro al 15% de vida, peor que llevar pocion de salud (3 oro, 15%) o mayor (6 oro, 30%)",
+   "pocion_salud": {
+    "antes": 3,
+    "ahora": 2,
+    "revive_frac": 0.15,
+    "cura": 50,
+    "usdc_equiv": 0.1
+   },
+   "pocion_mayor": {
+    "antes": 6,
+    "ahora": 4,
+    "revive_frac": 0.3,
+    "cura": 120,
+    "felicidad": 20,
+    "usdc_equiv": 0.2
+   },
+   "revivir_premium": {
+    "antes_oro": 5,
+    "antes_frac": 0.15,
+    "ahora_oro": 3,
+    "ahora_frac": 0.25,
+    "usdc_equiv": 0.15,
+    "nota": "pagas conveniencia de no tener pocion, no un castigo"
+   },
+   "equipo_mas2_clasico": {
+    "antes": 12,
+    "ahora": 8,
+    "usdc_equiv": 0.4,
+    "nota": "usuario nuevo con 10 de oro ya puede comprar una pieza"
+   },
+   "equipo_mas3": {
+    "antes": 25,
+    "ahora": 18,
+    "usdc_equiv": 0.9
+   },
+   "otros_ajustes": {
+    "colmillo_suerte": "10->7",
+    "guantes_obrero": "11->8",
+    "escudo_hueso": "14->10",
+    "tambor_guerra": "12->8",
+    "caja_recursos": "10->8 (valia menos que las cajas sueltas)",
+    "caja_sorpresa": "20->15 (EV items ~11.1 oro + ~112.5 hierro)",
+    "cofre_guerra": "35->28"
+   },
+   "sin_cambio": "recursos de emergencia, festin dinamico, kit/antena, mejoras permanentes 18-28 y sumideros tardios 40-180 crecientes: compras ocasionales/permanentes, no gasto diario",
+   "tabla_final_oro_usdc": [
+    {
+     "id": "hacha_hierro",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "amuleto_chaman",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "botas_rapidas",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "collar_jefe",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "colmillo_suerte",
+     "price_gold": 7,
+     "usdc_equiv": 0.35
+    },
+    {
+     "id": "guantes_obrero",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "escudo_hueso",
+     "price_gold": 10,
+     "usdc_equiv": 0.5
+    },
+    {
+     "id": "tambor_guerra",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "hacha_guerra",
+     "price_gold": 18,
+     "usdc_equiv": 0.9
+    },
+    {
+     "id": "cetro_arcano",
+     "price_gold": 18,
+     "usdc_equiv": 0.9
+    },
+    {
+     "id": "botas_viento",
+     "price_gold": 18,
+     "usdc_equiv": 0.9
+    },
+    {
+     "id": "manto_jefe",
+     "price_gold": 18,
+     "usdc_equiv": 0.9
+    },
+    {
+     "id": "pocion_salud",
+     "price_gold": 2,
+     "usdc_equiv": 0.1
+    },
+    {
+     "id": "pocion_mayor",
+     "price_gold": 4,
+     "usdc_equiv": 0.2
+    },
+    {
+     "id": "festin_tribu",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "kit_reparacion",
+     "price_gold": 10,
+     "usdc_equiv": 0.5
+    },
+    {
+     "id": "antena_imant",
+     "price_gold": 15,
+     "usdc_equiv": 0.75
+    },
+    {
+     "id": "caja_comida",
+     "price_gold": 3,
+     "usdc_equiv": 0.15
+    },
+    {
+     "id": "caja_agua",
+     "price_gold": 3,
+     "usdc_equiv": 0.15
+    },
+    {
+     "id": "caja_energia",
+     "price_gold": 3,
+     "usdc_equiv": 0.15
+    },
+    {
+     "id": "caja_minerales",
+     "price_gold": 4,
+     "usdc_equiv": 0.2
+    },
+    {
+     "id": "banquete",
+     "price_gold": 6,
+     "usdc_equiv": 0.3
+    },
+    {
+     "id": "barril_agua",
+     "price_gold": 6,
+     "usdc_equiv": 0.3
+    },
+    {
+     "id": "caja_recursos",
+     "price_gold": 8,
+     "usdc_equiv": 0.4
+    },
+    {
+     "id": "caja_sorpresa",
+     "price_gold": 15,
+     "usdc_equiv": 0.75
+    },
+    {
+     "id": "cofre_guerra",
+     "price_gold": 28,
+     "usdc_equiv": 1.4
+    },
+    {
+     "id": "antorchas_eternas",
+     "price_gold": 18,
+     "usdc_equiv": 0.9
+    },
+    {
+     "id": "estandarte_clan",
+     "price_gold": 28,
+     "usdc_equiv": 1.4
+    },
+    {
+     "id": "cristales_luz",
+     "price_gold": 22,
+     "usdc_equiv": 1.1
+    },
+    {
+     "id": "decoracion_cueva",
+     "price_gold": 40,
+     "usdc_equiv": 2,
+     "price_growth": 1.45,
+     "max_stacks": 8
+    },
+    {
+     "id": "almacen_reforzado",
+     "price_gold": 60,
+     "usdc_equiv": 3,
+     "price_growth": 1.7,
+     "max_stacks": 5
+    },
+    {
+     "id": "sala_trofeos",
+     "price_gold": 75,
+     "usdc_equiv": 3.75,
+     "price_growth": 1.8,
+     "max_stacks": 5
+    },
+    {
+     "id": "corazon_montana",
+     "price_gold": 180,
+     "usdc_equiv": 9,
+     "price_growth": 2.2,
+     "max_stacks": 3
+    }
+   ],
+   "premium_final": {
+    "revive_gold": 3,
+    "revive_frac": 0.25,
+    "finish_train": 3,
+    "reroll_candidates": 2,
+    "reroll_missions": {
+     "daily": 3,
+     "weekly": 5
+    }
+   }
+  },
+  "anuncio_24h": "v0.122 — Comprar oro con USDC / Ya puedes comprar monedas de oro: 20 por 1 USDC, 110 por 5, 240 por 10 y 650 por 25. Por ahora en Base Sepolia testnet, con confirmación antes de firmar y oro acreditado solo tras verificar el pago. Además, pociones, revivir y equipo bajan de precio en oro."
  }
 }

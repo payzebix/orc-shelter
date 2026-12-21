@@ -1813,7 +1813,6 @@ export function Shelter({
             roomType={room?.type ?? null}
             level={room?.level ?? 0}
             workers={room ? roomWorkers(game, cell).filter((o) => orcArrived(o)).length : 0}
-            downCount={room ? roomOrcs(game, cell).filter((o) => o.down).length : 0}
             block={room ? roomStatus(game, cell).block : null}
             ruined={!!room?.ruined}
             powered={powered.has(cell)}
@@ -1868,7 +1867,7 @@ export function Shelter({
 }
 
 const CellOverlay = memo(function CellOverlay({
-  cell, cols, roomType, level, workers, downCount, block, ruined, powered,
+  cell, cols, roomType, level, workers, block, ruined, powered,
   incidentType, adjacent, candidates, lang, onTap,
 }: {
   cell: number;
@@ -1878,7 +1877,6 @@ const CellOverlay = memo(function CellOverlay({
   roomType: string | null;
   level: number;
   workers: number;
-  downCount: number;
   block: RoomBlock;
   ruined: boolean;
   powered: boolean;
@@ -1930,6 +1928,11 @@ const CellOverlay = memo(function CellOverlay({
         aria-label={t(lang, "roomCellAria", { room: roomName(lang, roomType as RoomType), level, workers, max: MAX_WORKERS }) + (ruined ? `, ${t(lang, "roomRuined").toLowerCase()}` : "") + (noPower ? t(lang, "noEnergySuffix") : "") + (incidentType ? t(lang, "incidentSuffix") : "")}
         className="absolute inset-0"
       />
+      {/* Bajo ataque (objetivo y vecinas de jefe) la plaquita con
+          el nombre de la sala se oculta para que se vea bien la
+          pelea; vuelve al terminar el incidente. La banda
+          superior de invasión se mantiene. */}
+      {!incidentType && (
       <div
         className="room-plaque pointer-events-none absolute left-1/2 top-0 flex -translate-x-1/2 items-center"
         title={roomName(lang, roomType as RoomType)}
@@ -1943,6 +1946,7 @@ const CellOverlay = memo(function CellOverlay({
           ))}
         </span>
       </div>
+      )}
       {candidates > 0 && (
         <span
           className="font-pixel px-blink pointer-events-none absolute right-1 top-7 z-20 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-[#c22e2e] px-1 text-[10px] text-white"
@@ -1972,21 +1976,8 @@ const CellOverlay = memo(function CellOverlay({
           </span>
         </span>
       )}
-      {downCount > 0 && (
-        <span className="iron-badge pointer-events-none absolute bottom-[16%] right-1 flex items-center gap-1 px-1.5 py-0.5">
-          <img
-            src={iconSprite("pocion")}
-            alt=""
-            width={16}
-            height={16}
-            className="pixelated px-blink"
-            draggable={false}
-          />
-          <span className="font-pixel cell-badge text-[#ff8fa3]">
-            {downCount === 1 ? t(lang, "downBadge") : t(lang, "downBadgeN", { n: downCount })}
-          </span>
-        </span>
-      )}
+      {/* Orco caído: solo la etiqueta CAIDO encima del orco
+          (canvas); sin cartel de sala que lo repita. */}
       {block && block !== "arruinada" && block !== "bajo_ataque" && workers > 0 && (
         <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
           <img

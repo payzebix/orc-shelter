@@ -2,9 +2,11 @@
 //
 // Login OBLIGATORIO solo con correo antes de jugar + wallet
 // embebida + sesión persistente (la partida local existente se
-// vincula a la cuenta, no se pierde). Nada de minteo ni
-// transacciones; el token de acceso identifica al jugador ante
-// el backend de referidos (api/referrals.js).
+// vincula a la cuenta, no se pierde). Sin minteo; desde v0.122
+// la wallet firma UNA transacción posible: el pago USDC de
+// testnet al comprar oro (ver gold.ts; el servidor verifica el
+// pago antes de acreditar). El token de acceso identifica al
+// jugador ante los backends de referidos y compras.
 //
 // VÍA DE LOGIN (2026-12-20, arreglo de la puerta): el formulario
 // de correo NO espera al SDK. El login por código va por la API
@@ -647,11 +649,17 @@ export function shortAddress(address: string): string {
 // bloquea la puerta ni el juego, y cada reintento remonta el
 // proveedor desde cero.
 
+type SendTransactionFn = (
+  input: { to: string; data: string; chainId: number; value?: number },
+  options?: { address?: string },
+) => Promise<{ hash: string }>;
+
 interface SdkBridge {
   ready: boolean;
   authenticated: boolean;
   address: string;
   createWallet: (() => Promise<unknown>) | null;
+  sendTransaction: SendTransactionFn | null;
   logout: (() => Promise<void>) | null;
   mountError: string | null;
 }
@@ -660,6 +668,7 @@ const sdkBridge: SdkBridge = {
   authenticated: false,
   address: "",
   createWallet: null,
+  sendTransaction: null,
   logout: null,
   mountError: null,
 };
@@ -679,6 +688,9 @@ interface PrivySdkModule {
     logout: () => Promise<void>;
   };
   useCreateWallet?: () => { createWallet?: () => Promise<unknown> } | undefined;
+  useSendTransaction?: () =>
+    | { sendTransaction?: SendTransactionFn }
+    | undefined;
   createElement: (
     type: unknown,
     props?: Record<string, unknown> | null,
@@ -733,6 +745,7 @@ function resetPrivySdk() {
   sdkBridge.authenticated = false;
   sdkBridge.address = "";
   sdkBridge.createWallet = null;
+  sdkBridge.sendTransaction = null;
   sdkBridge.logout = null;
   sdkBridge.mountError = null;
   document.getElementById("ghorzun-privy-root")?.remove();
@@ -759,6 +772,17 @@ async function mountPrivySdk(): Promise<void> {
         } catch {
           createWallet = null;
         }
+        // Firmar el pago USDC al comprar oro (v0.122). Guardado
+        // igual que createWallet: un bundle viejo sin este hook
+        // deja sendTransaction en null y la compra avisa con el
+        // detalle real en vez de tumbar el proveedor.
+        let sendTransaction: SendTransactionFn | null = null;
+        try {
+          sendTransaction =
+            privyMod.useSendTransaction?.()?.sendTransaction ?? null;
+        } catch {
+          sendTransaction = null;
+        }
         const session = sessionFromUser(privy.user);
         const address = session?.address ?? "";
         React.useEffect(() => {
@@ -766,10 +790,11 @@ async function mountPrivySdk(): Promise<void> {
           sdkBridge.authenticated = privy.authenticated;
           sdkBridge.address = address;
           sdkBridge.createWallet = createWallet;
+          sdkBridge.sendTransaction = sendTransaction;
           sdkBridge.logout = privy.logout;
           emitSdk();
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [privy.ready, privy.authenticated, address, createWallet]);
+        }, [privy.ready, privy.authenticated, address, createWallet, sendTransaction]);
         return null;
       }
 
@@ -914,4 +939,46 @@ export function ensureWallet(): Promise<PrivySession> {
     walletPromise = null;
   });
   return walletPromise;
+}
+
+/** Firma y envía una transacción con la wallet embebida (pago
+ *  USDC de testnet al comprar oro, v0.122). Privy muestra su
+ *  modal de confirmación; el juego ya mostró la vista previa y
+ *  pidió confirmación explícita antes de llegar aquí. Devuelve
+ *  el hash; acreditar el oro es trabajo del servidor tras
+ *  verificar el recibo (api/gold.js), nunca de este cliente. */
+export async function sendEmbeddedTransaction(input: {
+  to: string;
+  data: string;
+  chainId: number;
+  address: string;
+}): Promise<string> {
+  const session = await ensureWallet();
+  const address = input.address || session.address;
+  if (!address) throw new Error("wallet_not_created (sin dirección)");
+  if (
+    session.address &&
+    address.toLowerCase() !== session.address.toLowerCase()
+  )
+    throw new Error("wallet_mismatch (la wallet de la sesión es otra)");
+  const ready = await waitForSdk(
+    () =>
+      (sdkBridge.ready && sdkBridge.authenticated && !!sdkBridge.sendTransaction) ||
+      !!sdkBridge.mountError,
+    45_000,
+  );
+  if (sdkBridge.mountError)
+    throw new Error(`provider_failed: ${sdkBridge.mountError}`);
+  if (!ready || !sdkBridge.sendTransaction)
+    throw new Error(
+      "send_transaction_unavailable (el bundle de Privy cargado no expone useSendTransaction; actualiza el juego)",
+    );
+  const result = await sdkBridge.sendTransaction(
+    { to: input.to, data: input.data, chainId: input.chainId, value: 0 },
+    { address },
+  );
+  const hash = typeof result?.hash === "string" ? result.hash : "";
+  if (!/^0x[0-9a-fA-F]{64}$/.test(hash))
+    throw new Error(`bad_tx_hash: ${String(result?.hash ?? "")}`);
+  return hash;
 }

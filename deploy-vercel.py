@@ -32,12 +32,20 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # web/api/). Necesita el store privado de Vercel Blob
 # "ghorzun-referrals" conectado al proyecto (BLOB_READ_WRITE_TOKEN).
 referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referrals.js'), encoding='utf-8').read()
+# Backend de compra de oro: /api/gold verifica el pago USDC de
+# testnet on-chain antes de acreditar (fuente en api/gold.js;
+# build-web.ts la copia a web/api/). Mismo store Blob privado.
+gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
 # Bundle propio del SDK de Privy (mismo dominio, generado por
 # build-web.ts): crear la wallet ya no depende del CDN jsDelivr.
 import glob
-sdk_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/privy-sdk-*.js')))
+sdk_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/privy-sdk-*.js')),
+                   key=os.path.getmtime)
 assert sdk_files, 'falta web/privy-sdk-*.js: regenera con bun build-web.ts'
+# El mas reciente por mtime (build-web.ts borra los anteriores;
+# el nombre lleva revision: privy-sdk-3.54.0-r2.js en v0.122).
 sdk_name = os.path.basename(sdk_files[-1])
+print('privy sdk bundle', sdk_name)
 sdk_js = open(sdk_files[-1], encoding='utf-8').read()
 # cleanUrls: /docs sirve docs.html y / sirve index.html. La wallet
 # Privy no necesita páginas de callback. El bundle del SDK lleva
@@ -80,6 +88,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'version.json', 'data': version_json},
               {'file': sdk_name, 'data': sdk_js},
               {'file': 'api/referrals.js', 'data': referrals_fn},
+              {'file': 'api/gold.js', 'data': gold_fn},
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))

@@ -35,7 +35,7 @@ import {
   REBUILD_COST, REFERRAL_RATE, REFERRAL_WELCOME_GOLD_MAX, REFERRAL_WELCOME_GOLD_MIN,
   ENEMY_GOLD_DROP, FINISH_TRAIN_GOLD_COST, GOLD_UPKEEP_LV5,
   REFERRAL_WELCOME_GOLD_CHANCE, REFERRAL_WELCOME_GOLD_MAX_BONUS, REFERRAL_WELCOME_GOLD_MIN_BONUS,
-  REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
+  REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST, REVIVE_GOLD_FRAC,
   FLEE_SPEED_MULT, LOW_HEALTH_FRAC, RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC,
   ROOM_DAMAGE_CAP_FRAC, ROOM_DAMAGE_MULT,
   ROOM_HP, ROOMS, ROOM_MAX_LEVEL, SHOP,
@@ -56,7 +56,9 @@ import {
   shopDesc, shopName, statCode, statName, type Lang,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/i18n.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
-import { PRIVY_SDK_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
+import { PRIVY_SDK_BUNDLE_FILE, PRIVY_SDK_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
+// @ts-expect-error ruta absoluta al cliente del Space
+import { GOLD_PURCHASE_CONFIG } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/gold-config.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
 import { GAME_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/version.ts";
 
@@ -174,7 +176,7 @@ async function buildPrivySdkBundle(outPath: string): Promise<number> {
   };
   const entry = join(cacheDir, "entry.js");
   await writeFile(entry, [
-    `export { PrivyProvider, usePrivy, useCreateWallet } from "${CDN}/npm/@privy-io/react-auth@${PRIVY_SDK_VERSION}/+esm";`,
+    `export { PrivyProvider, usePrivy, useCreateWallet, useSendTransaction } from "${CDN}/npm/@privy-io/react-auth@${PRIVY_SDK_VERSION}/+esm";`,
     `export { createElement, Component, useEffect } from "${REACT}";`,
     `export { createRoot } from "${RDOM_CLIENT}";`,
     "",
@@ -204,7 +206,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts", "roomImages.ts", "version.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts", "gold.ts", "gold-config.ts", "roomImages.ts", "version.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
@@ -429,8 +431,9 @@ createRoot(rootEl).render(
     <link rel="icon" href="${favicon}" />
     <title>Ghorzun</title>
     <!-- Privy SDK: bundle propio mismo-dominio
-         (privy-sdk-${PRIVY_SDK_VERSION}.js), cargado solo para crear
-         la wallet embebida. Sin CDN ni import map. -->
+         (${PRIVY_SDK_BUNDLE_FILE}), cargado solo para crear
+         la wallet embebida y firmar el pago USDC de testnet
+         al comprar oro. Sin CDN ni import map. -->
     <style>${css}</style>
   </head>
   <body>
@@ -468,6 +471,10 @@ createRoot(rootEl).render(
   await mkdir(join(OUT_DIR, "api"), { recursive: true });
   await cp(join(ROOT, "api", "referrals.js"), join(OUT_DIR, "api", "referrals.js"));
   console.log(`OK ${join(OUT_DIR, "api", "referrals.js")}: función de referidos copiada`);
+  // 7b2. Backend de compra de oro: /api/gold verifica el pago
+  // USDC on-chain antes de acreditar (idempotente por hash).
+  await cp(join(ROOT, "api", "gold.js"), join(OUT_DIR, "api", "gold.js"));
+  console.log(`OK ${join(OUT_DIR, "api", "gold.js")}: función de compra de oro copiada`);
 
   // 7c. Bundle propio del SDK de Privy (mismo dominio): cierre
   // estático del +esm de jsDelivr empaquetado con bun en UN
@@ -477,7 +484,16 @@ createRoot(rootEl).render(
   // en 90 s). Los chunks dinámicos (modal/conectores, no usados
   // en este flujo headless) quedan externos: incluirlos inflaba
   // el bundle a ~20 MB.
-  const sdkPath = join(OUT_DIR, `privy-sdk-${PRIVY_SDK_VERSION}.js`);
+  // Nombre con revisión (r2 añade useSendTransaction): la caché
+  // es inmutable, así que el contenido nuevo necesita nombre
+  // nuevo. Se borran los bundles anteriores para que el
+  // despliegue suba solo el vigente.
+  const { readdir } = await import("node:fs/promises");
+  for (const f of await readdir(OUT_DIR)) {
+    if (/^privy-sdk-.*\.js$/.test(f) && f !== PRIVY_SDK_BUNDLE_FILE)
+      await rm(join(OUT_DIR, f), { force: true });
+  }
+  const sdkPath = join(OUT_DIR, PRIVY_SDK_BUNDLE_FILE);
   const sdkBytes = await buildPrivySdkBundle(sdkPath);
   console.log(`OK ${sdkPath}: ${sdkBytes} bytes (SDK Privy ${PRIVY_SDK_VERSION} mismo-dominio)`);
 
@@ -532,6 +548,7 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
   { id: "orcs", en: "Orcs & stats", es: "Orcos y stats" },
   { id: "training", en: "Training & library", es: "Entrenamiento y biblioteca" },
   { id: "items", en: "Shop & market", es: "Tienda y mercado" },
+  { id: "buy-gold", en: "Buy gold (USDC)", es: "Comprar oro (USDC)" },
   { id: "enemies", en: "Enemies", es: "Enemigos" },
   { id: "missions", en: "Quests", es: "Misiones" },
   { id: "offline", en: "Offline", es: "Sin conexión" },
@@ -877,12 +894,12 @@ function docsBody(lang: Lang): string {
         return [`${fmt(lang, r.chance, 0)}%`, prize[r.prize][lang], fmt(lang, r.value, 0)];
       })),
     p(T(lang,
-      `The <b>Mystery Crate</b> costs ${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 390, 0)} gold and it converts scarce gold into gear, potions, resources and iron (direct iron averages 112.5; the rest is worth roughly 15 gold at shop prices). The table is also shown on its shop card. It is still a gamble, and nothing in it can be sold back for gold. Resource crates cannot be bought when that storage is already full; any overflow over the cap converts to iron at ${fmt(lang, OVERFLOW_GOLD_RATE * 100, 0)}% of the base market price instead of being lost. The Supply Crate adds food, water and energy at once, and the War Chest always gives a superior +3 gear piece, a Greater Potion and 100–300 iron.`,
-      `La <b>Caja sorpresa</b> cuesta ${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 390, 0)} de oro y convierte oro escaso en equipo, pociones, recursos y hierro (el hierro directo promedia 112,5; el resto vale unos 15 de oro a precios de tienda). La tabla también se ve en su tarjeta de la tienda. Sigue siendo una apuesta, y nada de lo que trae se puede revender por oro. Las cajas de recursos no se pueden comprar con ese almacenamiento ya lleno; lo que exceda el tope se convierte en hierro al ${fmt(lang, OVERFLOW_GOLD_RATE * 100, 0)}% del precio base de mercado en vez de perderse. La Caja de provisiones suma comida, agua y energía de una vez, y el Cofre de guerra siempre da una pieza de equipo superior +3, una Poción mayor y 100–300 de hierro.`)),
-    `<h3>${T(lang, "Prices in v0.112 (two coins)", "Precios en v0.112 (dos monedas)")}</h3>`,
+      `The <b>Mystery Crate</b> costs ${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 390, 0)} gold and it converts scarce gold into gear, potions, resources and iron (direct iron averages 112.5; the rest is worth roughly 11.1 gold at shop prices). The table is also shown on its shop card. It is still a gamble, and nothing in it can be sold back for gold. Resource crates cannot be bought when that storage is already full; any overflow over the cap converts to iron at ${fmt(lang, OVERFLOW_GOLD_RATE * 100, 0)}% of the base market price instead of being lost. The Supply Crate adds food, water and energy at once, and the War Chest always gives a superior +3 gear piece, a Greater Potion and 100–300 iron.`,
+      `La <b>Caja sorpresa</b> cuesta ${fmt(lang, SHOP.find((i) => i.id === "caja_sorpresa")?.price ?? 390, 0)} de oro y convierte oro escaso en equipo, pociones, recursos y hierro (el hierro directo promedia 112,5; el resto vale unos 11,1 de oro a precios de tienda). La tabla también se ve en su tarjeta de la tienda. Sigue siendo una apuesta, y nada de lo que trae se puede revender por oro. Las cajas de recursos no se pueden comprar con ese almacenamiento ya lleno; lo que exceda el tope se convierte en hierro al ${fmt(lang, OVERFLOW_GOLD_RATE * 100, 0)}% del precio base de mercado en vez de perderse. La Caja de provisiones suma comida, agua y energía de una vez, y el Cofre de guerra siempre da una pieza de equipo superior +3, una Poción mayor y 100–300 de hierro.`)),
+    `<h3>${T(lang, "Prices in v0.122 (gold review)", "Precios en v0.122 (revisión en oro)")}</h3>`,
     p(T(lang,
-      `The shop is paid in <b>gold</b> at scarce-gold prices: health potion 3, +2 gear 10–14, +3 gear 25, resource crates 3–10, Mystery Crate 20, War Chest 35, permanent upgrades 18–28 and late-game decorations 40–180 with rising prices. The market pays <b>iron</b> only, so there is <b>no arbitrage</b>: nothing bought with gold can be sold back for gold, and resource crates cost gold while their contents resell only for iron. Premium gold services: revive without a potion ${REVIVE_GOLD_COST}, finish a training/study session instantly ${FINISH_TRAIN_GOLD_COST}, re-roll radio candidates ${REROLL_CANDIDATES_GOLD_COST}, re-roll quests ${REROLL_MISSIONS_GOLD_COST.daily} (daily) / ${REROLL_MISSIONS_GOLD_COST.weekly} (weekly) — claimed quests stay claimed.`,
-      `La tienda se paga en <b>oro</b> a precios de oro escaso: poción de salud 3, equipo +2 10–14, equipo +3 25, cajas de recursos 3–10, Caja sorpresa 20, Cofre de guerra 35, mejoras permanentes 18–28 y decoraciones de partida avanzada 40–180 con precio creciente. El mercado paga solo <b>hierro</b>, así que <b>no hay arbitraje</b>: nada comprado con oro se revende por oro, y las cajas de recursos cuestan oro mientras su contenido solo se revende por hierro. Servicios premium en oro: revivir sin poción ${REVIVE_GOLD_COST}, terminar una sesión de entrenamiento/estudio al instante ${FINISH_TRAIN_GOLD_COST}, re-tirar candidatos de radio ${REROLL_CANDIDATES_GOLD_COST}, re-tirar misiones ${REROLL_MISSIONS_GOLD_COST.daily} (diarias) / ${REROLL_MISSIONS_GOLD_COST.weekly} (semanales): las ya reclamadas se quedan reclamadas.`)),
+      `The shop is paid in <b>gold</b> at scarce-gold prices, reviewed in v0.122 against gold income (~0.78/day at level 1, ~5.69 at level 10, ~7.06 at level 26) and the USDC price (1 gold = 0.05 USDC): health potion 2 (revives at 15%), greater potion 4 (revives at 30%), +2 gear 7–10 (classic +2 is 8, so a new player with 10 gold can already buy one piece), +3 gear 18, resource crates 3–8, Mystery Crate 15, War Chest 28, permanent upgrades 18–28 and late-game decorations 40–180 with rising prices. The full gold/USDC table is in Buy gold (USDC). The market pays <b>iron</b> only, so there is <b>no arbitrage</b>: nothing bought with gold can be sold back for gold, and resource crates cost gold while their contents resell only for iron. Premium gold services: revive without a potion ${REVIVE_GOLD_COST} (back at ${fmt(lang, REVIVE_GOLD_FRAC * 100, 0)}% health — convenience pricing: cheaper than carrying a greater potion, better than the old 5 gold at 15%), finish a training/study session instantly ${FINISH_TRAIN_GOLD_COST}, re-roll radio candidates ${REROLL_CANDIDATES_GOLD_COST}, re-roll quests ${REROLL_MISSIONS_GOLD_COST.daily} (daily) / ${REROLL_MISSIONS_GOLD_COST.weekly} (weekly) — claimed quests stay claimed.`,
+      `La tienda se paga en <b>oro</b> a precios de oro escaso, revisados en v0.122 contra el ingreso de oro (~0,78/día en nivel 1, ~5,69 en nivel 10, ~7,06 en nivel 26) y el precio USDC (1 oro = 0,05 USDC): poción de salud 2 (revive al 15%), poción mayor 4 (revive al 30%), equipo +2 7–10 (el +2 clásico cuesta 8, así un jugador nuevo con 10 de oro ya puede comprar una pieza), equipo +3 18, cajas de recursos 3–8, Caja sorpresa 15, Cofre de guerra 28, mejoras permanentes 18–28 y decoraciones de partida avanzada 40–180 con precio creciente. La tabla completa oro/USDC está en Comprar oro (USDC). El mercado paga solo <b>hierro</b>, así que <b>no hay arbitraje</b>: nada comprado con oro se revende por oro, y las cajas de recursos cuestan oro mientras su contenido solo se revende por hierro. Servicios premium en oro: revivir sin poción ${REVIVE_GOLD_COST} (vuelve al ${fmt(lang, REVIVE_GOLD_FRAC * 100, 0)}% de vida; precio de conveniencia: más barato que llevar una poción mayor y mejor que los antiguos 5 de oro al 15%), terminar una sesión de entrenamiento/estudio al instante ${FINISH_TRAIN_GOLD_COST}, re-tirar candidatos de radio ${REROLL_CANDIDATES_GOLD_COST}, re-tirar misiones ${REROLL_MISSIONS_GOLD_COST.daily} (diarias) / ${REROLL_MISSIONS_GOLD_COST.weekly} (semanales): las ya reclamadas se quedan reclamadas.`)),
     `<h3>${T(lang, "Market (selling)", "Mercado (vender)")}</h3>`,
     p(T(lang,
       `You can sell food, water, energy and minerals for <b>iron coins</b>. Each price moves every hour within ±${fmt(lang, MARKET_FLUCTUATION * 100, 0)}% of its base (table in Resources) and the market shows the trend versus last hour: sell minerals on a green hour, not a red one. Selling is instant and there is no fee, but you cannot buy resources back at the market — only shop crates — and selling food/water you still need is the fastest way to starve the tribe. Minerals are the best export: base ${fmt(lang, MARKET_BASE.minerales)} iron each, up to ${fmt(lang, MARKET_BASE.minerales * (1 + MARKET_FLUCTUATION))} on a good hour.`,
@@ -1167,12 +1184,12 @@ function docsBody(lang: Lang): string {
         "<b>Dónde:</b> la pantalla de inicio al abrir el juego: escribe tu correo, toca ENVIAR CÓDIGO, luego escribe el código de 6 dígitos de tu bandeja y toca VERIFICAR Y CONECTAR. La sesión persiste, así que solo lo haces una vez por dispositivo. Tu perfil (avatar, arriba a la izquierda) y Configuración (engranaje) muestran tu cuenta y el botón CERRAR SESIÓN, que te devuelve a la pantalla de inicio."),
       T(lang, "<b>What it does:</b> email login/registration, embedded wallet address, a persistent session and your identity for the invite system (see Invites &amp; referrals). Your save (one per account) and username are linked to the account, and the profile shows the shortened wallet address and the network (Base Sepolia). If the session check fails, the sign-in screen says so with the real error detail and a RETRY button above the form instead of trapping you. If the session is created but the embedded wallet does not appear (create-on-login can miss), the game creates it explicitly via the SDK create-wallet hook with bounded retries and surfaces Privy's real error if it is rejected.",
         "<b>Qué hace:</b> inicio de sesión/registro con correo, dirección de wallet embebida, sesión persistente y tu identidad para el sistema de invitaciones (ver Invitaciones y referidos). Tu partida (una por cuenta) y tu nombre de usuario se vinculan a la cuenta, y el perfil muestra la wallet abreviada y la red (Base Sepolia). Si la comprobación de sesión falla, la pantalla de inicio lo dice con el detalle real del error y un botón REINTENTAR encima del formulario, en vez de dejarte atrapado. Si la sesión se crea pero la wallet embebida no aparece (la creación al login puede fallar), el juego la crea explícitamente con el hook de creación del SDK, con reintentos acotados, y muestra el error real de Privy si lo rechaza."),
-      T(lang, "<b>What it does not do:</b> no minting, no transactions, no purchases. Gold, resources and production stay exactly as they are — the game economy is untouched, and testnet assets have no real value.",
-        "<b>Qué no hace:</b> sin minteo, sin transacciones, sin compras. El oro, los recursos y la producción quedan exactamente igual: la economía del juego no se toca, y los activos de testnet no tienen valor real."),
+      T(lang, "<b>What it does not do:</b> no minting and no real-money purchases. Since v0.122 the only transaction it can sign is the <b>testnet USDC payment when you buy gold</b> (see Buy gold), always after your explicit confirmation; testnet assets have no real value.",
+        "<b>Qué no hace:</b> sin minteo y sin compras con dinero real. Desde v0.122 la única transacción que puede firmar es el <b>pago USDC de testnet al comprar oro</b> (ver Comprar oro), siempre tras tu confirmación explícita; los activos de testnet no tienen valor real."),
       T(lang, "<b>Not optional:</b> without a Privy session the game does not start. That account is what makes invite codes, welcome boxes and the 5% referral iron work across devices.",
         "<b>No es opcional:</b> sin sesión de Privy el juego no arranca. Esa cuenta es lo que hace que los códigos de invitación, las cajas de bienvenida y el 5% de hierro de referidos funcionen entre dispositivos."),
-      T(lang, "<b>Under the hood (sign-in route, fixed 2026-12-20):</b> the email form shows <b>right away</b> and the code is sent/verified through Privy's <b>passwordless REST API</b> (auth.privy.io) directly — no SDK has to load first, and your saved session is checked in the background the same way. The official SDK (@privy-io/react-auth 3.54.0) is loaded <b>only in the background, only if your account has no embedded wallet yet</b>, because creating that wallet needs Privy's secure iframe; it retries by remounting from scratch and never blocks the gate or the game. Since 2026-12-20 (late) it ships as <b>our own bundle served from the game's domain</b> (privy-sdk-3.54.0.js, ~2.5 MB minified / ~745 KB gzip, one request, immutable cache, preloaded while your code travels to your inbox): loading it from the jsDelivr CDN meant 124 chained module requests that on a real phone never reached ready within 90 s (privy_sdk_not_ready), and waiting for it before showing the form is what had left the gate stuck on “CHECKING YOUR SESSION…” with a provider crash (reading 'createWallet'). If anything fails, the gate and the profile show the real error detail and RETRY truly re-checks the session / remounts the wallet creation.",
-        "<b>Por dentro (vía de inicio, arreglada el 2026-12-20):</b> el formulario de correo se muestra <b>al instante</b> y el código se envía/verifica por la <b>API REST passwordless</b> de Privy (auth.privy.io) directamente: ningún SDK tiene que cargar antes, y tu sesión guardada se comprueba en segundo plano igual. El SDK oficial (@privy-io/react-auth 3.54.0) se carga <b>solo en segundo plano y solo si tu cuenta aún no tiene wallet embebida</b>, porque crear esa wallet necesita el iframe seguro de Privy; reintenta remontando desde cero y nunca bloquea la puerta ni el juego. Desde el 2026-12-20 (noche) va como <b>bundle propio servido desde el dominio del juego</b> (privy-sdk-3.54.0.js, ~2,5 MB minificado / ~745 KB gzip, una sola petición, caché inmutable, precargado mientras tu código viaja al correo): cargarlo del CDN jsDelivr eran 124 peticiones de módulos en cadena que en un teléfono real no llegaban a ready ni en 90 s (privy_sdk_not_ready), y esperarlo antes de mostrar el formulario es lo que había dejado la puerta en «COMPROBANDO TU SESIÓN…» con un crash del proveedor (reading 'createWallet'). Si algo falla, la puerta y el perfil muestran el detalle real del error y REINTENTAR vuelve a comprobar la sesión / remonta la creación de la wallet de verdad."),
+      T(lang, "<b>Under the hood (sign-in route, fixed 2026-12-20):</b> the email form shows <b>right away</b> and the code is sent/verified through Privy's <b>passwordless REST API</b> (auth.privy.io) directly — no SDK has to load first, and your saved session is checked in the background the same way. The official SDK (@privy-io/react-auth 3.54.0) is loaded <b>only in the background, only if your account has no embedded wallet yet or to sign a gold purchase</b>, because creating that wallet and signing need Privy's secure iframe; it retries by remounting from scratch and never blocks the gate or the game. Since 2026-12-20 (late) it ships as <b>our own bundle served from the game's domain</b> (privy-sdk-3.54.0-r2.js since v0.122, ~2.5 MB minified / ~745 KB gzip, one request, immutable cache, preloaded while your code travels to your inbox): loading it from the jsDelivr CDN meant 124 chained module requests that on a real phone never reached ready within 90 s (privy_sdk_not_ready), and waiting for it before showing the form is what had left the gate stuck on “CHECKING YOUR SESSION…” with a provider crash (reading 'createWallet'). If anything fails, the gate and the profile show the real error detail and RETRY truly re-checks the session / remounts the wallet creation.",
+        "<b>Por dentro (vía de inicio, arreglada el 2026-12-20):</b> el formulario de correo se muestra <b>al instante</b> y el código se envía/verifica por la <b>API REST passwordless</b> de Privy (auth.privy.io) directamente: ningún SDK tiene que cargar antes, y tu sesión guardada se comprueba en segundo plano igual. El SDK oficial (@privy-io/react-auth 3.54.0) se carga <b>solo en segundo plano y solo si tu cuenta aún no tiene wallet embebida o para firmar una compra de oro</b>, porque crear esa wallet y firmar necesitan el iframe seguro de Privy; reintenta remontando desde cero y nunca bloquea la puerta ni el juego. Desde el 2026-12-20 (noche) va como <b>bundle propio servido desde el dominio del juego</b> (privy-sdk-3.54.0-r2.js desde v0.122, ~2,5 MB minificado / ~745 KB gzip, una sola petición, caché inmutable, precargado mientras tu código viaja al correo): cargarlo del CDN jsDelivr eran 124 peticiones de módulos en cadena que en un teléfono real no llegaban a ready ni en 90 s (privy_sdk_not_ready), y esperarlo antes de mostrar el formulario es lo que había dejado la puerta en «COMPROBANDO TU SESIÓN…» con un crash del proveedor (reading 'createWallet'). Si algo falla, la puerta y el perfil muestran el detalle real del error y REINTENTAR vuelve a comprobar la sesión / remonta la creación de la wallet de verdad."),
       T(lang, "<b>Fixed on 2026-12-20:</b> CONNECT WALLET failed with “Privy could not connect” because jsDelivr's +esm bundles resolve each package's peer dependencies separately, so the SDK closure loaded six extra copies of React (18.2.0–19.2.4) besides Privy's 19.3.1, and the provider crashed while rendering before ever becoming ready; Privy's own login modal also would not render from the CDN (its lazy screens bundle their own internal context and stay empty). That was first fixed with an import map unifying React on 19.3.1 plus the game's own email-code UI (headless Privy) instead of their modal; the definitive fix (same night) bundles the SDK's static closure into one same-domain file with a single React copy inside, so no CDN and no import map are involved in creating your wallet. Installing the SDK as an npm dependency of the game was measured and rejected (tree over the 500-package approval limit, transitive conflicts), which is why the bundle is generated at build time from the pinned +esm closure. Verified in a browser against Privy's real API: the provider initializes, sending a code answers 200, and a wrong code returns invalid_credentials. If connecting ever fails again, the panel shows the real error detail (Privy code/message) instead of a generic message.",
         "<b>Arreglado el 2026-12-20:</b> CONECTAR WALLET fallaba con «Privy no pudo conectar» porque los bundles +esm de jsDelivr resuelven las dependencias peer de cada paquete por separado, así que el cierre del SDK cargaba seis copias extra de React (18.2.0–19.2.4) además de la 19.3.1 de Privy, y el proveedor explotaba al renderizar sin llegar nunca a estar listo; el modal de login de Privy tampoco renderizaba desde el CDN (sus pantallas diferidas empaquetan su propio contexto interno y quedan vacías). Eso se arregló primero con un import map que unificaba React en 19.3.1 y la UI propia del juego de correo + código (Privy headless) en vez de su modal; el arreglo definitivo (esa misma noche) empaqueta el cierre estático del SDK en un solo archivo del mismo dominio con una única copia de React dentro, sin CDN ni import map para crear tu wallet. Instalar el SDK como dependencia npm del juego se midió y se descartó (árbol sobre el límite de 500 paquetes por aprobación, conflictos transitivos), por eso el bundle se genera en tiempo de build desde el cierre +esm fijado. Verificado en navegador contra la API real de Privy: el proveedor inicializa, enviar un código responde 200 y un código erróneo devuelve invalid_credentials. Si conectar volviera a fallar, el panel muestra el detalle real del error (código/mensaje de Privy) en vez de un mensaje genérico."),
       T(lang, "<b>Fixed on 2026-12-21 (wallet never created):</b> the REST email session was mirrored into the SDK's storage keys as a <b>raw token</b>, but the SDK's storage adapter writes values with JSON.stringify and reads them with JSON.parse — parsing a raw JWT throws, so the provider died while initializing and never reached ready+authenticated (privy_sdk_not_ready, 45 s), even with the same-domain bundle. The session is now mirrored in the SDK's exact format (JSON, legacy + per-user keys, active user, privy access token) and re-synced before the provider mounts, so an affected phone repairs itself on open with no new sign-in; no server-side wallet creation or app secret was needed. Until the wallet exists the profile honestly says “Session active · wallet pending” instead of “Wallet connected”, and the timeout detail now reports ready/authenticated state.",
@@ -1199,6 +1216,56 @@ function docsBody(lang: Lang): string {
     ]),
   ].join(""));
 
+
+  // ------------------------------------------------- comprar oro USDC
+  const goldCfg = GOLD_PURCHASE_CONFIG;
+  const usdcEq = (gold: number) => fmt(lang, gold * goldCfg.pricePerGoldUsdc, 2);
+  const buyGoldSec = sec("buy-gold", T(lang, "Buy gold with USDC (v0.122, testnet)", "Comprar oro con USDC (v0.122, testnet)"), [
+    p(T(lang,
+      `Since v0.122 you can <b>buy gold coins with USDC</b> in the shop's <b>BUY GOLD</b> panel, at <b>1 gold = ${fmt(lang, goldCfg.pricePerGoldUsdc)} USDC</b>. For now it runs on <b>${goldCfg.networkName} testnet</b> (chainId ${goldCfg.chainId}): test USDC with no real value, paid from your <b>Privy embedded wallet</b> to the owner's treasury wallet. Nothing is charged until you see the preview (package, USDC amount, network and treasury) and explicitly confirm and sign; Privy shows its own confirmation too. Mainnet is <b>not</b> enabled.`,
+      `Desde v0.122 puedes <b>comprar monedas de oro con USDC</b> en el panel <b>COMPRAR ORO</b> de la tienda, a <b>1 oro = ${fmt(lang, goldCfg.pricePerGoldUsdc)} USDC</b>. Por ahora funciona en <b>${goldCfg.networkName} testnet</b> (chainId ${goldCfg.chainId}): USDC de prueba sin valor real, pagado desde tu <b>wallet embebida Privy</b> a la wallet tesorería del dueño. No se cobra nada hasta que ves la vista previa (paquete, monto USDC, red y tesorería) y confirmas y firmas explícitamente; Privy muestra además su propia confirmación. Mainnet <b>no</b> está activado.`)),
+    table(
+      [T(lang, "Package", "Paquete"), T(lang, "Price", "Precio"), T(lang, "Bonus", "Extra"), T(lang, "USDC per gold", "USDC por oro")],
+      goldCfg.packages.map((pkg) => [
+        `<b>${fmt(lang, pkg.gold, 0)} ${T(lang, "gold", "oro")}</b>`,
+        `${fmt(lang, pkg.usdc, 0)} USDC`,
+        pkg.bonusPct > 0 ? `+${fmt(lang, pkg.bonusPct, 0)}%` : "—",
+        fmt(lang, pkg.usdc / pkg.gold, 4),
+      ])),
+    `<h3>${T(lang, "How verification works (gold only after the server checks)", "Cómo funciona la verificación (oro solo tras comprobar el servidor)")}</h3>`,
+    ul([
+      T(lang, "You pick a package, confirm the preview and sign the USDC transfer with Privy. The game waits for the on-chain receipt.",
+        "Eliges un paquete, confirmas la vista previa y firmas la transferencia USDC con Privy. El juego espera el recibo on-chain."),
+      T(lang, "The server (<b>/api/gold</b> on the game's deployment, identity from your verified Privy token) checks the transaction itself: <b>successful receipt</b>, the <b>official USDC contract</b> on Base Sepolia, <b>destination = treasury</b>, the <b>exact package amount</b>, a matching Transfer event, and <b>sender = your account's embedded wallet</b> (read from Privy, never from the request). Only then is the purchase recorded and the gold credited to your game.",
+        "El servidor (<b>/api/gold</b> en el despliegue del juego, identidad desde tu token Privy verificado) comprueba la transacción: <b>recibo exitoso</b>, el <b>contrato USDC oficial</b> de Base Sepolia, <b>destino = tesorería</b>, el <b>monto exacto del paquete</b>, un evento Transfer coincidente y <b>remitente = la wallet embebida de tu cuenta</b> (leída de Privy, nunca de la petición). Solo entonces se registra la compra y se acredita el oro a tu partida."),
+      T(lang, "<b>Idempotent by transaction hash:</b> the same hash can never credit twice — the server stores the purchase by hash and your save notes the hashes already applied. If verification fails, nothing is credited and the panel shows the real error with the transaction hash for support, plus a retry button. Closing the game after signing loses nothing: the pending payment is verified when you return.",
+        "<b>Idempotente por hash de transacción:</b> el mismo hash nunca acredita dos veces; el servidor guarda la compra por hash y tu partida anota los hashes ya aplicados. Si la verificación falla, no se acredita nada y el panel muestra el error real con el hash de la transacción para soporte, más un botón de reintento. Cerrar el juego tras firmar no pierde nada: el pago pendiente se verifica al volver."),
+      T(lang, "Your <b>purchase history</b> (date, package, USDC and shortened hash linked to the Base Sepolia explorer) lives in the same panel. Bought gold is normal game gold: it <b>cannot be transferred</b> to another player or <b>converted back</b> to USDC.",
+        "Tu <b>historial de compras</b> (fecha, paquete, USDC y hash abreviado con enlace al explorador de Base Sepolia) vive en el mismo panel. El oro comprado es oro normal del juego: <b>no se transfiere</b> a otro jugador ni se <b>convierte de vuelta</b> a USDC."),
+      T(lang, `No test USDC or no ETH for gas? Nothing is charged and the panel links the faucets: <a href="${goldCfg.usdcFaucetUrl}">Circle USDC faucet</a> (choose Base Sepolia) and <a href="${goldCfg.ethFaucetUrl}">Base Sepolia ETH faucet</a>. Your wallet balance (USDC and ETH) is shown in the panel before you buy.`,
+        `¿Sin USDC de prueba o sin ETH para el gas? No se cobra nada y el panel enlaza los faucets: <a href="${goldCfg.usdcFaucetUrl}">faucet USDC de Circle</a> (elige Base Sepolia) y <a href="${goldCfg.ethFaucetUrl}">faucet ETH de Base Sepolia</a>. Tu saldo de wallet (USDC y ETH) se muestra en el panel antes de comprar.`),
+    ]),
+    `<h3>${T(lang, "Shop prices in gold and USDC equivalent (v0.122)", "Precios de la tienda en oro y equivalente USDC (v0.122)")}</h3>`,
+    p(T(lang,
+      `Reviewed against gold income (~0.78/day at level 1, ~5.69 at level 10, ~7.06 at level 26) and 1 gold = ${fmt(lang, goldCfg.pricePerGoldUsdc)} USDC. The inconsistency fixed in v0.122: reviving without a potion cost 5 gold at 15% health — worse than carrying a health potion. Now: <b>health potion 2 gold</b> (revives at 15%, +50 health), <b>revive premium ${REVIVE_GOLD_COST} gold</b> (back at ${fmt(lang, REVIVE_GOLD_FRAC * 100, 0)}%, paying for convenience), <b>greater potion 4 gold</b> (revives at 30%, +120 health and +20 happiness). Classic <b>+2 gear dropped 12 → 8 gold</b> (a new player starts with 10) and <b>+3 gear 25 → 18</b>.`,
+      `Revisados contra el ingreso de oro (~0,78/día en nivel 1, ~5,69 en nivel 10, ~7,06 en nivel 26) y 1 oro = ${fmt(lang, goldCfg.pricePerGoldUsdc)} USDC. La inconsistencia corregida en v0.122: revivir sin poción costaba 5 de oro al 15% de vida, peor compra que llevar una poción de salud. Ahora: <b>poción de salud 2 de oro</b> (revive al 15%, +50 de salud), <b>revivir premium ${REVIVE_GOLD_COST} de oro</b> (vuelve al ${fmt(lang, REVIVE_GOLD_FRAC * 100, 0)}%, pagas la conveniencia), <b>poción mayor 4 de oro</b> (revive al 30%, +120 de salud y +20 de felicidad). El <b>equipo +2 clásico bajó 12 → 8 de oro</b> (un jugador nuevo empieza con 10) y el <b>+3 de 25 → 18</b>.`)),
+    table(
+      [T(lang, "Item / service", "Ítem / servicio"), T(lang, "Gold", "Oro"), T(lang, "USDC equivalent", "Equivalente USDC")],
+      [
+        ...SHOP.map((i) => [
+          `<b>${esc(shopName(lang, i.id))}</b>${i.priceGrowth ? ` ${T(lang, `(rising, max ${i.maxStacks})`, `(creciente, máx. ${i.maxStacks})`)}` : ""}`,
+          i.id === "festin_tribu"
+            ? T(lang, "4 + 1 per 8 orcs", "4 + 1 por cada 8 orcos")
+            : fmt(lang, i.price, 0),
+          i.id === "festin_tribu" ? "—" : usdcEq(i.price),
+        ]),
+        [T(lang, "<b>Revive without potion (premium)</b>", "<b>Revivir sin poción (premium)</b>"), fmt(lang, REVIVE_GOLD_COST, 0), usdcEq(REVIVE_GOLD_COST)],
+        [T(lang, "<b>Finish training/study instantly</b>", "<b>Terminar entrenamiento/estudio al instante</b>"), fmt(lang, FINISH_TRAIN_GOLD_COST, 0), usdcEq(FINISH_TRAIN_GOLD_COST)],
+        [T(lang, "<b>Re-roll radio candidates</b>", "<b>Re-tirar candidatos de radio</b>"), fmt(lang, REROLL_CANDIDATES_GOLD_COST, 0), usdcEq(REROLL_CANDIDATES_GOLD_COST)],
+        [T(lang, "<b>Re-roll quests (daily / weekly)</b>", "<b>Re-tirar misiones (diarias / semanales)</b>"), `${REROLL_MISSIONS_GOLD_COST.daily} / ${REROLL_MISSIONS_GOLD_COST.weekly}`, `${usdcEq(REROLL_MISSIONS_GOLD_COST.daily)} / ${usdcEq(REROLL_MISSIONS_GOLD_COST.weekly)}`],
+      ]),
+  ].join(""));
+
   const faqSec = sec("faq", T(lang, "Frequently asked questions", "Preguntas frecuentes"),
     faqItems.map(([q, a]) =>
       `<details><summary>${esc(q)}</summary><p>${a}</p></details>`).join(""));
@@ -1211,7 +1278,7 @@ function docsBody(lang: Lang): string {
     <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
       "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
   </div>`;
-  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${privySec}${referralsSec}${faqSec}
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${privySec}${referralsSec}${buyGoldSec}${faqSec}
   <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
   <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
     "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;
