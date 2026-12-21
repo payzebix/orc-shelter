@@ -1,5 +1,5 @@
 // Fondos completos de sala (2026-12-21): una imagen pixel art
-// neo-retro 16-bit por tipo de sala (13) + roca sin excavar,
+// neo-retro 16-bit por tipo de sala (14) + roca sin excavar,
 // generadas como láminas y recortadas a webp de ~512px (~38 KB
 // cada una, ver ~/workspace/orc-shelter/designs/room-sheets/).
 // Sustituyen el collage de props sueltos que se veía borroso en
@@ -25,11 +25,12 @@ import entrenamiento from "../assets/rooms/entrenamiento.webp";
 import biblioteca from "../assets/rooms/biblioteca.webp";
 import enfermeria from "../assets/rooms/enfermeria.webp";
 import almacen from "../assets/rooms/almacen.webp";
+import fundicion from "../assets/rooms/fundicion.webp";
 import roca from "../assets/rooms/roca.webp";
 
 export const ROOM_BG_URL: Record<RoomType, string> = {
   cocina, destileria, generador, dormitorio, mina, forja, taller,
-  radio, granja, entrenamiento, biblioteca, enfermeria, almacen,
+  radio, granja, entrenamiento, biblioteca, enfermeria, almacen, fundicion,
 };
 export const ROCK_BG_URL = roca;
 

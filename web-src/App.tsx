@@ -51,12 +51,14 @@ function persistGame(state: string) {
   }
 }
 import {
-BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
+FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
 REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
 RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
 SHOP, STATS, acceptCandidate, addGold, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
-demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
+demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
+buildGoldCost, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
@@ -95,10 +97,10 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  DAILY_GOLD_CAP, boughtTodayPackageIds, clearPendingGoldPurchase,
+  clearPendingGoldPurchase,
   confirmGoldApplied, estimateTransferGasWei, explorerTxUrl,
-  fetchGoldHistory, fetchWalletBalances, goldBoughtToday,
-  loadPendingGoldPurchase, nextUtcResetMs, payGoldPackage,
+  fetchGoldHistory, fetchWalletBalances,
+  loadPendingGoldPurchase, payGoldPackage,
   registerGoldIntent, syncGoldBalance, verifyGoldPurchase,
   waitForReceipt,
   type GoldPurchase,
@@ -1169,7 +1171,7 @@ export function App() {
     let fire = 0, hum = 0, water = 0;
     game.cells.forEach((room, i) => {
       if (!room || roomWorkers(game, i).length === 0) return;
-      if (room.type === "forja" || room.type === "cocina") fire = Math.min(1, fire + 0.6);
+      if (room.type === "forja" || room.type === "cocina" || room.type === "fundicion") fire = Math.min(1, fire + 0.6);
       if (room.type === "generador") hum = 1;
       if (room.type === "destileria") water = 1;
     });
@@ -1487,6 +1489,10 @@ export function App() {
   const firstEmpty = game.cells.findIndex((r) => r === null);
   const roomBlockValues = [...d.roomBlocks.values()];
   const kitchenNoWater = roomBlockValues.includes("sin_agua");
+  const fundicionBlocked = game.cells.some(
+    (room, i) => room?.type === "fundicion" &&
+      ["sin_hierro", "sin_minerales", "tope_diario"].includes(d.roomBlocks.get(i) ?? ""),
+  );
   const forgeBlock = roomBlockValues.includes("sin_mina")
     ? "sin_mina"
     : roomBlockValues.includes("sin_minerales")
@@ -1582,7 +1588,7 @@ export function App() {
               poco (<0,25/min neto); oro en rojo solo si las salas
               nv5 consumen y no queda oro. */}
           <HudChip grow={0.85} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
-          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
+          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : fundicionBlocked ? t(lang, "smelteryBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
           <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
@@ -2521,6 +2527,27 @@ function IronCost({ amount, game, lang }: { amount: number; game: GameState; lan
   );
 }
 
+/** Qué le falta a un orco para la Fundición, en el idioma del
+ *  juego (nivel 6+ y mínimo 8 en 3 habilidades). */
+function fundicionMissingText(lang: Lang, orc: Orc): string {
+  const check = fundicionOrcCheck(orc);
+  const parts: string[] = [];
+  if (!check.levelOk) {
+    parts.push(t(lang, "fundicionMissingLevel", {
+      need: FUNDICION_ORC_LEVEL, have: orc.level,
+    }));
+  }
+  if (check.missingSkills > 0) {
+    parts.push(t(lang, "fundicionMissingSkills", {
+      min: FUNDICION_SKILL_MIN, n: FUNDICION_SKILLS_NEEDED,
+      have: check.skillsAtMin.length,
+      list: check.skillsAtMin.map((stat) => statCode(lang, stat)).join(", ") ||
+        t(lang, "fundicionNone"),
+    }));
+  }
+  return parts.join(lang === "es" ? " y " : " and ");
+}
+
 function BuildSheet({
   game, lang, cell, onBuild,
 }: {
@@ -2549,7 +2576,13 @@ function BuildSheet({
         {BUILD_ORDER.map((type) => {
           const def = ROOMS[type];
           const cost = buildCost(game, type);
-          const afford = game.resources.hierro >= cost;
+          const goldCost = buildGoldCost(type);
+          const isFundicion = type === "fundicion";
+          const fundicionLocked = isFundicion && level < FUNDICION_PLAYER_LEVEL;
+          const fundicionBuilt = isFundicion &&
+            game.cells.some((r) => r?.type === "fundicion");
+          const afford = game.resources.hierro >= cost &&
+            game.resources.oro >= goldCost;
           return (
             <li
               key={type}
@@ -2563,19 +2596,48 @@ function BuildSheet({
               <div className="min-w-0 flex-1">
                 <p className="font-pixel text-[9px] leading-4 text-white">{pxText(roomName(lang, type).toUpperCase())}</p>
                 <p className="text-lg leading-5 text-[#f4f4f4]/85">{roomDesc(lang, type)}</p>
+                {isFundicion && (
+                  <>
+                    <p className={`font-pixel mt-1 text-[8px] leading-4 ${fundicionLocked ? "text-[#ff6b7a]" : "text-[#ffcd75]"}`} role={fundicionLocked ? "alert" : undefined}>
+                      {pxText(t(lang, fundicionBuilt ? "fundicionOnlyOne" : "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL }))}
+                    </p>
+                    <p className="text-lg leading-5 text-[#ffcd75]">
+                      {t(lang, "fundicionReqOrc", {
+                        level: FUNDICION_ORC_LEVEL, min: FUNDICION_SKILL_MIN,
+                        n: FUNDICION_SKILLS_NEEDED,
+                      })}
+                    </p>
+                    <p className="text-lg leading-5 text-[#cdbcf5]">
+                      {t(lang, "fundicionBaseLine", {
+                        perDay: fundicionSimulation()[0]!.basePerDay.toFixed(2),
+                        gold: FUNDICION_GOLD_BUILD_COST,
+                        days: fundicionSimulation()[0]!.daysToRecoverPurchaseBase.toFixed(1),
+                      })}
+                    </p>
+                  </>
+                )}
               </div>
               <button
                 type="button"
-                disabled={!afford || locked}
+                disabled={!afford || locked || fundicionLocked || fundicionBuilt}
                 onClick={() => onBuild(type)}
-                aria-label={locked
-                  ? t(lang, "digLevelReq", { req: required, level })
-                  : t(lang, "buildAria", { room: roomName(lang, type), cost })}
+                aria-label={fundicionLocked
+                  ? t(lang, "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL })
+                  : fundicionBuilt
+                    ? t(lang, "fundicionOnlyOne")
+                    : locked
+                      ? t(lang, "digLevelReq", { req: required, level })
+                      : t(lang, "buildAria", { room: roomName(lang, type), cost })}
                 className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
               >
-                {locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
-                <span className="mt-1 flex justify-center">
+                {fundicionLocked
+                  ? pxText(t(lang, "digLockedBtn", { req: FUNDICION_PLAYER_LEVEL }))
+                  : fundicionBuilt
+                    ? pxText(t(lang, "fundicionOnlyOne"))
+                    : locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
+                <span className="mt-1 flex flex-wrap justify-center gap-1.5">
                   <IronCost amount={cost} game={game} lang={lang} />
+                  {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
                 </span>
               </button>
             </li>
@@ -2785,7 +2847,11 @@ function RoomSheet({
   const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical);
   const d = derived(game);
   const invested = roomInvested(room);
+  const investedGold = roomInvestedGold(room);
   const refund = demolishRefund(room);
+  const refundGold = demolishRefundGold(room);
+  const upgradeGold = upgradeGoldCost(room);
+  const fundicionDay = room.type === "fundicion" ? fundicionToday(game) : null;
   const warnings = demolishWarnings(game, cell);
 
   return (
@@ -2857,6 +2923,46 @@ function RoomSheet({
                 </span>
               )}
             </p>
+          )}
+          {room.type === "fundicion" && fundicionDay && (
+            <div className="mt-1">
+              <p className="flex items-center gap-1.5 text-xl leading-6">
+                <PxIcon name="oro" size={18} />
+                <span className="text-[#ffcd75]">
+                  {t(lang, "fundicionDailyCap", {
+                    produced: fundicionDay.produced.toFixed(2),
+                    cap: fundicionDay.cap,
+                  })}
+                </span>
+              </p>
+              <Bar value={fundicionDay.produced} max={fundicionDay.cap} color="#f2b83b" />
+              {status.block === "tope_diario" ? (
+                <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#ffcd75]" role="alert">
+                  {pxText(t(lang, "fundicionCapReached"))}
+                </p>
+              ) : status.block === "sin_hierro" ? (
+                <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#ff6b7a]" role="alert">
+                  {pxText(t(lang, "fundicionNoIron"))}
+                </p>
+              ) : status.block === "sin_minerales" ? (
+                <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#ff6b7a]" role="alert">
+                  {pxText(t(lang, "fundicionNoMinerals"))}
+                </p>
+              ) : workers.length > 0 ? (
+                <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+                  {t(lang, "fundicionUse", {
+                    iron: status.ironUse.toFixed(2),
+                    minerals: status.mineralUse.toFixed(2),
+                  })}
+                </p>
+              ) : null}
+              <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+                {t(lang, "fundicionReqOrc", {
+                  level: FUNDICION_ORC_LEVEL, min: FUNDICION_SKILL_MIN,
+                  n: FUNDICION_SKILLS_NEEDED,
+                })}
+              </p>
+            </div>
           )}
           {def.energy > 0 && (
             <p className="flex items-center gap-1.5 text-xl leading-6">
@@ -3075,13 +3181,14 @@ function RoomSheet({
 
       <button
         type="button"
-        disabled={maxed || room.ruined || game.resources.hierro < cost}
+        disabled={maxed || room.ruined || game.resources.hierro < cost || game.resources.oro < upgradeGold}
         onClick={onUpgrade}
         aria-label={maxed ? t(lang, "maxLevelAria") : t(lang, "upgradeAria", { room: roomName(lang, room.type), level: room.level + 1, cost })}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
       >
         {maxed ? t(lang, "upgradeMax") : t(lang, "upgradeTo", { level: room.level + 1 })}
         {!maxed && <IronCost amount={cost} game={game} lang={lang} />}
+        {!maxed && upgradeGold > 0 && <GoldCost amount={upgradeGold} game={game} lang={lang} />}
       </button>
       {!maxed && def.prod && (
         <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
@@ -3103,6 +3210,12 @@ function RoomSheet({
             <PxIcon name="hierro" size={16} />
             <span className="font-pixel text-[9px]">{fmt(refund, lang)}</span>
           </span>
+          {refundGold > 0 && (
+            <span className="flex items-center gap-1 text-[#ffcd75]">
+              <PxIcon name="oro" size={16} />
+              <span className="font-pixel text-[9px]">{fmt(refundGold, lang)}</span>
+            </span>
+          )}
         </button>
       ) : (
         <div
@@ -3116,12 +3229,20 @@ function RoomSheet({
           </p>
           <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
             {t(lang, "investedLine")}{" "}
-            <span className="text-[#ffcd75]">{t(lang, "goldAmount", { n: fmt(invested, lang) })}</span>.
+            <span className="text-[#ffcd75]">{t(lang, "goldAmount", { n: fmt(invested, lang) })}</span>
+            {investedGold > 0 && (
+              <> {t(lang, "investedGoldLine", { n: fmt(investedGold, lang) })}</>
+            )}.
             <br />
             {t(lang, "recoverLine")}{" "}
             <span className="font-pixel text-[11px] text-[#a7f070]">
               +{fmt(refund, lang)} {t(lang, "ironUpper")}
             </span>
+            {refundGold > 0 && (
+              <span className="font-pixel text-[11px] text-[#ffcd75]">
+                {" "}{t(lang, "recoverGoldLine", { n: fmt(refundGold, lang) })}
+              </span>
+            )}
             .
           </p>
           <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
@@ -3282,28 +3403,47 @@ function RoomSheet({
                   </p>
                 )}
                 <ul className="space-y-2">
-                  {idle.map((orc) => (
-                    <OrcRow
-                      key={orc.id}
-                      game={game}
-                      lang={lang}
-                      orc={orc}
-                      frame={frame}
-                      detail="room"
-                      onTap={() => onOrc(orc.id)}
-                      action={
-                        <button
-                          type="button"
-                          disabled={isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level)}
-                          onClick={() => onAssign(orc.id)}
-                          aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
-                          className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
-                        >
-                          {t(lang, "assign")}
-                        </button>
-                      }
-                    />
-                  ))}
+                  {idle.map((orc) => {
+                    const fundicionCheck = room.type === "fundicion"
+                      ? fundicionOrcCheck(orc)
+                      : null;
+                    const blocked = fundicionCheck !== null && !fundicionCheck.ok;
+                    return (
+                      <span key={orc.id} className="block">
+                        <OrcRow
+                          game={game}
+                          lang={lang}
+                          orc={orc}
+                          frame={frame}
+                          detail="room"
+                          onTap={() => onOrc(orc.id)}
+                          action={
+                            <button
+                              type="button"
+                              disabled={blocked || (isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level))}
+                              onClick={() => onAssign(orc.id)}
+                              aria-label={blocked
+                                ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
+                                : t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
+                              className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
+                            >
+                              {t(lang, "assign")}
+                            </button>
+                          }
+                        />
+                        {blocked && (
+                          <span className="mt-0.5 block px-1 text-lg leading-5 text-[#ff6b7a]" role="alert">
+                            {t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })}
+                          </span>
+                        )}
+                        {fundicionCheck?.ok && (
+                          <span className="mt-0.5 block px-1 text-lg leading-5 text-[#a7f070]">
+                            {t(lang, "fundicionQualified")}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
                 </ul>
               </>
             )}
@@ -3919,20 +4059,32 @@ function OrcSheet({
         <>
           <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "moveTo")}</h3>
           <div className="flex flex-wrap gap-2">
-            {roomsWithSpace.map(({ r, i }) => (
-              <button
-                key={i}
-                type="button"
-                disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
-                onClick={() => onAssignRoom(i)}
-                aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, r!.type) })}
-                className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
-                style={{ background: ROOMS[r!.type].wall }}
-              >
-                {pxText(roomName(lang, r!.type).toUpperCase())} {roomOrcs(game, i).length}/{MAX_WORKERS}
-              </button>
-            ))}
+            {roomsWithSpace.map(({ r, i }) => {
+              const fundicionBlocked = r!.type === "fundicion" &&
+                !fundicionOrcCheck(orc).ok;
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  disabled={fundicionBlocked || orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
+                  onClick={() => onAssignRoom(i)}
+                  aria-label={fundicionBlocked
+                    ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
+                    : t(lang, "assignAria", { name: orc.name, room: roomName(lang, r!.type) })}
+                  className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
+                  style={{ background: ROOMS[r!.type].wall }}
+                >
+                  {pxText(roomName(lang, r!.type).toUpperCase())} {roomOrcs(game, i).length}/{MAX_WORKERS}
+                </button>
+              );
+            })}
           </div>
+          {roomsWithSpace.some(({ r }) => r!.type === "fundicion") &&
+            !fundicionOrcCheck(orc).ok && (
+              <p className="mt-2 text-lg leading-5 text-[#ff6b7a]" role="alert">
+                {t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })}
+              </p>
+            )}
         </>
       )}
     </div>
@@ -4001,11 +4153,10 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 // TIENDA DE ORO aparte (v0.124, orden del usuario): solo oro,
 // se abre tocando el icono de oro de la barra superior (también
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
-// en ETH de Base Sepolia testnet (1 oro = 0,005 ETH; cada
-// paquete, 1 vez por día UTC y tope de 240/día por wallet)
-// pagados con la wallet de extensión del navegador llamando
-// buyGold(paquete, referidor) al contrato de cobro desplegado
-// en Base Sepolia (v0.147).
+// en ETH de Base Sepolia testnet (1 oro = 0,005 ETH), SIN
+// limitación diaria por ahora (v0.158), pagados con la wallet
+// de extensión del navegador: transferencia directa verificable
+// a la tesorería hasta desplegar GhorzunGoldShopV2.
 // Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
@@ -4059,22 +4210,11 @@ function GoldShopSheet({
   const [canRetryBuy, setCanRetryBuy] = useState(false);
   const wrongChain = chainId !== null && chainId !== WALLET_CHAIN_ID;
   const busy = phase === "signing" || phase === "confirming" || phase === "verifying";
-  // Límite diario (v0.124): 1 compra por paquete y día UTC,
-  // aplicado en servidor. Aquí se avisa ANTES de firmar con el
-  // historial verificado y la cuenta atrás hasta el reinicio.
-  const [tickMs, setTickMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setTickMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  const serverNowMs = tickMs + serverOffsetMs;
-  const boughtToday = boughtTodayPackageIds(purchases, serverNowMs);
-  const boughtGoldToday = goldBoughtToday(purchases, serverNowMs);
-  const remainingToday = Math.max(0, DAILY_GOLD_CAP - boughtGoldToday);
-  const resetInMs = nextUtcResetMs(serverNowMs) - serverNowMs;
-  // Sin historial verificado no se firma: no se puede avisar del
-  // límite diario y el servidor rechazaría sin acreditar.
+  void serverOffsetMs;
+  // Sin limitación diaria de compra (v0.158): cualquier paquete,
+  // las veces que quieras. El historial solo se muestra.
   const historyReady = purchases !== null;
+  void historyReady;
 
   const loadBalances = useCallback(async () => {
     if (!walletAddress) return;
@@ -4113,39 +4253,12 @@ function GoldShopSheet({
   const onConfirm = async () => {
     if (!selected || !walletAddress || busy) return;
     const pkg = selected;
-    // Aviso claro ANTES de firmar si ya compró este paquete hoy:
-    // no se abre la firma ni se cobra nada.
-    if (!historyReady || boughtToday.has(pkg.id)) {
-      fail(t(lang, "buyGoldDailyLimitWarn", {
-        time: fmtCountdown(resetInMs / 1000),
-      }));
-      return;
-    }
-    if (pkg.gold > remainingToday) {
-      fail(t(lang, "buyGoldDailyCapWarn", {
-        bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
-        time: fmtCountdown(resetInMs / 1000),
-      }));
-      return;
-    }
-    // Intención registrada en el servidor antes de firmar
-    // (v0.134): si el servidor dice que no, no se firma nada.
+    // Intención registrada en el servidor antes de firmar; sin
+    // límite diario, solo valida paquete y sesión.
     try {
       await registerGoldIntent(pkg.id);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      fail(
-        message.startsWith("daily_cap")
-          ? t(lang, "buyGoldDailyCapWarn", {
-              bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
-              time: fmtCountdown(resetInMs / 1000),
-            })
-          : message.startsWith("daily_limit")
-            ? t(lang, "buyGoldDailyLimitWarn", {
-                time: fmtCountdown(resetInMs / 1000),
-              })
-            : message,
-      );
+      fail(e instanceof Error ? e.message : String(e));
       return;
     }
     setError(null);
@@ -4179,8 +4292,6 @@ function GoldShopSheet({
       await verifyAndCredit(txHash, pkg);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      // Rechazo del servidor por límite diario: aviso claro en el
-      // idioma del juego (no se acreditó nada), con el hash.
       // Firma no disponible / cancelada: se puede reintentar
       // desde la vista previa sin volver a elegir paquete.
       if (
@@ -4200,16 +4311,7 @@ function GoldShopSheet({
             ? t(lang, "buyGoldSigningRejected")
             : message.startsWith("bad_tx_hash")
               ? t(lang, "buyGoldSigningFailed")
-              : message.startsWith("daily_limit")
-                ? t(lang, "buyGoldDailyLimitWarn", {
-                    time: fmtCountdown(resetInMs / 1000),
-                  })
-                : message.startsWith("daily_cap")
-                  ? t(lang, "buyGoldDailyCapWarn", {
-                      bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
-                      time: fmtCountdown(resetInMs / 1000),
-                    })
-                  : message.startsWith("tx_too_old")
+              : message.startsWith("tx_too_old")
                     ? t(lang, "buyGoldTxTooOld")
                     : message,
         txHash || null,
@@ -4301,38 +4403,25 @@ function GoldShopSheet({
         </div>
       )}
       <p className="mt-2 text-lg leading-5 text-[#5ce1ff]" role="status">
-        {historyReady
-          ? t(lang, "buyGoldDailyCapLine", {
-              bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
-              remaining: remainingToday,
-              time: fmtCountdown(resetInMs / 1000),
-            })
-          : t(lang, "buyGoldCheckingToday")}
+        {t(lang, "buyGoldNoDailyLimit")}
       </p>
-      <ul className="mt-2 grid grid-cols-2 gap-2 min-[640px]:grid-cols-4">
-        {cfg.packages.filter((pkg) => pkg.gold <= DAILY_GOLD_CAP).map((pkg) => {
-          const alreadyToday = boughtToday.has(pkg.id);
-          const overCap = !alreadyToday && pkg.gold > remainingToday;
+      <ul className="mt-2 grid grid-cols-3 gap-2">
+        {cfg.packages.map((pkg) => {
           return (
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={!walletAddress || wrongChain || busy || !historyReady || alreadyToday || overCap}
+              disabled={!walletAddress || wrongChain || busy}
               onClick={() => {
                 setSelected(pkg);
                 setPhase("preview");
                 setError(null);
                 setErrorHash(null);
               }}
-              aria-label={alreadyToday
-                ? t(lang, "buyGoldBoughtTodayAria", {
-                    gold: pkg.gold,
-                    eth: fmtEthAmount(pkg.eth, lang),
-                  })
-                : t(lang, "buyGoldPackageAria", {
-                    gold: pkg.gold,
-                    eth: fmtEthAmount(pkg.eth, lang),
-                  })}
+              aria-label={t(lang, "buyGoldPackageAria", {
+                gold: pkg.gold,
+                eth: fmtEthAmount(pkg.eth, lang),
+              })}
               aria-pressed={selected?.id === pkg.id}
               className="px-btn flex w-full flex-col items-center gap-1 bg-[#3b2d7a] px-2 py-3 text-white"
               style={{
@@ -4348,13 +4437,9 @@ function GoldShopSheet({
               </span>
               <span className="font-pixel text-[10px]">{fmtEthAmount(pkg.eth, lang)} ETH</span>
               <span className="text-base leading-4 text-[#cdbcf5]">
-                {alreadyToday
-                  ? t(lang, "buyGoldBoughtToday")
-                  : overCap
-                    ? t(lang, "buyGoldOverCap")
-                    : `${pkg.bonusPct > 0
-                      ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
-                      : ""}${t(lang, "buyGoldPerGold", { price: perGold(pkg) })}`}
+                {`${pkg.bonusPct > 0
+                  ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
+                  : ""}${t(lang, "buyGoldPerGold", { price: perGold(pkg) })}`}
               </span>
             </button>
           </li>
@@ -4362,9 +4447,6 @@ function GoldShopSheet({
         })}
       </ul>
 
-      <p className="mt-1.5 text-base leading-5 text-[#cdbcf5]">
-        {t(lang, "buyGoldCapNote", { cap: DAILY_GOLD_CAP })}
-      </p>
       {selected && phase !== "done" && (
         <div
           className="px-frame mt-3 bg-[#2c2360] px-3 py-3 text-center"
@@ -4381,7 +4463,7 @@ function GoldShopSheet({
               eth: fmtEthAmount(selected.eth, lang),
               network: cfg.networkName,
               from: shortAddress(walletAddress),
-              contract: shortAddress(cfg.contractAddress),
+              contract: shortAddress(cfg.contractAddressV2 || cfg.treasury),
             })}
           </p>
           {busy ? (
@@ -5003,6 +5085,22 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "15:59",
+    title: { es: "v0.158 — Compra de oro sin límite diario", en: "v0.158 — Gold purchases with no daily limit" },
+    body: {
+      es: "Por ahora puedes comprar paquetes de oro sin límite diario. La Fundición sigue con su tope diario de producción.",
+      en: "For now you can buy gold packages with no daily limit. The Smeltery keeps its daily production cap.",
+    },
+  },
+  {
+    date: "2026-12-21", time: "15:57",
+    title: { es: "v0.157 — Nueva sala: la Fundición", en: "v0.157 — New room: the Gold Smeltery" },
+    body: {
+      es: "Con jugador nivel 15 puedes comprar la Fundición: refina hierro y minerales en oro muy despacio, con tope diario. Cada subida cuesta hierro y oro, y solo trabajan orcos nivel 6+ con mínimo 8 en 3 habilidades.",
+      en: "At player LV 15 you can buy the Gold Smeltery: it refines iron and minerals into gold very slowly, with a daily cap. Every upgrade costs iron and gold, and only orcs LV 6+ with at least 8 in 3 skills can work there.",
+    },
+  },
   {
     date: "2026-12-21", time: "15:08",
     title: { es: "v0.147 — Cobro por contrato activo", en: "v0.147 — Contract payments live" },

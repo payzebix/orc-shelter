@@ -1,4 +1,4 @@
-// Pruebas de verificación de pago ETH y sesión por wallet (v0.147).
+// Pruebas de verificación de pago ETH y sesión por wallet (v0.158, sin límite diario).
 // Uso: node api/gold.test.js  (sin red: fetch simulado)
 "use strict";
 const assert = require("node:assert");
@@ -7,7 +7,7 @@ process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_TESTSTORE_secret";
 const gold = require("./gold.js");
 const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
-  assertTxFresh, syncBalanceDb, goldBoughtToday, DAILY_GOLD_CAP } =
+  assertTxFresh, syncBalanceDb } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -20,13 +20,14 @@ const HASH_OLD = "0x" + "cd".repeat(32);
 assert.equal(GOLD_CONFIG.treasury, TREASURY);
 assert.equal(GOLD_CONFIG.chainId, 84532);
 assert.equal(GOLD_CONFIG.pricePerGoldEth, 0.005);
-// Contrato desplegado en Base Sepolia el 2026-12-21 (v0.147).
-assert.equal(GOLD_CONFIG.contractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
+// V1 desplegado con límites (ya no se usa) y V2 sin desplegar.
+assert.equal(GOLD_CONFIG.legacyContractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
+assert.equal(GOLD_CONFIG.contractAddressV2, "");
 // Montos exactos en wei por paquete (0,005 ETH por oro).
 assert.equal(ethWei(packageById("oro_20")), 100000000000000000n);
 assert.equal(ethWei(packageById("oro_110")), 550000000000000000n);
 assert.equal(ethWei(packageById("oro_240")), 1200000000000000000n);
-assert.equal(ethWei(packageById("oro_650")), 3250000000000000000n);
+assert.equal(packageById("oro_650"), null);
 
 const pkg = packageById("oro_110");
 const goodTx = {
@@ -125,7 +126,7 @@ assert.throws(
 // ---- Verificación del evento del contrato de cobro
 {
   const contract = "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06";
-  GOLD_CONFIG.contractAddress = contract;
+  GOLD_CONFIG.contractAddressV2 = contract;
   const word = (n) => BigInt(n).toString(16).padStart(64, "0");
   const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
   const paid = ethWei(pkg);
@@ -155,9 +156,9 @@ assert.throws(
     () => verifyContractTx({ tx, receipt: { ...receipt, logs: [] }, pkg, buyerAddress: PLAYER }),
     /wrong_event/,
   );
-  // La integración de abajo simula la vía antigua de
-  // transferencia directa; en producción manda el contrato.
-  GOLD_CONFIG.contractAddress = "";
+  // La integración de abajo simula la vía actual de
+  // transferencia directa (V2 aún sin desplegar).
+  GOLD_CONFIG.contractAddressV2 = "";
 }
 
 // ---- Migración de la cuenta anterior a la wallet
@@ -260,51 +261,34 @@ global.fetch = async (url, opts = {}) => {
   );
   assert.equal(Object.keys(db.purchases).length, 2);
 
-  // LÍMITE DIARIO (v0.124): segunda compra del MISMO paquete hoy
-  // (otro hash, pago válido) se rechaza sin acreditar ni fila.
+  // SIN LÍMITE DIARIO (v0.158): segunda compra del MISMO
+  // paquete hoy (otro hash, pago válido) acredita igual.
   const HASH2 = "0x" + "ef".repeat(32);
-  await assert.rejects(
-    handleAction(USER, {
-      action: "verify", txHash: HASH2, packageId: "oro_110",
-    }),
-    /daily_limit/,
-  );
-  assert.equal(Object.keys(db.purchases).length, 2);
-  assert.equal(db.purchases[HASH2], undefined);
-
-  // Paquete DISTINTO el mismo día: sí se puede.
-  const pkg20 = packageById("oro_20");
-  mockTx = { ...goodTx, value: "0x" + ethWei(pkg20).toString(16) };
-  const otherPkg = await handleAction(USER, {
-    action: "verify", txHash: HASH2, packageId: "oro_20",
+  const secondSame = await handleAction(USER, {
+    action: "verify", txHash: HASH2, packageId: "oro_110",
   });
-  assert.equal(otherPkg.purchase.gold, 20);
-  assert.equal(otherPkg.purchase.eth, 0.1);
+  assert.equal(secondSame.purchase.gold, 110);
   assert.equal(Object.keys(db.purchases).length, 3);
 
-  // TOPE TOTAL DIARIO (v0.134): hoy van 110+20=130; oro_240
-  // superaría los 240/día entre todos los paquetes: rechazado
-  // sin acreditar aunque el pago sea válido.
-  assert.equal(DAILY_GOLD_CAP, 240);
-  assert.equal(goldBoughtToday(db, USER, Date.now()), 130);
+  // Y un oro_240 el mismo día también: hoy van 460 comprados,
+  // por encima del antiguo tope de 240/día.
   const HASH_CAP = "0x" + "78".repeat(32);
   const pkg240cap = packageById("oro_240");
   mockTx = { ...goodTx, value: "0x" + ethWei(pkg240cap).toString(16) };
-  await assert.rejects(
-    handleAction(USER, {
-      action: "verify", txHash: HASH_CAP, packageId: "oro_240",
-    }),
-    /daily_cap/,
-  );
-  assert.equal(db.purchases[HASH_CAP], undefined);
-  // La intención de compra también avisa del tope sin cobrar.
-  const intentCap = await handleAction(USER, {
-    action: "intent", packageId: "oro_650",
+  const overOldCap = await handleAction(USER, {
+    action: "verify", txHash: HASH_CAP, packageId: "oro_240",
   });
-  assert.match(intentCap.error, /daily_cap/);
+  assert.equal(overOldCap.purchase.gold, 240);
+  assert.equal(Object.keys(db.purchases).length, 4);
+  // La intención de compra ya no avisa de ningún tope.
+  const intentOk = await handleAction(USER, {
+    action: "intent", packageId: "oro_240",
+  });
+  assert.equal(intentOk.intent, true);
+  assert.equal(intentOk.error, undefined);
 
-  // Compra de AYER (UTC) no bloquea hoy: se siembra oro_240 de
-  // ayer, se retiran las de hoy y la compra de hoy acredita.
+  // Compra de AYER (UTC) tampoco bloquea: se siembra oro_240
+  // de ayer, se retiran las de hoy y la compra acredita.
   const HASH3 = "0x" + "12".repeat(32);
   const HASH_YDAY = "0x" + "34".repeat(32);
   db.purchases[HASH_YDAY] = {
@@ -314,6 +298,7 @@ global.fetch = async (url, opts = {}) => {
   };
   delete db.purchases[HASH];
   delete db.purchases[HASH2];
+  delete db.purchases[HASH_CAP];
   const pkg240 = packageById("oro_240");
   mockTx = { ...goodTx, value: "0x" + ethWei(pkg240).toString(16) };
   const today240 = await handleAction(USER, {
@@ -322,24 +307,22 @@ global.fetch = async (url, opts = {}) => {
   assert.equal(today240.purchase.gold, 240);
   assert.equal(today240.purchase.eth, 1.2);
 
-  // Otra wallet no hereda el límite de esta.
+  // Otra wallet: el pago simulado sale de USER.
   const HASH4 = "0x" + "56".repeat(32);
   mockTx = goodTx;
   const otherUser = await handleAction(OTHER, {
     action: "verify", txHash: HASH4, packageId: "oro_110",
   }).catch((e) => e);
-  // El pago simulado sale de USER: otra wallet falla por
-  // remitente, nunca por daily_limit de USER.
-  assert.ok(!/daily_limit/.test(String(otherUser.message || otherUser)));
+  assert.match(String(otherUser.message || otherUser), /wrong_sender/);
 
-  // Historial con reloj del servidor para la cuenta atrás UTC.
+  // Historial con reloj del servidor.
   const hist2 = await handleAction(USER, { action: "history" });
   assert.ok(hist2.serverNow > 0);
   assert.ok(hist2.nextResetAt > hist2.serverNow);
   assert.equal(new Date(hist2.nextResetAt).getUTCHours(), 0);
 
-  // ANTIGÜEDAD (v0.134): pago de otro día UTC o de hace más de
-  // 1 hora se rechaza (anti-acaparamiento).
+  // ANTIGÜEDAD: pago de hace más de 1 hora se rechaza
+  // (anti-acaparamiento); cruzar el 00:00 UTC ya no importa.
   assert.throws(() => assertTxFresh(Date.now() - 61 * 60_000, Date.now()), /tx_too_old/);
   assert.throws(
     () => assertTxFresh(Date.now() - 24 * 60 * 60_000, Date.now()),
@@ -379,7 +362,7 @@ global.fetch = async (url, opts = {}) => {
   assert.ok(sync3.creditedEarned <= 26);
   assert.ok(sync3.clamp.hierro < 99999999);
 
-  console.log("OK gold.test.js: sesión por firma, contrato y migración verificados; nativa ETH aceptada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; limite diario 1/paquete/dia UTC aplicado en servidor");
+  console.log("OK gold.test.js: sesión por firma, evento V2 y migración verificados; transferencia directa ETH aceptada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; SIN limite diario de compra en servidor");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

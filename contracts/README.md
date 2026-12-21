@@ -46,13 +46,9 @@ transacción.
   precios, reparto 95/5, 1 paquete/día, tope 240/día, reinicio
   al día siguiente, monto exacto, referidor único, pausa,
   dueño, tesorería).
-- **Conectado al juego desde la v0.147:** la dirección está en
-  `contractAddress` de `client/src/game/gold-config.ts` y en
-  `GOLD_CONFIG` de `api/gold.js`; la tienda de oro llama
-  `buyGold(paquete, referidor)` con la wallet de extensión y
-  el servidor acredita solo tras verificar el evento
-  `GoldPurchased`, con los mismos límites (1 paquete/día y
-  tope 240/día, también aplicados en cadena).
+- **Conectado al juego en la v0.147 y desconectado en la
+  v0.158** al quitar la limitación diaria (ver V2 abajo): su
+  dirección queda como `legacyContractAddress` histórica.
 
 ## Despliegue (histórico)
 
@@ -63,3 +59,27 @@ Base Sepolia (ETH de testnet, solo gas). Un redespliegue
 futuro (p. ej. mainnet) requiere de nuevo vista previa y
 confirmación expresa del dueño, y pegar la nueva dirección
 en los dos sitios de arriba.
+
+## GhorzunGoldShopV2 — SIN límites diarios (v0.158, SIN DESPLEGAR)
+
+Orden del usuario 2026-12-21: «quita la limitación diaria de
+compra de oro por ahora». El V1 desplegado aplica 1
+paquete/día y tope 240/día **en cadena** y no se pueden
+apagar, así que la tienda ya no lo usa.
+
+- `src/GhorzunGoldShopV2.sol`: igual que el V1 (paquetes
+  20/110/240 a 0,005 ETH/oro, reparto 95% tesorería / 5%
+  referidor, referidor único, pausa/dueño/tesorería, evento
+  `GoldPurchased`) pero **sin límites diarios**: cualquier
+  paquete, las veces que se quiera, también más de 240/día.
+- Probado: `forge test` **10/10** en
+  `test/GhorzunGoldShopV2.t.sol` (incluye mismo paquete 5
+  veces el mismo día y 590 de oro en un día).
+- **Dirección configurable:** `contractAddressV2` en
+  `client/src/game/gold-config.ts` y en `GOLD_CONFIG` de
+  `api/gold.js`, vacía por ahora.
+- **SIN desplegar ni firmar.** Hasta desplegarlo (con vista
+  previa y confirmación expresa del dueño, script
+  `script/DeployV2.s.sol`), la compra es una **transferencia
+  directa verificable a la tesorería** y el servidor acredita
+  tras verificarla en cadena, sin límite diario.

@@ -13,7 +13,7 @@ export type Resource = "comida" | "agua" | "energia" | "oro" | "hierro" | "miner
 export type RoomType =
   | "cocina" | "destileria" | "generador" | "granja" | "forja" | "taller"
   | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "radio"
-  | "almacen" | "mina";
+  | "almacen" | "mina" | "fundicion";
 
 export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE", "EFI"];
 export const STAT_NAMES: Record<Stat, string> = {
@@ -59,6 +59,15 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+50 de almacenamiento por nivel. Sin puestos." },
   mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.0, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por monedas de hierro." },
+  // Fundición (v0.157, orden del usuario): sala tardía y única que
+  // refina hierro + minerales en oro, muy despacio y con tope
+  // diario. base 0,0026: un orco cualificado (INT 8, EFI 0, sano y
+  // descansado) en nv1 produce 0,0026 x0,9 x0,9 = 0,002106/min =
+  // 3,03 de oro/día trabajando 24 h; la compra cuesta 30 de oro,
+  // así que recuperar el oro de compra tarda ~9,9 días de
+  // producción base. Subir la sala (x1,4/nivel y tope diario
+  // mayor) y mejores orcos aceleran la recuperación.
+  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0026, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro y minerales en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 8 en 3 habilidades. Rinde con INT." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -68,7 +77,7 @@ export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 export const BUILD_ORDER: RoomType[] = [
   "cocina", "destileria", "dormitorio", "generador", "taller", "radio",
   "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria",
-  "almacen",
+  "almacen", "fundicion",
 ];
 
 /** Rejilla del refugio: 7 columnas x 3 filas = 21 celdas (antes
@@ -345,6 +354,130 @@ export const GOLD_UPKEEP_LV5: Partial<Record<RoomType, number>> = {
  *  no 3,5 h como antes. Sin oro rinden a la mitad igual. */
 export const GOLD_UPKEEP_LV5_TOTAL_PER_HOUR =
   Object.values(GOLD_UPKEEP_LV5).reduce((a, b) => a + (b ?? 0), 0) * 60;
+/** Fundición (v0.157): requisitos y economía exacta. El jugador
+ *  necesita nivel 15 para comprarla; cada orco necesita nivel 6+
+ *  y mínimo 8 en 3 habilidades (valores base, sin contar equipo).
+ *  Construir y cada subida cuestan hierro (fórmula normal de
+ *  salas) Y oro (tabla fija). Consume hierro y minerales por oro
+ *  producido; sin insumos no produce. Tope diario de oro por
+ *  nivel de sala (día UTC): ni con 4 orcos se pasa del tope. */
+export const FUNDICION_PLAYER_LEVEL = 15;
+export const FUNDICION_ORC_LEVEL = 6;
+export const FUNDICION_SKILL_MIN = 8;
+export const FUNDICION_SKILLS_NEEDED = 3;
+export const FUNDICION_GOLD_BUILD_COST = 30;
+/** Oro para subir DESDE cada nivel: nv1->2, 2->3, 3->4, 4->5. */
+export const FUNDICION_GOLD_UPGRADE_COST: Record<number, number> = {
+  1: 10, 2: 15, 3: 25, 4: 40,
+};
+/** Tope de oro generado por día UTC según nivel de la sala. */
+export const FUNDICION_DAILY_CAP: Record<number, number> = {
+  1: 3, 2: 4.5, 3: 6.5, 4: 9, 5: 12,
+};
+/** Insumos por cada oro producido. */
+export const FUNDICION_IRON_PER_GOLD = 150;
+export const FUNDICION_MINERALS_PER_GOLD = 75;
+export function fundicionDailyCap(level: number): number {
+  return FUNDICION_DAILY_CAP[Math.max(1, Math.min(5, level))] ?? 3;
+}
+export function fundicionGoldUpgradeCost(level: number): number {
+  return FUNDICION_GOLD_UPGRADE_COST[level] ?? 0;
+}
+/** Oro que cuesta construir esta sala (solo la Fundición). */
+export function buildGoldCost(type: RoomType): number {
+  return type === "fundicion" ? FUNDICION_GOLD_BUILD_COST : 0;
+}
+/** Oro que cuesta subir esta sala de nivel (solo la Fundición). */
+export function upgradeGoldCost(room: Room): number {
+  return room.type === "fundicion" ? fundicionGoldUpgradeCost(room.level) : 0;
+}
+export interface FundicionOrcCheck {
+  ok: boolean;
+  levelOk: boolean;
+  /** Habilidades base en 8 o más. */
+  skillsAtMin: Stat[];
+  /** Cuántas habilidades más en 8 le faltan (0 si cumple). */
+  missingSkills: number;
+}
+/** ¿Puede este orco trabajar en la Fundición? Nivel 6+ y mínimo
+ *  8 en 3 habilidades base (el equipo no cuenta: la puerta es
+ *  del orco, no de su ropa). */
+export function fundicionOrcCheck(orc: Orc): FundicionOrcCheck {
+  const skillsAtMin = STATS.filter(
+    (stat) => (orc.stats[stat] ?? 0) >= FUNDICION_SKILL_MIN,
+  );
+  const levelOk = orc.level >= FUNDICION_ORC_LEVEL;
+  const missingSkills = Math.max(0, FUNDICION_SKILLS_NEEDED - skillsAtMin.length);
+  return { ok: levelOk && missingSkills === 0, levelOk, skillsAtMin, missingSkills };
+}
+export interface FundicionToday {
+  day: string;
+  produced: number;
+  cap: number;
+  remaining: number;
+  level: number;
+}
+/** Oro generado hoy por la Fundición y su tope (día UTC de
+ *  `now`). Sin Fundición construida, tope de nivel 1. */
+export function fundicionToday(s: GameState, now: number = Date.now()): FundicionToday {
+  const day = utcDayKey(now);
+  const room = s.cells.find((r) => r?.type === "fundicion");
+  const level = room?.level ?? 1;
+  const cap = fundicionDailyCap(level);
+  const produced = s.fundicionDay?.day === day
+    ? Math.max(0, s.fundicionDay.produced)
+    : 0;
+  return { day, produced, cap, remaining: Math.max(0, cap - produced), level };
+}
+/** Anota oro producido por la Fundición en el contador diario. */
+export function recordFundicionGold(s: GameState, amount: number, now: number) {
+  if (!(amount > 0)) return;
+  const day = utcDayKey(now);
+  if (s.fundicionDay?.day === day) {
+    s.fundicionDay.produced += amount;
+  } else {
+    s.fundicionDay = { day, produced: amount };
+  }
+}
+/** Simulación de rentabilidad de la Fundición para /docs y
+ *  constants.json: un orco cualificado base (INT 8, EFI 0, sano,
+ *  descansado, sin mejoras de tienda) trabajando 24 h, y un
+ *  orco mejorado (INT 12, EFI 5). Días para recuperar el oro de
+ *  compra (30) y el oro total invertido hasta ese nivel. */
+export function fundicionSimulation() {
+  const baseFactor = 0.5 + 0.05 * 8; // INT 8 = 0,9
+  const strongFactor = (0.5 + 0.05 * 12) * (1 + 0.02 * 5); // INT 12, EFI 5
+  let goldInvested = FUNDICION_GOLD_BUILD_COST;
+  return [1, 2, 3, 4, 5].map((level) => {
+    if (level > 1) goldInvested += fundicionGoldUpgradeCost(level - 1);
+    const perDay = (factor: number) => Math.min(
+      fundicionDailyCap(level),
+      ROOMS.fundicion.base * PROD_MULT *
+        Math.pow(UPGRADE_PROD_MULT, level - 1) * factor * 1440,
+    );
+    const basePerDay = perDay(baseFactor);
+    const strongPerDay = perDay(strongFactor);
+    const capPerDay = fundicionDailyCap(level);
+    return {
+      level,
+      ironUpgradeCost: level < 5
+        ? Math.round(ROOMS.fundicion.cost * PRICE_MULT * Math.pow(UPGRADE_COST_MULT, level - 1))
+        : 0,
+      goldUpgradeCost: level < 5 ? fundicionGoldUpgradeCost(level) : 0,
+      goldInvested,
+      dailyCap: capPerDay,
+      basePerDay,
+      strongPerDay,
+      daysToRecoverPurchaseBase: FUNDICION_GOLD_BUILD_COST / basePerDay,
+      daysToRecoverPurchaseStrong: FUNDICION_GOLD_BUILD_COST / strongPerDay,
+      daysToRecoverInvestedBase: goldInvested / basePerDay,
+      daysToRecoverInvestedCap: goldInvested / capPerDay,
+      ironPerDayBase: basePerDay * FUNDICION_IRON_PER_GOLD,
+      mineralsPerDayBase: basePerDay * FUNDICION_MINERALS_PER_GOLD,
+    };
+  });
+}
+
 export function goldUpkeepPerMin(room: Room): number {
   return room.level >= 5 && !room.ruined
     ? (GOLD_UPKEEP_LV5[room.type] ?? 0)
@@ -503,6 +636,9 @@ export interface Room {
   /** Hierro total pagado por esta sala (construcción + mejoras).
    *  Ausente en partidas anteriores a la demolición: se estima. */
   invested?: number;
+  /** Oro total pagado por esta sala (solo la Fundición: compra +
+   *  subidas). Al demoler se recupera el 75% también en oro. */
+  investedGold?: number;
   /** Vida actual de la sala. Un enemigo que ataca una sala sin
    *  orcos defensores la golpea a ella; a 0 queda arruinada.
    *  Ausente en partidas anteriores = vida completa. */
@@ -955,6 +1091,9 @@ export interface GameState {
   goldPendingSpent?: number;
   /** El saldo ya se registró en el servidor (migración hecha). */
   goldLedgerSynced?: boolean;
+  /** Oro generado por la Fundición en el día UTC guardado
+   *  (tope diario). Ausente en partidas anteriores = 0 hoy. */
+  fundicionDay?: { day: string; produced: number };
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -989,6 +1128,20 @@ export function spendGold(s: GameState, amount: number) {
   if (!(amount > 0)) return;
   s.resources.oro = Math.max(0, s.resources.oro - amount);
   s.goldPendingSpent = (s.goldPendingSpent ?? 0) + amount;
+}
+
+/** Devuelve oro pagado (demoler la Fundición): primero cancela
+ *  gasto aún sin sincronizar y el resto cuenta como ganado para
+ *  el libro mayor, para que el saldo del servidor cuadre. */
+export function refundGold(s: GameState, amount: number) {
+  if (!(amount > 0)) return;
+  s.resources.oro += amount;
+  const pendingSpent = s.goldPendingSpent ?? 0;
+  const cancel = Math.min(pendingSpent, amount);
+  s.goldPendingSpent = pendingSpent - cancel;
+  if (amount > cancel) {
+    s.goldPendingEarned = (s.goldPendingEarned ?? 0) + (amount - cancel);
+  }
 }
 
 function makeOrc(
@@ -1209,6 +1362,19 @@ export function ensureState(s: GameState): GameState {
     s.candidates = [];
     s.radioProgress = 0;
     s.radioReadyWarned = false;
+  }
+  s.fundicionDay ??= { day: utcDayKey(Date.now()), produced: 0 };
+  // Fundición: solo orcos cualificados (nivel 6+ y 8 en 3
+  // habilidades) pueden estar asignados; cualquier otro queda
+  // sin sala (p. ej. partida editada o regla nueva).
+  for (const orc of s.orcs) {
+    if (orc.room === null) continue;
+    const room = s.cells[orc.room];
+    if (room?.type === "fundicion" && !fundicionOrcCheck(orc).ok) {
+      orc.room = null;
+      orc.arrivesAt = null;
+      logEvent(s, `${orc.name} no cumple los requisitos de la Fundición (nivel 6+ y mínimo 8 en 3 habilidades) y queda sin sala.`);
+    }
   }
   s.upgrades ??= {};
   s.combatFx ??= [];
@@ -1533,7 +1699,7 @@ export const WORK_CYCLE_SEC: Record<RoomType, number> = {
   cocina: 60, destileria: 60, generador: 45, granja: 75,
   forja: 90, taller: 90, mina: 60, radio: 120,
   enfermeria: 60, dormitorio: 120, entrenamiento: 60,
-  biblioteca: 60, almacen: 60,
+  biblioteca: 60, almacen: 60, fundicion: 120,
 };
 
 /** Segundos que tarda este orco en completar un ciclo en esta
@@ -1570,6 +1736,8 @@ export interface Derived {
   energyUse: number;
   waterUse: number;
   mineralUse: number;
+  /** Hierro/min que consume la Fundición como insumo. */
+  ironUse: number;
   /** Oro/min que consumen las salas nivel 5 con orcos presentes
    *  (forja/taller/radio/enfermería). Si no hay oro, esas salas
    *  rinden a la mitad (bloqueo "sin_oro"). */
@@ -1696,7 +1864,9 @@ export function roomProduction(
   if (!def.prod || !def.stat) return 0;
   if (roomUnderAttack(s, cell)) return 0;
   const workers = roomWorkers(s, cell).filter(
-    (o) => orcArrived(o, now) && !orcOnBreak(o),
+    (o) => orcArrived(o, now) && !orcOnBreak(o) &&
+      // En la Fundición solo producen los orcos cualificados.
+      (room.type !== "fundicion" || fundicionOrcCheck(o).ok),
   );
   const sum = workers.reduce(
     (acc, o) =>
@@ -1726,7 +1896,8 @@ export function hasMine(s: GameState): boolean {
 }
 
 export type RoomBlock =
-  | "sin_mina" | "sin_minerales" | "sin_agua" | "sin_oro" | "arruinada" | "bajo_ataque" | null;
+  | "sin_mina" | "sin_minerales" | "sin_hierro" | "sin_agua" | "sin_oro"
+  | "tope_diario" | "arruinada" | "bajo_ataque" | null;
 export interface RoomStatus {
   /** Producción efectiva/min (cocina sin agua: mitad; forja
    *  bloqueada: 0). No descuenta la falta de energía. */
@@ -1734,6 +1905,7 @@ export interface RoomStatus {
   gross: number;
   waterUse: number;
   mineralUse: number;
+  ironUse: number;
   block: RoomBlock;
 }
 
@@ -1750,41 +1922,60 @@ export function roomStatus(
       ).length
     : 0;
   if (room?.ruined) {
-    return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, block: "arruinada" };
+    return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, ironUse: 0, block: "arruinada" };
   }
   if (room && roomUnderAttack(s, cell)) {
     // Bajo ataque no produce ni consume insumos: a luchar.
-    return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, block: "bajo_ataque" };
+    return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, ironUse: 0, block: "bajo_ataque" };
   }
   if (!room || workers === 0) {
-    return { prod: gross, gross, waterUse: 0, mineralUse: 0, block: null };
+    return { prod: gross, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: null };
   }
   if (room.type === "cocina") {
     const waterUse = cocinaWaterPerWorker(room.level) * workers;
     const block: RoomBlock =
       waterUse > 0 && s.resources.agua <= 0.01 ? "sin_agua" : null;
-    return { prod: block ? gross / 2 : gross, gross, waterUse, mineralUse: 0, block };
+    return { prod: block ? gross / 2 : gross, gross, waterUse, mineralUse: 0, ironUse: 0, block };
   }
   if (room.type === "forja") {
     if (!hasMine(s)) {
-      return { prod: 0, gross, waterUse: 0, mineralUse: 0, block: "sin_mina" };
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_mina" };
     }
     if (s.resources.minerales <= 0.01) {
-      return { prod: 0, gross, waterUse: 0, mineralUse: 0, block: "sin_minerales" };
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_minerales" };
     }
     const sinOro = goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01;
     return {
-      prod: sinOro ? gross / 2 : gross, gross, waterUse: 0,
+      prod: sinOro ? gross / 2 : gross, gross, waterUse: 0, ironUse: 0,
       mineralUse: forjaMineralPerWorker(room.level) * workers,
       block: sinOro ? "sin_oro" : null,
+    };
+  }
+  if (room.type === "fundicion") {
+    // Tope diario alcanzado: parada hasta mañana (00:00 UTC),
+    // sin consumir insumos.
+    if (fundicionToday(s, now).remaining <= 0) {
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "tope_diario" };
+    }
+    if (s.resources.hierro <= 0.01) {
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_hierro" };
+    }
+    if (s.resources.minerales <= 0.01) {
+      return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_minerales" };
+    }
+    return {
+      prod: gross, gross, waterUse: 0,
+      mineralUse: gross * FUNDICION_MINERALS_PER_GOLD,
+      ironUse: gross * FUNDICION_IRON_PER_GOLD,
+      block: null,
     };
   }
   // Sala nivel 5 con mantenimiento en oro (taller): sin oro
   // produce a la mitad y lo indica.
   if (goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01 && gross > 0) {
-    return { prod: gross / 2, gross, waterUse: 0, mineralUse: 0, block: "sin_oro" };
+    return { prod: gross / 2, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_oro" };
   }
-  return { prod: gross, gross, waterUse: 0, mineralUse: 0, block: null };
+  return { prod: gross, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: null };
 }
 
 /** Energía/min que consume una sala: 0 si no tiene ningún
@@ -1863,6 +2054,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   const roomBlocks = new Map<number, RoomBlock>();
   let waterUse = 0;
   let mineralUse = 0;
+  let ironUse = 0;
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
@@ -1876,6 +2068,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
       // Sin energía la sala no trabaja ni consume insumos.
       waterUse += status.waterUse;
       mineralUse += status.mineralUse;
+      ironUse += status.ironUse;
     }
   });
 
@@ -1897,16 +2090,16 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     comida: prod.comida - CONSUMPTION * pop,
     agua: prod.agua - CONSUMPTION * pop - waterUse,
     energia: prod.energia - energyUse,
-    // El oro no se produce: solo baja por el mantenimiento de
-    // las salas nivel 5 (si hay oro; sin oro rinden a la mitad).
-    oro: s.resources.oro > 0.01 ? -goldUpkeep : 0,
-    hierro: prod.hierro,
+    // Oro: la Fundición produce (con tope diario e insumos) y
+    // las salas nivel 5 consumen mantenimiento si hay oro.
+    oro: prod.oro - (s.resources.oro > 0.01 ? goldUpkeep : 0),
+    hierro: prod.hierro - ironUse,
     minerales: prod.minerales - mineralUse,
   };
   const happinessAvg = pop
     ? s.orcs.reduce((a, o) => a + o.happiness, 0) / pop
     : 0;
-  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, waterUse, mineralUse, goldUpkeep, roomBlocks, powered, happinessAvg, starved, attacked };
+  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, waterUse, mineralUse, ironUse, goldUpkeep, roomBlocks, powered, happinessAvg, starved, attacked };
 }
 
 /** Coste de construir: base x1.12^(salas-1) x1.3 (precios +30%). */
@@ -1946,6 +2139,25 @@ export function demolishRefund(room: Room): number {
   return Math.floor(roomInvested(room) * DEMOLISH_REFUND);
 }
 
+/** Oro invertido en la sala (solo la Fundición). Si no se guardó,
+ *  se estima desde la tabla: compra + subidas hasta su nivel. */
+export function roomInvestedGold(room: Room): number {
+  if (room.type !== "fundicion") return 0;
+  if (room.investedGold !== undefined && room.investedGold > 0) {
+    return room.investedGold;
+  }
+  let total = FUNDICION_GOLD_BUILD_COST;
+  for (let lvl = 1; lvl < room.level; lvl++) {
+    total += fundicionGoldUpgradeCost(lvl);
+  }
+  return total;
+}
+/** Oro exacto que devuelve demoler esta sala (75% del oro
+ *  invertido; solo la Fundición invierte oro). */
+export function demolishRefundGold(room: Room): number {
+  return Math.floor(roomInvestedGold(room) * DEMOLISH_REFUND);
+}
+
 /** Avisos para la confirmación de demolición (no bloquean: demoler
  *  siempre se permite, también las salas iniciales). */
 export function demolishWarnings(s: GameState, cell: number): string[] {
@@ -1967,7 +2179,7 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
     const mines = s.cells.filter((r) => r?.type === "mina" && !r.ruined).length;
     if (mines <= 1) {
       warnings.push(
-        "Es tu única mina: la forja dejará de producir hierro sin ella.",
+        "Es tu única mina: la forja dejará de producir hierro sin ella y la Fundición se quedará sin minerales.",
       );
     }
   }
@@ -2586,8 +2798,20 @@ export function tick(s: GameState, dt: number, now: number) {
   // Recursos. El excedente sobre el almacén no se pierde en
   // silencio: se convierte en oro al 25% del precio base de
   // mercado (con aviso en el registro, máximo uno cada 10 min).
+  // Fundición: el oro del tramo no pasa del tope diario que
+  // quedaba; si el tope corta, los insumos se devuelven en
+  // proporción (no se consume hierro/minerales por oro no
+  // producido).
+  const goldBefore = s.resources.oro;
+  const fundicionGold = Math.min(
+    d.prod.oro * min,
+    fundicionToday(s, now).remaining,
+  );
+  const fundicionCut = Math.max(0, d.prod.oro * min - fundicionGold);
   (Object.keys(d.prod) as Resource[]).forEach((r) => {
-    s.counters.produced[r] += d.prod[r] * min;
+    s.counters.produced[r] += r === "oro"
+      ? fundicionGold
+      : d.prod[r] * min;
   });
   let overflowGold = 0;
   for (const r of ["comida", "agua", "energia", "minerales"] as const) {
@@ -2597,9 +2821,26 @@ export function tick(s: GameState, dt: number, now: number) {
     }
     s.resources[r] = clamp(raw, 0, d.storage[r]);
   }
-  s.resources.hierro = Math.max(0, s.resources.hierro + d.net.hierro * min + overflowGold);
-  // El oro solo baja por el mantenimiento nivel 5.
-  if (d.net.oro < 0) spendGold(s, -d.net.oro * min); else if (d.net.oro > 0) addGold(s, d.net.oro * min);
+  s.resources.hierro = Math.max(
+    0,
+    s.resources.hierro + d.net.hierro * min + overflowGold +
+      fundicionCut * FUNDICION_IRON_PER_GOLD,
+  );
+  if (fundicionCut > 0) {
+    s.resources.minerales = Math.min(
+      d.storage.minerales,
+      s.resources.minerales + fundicionCut * FUNDICION_MINERALS_PER_GOLD,
+    );
+  }
+  // Oro: entra lo de la Fundición (con tope) y sale el
+  // mantenimiento nivel 5 si había oro.
+  if (fundicionGold > 0) {
+    addGold(s, fundicionGold);
+    recordFundicionGold(s, fundicionGold, now);
+  }
+  if (goldBefore > 0.01 && d.goldUpkeep > 0) {
+    spendGold(s, d.goldUpkeep * min);
+  }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
   s.overflowGoldPending = (s.overflowGoldPending ?? 0) + overflowGold;
@@ -3387,12 +3628,38 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
         step = Math.min(step, (s.resources[r] - 0.01) / -net);
       }
     }
+    // Hierro como insumo de la Fundición: si se agota, se para.
+    if (d.net.hierro < -1e-9 && s.resources.hierro > 0.01) {
+      step = Math.min(
+        step,
+        (s.resources.hierro - 0.01) / (-d.net.hierro * OFFLINE_RATE),
+      );
+    }
+    // Fundición: el tramo no pasa del tope diario ni cruza el
+    // 00:00 UTC (al cambiar el día, el tope se reinicia).
+    const simStart = s.lastSeen + elapsed * 60_000;
+    if (d.prod.oro > 0) {
+      const remainingCap = fundicionToday(s, simStart).remaining;
+      if (remainingCap > 0) {
+        step = Math.min(step, remainingCap / (d.prod.oro * OFFLINE_RATE));
+      }
+      const nextMidnight = Date.UTC(
+        new Date(simStart).getUTCFullYear(),
+        new Date(simStart).getUTCMonth(),
+        new Date(simStart).getUTCDate() + 1,
+      );
+      step = Math.min(step, Math.max(0.001, (nextMidnight - simStart) / 60_000));
+    }
     step = Math.max(Math.min(step, remaining), Math.min(0.001, remaining));
 
     // Avisos de bloqueo por insumo en este tramo.
     for (const block of d.roomBlocks.values()) {
       if (block === "sin_minerales") {
-        note("minerales", `La forja se paró a los ${Math.round(elapsed)} min: sin minerales.`);
+        note("minerales", `La forja o la Fundición se paró a los ${Math.round(elapsed)} min: sin minerales.`);
+      } else if (block === "sin_hierro") {
+        note("hierro_fundicion", `La Fundición se paró a los ${Math.round(elapsed)} min: sin hierro.`);
+      } else if (block === "tope_diario") {
+        note("tope_fundicion", `La Fundición llegó a su tope diario de oro a los ${Math.round(elapsed)} min y se paró hasta el día siguiente.`);
       } else if (block === "sin_agua") {
         note("agua", `La cocina produjo a la mitad desde los ${Math.round(elapsed)} min: sin agua.`);
       }
@@ -3401,8 +3668,15 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       note("energia", `Sin energía desde los ${Math.round(elapsed)} min: las salas que consumen se apagaron.`);
     }
 
+    const goldBeforeStep = s.resources.oro;
+    const fundicionGoldStep = Math.min(
+      d.prod.oro * step * OFFLINE_RATE,
+      fundicionToday(s, simStart).remaining,
+    );
     for (const r of Object.keys(d.prod) as Resource[]) {
-      s.counters.produced[r] += d.prod[r] * step * OFFLINE_RATE;
+      s.counters.produced[r] += r === "oro"
+        ? fundicionGoldStep
+        : d.prod[r] * step * OFFLINE_RATE;
     }
     for (const r of ["comida", "agua", "energia", "minerales"] as const) {
       const raw = s.resources[r] + d.net[r] * step * OFFLINE_RATE;
@@ -3412,7 +3686,13 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       s.resources[r] = clamp(raw, 0, d.storage[r]);
     }
     s.resources.hierro = Math.max(0, s.resources.hierro + d.net.hierro * step * OFFLINE_RATE);
-    if (d.net.oro < 0) spendGold(s, -d.net.oro * step * OFFLINE_RATE); else if (d.net.oro > 0) addGold(s, d.net.oro * step * OFFLINE_RATE);
+    if (fundicionGoldStep > 0) {
+      addGold(s, fundicionGoldStep);
+      recordFundicionGold(s, fundicionGoldStep, simStart);
+    }
+    if (goldBeforeStep > 0.01 && d.goldUpkeep > 0) {
+      spendGold(s, d.goldUpkeep * step * OFFLINE_RATE);
+    }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
     addEarnedIron(s, d.prod.hierro * step * OFFLINE_RATE);
 
@@ -3638,6 +3918,17 @@ export type ActionResult = { ok: boolean; msg: string };
 
 export function buildRoom(s: GameState, cell: number, type: RoomType): ActionResult {
   if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
+  if (type === "fundicion") {
+    if (playerLevel(s) < FUNDICION_PLAYER_LEVEL) {
+      return {
+        ok: false,
+        msg: `La Fundición requiere jugador nivel ${FUNDICION_PLAYER_LEVEL} (tienes ${playerLevel(s)}).`,
+      };
+    }
+    if (s.cells.some((r) => r?.type === "fundicion")) {
+      return { ok: false, msg: "Ya tienes una Fundición: solo puede haber una." };
+    }
+  }
   const required = digRequiredLevel(s);
   if (playerLevel(s) < required) {
     return {
@@ -3647,11 +3938,21 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
   }
   const cost = buildCost(s, type);
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
+  const goldCost = buildGoldCost(type);
+  if (s.resources.oro < goldCost) {
+    return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
+  }
   s.resources.hierro -= cost;
-  s.cells[cell] = { type, level: 1, invested: cost, hp: roomMaxHp(1) };
+  if (goldCost > 0) spendGold(s, goldCost);
+  s.cells[cell] = {
+    type, level: 1, invested: cost, hp: roomMaxHp(1),
+    ...(goldCost > 0 ? { investedGold: goldCost } : {}),
+  };
   s.counters.built = (s.counters.built ?? 0) + 1;
   if (!s.counters.builtTypes.includes(type)) s.counters.builtTypes.push(type);
-  logEvent(s, `Construida: ${ROOMS[type].name} (-${cost} hierro).`);
+  logEvent(s, goldCost > 0
+    ? `Construida: ${ROOMS[type].name} (-${cost} hierro y -${goldCost} oro).`
+    : `Construida: ${ROOMS[type].name} (-${cost} hierro).`);
   return { ok: true, msg: `${ROOMS[type].name} construida.` };
 }
 
@@ -3664,14 +3965,24 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   if (room.level >= ROOM_MAX_LEVEL) return { ok: false, msg: "Nivel máximo alcanzado." };
   const cost = upgradeCost(room);
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
+  const goldCost = upgradeGoldCost(room);
+  if (s.resources.oro < goldCost) {
+    return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para subir la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
+  }
   s.resources.hierro -= cost;
+  if (goldCost > 0) {
+    spendGold(s, goldCost);
+    room.investedGold = roomInvestedGold(room) + goldCost;
+  }
   room.invested = roomInvested(room) + cost;
   // La mejora suma la vida extra del nuevo nivel (el daño queda).
   room.hp = (room.hp ?? roomMaxHp(room.level)) +
     (roomMaxHp(room.level + 1) - roomMaxHp(room.level));
   room.level++;
   s.counters.upgraded = (s.counters.upgraded ?? 0) + 1;
-  logEvent(s, `${ROOMS[room.type].name} mejorada a nivel ${room.level}.`);
+  logEvent(s, goldCost > 0
+    ? `${ROOMS[room.type].name} mejorada a nivel ${room.level} (-${cost} hierro y -${goldCost} oro).`
+    : `${ROOMS[room.type].name} mejorada a nivel ${room.level}.`);
   return { ok: true, msg: `${ROOMS[room.type].name} nivel ${room.level}.` };
 }
 
@@ -3728,6 +4039,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
     };
   }
   const refund = demolishRefund(room);
+  const refundGoldAmount = demolishRefundGold(room);
   const name = ROOMS[room.type].name;
   let freed = 0;
   for (const orc of s.orcs) {
@@ -3747,6 +4059,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   }
   s.cells[cell] = null;
   s.resources.hierro += refund;
+  if (refundGoldAmount > 0) refundGold(s, refundGoldAmount);
   // Sin radio no hay señal: si era la última radio construida,
   // los candidatos en espera se marchan también (orden del
   // usuario 2026-12-21). Si queda otra radio (aunque esté
@@ -3760,7 +4073,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   }
   logEvent(
     s,
-    `${name} demolida: +${refund} de hierro (75% de lo invertido)${freed ? `, ${freed} orco${freed > 1 ? "s" : ""} sin sala` : ""}.`,
+    `${name} demolida: +${refund} de hierro${refundGoldAmount > 0 ? ` y +${refundGoldAmount} de oro` : ""} (75% de lo invertido)${freed ? `, ${freed} orco${freed > 1 ? "s" : ""} sin sala` : ""}.`,
   );
   if (candidatesLeft > 0) {
     logEvent(
@@ -3768,11 +4081,14 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
       `Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`,
     );
   }
+  const refundText = refundGoldAmount > 0
+    ? `+${refund} de hierro y +${refundGoldAmount} de oro`
+    : `+${refund} de hierro`;
   return {
     ok: true,
     msg: candidatesLeft > 0
-      ? `${name} demolida. +${refund} de hierro. Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`
-      : `${name} demolida. +${refund} de hierro.`,
+      ? `${name} demolida. ${refundText}. Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`
+      : `${name} demolida. ${refundText}.`,
   };
 }
 
@@ -3804,6 +4120,24 @@ export function assignOrc(
     return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: reconstrúyela primero.` };
   }
   if (room.type === "almacen") return { ok: false, msg: "El almacén no tiene puestos." };
+  if (room.type === "fundicion") {
+    const check = fundicionOrcCheck(orc);
+    if (!check.ok) {
+      const parts: string[] = [];
+      if (!check.levelOk) {
+        parts.push(`necesita nivel ${FUNDICION_ORC_LEVEL} (es nivel ${orc.level})`);
+      }
+      if (check.missingSkills > 0) {
+        parts.push(
+          `necesita mínimo ${FUNDICION_SKILL_MIN} en ${FUNDICION_SKILLS_NEEDED} habilidades (tiene ${check.skillsAtMin.length}: ${check.skillsAtMin.join(", ") || "ninguna"})`,
+        );
+      }
+      return {
+        ok: false,
+        msg: `${orc.name} no puede trabajar en la Fundición: ${parts.join(" y ")}.`,
+      };
+    }
+  }
   // Mandarlo a entrenar/estudiar cobra de una vez y lo bloquea 1 h
   // (también si ya estaba en la sala libre tras una sesión anterior).
   if (isTrainingRoom(room.type)) return startTraining(s, orc, cell, now);
@@ -4436,6 +4770,8 @@ export const OBJECTIVES: Objective[] = [
     progress: (s) => ({ cur: s.counters.incidentsWon, target: 5 }) },
   { id: "orco10", text: "Sube un orco a nivel 10", reward: 300,
     progress: (s) => ({ cur: Math.max(0, ...s.orcs.map((o) => o.level)), target: 10 }) },
+  { id: "fundicion", text: "Construye la Fundición (jugador nivel 15)", reward: 500,
+    progress: (s) => ({ cur: s.counters.builtTypes.includes("fundicion") ? 1 : 0, target: 1 }) },
 ];
 
 /** Oro de una sola vez de cada logro/objetivo (v0.112):

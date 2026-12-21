@@ -45,7 +45,7 @@ import glob
 # build-web.ts en web/rooms/): binarios en base64 con caché
 # inmutable; el juego los descarga solo para las salas presentes.
 room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.webp')))
-assert len(room_files) == 14, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+assert len(room_files) == 15, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
 room_entries = [{
     'file': 'rooms/' + os.path.basename(f),
     'data': base64.b64encode(open(f, 'rb').read()).decode(),

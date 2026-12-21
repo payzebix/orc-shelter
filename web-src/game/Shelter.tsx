@@ -416,12 +416,12 @@ export function Shelter({
             enfermeria: ["140,230,160", 0.16], radio: ["92,225,255", 0.20],
             dormitorio: ["150,110,230", 0.14], entrenamiento: ["255,170,70", 0.20],
             almacen: ["255,200,90", 0.18], taller: ["115,239,247", 0.18],
-            mina: ["92,225,255", 0.24],
+            mina: ["92,225,255", 0.24], fundicion: ["255,180,60", 0.38],
           };
           const [rgb, baseStrength] = LIGHT[room.type] ?? ["255,170,60", 0.18];
           const strength = baseStrength * 0.55 * (working ? 1.15 : 0.6);
           const flicker = 0.85 + 0.15 * Math.sin(t * 0.01 + phase * 3);
-          const hx = sx(cell, room.type === "forja" ? 34 : 64);
+          const hx = sx(cell, room.type === "forja" || room.type === "fundicion" ? 32 : 64);
           const hy = sy(cell, 52);
           const gKey = `halo-${cell}-${room.type}-${working ? 1 : 0}`;
           let halo = gradCache.get(gKey);
@@ -447,6 +447,7 @@ export function Shelter({
         // Humo / vapor subiendo (cocina, forja, destilería).
         const smokeAt: Record<string, [number, number]> = {
           cocina: [68, 44], forja: [28, 16], destileria: [70, 14],
+          fundicion: [25, 12],
         };
         const smokePos = smokeAt[room.type];
         if (smokePos) {
@@ -457,7 +458,7 @@ export function Shelter({
             const py = sy(cell, smokePos[1]) - cyc * cellH * 0.34;
             const pr = cellW * (0.02 + cyc * 0.055);
             ctx.globalAlpha = 0.34 * (1 - cyc) * Math.min(1, cyc * 5);
-            ctx.fillStyle = room.type === "forja" ? "#9fb4c4" : "#f4f8ff";
+            ctx.fillStyle = room.type === "forja" || room.type === "fundicion" ? "#9fb4c4" : "#f4f8ff";
             ctx.beginPath();
             ctx.arc(px, py, pr, 0, Math.PI * 2);
             ctx.fill();
@@ -495,7 +496,18 @@ export function Shelter({
         const workFrame = Math.floor(t / 280 + cell) % 4;
 
         // Efectos de trabajo por oficio.
-        if ((room.type === "forja" || room.type === "taller") && workFrame === 2) {
+        if (room.type === "fundicion") {
+          // Chorro y brasas doradas del crisol al verter.
+          for (let i = 0; i < (q === 0 ? 5 : 12); i++) {
+            const cyc = ((t * 0.0016 + i * 0.23 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 52 + (i % 4) * 3) + Math.sin(cyc * 7 + i) * 2;
+            const py = sy(cell, 40) + cyc * cellH * 0.30;
+            ctx.globalAlpha = 0.95 * (1 - cyc * 0.5);
+            ctx.fillStyle = i % 3 === 0 ? "#fff3b0" : i % 3 === 1 ? "#ffcd3b" : "#ff8a3b";
+            ctx.fillRect(px, py, 2.5, 4);
+          }
+          ctx.globalAlpha = 1;
+        } else if ((room.type === "forja" || room.type === "taller") && workFrame === 2) {
           // Chispas del martillazo.
           const ox = sx(cell, room.type === "forja" ? 75 : 62);
           const oy = sy(cell, 62);
@@ -1969,7 +1981,7 @@ const CellOverlay = memo(function CellOverlay({
       {block && block !== "arruinada" && block !== "bajo_ataque" && workers > 0 && (
         <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
           <img
-            src={iconSprite(block === "sin_agua" ? "agua" : "minerales")}
+            src={iconSprite(block === "sin_agua" ? "agua" : block === "sin_hierro" ? "hierro" : block === "tope_diario" ? "oro" : "minerales")}
             alt=""
             width={16}
             height={16}
@@ -1977,7 +1989,7 @@ const CellOverlay = memo(function CellOverlay({
             draggable={false}
           />
           <span className="font-pixel cell-badge text-[#ffcd75]">
-            {t(lang, block === "sin_agua" ? "kitchenWaterBadge" : block === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge")}
+            {t(lang, block === "sin_agua" ? "kitchenWaterBadge" : block === "sin_mina" ? "forgeMineBadge" : roomType === "fundicion" ? "smelteryBadge" : "forgeMineralsBadge")}
           </span>
         </span>
       )}

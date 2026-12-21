@@ -1,23 +1,20 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.147, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
-// cada paquete, máximo 1 compra por wallet y día UTC, tope
-// total de 240 de oro comprado al día).
+// (v0.158, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
+// por ahora SIN limitación diaria de compra).
 //
 // Flujo seguro: el cliente firma el pago nativo en ETH con la
 // wallet de extensión del navegador (directo, sin WalletConnect
 // ni servidor de terceros) y espera el recibo; el oro se
 // acredita SOLO cuando el servidor propio (/api/gold en el
 // despliegue de Vercel, como /api/referrals) verifica la
-// transacción on-chain: recibo exitoso, destino (el contrato
-// de cobro GhorzunGoldShop, desplegado el 2026-12-21), monto exacto
-// del paquete en wei y remitente = wallet autenticada por la
-// firma de sesión. Idempotente por hash: el mismo
-// hash nunca acredita dos veces (el servidor guarda la compra y
-// la partida guarda los hashes ya aplicados). El límite diario
-// también lo aplica el servidor por cuenta autenticada: una
-// segunda compra del mismo paquete el mismo día UTC se rechaza
-// sin acreditar (error daily_limit), aunque el pago exista; la
-// tienda avisa antes de firmar usando el historial verificado.
+// transacción on-chain: recibo exitoso, destino (la tesorería
+// en transferencia directa, o el contrato GhorzunGoldShopV2
+// cuando esté desplegado y configurado; el V1 con límites
+// diarios en cadena ya no se usa), monto exacto del paquete
+// en wei y remitente = wallet autenticada por la firma de
+// sesión. Idempotente por hash: el mismo hash nunca acredita
+// dos veces (el servidor guarda la compra y la partida guarda
+// los hashes ya aplicados). Sin límite diario de compra.
 //
 // El oro comprado no se transfiere ni se convierte de vuelta:
 // es saldo del juego, como el ganado jugando.
@@ -54,10 +51,6 @@ export interface GoldHistory {
   /** Saldo autoritativo del servidor (libro mayor v0.134) o
    *  null si la cuenta aún no hizo su primera sincronización. */
   balance: number | null;
-  /** Tope total diario de oro comprado (240) y resto de hoy. */
-  dailyCap: number;
-  boughtTodayGold: number;
-  remainingTodayGold: number;
   /** Hora del servidor (ms) al responder: la cuenta atrás del
    *  reinicio diario UTC no depende del reloj del teléfono. */
   serverNow: number;
@@ -74,35 +67,6 @@ export function utcDayKey(ms: number): string {
 export function nextUtcResetMs(ms: number): number {
   const d = new Date(ms);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
-}
-
-/** Paquetes ya comprados hoy (día UTC de `nowMs`) según el
- *  historial verificado por el servidor: la tienda los bloquea
- *  y avisa antes de firmar; el servidor lo aplica igual. */
-/** Oro comprado hoy (día UTC) entre todos los paquetes. */
-export function goldBoughtToday(
-  purchases: GoldPurchase[] | null,
-  nowMs: number,
-): number {
-  const today = utcDayKey(nowMs);
-  return (purchases ?? [])
-    .filter((p) => p.verifiedAt > 0 && utcDayKey(p.verifiedAt) === today)
-    .reduce((a, p) => a + p.gold, 0);
-}
-
-/** Tope total diario de oro comprado (v0.134, servidor). */
-export const DAILY_GOLD_CAP = 240;
-
-export function boughtTodayPackageIds(
-  purchases: GoldPurchase[] | null,
-  nowMs: number,
-): Set<string> {
-  const today = utcDayKey(nowMs);
-  const out = new Set<string>();
-  for (const purchase of purchases ?? [])
-    if (purchase.verifiedAt > 0 && utcDayKey(purchase.verifiedAt) === today)
-      out.add(purchase.packageId);
-  return out;
 }
 
 const PENDING_KEY = "ghorzun-gold-pending-v1";
@@ -192,7 +156,7 @@ export async function estimateTransferGasWei(
   pkg: GoldPackage,
   referrer = "",
 ): Promise<bigint | null> {
-  const contract = GOLD_PURCHASE_CONFIG.contractAddress;
+  const contract = GOLD_PURCHASE_CONFIG.contractAddressV2;
   try {
     const [gasHex, priceHex] = await Promise.all([
       rpc<string>("eth_estimateGas", [
@@ -215,9 +179,10 @@ export async function estimateTransferGasWei(
 }
 
 /** Firma y envía el pago nativo en ETH Sepolia con la wallet
- *  de extensión del navegador: llamada buyGold(paquete,
- *  referidor) al contrato de cobro desplegado (aplica límites
- *  en cadena y reparte el 5% a quien refirió). Devuelve el hash. La confirmación
+ *  de extensión del navegador: transferencia directa a la
+ *  tesorería hasta desplegar GhorzunGoldShopV2 (sin límites
+ *  diarios); con V2 configurado, buyGold(paquete, referidor)
+ *  reparte el 5% a quien refirió. Devuelve el hash. La confirmación
  *  explícita del jugador va antes (vista previa del juego) y
  *  la extensión muestra además la suya. */
 export async function payGoldPackage(
@@ -226,7 +191,7 @@ export async function payGoldPackage(
   referrer = "",
 ): Promise<string> {
   void walletAddress;
-  const contract = GOLD_PURCHASE_CONFIG.contractAddress;
+  const contract = GOLD_PURCHASE_CONFIG.contractAddressV2;
   let hash: string;
   try {
     hash = await sendWalletTransaction({
@@ -344,15 +309,6 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
   return {
     purchases,
     balance: typeof data.balance === "number" ? data.balance : null,
-    dailyCap: Number(data.dailyCap) || DAILY_GOLD_CAP,
-    boughtTodayGold:
-      typeof data.boughtTodayGold === "number"
-        ? data.boughtTodayGold
-        : goldBoughtToday(purchases, serverNow),
-    remainingTodayGold:
-      typeof data.remainingTodayGold === "number"
-        ? data.remainingTodayGold
-        : Math.max(0, DAILY_GOLD_CAP - goldBoughtToday(purchases, serverNow)),
     serverNow,
     nextResetAt: Number(data.nextResetAt) || nextUtcResetMs(serverNow),
   };
@@ -393,8 +349,8 @@ export async function confirmGoldApplied(txHash: string): Promise<void> {
 }
 
 /** Registra la intención de compra en el servidor ANTES de
- *  firmar (v0.134): si el límite por paquete o el tope total
- *  de 240/día ya no dejan comprar, lanza sin cobrar nada. */
+ *  firmar. Sin límite diario (v0.158): el servidor solo valida
+ *  el paquete y la sesión. */
 export async function registerGoldIntent(packageId: string): Promise<void> {
   await callGoldApi("intent", { packageId });
 }
@@ -408,9 +364,6 @@ export interface GoldSyncResult {
   appliedSpent: number;
   /** Recortes de plausibilidad de recursos (hierro imposible). */
   clamp: Record<string, number>;
-  dailyCap: number;
-  boughtTodayGold: number;
-  remainingTodayGold: number;
   serverNow: number;
   nextResetAt: number;
 }
@@ -436,9 +389,6 @@ export async function syncGoldBalance(args: {
       data.clamp && typeof data.clamp === "object"
         ? (data.clamp as Record<string, number>)
         : {},
-    dailyCap: Number(data.dailyCap) || DAILY_GOLD_CAP,
-    boughtTodayGold: Number(data.boughtTodayGold) || 0,
-    remainingTodayGold: Number(data.remainingTodayGold) || 0,
     serverNow,
     nextResetAt: Number(data.nextResetAt) || nextUtcResetMs(serverNow),
   };

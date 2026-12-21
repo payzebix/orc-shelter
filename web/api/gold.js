@@ -1,5 +1,5 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.147).
+// (función serverless de Vercel, v0.158).
 //
 // v0.146 (orden del usuario 2026-12-21): fuera el login por
 // correo con wallet embebida y su límite de usuarios. La
@@ -14,20 +14,18 @@
 // <token de sesión firmado por la wallet>.
 //
 // Acciones:
-// - history: compras verificadas de la wallet + serverNow y
-//   nextResetAt (00:00 UTC) para la cuenta atrás del límite.
-// - intent: intención de compra antes de firmar; avisa si el
-//   límite diario ya no deja comprar ese paquete, sin cobrar.
+// - history: compras verificadas de la wallet + serverNow.
+// - intent: intención de compra antes de firmar (sin límite
+//   diario desde v0.158: solo valida paquete y sesión).
 // - verify { txHash, packageId }: verifica el pago ON-CHAIN y
-//   solo entonces registra la compra acreditable. Desde la
-//   v0.147 el contrato GhorzunGoldShop está DESPLEGADO en Base
-//   Sepolia (0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06,
-//   tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c,
-//   bloque 74790982): llamada a buyGold(paquete, referidor)
-//   con evento GoldPurchased del comprador/paquete/monto
-//   exactos; el contrato además aplica en cadena 1
-//   paquete/día, tope 240/día y reparte el 5% a quien refirió
-//   (95% tesorería). Idempotente por hash.
+//   solo entonces registra la compra acreditable. Sin límite
+//   diario (v0.158): el contrato V1 desplegado aplica límites
+//   en cadena y ya no se usa; GhorzunGoldShopV2 (sin límites)
+//   está creado y probado, sin desplegar. Hasta desplegar V2,
+//   transferencia directa verificable a la tesorería; con V2
+//   configurado, llamada a buyGold(paquete, referidor) con
+//   evento GoldPurchased exacto y reparto 95/5. Idempotente
+//   por hash.
 // - confirmApplied { txHash }: la partida ya sumó el oro.
 // - syncBalance: libro mayor de oro en servidor (v0.134):
 //   compras verificadas suman; lo ganado jugando se acredita
@@ -35,11 +33,9 @@
 //   partida no da oro. Primera sincronización: saldo actual
 //   como inicial verificado, sin castigar.
 //
-// LÍMITES (órdenes del usuario): cada paquete 1 vez por wallet
-// y día UTC y tope TOTAL de 240 de oro comprado al día entre
-// todos los paquetes; pagos de otro día o de más de 1 hora se
-// rechazan (anti-acaparamiento). Se aplican aquí y también en
-// cadena por el contrato desplegado.
+// SIN LÍMITE DIARIO DE COMPRA por ahora (orden del usuario
+// 2026-12-21 v0.158): ni 1 paquete/día ni tope 240/día. Solo
+// se rechazan pagos de más de 1 hora (anti-acaparamiento).
 //
 // EN TESTNET (sin dinero real): Base Sepolia (84532), ETH de
 // faucet y tesorería del dueño. Almacenamiento: Vercel Blob
@@ -60,17 +56,17 @@ const GOLD_CONFIG = {
   rpcUrl: "https://sepolia.base.org",
   explorerUrl: "https://sepolia.basescan.org",
   treasury: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
-  // Contrato de cobro y distribución GhorzunGoldShop (repo,
-  // contracts/), desplegado en Base Sepolia el 2026-12-21
-  // (tx 0x21591feeb2933e97f157d32c1b92773adc119afc1f61149453b9c9f001064c9c,
-  // bloque 74790982). Misma dirección que en gold-config.ts.
-  contractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
+  // Contrato V1 desplegado (límites diarios en cadena): ya no
+  // se usa para comprar. V2 sin límites: dirección vacía hasta
+  // desplegarlo con confirmación del dueño. Mismas direcciones
+  // que en gold-config.ts.
+  legacyContractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
+  contractAddressV2: "",
   pricePerGoldEth: 0.005,
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1 },
     { id: "oro_110", gold: 110, eth: 0.55 },
     { id: "oro_240", gold: 240, eth: 1.2 },
-    { id: "oro_650", gold: 650, eth: 3.25 },
   ],
 };
 
@@ -99,62 +95,11 @@ function nextUtcResetMs(ms) {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
 }
 
-/** Compra ya registrada de este paquete por esta cuenta en el
- *  día UTC de `nowMs` (por verifiedAt del servidor), o null.
- *  Las compras antiguas (USDC/ETH a otro precio) del mismo
- *  paquete hoy también cuentan: el límite es por paquete. */
-function dailyLimitHit(db, userId, packageId, nowMs) {
-  const today = utcDayKey(nowMs);
-  for (const p of Object.values(db.purchases)) {
-    if (!p || p.userId !== userId || p.packageId !== packageId) continue;
-    const day = p.dayUtc || (p.verifiedAt ? utcDayKey(p.verifiedAt) : "");
-    if (day === today) return p;
-  }
-  return null;
-}
-
-const DAILY_GOLD_CAP = 240;
 const MAX_TX_AGE_MS = 60 * 60_000;
 
-/** Oro comprado hoy (día UTC) por esta cuenta, todos los
- *  paquetes: el tope total diario es 240 (v0.134). */
-function goldBoughtToday(db, userId, nowMs) {
-  const today = utcDayKey(nowMs);
-  let total = 0;
-  for (const p of Object.values(db.purchases)) {
-    if (!p || p.userId !== userId) continue;
-    const day = p.dayUtc || (p.verifiedAt ? utcDayKey(p.verifiedAt) : "");
-    if (day === today) total += Number(p.gold) || 0;
-  }
-  return total;
-}
-
-function dailyCapError(boughtToday) {
-  return new Error(
-    `daily_cap: tope diario de oro comprado alcanzado (${boughtToday}/${DAILY_GOLD_CAP} hoy entre todos los paquetes); no se acreditó nada. Vuelve tras el reinicio 00:00 UTC`,
-  );
-}
-
-function dailyLimitError() {
-  return new Error(
-    "daily_limit: ya compraste este paquete hoy (1 por paquete y día UTC); no se acreditó nada. Vuelve tras el reinicio 00:00 UTC; los demás paquetes sí están disponibles hoy",
-  );
-}
-
-/** Campos de reloj para la cuenta atrás del cliente. */
+/** Campos de reloj del servidor para el cliente. */
 function clockFields(nowMs) {
   return { serverNow: nowMs, nextResetAt: nextUtcResetMs(nowMs) };
-}
-
-/** Campos del tope diario total para la tienda (visible con
- *  cuenta atrás: comprado hoy, tope y resto). */
-function dailyFields(db, userId, nowMs) {
-  const boughtToday = goldBoughtToday(db, userId, nowMs);
-  return {
-    dailyCap: DAILY_GOLD_CAP,
-    boughtTodayGold: boughtToday,
-    remainingTodayGold: Math.max(0, DAILY_GOLD_CAP - boughtToday),
-  };
 }
 
 // ------------------------------------------------------------------
@@ -528,7 +473,7 @@ function verifyContractTx({ tx, receipt, pkg, buyerAddress }) {
   const from = lower(tx.from);
   if (from !== lower(buyerAddress))
     throw new Error("wrong_sender: el remitente no es tu wallet conectada");
-  const contract = lower(GOLD_CONFIG.contractAddress);
+  const contract = lower(GOLD_CONFIG.contractAddressV2);
   if (lower(tx.to) !== contract)
     throw new Error("wrong_destination: el destino no es el contrato de cobro");
   let value;
@@ -593,12 +538,11 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
     rpc("eth_getTransactionByHash", [txHash]),
     rpc("eth_getTransactionReceipt", [txHash]),
   ]);
-  const { from } = GOLD_CONFIG.contractAddress
+  const { from } = GOLD_CONFIG.contractAddressV2
     ? verifyContractTx({ tx, receipt, pkg, buyerAddress })
     : verifyTransferTx({ tx, receipt, pkg, walletAddresses: [buyerAddress] });
-  // Anti-acaparamiento (v0.134): el bloque debe ser del día UTC
-  // actual y tener menos de 1 hora. Un pago acaparado y
-  // verificado otro día ya no acredita ni salta el límite.
+  // Anti-acaparamiento: el bloque debe tener menos de 1 hora.
+  // Sin límite diario, cruzar el 00:00 UTC ya no importa.
   const block = receipt.blockNumber
     ? await rpc("eth_getBlockByNumber", [receipt.blockNumber, false])
     : null;
@@ -611,11 +555,11 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
   return { from, blockTimestamp: blockTs };
 }
 
-/** Rechaza pagos viejos: otro día UTC o más de 1 hora. */
+/** Rechaza pagos viejos: más de 1 hora (o del futuro). */
 function assertTxFresh(blockTsMs, nowMs) {
-  if (utcDayKey(blockTsMs) !== utcDayKey(nowMs) || nowMs - blockTsMs > MAX_TX_AGE_MS)
+  if (nowMs - blockTsMs > MAX_TX_AGE_MS || blockTsMs - nowMs > 5 * 60_000)
     throw new Error(
-      "tx_too_old: el pago no es de hoy o tiene más de 1 hora; por seguridad no se acredita. Compra de nuevo y verifica al momento (el límite diario cuenta el día del pago)",
+      "tx_too_old: el pago tiene más de 1 hora; por seguridad no se acredita. Compra de nuevo y verifica al momento",
     );
 }
 
@@ -789,7 +733,6 @@ function syncBalanceDb(db, userId, body, nowMs) {
     creditedEarned,
     appliedSpent,
     clamp,
-    ...dailyFields(db, userId, nowMs),
     ...clockFields(nowMs),
   };
 }
@@ -940,25 +883,18 @@ async function handleActionInner(userId, body) {
     return {
       purchases: userPurchases(db, userId),
       balance: ledger ? ledger.balance : null,
-      ...dailyFields(db, userId, now),
       ...clockFields(now),
     };
   }
   if (action === "intent") {
-    // Intención de compra registrada ANTES de firmar (v0.134):
-    // deja constancia del día/paquete y avisa si el tope diario
-    // ya no deja comprar ese paquete, sin cobrar nada.
+    // Intención de compra registrada ANTES de firmar. Sin
+    // límite diario (v0.158): solo valida paquete y sesión.
     const pkg = packageById(body.packageId);
     if (!pkg) throw new Error("bad_package");
     const now = Date.now();
     return mutateDb((db) => {
-      if (dailyLimitHit(db, userId, pkg.id, now))
-        return { __noWrite: true, value: { error: dailyLimitError().message } };
-      const bought = goldBoughtToday(db, userId, now);
-      if (bought + pkg.gold > DAILY_GOLD_CAP)
-        return { __noWrite: true, value: { error: dailyCapError(bought).message } };
       db.intents[`${userId}:${pkg.id}`] = { at: now, dayUtc: utcDayKey(now), packageId: pkg.id };
-      return { intent: true, ...dailyFields(db, userId, now), ...clockFields(now) };
+      return { intent: true, ...clockFields(now) };
     });
   }
   if (action === "syncBalance") {
@@ -1001,15 +937,8 @@ async function handleActionInner(userId, body) {
         ...clockFields(Date.now()),
       };
     }
-    // Límite diario: si esta wallet ya compró este paquete hoy
-    // (UTC), se rechaza sin acreditar aunque haya pagado. El
-    // chequeo autoritativo se repite dentro de la mutación.
-    if (dailyLimitHit(before, userId, pkg.id, Date.now()))
-      throw dailyLimitError();
-    const boughtBefore = goldBoughtToday(before, userId, Date.now());
-    if (boughtBefore + pkg.gold > DAILY_GOLD_CAP)
-      throw dailyCapError(boughtBefore);
-    // Verificación completa antes de registrar nada: el pago
+    // Sin límite diario: se puede comprar el mismo paquete
+    // varias veces el mismo día. Verificación completa antes de registrar nada: el pago
     // debe salir de la wallet autenticada (firma de sesión).
     const { from } = await verifyOnChain(txHash, pkg, userId);
     const now = Date.now();
@@ -1034,20 +963,6 @@ async function handleActionInner(userId, body) {
           },
         };
       }
-      // Límite diario autoritativo (sin carreras entre dos
-      // verificaciones simultáneas del mismo paquete) y tope
-      // total de 240 de oro comprado al día (v0.134).
-      if (dailyLimitHit(db, userId, pkg.id, now))
-        return {
-          __noWrite: true,
-          value: { error: dailyLimitError().message },
-        };
-      const bought = goldBoughtToday(db, userId, now);
-      if (bought + pkg.gold > DAILY_GOLD_CAP)
-        return {
-          __noWrite: true,
-          value: { error: dailyCapError(bought).message },
-        };
       const purchase = {
         txHash,
         userId,
@@ -1075,8 +990,7 @@ async function handleActionInner(userId, body) {
         purchase: publicPurchase(purchase),
         purchases: userPurchases(db, userId),
         balance: ledger ? ledger.balance : null,
-        ...dailyFields(db, userId, now),
-        ...clockFields(now),
+          ...clockFields(now),
       };
     });
   }
@@ -1131,7 +1045,7 @@ module.exports = async (req, res) => {
   } catch (error) {
     const message = String(error.message || "server_error");
     const clientError =
-      /^(bad_|wrong_|tx_|hash_|wallet_|daily_limit|daily_cap)/.test(message);
+      /^(bad_|wrong_|tx_|hash_|wallet_)/.test(message);
     return send(res, clientError ? 400 : 500, { error: message });
   }
 };
@@ -1149,12 +1063,9 @@ module.exports._test = {
   handleAction,
   utcDayKey,
   nextUtcResetMs,
-  dailyLimitHit,
   emptyDb,
   userPurchases,
-  DAILY_GOLD_CAP,
   MAX_TX_AGE_MS,
-  goldBoughtToday,
   assertTxFresh,
   syncBalanceDb,
   normalizeDb,

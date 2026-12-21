@@ -1026,6 +1026,18 @@ function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: 
       }
       break;
     }
+    case "fundicion": {
+      // Tenazas con crisol de oro fundido brillando.
+      limb(c, hx, hy, hx + 7, hy - 9, 2, "#48596a");
+      limb(c, hx + 2, hy + 2, hx + 9, hy - 6, 2, "#33424f");
+      ell(c, hx + 11, hy - 9, 5, 4, "#2c1a08");
+      ell(c, hx + 11, hy - 11, 4, 2, frame % 2 ? "#ffcd3b" : "#fff3b0");
+      if (frame === 2) {
+        R(c, hx + 14, hy - 4, 2, 3, "#ffcd3b");
+        R(c, hx + 10, hy - 1, 1, 2, "#ff8a3b");
+      }
+      break;
+    }
     case "dormitorio":
       break;
     default:
@@ -1052,6 +1064,7 @@ const HAND_PATHS: Record<string, [number, number][]> = {
   destileria: [[37, 15], [40, 18], [37, 22], [34, 18]],
   almacen: [[35, 26], [36, 27], [35, 26], [34, 27]],
   mina: [[36, 8], [42, 14], [40, 28], [34, 16]],
+  fundicion: [[36, 12], [41, 17], [39, 27], [34, 18]],
   dormitorio: [[40, 38], [40, 38], [40, 38], [40, 38]],
   none: [[37, 14], [40, 20], [38, 28], [35, 21]],
 };
@@ -1145,6 +1158,12 @@ function drawOrc(
     R(c, 27 + lean, 32 + dy, 4, 4, "#3d2810");
     R(c, 20 + lean, 33 + dy, 2, 2, "#5ce1ff");
     R(c, 28 + lean, 33 + dy, 2, 2, "#c084fc");
+  } else if (tool === "fundicion") {
+    // Delantal oscuro con ribete y bolsillo de oro.
+    R(c, 17 + lean, 26 + dy, 15, 13, "#3a2410");
+    R(c, 17 + lean, 26 + dy, 15, 2, GOLD_D);
+    R(c, 21 + lean, 32 + dy, 7, 5, "#241407");
+    R(c, 23 + lean, 33 + dy, 3, 2, GOLD_L);
   } else if (tool === "forja") {
     R(c, 17 + lean, 26 + dy, 15, 13, "#4a2a16");
     R(c, 17 + lean, 26 + dy, 15, 2, "#6b3f1d");
@@ -1504,6 +1523,7 @@ const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
   radio: { x: 66, y: 56, rgb: "110,240,220" },
   almacen: { x: 64, y: 52, rgb: "255,200,110" },
   mina: { x: 88, y: 50, rgb: "120,220,255" },
+  fundicion: { x: 34, y: 56, rgb: "255,180,60" },
 };
 
 function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, type: RoomType) {
@@ -1843,6 +1863,7 @@ const TINTS: Record<RoomType, string> = {
   radio: "#14423d",
   almacen: "#4d3712",
   mina: "#33265e",
+  fundicion: "#5e2c0e",
 };
 
 function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
@@ -1964,6 +1985,41 @@ function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
       barrel(c, 98, FLOOR_Y - 17);
       shield(c, 104, 34);
       spearRack(c, 52, 44);
+      break;
+    }
+    case "fundicion": {
+      // Horno de ladrillo, crisol vertiendo oro en moldes, mesa
+      // con lingotes y balanza, minerales morados.
+      R(c, 6, 28, 38, FLOOR_Y - 28, "#5e3220");
+      for (let y = 32; y < FLOOR_Y; y += 7) {
+        R(c, 6, y, 38, 1, "#331a0e");
+        for (let x = 12 + ((y / 7) % 2) * 8; x < 42; x += 16) R(c, x, y - 6, 1, 6, "#331a0e");
+      }
+      ell(c, 25, 58, 13, 16, "#170d04");
+      fire(c, 25, FLOOR_Y - 2, frame, 1.2);
+      R(c, 17, 14, 16, 16, "#4a2a16");
+      R(c, 15, 12, 20, 4, "#6b4423");
+      limb(c, 48, 34, 58, 44, 3, "#48596a");
+      ell(c, 52, 38, 8, 6, "#2c1a08");
+      ell(c, 54, 35, 6, 3, frame % 2 ? "#ffcd3b" : "#fff3b0");
+      R(c, 58, 42, 2, 16, "#ffcd3b");
+      R(c, 59, 42, 1, 16, "#fff3b0");
+      R(c, 48, FLOOR_Y - 8, 22, 6, "#33424f");
+      for (let i = 0; i < 3; i++) {
+        R(c, 50 + i * 7, FLOOR_Y - 11, 6, 3, i === 1 ? GOLD_L : GOLD_D);
+      }
+      table(c, 80, 62, 42);
+      for (let i = 0; i < 3; i++) R(c, 84 + (i % 2) * 5, 58 - i * 4, 14, 4, i === 2 ? GOLD_L : GOLD);
+      ell(c, 108, 60, 6, 3, GOLD_L);
+      ell(c, 112, 58, 4, 2, GOLD);
+      limb(c, 118, 62, 118, 40, 2, "#9fb4c4");
+      limb(c, 108, 42, 128, 42, 2, "#9fb4c4");
+      ell(c, 108, 48, 5, 2, GOLD_D);
+      ell(c, 128, 48, 5, 2, GOLD_D);
+      tri(c, 70, 52, 8, 16, "#8b5cf6", false);
+      tri(c, 76, 58, 6, 10, "#c084fc", false);
+      for (let i = 0; i < 3; i++) R(c, 8 + i * 3, FLOOR_Y - 5 - i * 3, 18, 3, "#9fb4c4");
+      torch(c, 120, 24, frame);
       break;
     }
     case "taller": {
@@ -2457,7 +2513,7 @@ function roomBackdrop(c: Ctx, type: RoomType, seed: number) {
     case "dormitorio":
       for (const bx of [18, 88]) c.fillRect(bx, 30, 22, FLOOR_Y - 30);
       break;
-    case "forja": case "taller": case "entrenamiento":
+    case "forja": case "fundicion": case "taller": case "entrenamiento":
       c.fillRect(14, 22, 18, FLOOR_Y - 22);
       c.fillRect(96, 22, 18, FLOOR_Y - 22);
       c.fillRect(14, 22, 100, 5);
