@@ -1,6 +1,9 @@
-# Orc Shelter
+# Ghorzun
 
 Juego de refugio estilo Fallout Shelter con orcos, pixel art neo-retro 16-bit.
+Wallet embebida con Privy (login correo/Google, Base Sepolia testnet, sin
+transacciones): el SDK se carga diferido desde CDN al abrir perfil o
+Configuración, para no engordar el HTML único.
 
 **Jugar:** https://orc-shelter.vercel.app (en teléfono, orientación horizontal)
 
@@ -20,7 +23,7 @@ ganancias offline.
 
 ## Estructura
 
-- `web/index.html` — build estático autocontenido (lo que sirve Vercel).
+- `web/index.html` + `web/docs.html` — build estático autocontenido (lo que sirve Vercel).
 - `web-src/` — código fuente del cliente (React + canvas).
 - `build-web.ts` — regenera `web/index.html` desde `web-src/` con bun.
 - `constants.json` — constantes de economía (única fuente de verdad).

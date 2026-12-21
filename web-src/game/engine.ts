@@ -1,4 +1,4 @@
-// Orc Shelter — motor del juego.
+// Ghorzun — motor del juego.
 // Constantes en ~/workspace/orc-shelter/constants.json. Balance
 // 2026-12-20 (pedido del jugador): producción -20% (PROD_MULT 0.8),
 // precios que paga el jugador +30% (PRICE_MULT 1.3 en construir,
@@ -368,7 +368,7 @@ export interface GameState {
   trainFx?: TrainFx[];
   /** Nombre de usuario del jugador (editable en su perfil). */
   playerName?: string;
-  /** Wallet Immutable Passport (testnet) vinculada a la partida.
+  /** Wallet Privy (Base Sepolia testnet) vinculada a la partida.
    *  Solo identidad/prueba: no afecta a la economía. */
   walletAddress?: string;
   nextOrcId: number;

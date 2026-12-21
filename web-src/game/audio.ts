@@ -1,4 +1,4 @@
-// Orc Shelter — audio procedural con WebAudio, sin archivos externos.
+// Ghorzun — audio procedural con WebAudio, sin archivos externos.
 // Música chiptune tranquila de cueva (melodía pentatónica con onda
 // triángulo/cuadrada + bajo suave), ambiente (viento, goteo con eco,
 // crepitar de fuego, zumbido del generador según salas activas) y

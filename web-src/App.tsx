@@ -47,10 +47,10 @@ type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
 import {
-  connectPassport, disconnectPassport, isPassportConfigured, preloadPassport,
-  restorePassport, shortAddress, storedPassportSession, type PassportSession,
-} from "./game/passport";
-import { PASSPORT_NETWORK_NAME } from "./game/passport-config";
+  connectPrivy, disconnectPrivy, isPrivyConfigured, preloadPrivy,
+  shortAddress, storedPrivySession, type PrivySession,
+} from "./game/privy";
+import { PRIVY_NETWORK_NAME } from "./game/privy-config";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -119,13 +119,13 @@ export function App() {
     { id: number; text: string; color: string; icon: string; offset: number }[]
   >([]);
   const [perf, setPerf] = useState<PerfInfo | null>(null);
-  // Immutable Passport (testnet, prueba): sesión de wallet. Sin
+  // Privy (Base Sepolia testnet): sesión de wallet embebida. Sin
   // configurar no se carga el SDK y el juego funciona igual.
-  const [passportSession, setPassportSession] = useState<PassportSession | null>(
-    () => storedPassportSession(),
+  const [privySession, setPrivySession] = useState<PrivySession | null>(
+    () => storedPrivySession(),
   );
-  const [passportBusy, setPassportBusy] = useState(false);
-  const [passportError, setPassportError] = useState(false);
+  const [privyBusy, setPrivyBusy] = useState(false);
+  const [privyError, setPrivyError] = useState(false);
   const initialSettingsRef = useRef<{ settings: Settings; stored: boolean } | null>(null);
   if (!initialSettingsRef.current) initialSettingsRef.current = loadSettings();
   const [settings, setSettingsState] = useState<Settings>(initialSettingsRef.current.settings);
@@ -163,34 +163,34 @@ export function App() {
     setGame({ ...g });
   }, []);
 
-  const onConnectPassport = useCallback(async () => {
-    setPassportBusy(true);
-    setPassportError(false);
+  const onConnectPrivy = useCallback(async () => {
+    setPrivyBusy(true);
+    setPrivyError(false);
     try {
-      const session = await connectPassport();
-      setPassportSession(session);
+      const session = await connectPrivy();
+      setPrivySession(session);
       linkWallet(session.address);
       gameAudio.play("objective");
-      showToastRef.current(t(settingsRef.current.lang, "passportConnectedToast"));
+      showToastRef.current(t(settingsRef.current.lang, "privyConnectedToast"));
     } catch {
-      setPassportError(true);
+      setPrivyError(true);
       gameAudio.play("error");
     } finally {
-      setPassportBusy(false);
+      setPrivyBusy(false);
     }
   }, [linkWallet]);
 
-  const onDisconnectPassport = useCallback(async () => {
-    setPassportBusy(true);
+  const onDisconnectPrivy = useCallback(async () => {
+    setPrivyBusy(true);
     try {
-      await disconnectPassport();
+      await disconnectPrivy();
     } catch {
       // Aunque el logout falle en red, la sesión local se limpia.
     } finally {
-      setPassportSession(null);
+      setPrivySession(null);
       linkWallet("");
-      setPassportBusy(false);
-      showToastRef.current(t(settingsRef.current.lang, "passportDisconnectedToast"));
+      setPrivyBusy(false);
+      showToastRef.current(t(settingsRef.current.lang, "privyDisconnectedToast"));
     }
   }, [linkWallet]);
 
@@ -307,25 +307,18 @@ export function App() {
     dirtyRef.current = true;
   }, [showToast]);
 
-  // Sesión Passport persistente: se restaura sin popup al abrir.
+  // Precarga del SDK al abrir perfil/configuración: así el modal de
+  // login de Privy sale directamente del clic en CONECTAR y la
+  // sesión persistente se restaura (o se limpia si ya no existe)
+  // sin pulsar nada. Sin abrir esos paneles no se carga el SDK.
   useEffect(() => {
-    if (!isPassportConfigured()) return;
-    let alive = true;
-    void restorePassport().then((session) => {
-      if (!alive) return;
-      setPassportSession(session);
-      if (session) linkWallet(session.address);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [linkWallet]);
-
-  // Precarga del SDK al abrir perfil/configuración: así el popup de
-  // login de Passport sale directamente del clic en CONECTAR.
-  useEffect(() => {
-    if (sheet?.kind === "perfil" || sheet?.kind === "ajustes") preloadPassport();
-  }, [sheet]);
+    if (sheet?.kind === "perfil" || sheet?.kind === "ajustes") {
+      preloadPrivy((session) => {
+        setPrivySession(session);
+        linkWallet(session?.address ?? "");
+      });
+    }
+  }, [sheet, linkWallet]);
 
   // Tick de simulación (1s, con dt real acotado). La animación del
   // refugio va en el lienzo; aquí solo se animan los paneles abiertos.
@@ -1078,11 +1071,11 @@ export function App() {
                 });
               }}
               onTribe={() => setSheet({ kind: "orcos" })}
-              passportSession={passportSession}
-              passportBusy={passportBusy}
-              passportError={passportError}
-              onConnectPassport={onConnectPassport}
-              onDisconnectPassport={onDisconnectPassport}
+              privySession={privySession}
+              privyBusy={privyBusy}
+              privyError={privyError}
+              onConnectPrivy={onConnectPrivy}
+              onDisconnectPrivy={onDisconnectPrivy}
             />
           )}
           {sheet.kind === "ajustes" && (
@@ -1097,11 +1090,11 @@ export function App() {
               confirmReset={confirmReset}
               setConfirmReset={setConfirmReset}
               onReset={doReset}
-              passportSession={passportSession}
-              passportBusy={passportBusy}
-              passportError={passportError}
-              onConnectPassport={onConnectPassport}
-              onDisconnectPassport={onDisconnectPassport}
+              privySession={privySession}
+              privyBusy={privyBusy}
+              privyError={privyError}
+              onConnectPrivy={onConnectPrivy}
+              onDisconnectPrivy={onDisconnectPrivy}
             />
           )}
         </SheetShell>
@@ -2496,11 +2489,11 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
-    date: "2026-12-20", time: "20:24",
-    title: { es: "Immutable Passport en testnet (prueba)", en: "Immutable Passport on testnet (trial)" },
+    date: "2026-12-20", time: "20:52",
+    title: { es: "Ghorzun y wallet Privy", en: "Ghorzun and Privy wallet" },
     body: {
-      es: "Nueva prueba de Immutable Passport en testnet (sandbox): botón CONECTAR PASSPORT (TESTNET) en tu perfil y en Configuración para iniciar sesión con correo o red social y obtener tu wallet de Immutable zkEVM Testnet, con la partida y tu nombre de usuario vinculados a la wallet y sesión persistente. Sin minteo, sin transacciones y sin tocar la economía del juego. De momento se muestra como «pendiente de configurar» hasta activar el proyecto en Immutable Hub; el juego funciona igual sin conectar.",
-      en: "New Immutable Passport trial on testnet (sandbox): a CONNECT PASSPORT (TESTNET) button in your profile and in Settings to sign in with email or social login and get your Immutable zkEVM Testnet wallet, with your save and username linked to the wallet and a persistent session. No minting, no transactions, and the game economy is untouched. For now it shows as pending setup until the Immutable Hub project is switched on; the game plays the same without connecting.",
+      es: "El juego se renombra a GHORZUN en todas partes (tu partida guardada no cambia). Nueva wallet con Privy: botón CONECTAR WALLET en tu perfil y en Configuración para iniciar sesión con correo o Google; Privy crea tu wallet embebida en Base Sepolia (testnet), con la partida y tu nombre de usuario vinculados a la wallet y sesión persistente. Sin minteo, sin transacciones y sin tocar la economía del juego; se juega igual sin conectar.",
+      en: "The game is renamed to GHORZUN everywhere (your saved game is unchanged). New Privy wallet: a CONNECT WALLET button in your profile and in Settings to sign in with email or Google; Privy creates your embedded wallet on Base Sepolia testnet, with your save and username linked to the wallet and a persistent session. No minting, no transactions, and the game economy is untouched; it plays the same without connecting.",
     },
   },
   {
@@ -2577,7 +2570,7 @@ const NEWS: NewsEntry[] = [
   },
   {
     date: "2026-12-20", time: "12:00",
-    title: { es: "Lanzamiento de Orc Shelter", en: "Orc Shelter launch" },
+    title: { es: "Lanzamiento de Ghorzun", en: "Ghorzun launch" },
     body: {
       es: "Refugio subterráneo neo-retro 16-bit en horizontal: excava salas, asigna orcos con habilidades, gestiona comida, agua, energía y oro, con tienda, mercado, incidentes y partida guardada.",
       en: "Neo-retro 16-bit underground shelter in landscape: dig rooms, assign orcs with abilities, manage food, water, energy and gold, with shop, market, incidents and a saved game.",
@@ -2647,25 +2640,25 @@ function DocsLink({ lang }: { lang: Lang }) {
 }
 
 
-// Immutable Passport (testnet, prueba): conectar/desconectar la
-// wallet desde el perfil y desde Configuración. Sin configurar se
+// Privy (Base Sepolia testnet): conectar/desconectar la wallet
+// embebida desde el perfil y desde Configuración. Sin configurar se
 // muestra deshabilitado con el aviso; conectado muestra la wallet
 // abreviada, la red y el botón de desconectar. Sin transacciones.
-function PassportPanel({
+function PrivyPanel({
   lang, session, busy, error, onConnect, onDisconnect,
 }: {
   lang: Lang;
-  session: PassportSession | null;
+  session: PrivySession | null;
   busy: boolean;
   error: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
 }) {
-  const configured = isPassportConfigured();
+  const configured = isPrivyConfigured();
   return (
     <div className="mt-6">
       <h3 className="font-pixel mb-2 text-[9px] text-[#5ce1ff]">
-        {t(lang, "passportTitle")}
+        {t(lang, "privyTitle")}
       </h3>
       <div
         className="border-[3px] border-black bg-[#100c26] px-3 py-3"
@@ -2675,7 +2668,7 @@ function PassportPanel({
           <>
             <p className="flex items-center gap-2 text-xl leading-6 text-[#a7f070]">
               <PxIcon name="pergamino" size={20} />
-              {t(lang, "passportConnected")}
+              {t(lang, "privyConnected")}
             </p>
             <p className="font-pixel mt-2 break-all text-[11px] leading-5 text-white" title={session.address}>
               {shortAddress(session.address)}
@@ -2684,17 +2677,17 @@ function PassportPanel({
               <p className="mt-1 break-all text-lg leading-5 text-[#cdbcf5]">{session.email}</p>
             )}
             <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, "passportNetwork")}: {PASSPORT_NETWORK_NAME}
+              {t(lang, "privyNetwork")}: {PRIVY_NETWORK_NAME}
             </p>
-            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">{t(lang, "passportLinked")}</p>
+            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">{t(lang, "privyLinked")}</p>
             <button
               type="button"
               onClick={onDisconnect}
               disabled={busy}
-              aria-label={t(lang, "passportDisconnect")}
+              aria-label={t(lang, "privyDisconnect")}
               className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#b13e53] py-3 text-[10px] text-white"
             >
-              {busy ? t(lang, "passportConnecting") : t(lang, "passportDisconnect")}
+              {busy ? t(lang, "privyConnecting") : t(lang, "privyDisconnect")}
             </button>
           </>
         ) : (
@@ -2703,23 +2696,23 @@ function PassportPanel({
               type="button"
               onClick={onConnect}
               disabled={!configured || busy}
-              aria-label={t(lang, "passportConnect")}
+              aria-label={t(lang, "privyConnect")}
               className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#2b7fd4] py-3 text-[10px] text-white"
             >
               <PxIcon name="pergamino" size={20} />
-              {busy ? t(lang, "passportConnecting") : t(lang, "passportConnect")}
+              {busy ? t(lang, "privyConnecting") : t(lang, "privyConnect")}
             </button>
             {!configured && (
               <p className="font-pixel mt-2.5 text-center text-[8px] leading-4 text-[#ffcd75]">
-                {pxText(t(lang, "passportNotConfigured").toUpperCase())}
+                {pxText(t(lang, "privyNotConfigured").toUpperCase())}
               </p>
             )}
             <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, configured ? "passportHint" : "passportNotConfiguredHint")}
+              {t(lang, configured ? "privyHint" : "privyNotConfiguredHint")}
             </p>
             {error && (
               <p className="mt-2 text-lg leading-5 text-[#ef7d57]" role="alert">
-                {t(lang, "passportError")}
+                {t(lang, "privyError")}
               </p>
             )}
           </>
@@ -2729,19 +2722,19 @@ function PassportPanel({
   );
 }
 
-type PassportPanelProps = {
-  passportSession: PassportSession | null;
-  passportBusy: boolean;
-  passportError: boolean;
-  onConnectPassport: () => void;
-  onDisconnectPassport: () => void;
+type PrivyPanelProps = {
+  privySession: PrivySession | null;
+  privyBusy: boolean;
+  privyError: boolean;
+  onConnectPrivy: () => void;
+  onDisconnectPrivy: () => void;
 };
 
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
 // registro y reinicio). Las misiones viven solo en el botón MISIONES.
 function AjustesSheet({
   game, lang, settings, onSettings, perf, paused, onTogglePause, confirmReset, setConfirmReset, onReset,
-  passportSession, passportBusy, passportError, onConnectPassport, onDisconnectPassport,
+  privySession, privyBusy, privyError, onConnectPrivy, onDisconnectPrivy,
 }: {
   game: GameState;
   lang: Lang;
@@ -2753,7 +2746,7 @@ function AjustesSheet({
   confirmReset: boolean;
   setConfirmReset: (v: boolean) => void;
   onReset: () => void;
-} & PassportPanelProps) {
+} & PrivyPanelProps) {
   const sliders: { key: "music" | "sfx" | "ambience"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
     { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
@@ -2839,13 +2832,13 @@ function AjustesSheet({
         ))}
       </div>
 
-      <PassportPanel
+      <PrivyPanel
         lang={lang}
-        session={passportSession}
-        busy={passportBusy}
-        error={passportError}
-        onConnect={onConnectPassport}
-        onDisconnect={onDisconnectPassport}
+        session={privySession}
+        busy={privyBusy}
+        error={privyError}
+        onConnect={onConnectPrivy}
+        onDisconnect={onDisconnectPrivy}
       />
 
       <DocsLink lang={lang} />
@@ -2908,14 +2901,14 @@ function AjustesSheet({
 // editable y guardado, nivel del refugio y datos de la partida.
 function PerfilSheet({
   game, lang, frame, onSaveName, onTribe,
-  passportSession, passportBusy, passportError, onConnectPassport, onDisconnectPassport,
+  privySession, privyBusy, privyError, onConnectPrivy, onDisconnectPrivy,
 }: {
   game: GameState;
   lang: Lang;
   frame: number;
   onSaveName: (name: string) => void;
   onTribe: () => void;
-} & PassportPanelProps) {
+} & PrivyPanelProps) {
   const [name, setName] = useState(game.playerName ?? "");
   const d = derived(game);
   const chief = [...game.orcs].sort((a, b) => b.level - a.level)[0];
@@ -2950,6 +2943,9 @@ function PerfilSheet({
   void frame;
   return (
     <div>
+      <p className="font-pixel mb-3 text-center text-[16px] leading-6 text-[#a7f070]" style={{ textShadow: "3px 3px 0 #0b0820, 0 0 18px rgba(56,183,100,0.45)" }}>
+        GHORZUN
+      </p>
       <div className="flex items-center gap-3">
         <img
           src={orcPortrait(chief?.skin ?? 0, chief?.hair ?? 2)}
@@ -2997,13 +2993,13 @@ function PerfilSheet({
         </button>
       </div>
 
-      <PassportPanel
+      <PrivyPanel
         lang={lang}
-        session={passportSession}
-        busy={passportBusy}
-        error={passportError}
-        onConnect={onConnectPassport}
-        onDisconnect={onDisconnectPassport}
+        session={privySession}
+        busy={privyBusy}
+        error={privyError}
+        onConnect={onConnectPrivy}
+        onDisconnect={onDisconnectPrivy}
       />
 
       <div className="mt-5 grid grid-cols-2 gap-1.5 min-[640px]:grid-cols-3">

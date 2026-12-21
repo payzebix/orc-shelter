@@ -1,4 +1,4 @@
-// Genera la versión ESTÁTICA autocontenida de Orc Shelter para Vercel.
+// Genera la versión ESTÁTICA autocontenida de Ghorzun para Vercel.
 //
 // Toma el cliente del Space (~/workspace/ts-spaces/orc-shelter/client/src),
 // sustituye la persistencia en servidor (acciones loadGame/saveGame/resetGame)
@@ -8,9 +8,8 @@
 //
 // Uso: bun ~/workspace/orc-shelter/build-web.ts
 // Salida: ~/workspace/orc-shelter/web/index.html + web/docs.html
-//         + web/redirect.html + web/logout.html (callbacks de
-//         Immutable Passport testnet; cleanUrls los sirve como
-//         /redirect y /logout).
+//         (cleanUrls sirve /docs). La wallet Privy no necesita
+//         páginas de callback: el login vive en el propio juego.
 // (/docs: guía completa generada desde las constantes reales del
 // motor, así los números de la guía son siempre los del juego).
 
@@ -87,7 +86,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "passport.ts", "passport-config.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   if (!existsSync(join(STAGE, "node_modules"))) {
@@ -273,17 +272,17 @@ createRoot(rootEl).render(
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#100c26" />
-    <meta name="description" content="Orc Shelter: gestiona un refugio subterráneo de orcos en pixel art neo-retro 16-bit. Construye salas, asigna oficios, comercia en la tienda y el mercado. La partida se guarda en tu navegador." />
+    <meta name="description" content="Ghorzun: gestiona un refugio subterráneo de orcos en pixel art neo-retro 16-bit. Construye salas, asigna oficios, comercia en la tienda y el mercado. La partida se guarda en tu navegador." />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" href="${favicon}" />
-    <title>Orc Shelter</title>
+    <title>Ghorzun</title>
     <style>${css}</style>
   </head>
   <body>
     <div id="root"></div>
-    <noscript>Orc Shelter necesita JavaScript para jugar.</noscript>
+    <noscript>Ghorzun necesita JavaScript para jugar.</noscript>
     <script>${js}</script>
   </body>
 </html>
@@ -302,163 +301,17 @@ createRoot(rootEl).render(
   await writeFile(docsPath, docsHtml);
   console.log(`OK ${docsPath}: ${Buffer.byteLength(docsHtml)} bytes`);
 
-  // 8. Callbacks de Immutable Passport (testnet): /redirect procesa
-  //    el login OIDC (loginCallback) y /logout limpia la sesión
-  //    local. La configuración se lee de passport-config.ts, la
-  //    misma fuente que usa el juego: al pegar Client ID y
-  //    publishable key del Hub y regenerar, quedan activas.
-  const passportCfg = await readPassportConfig();
-  for (const kind of ["redirect", "logout"] as const) {
-    const page = buildPassportCallbackHtml(kind, passportCfg, favicon);
-    const pagePath = join(OUT_DIR, `${kind}.html`);
-    await writeFile(pagePath, page);
-    console.log(`OK ${pagePath}: ${Buffer.byteLength(page)} bytes`);
-  }
+  // 8. Estado de Privy según la misma config que usa el juego.
+  const privyCfg = await readFile(join(SPACE_SRC, "game", "privy-config.ts"), "utf8");
+  const appId = privyCfg.match(/appId:\s*"([^"]*)"/)?.[1] ?? "";
   console.log(
-    passportCfg.clientId && passportCfg.publishableKey
-      ? "Passport testnet: CONFIGURADO (Client ID presente)"
-      : "Passport testnet: pendiente de configurar (sin Client ID/publishable key)",
+    appId
+      ? "Privy: CONFIGURADO (App ID presente, Base Sepolia)"
+      : "Privy: pendiente de configurar (sin App ID)",
   );
 }
 
 
-
-// ------------------------------------------------------------------
-// Callbacks de Immutable Passport (testnet/sandbox).
-// /redirect: destino del login OIDC; carga el SDK oficial desde
-// jsDelivr (versión fijada) y llama loginCallback(), que guarda la
-// sesión y cierra el popup. /logout: destino tras cerrar sesión en
-// Immutable; limpia la sesión local del juego y enlaza de vuelta.
-// Sin Client ID/publishable key muestran «pendiente de configurar».
-// ------------------------------------------------------------------
-
-interface PassportCfg {
-  clientId: string;
-  publishableKey: string;
-  redirectUri: string;
-  logoutRedirectUri: string;
-  sdkVersion: string;
-}
-
-async function readPassportConfig(): Promise<PassportCfg> {
-  const src = await readFile(join(SPACE_SRC, "game", "passport-config.ts"), "utf8");
-  const field = (name: string) => src.match(new RegExp(`${name}:\\s*"([^"]*)"`))?.[1] ?? "";
-  return {
-    clientId: field("clientId"),
-    publishableKey: field("publishableKey"),
-    redirectUri: field("redirectUri"),
-    logoutRedirectUri: field("logoutRedirectUri"),
-    sdkVersion: src.match(/PASSPORT_SDK_VERSION = "([^"]+)"/)?.[1] ?? "2.26.0",
-  };
-}
-
-function buildPassportCallbackHtml(
-  kind: "redirect" | "logout",
-  cfg: PassportCfg,
-  favicon: string,
-): string {
-  const configured = Boolean(cfg.clientId && cfg.publishableKey);
-  const title = kind === "redirect" ? "Passport · Orc Shelter" : "Passport · Orc Shelter";
-  const script = `
-    const CFG = ${JSON.stringify({ ...cfg, configured })};
-    const lang = (() => { try {
-      const s = JSON.parse(localStorage.getItem("orc-shelter-settings-v1") || "{}");
-      return s.lang === "es" ? "es" : "en";
-    } catch { return "en"; } })();
-    const T = {
-      en: {
-        connecting: "Connecting your Passport wallet (testnet)…",
-        done: "Connected. You can close this window and return to the game.",
-        pending: "Passport testnet: pending setup. The game plays the same without it.",
-        error: "Passport could not finish connecting. Close this window and try again from the game.",
-        loggedOut: "Passport session closed. See you in the shelter, chief.",
-        back: "BACK TO ORC SHELTER",
-      },
-      es: {
-        connecting: "Conectando tu wallet Passport (testnet)…",
-        done: "Conectado. Puedes cerrar esta ventana y volver al juego.",
-        pending: "Passport testnet: pendiente de configurar. El juego funciona igual sin ella.",
-        error: "Passport no pudo terminar de conectar. Cierra esta ventana e inténtalo de nuevo desde el juego.",
-        loggedOut: "Sesión de Passport cerrada. Nos vemos en el refugio, jefe.",
-        back: "VOLVER A ORC SHELTER",
-      },
-    }[lang];
-    const msg = document.getElementById("msg");
-    const back = document.getElementById("back");
-    back.textContent = T.back;
-    ${kind === "logout" ? `
-    try { localStorage.removeItem("orc-shelter-passport-v1"); } catch {}
-    msg.textContent = T.loggedOut;
-    back.hidden = false;
-    ` : `
-    if (!CFG.configured) {
-      msg.textContent = T.pending;
-      back.hidden = false;
-    } else {
-      msg.textContent = T.connecting;
-      (async () => {
-        try {
-          const [passportMod, configMod] = await Promise.all([
-            import("https://cdn.jsdelivr.net/npm/@imtbl/passport@" + CFG.sdkVersion + "/+esm"),
-            import("https://cdn.jsdelivr.net/npm/@imtbl/config@" + CFG.sdkVersion + "/+esm"),
-          ]);
-          const passport = new passportMod.Passport({
-            baseConfig: new configMod.ImmutableConfiguration({
-              environment: configMod.Environment.SANDBOX,
-              publishableKey: CFG.publishableKey,
-            }),
-            clientId: CFG.clientId,
-            redirectUri: CFG.redirectUri,
-            logoutRedirectUri: CFG.logoutRedirectUri,
-            logoutMode: "silent",
-            audience: "platform_api",
-            scope: "openid offline_access email",
-          });
-          await passport.loginCallback();
-          msg.textContent = T.done;
-          back.hidden = false;
-        } catch (e) {
-          msg.textContent = T.error;
-          back.hidden = false;
-        }
-      })();
-    }
-    `}
-  `;
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#100c26" />
-    <meta name="robots" content="noindex" />
-    <link rel="icon" href="${favicon}" />
-    <title>${title}</title>
-    <style>
-      body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
-        background: radial-gradient(120% 60% at 50% 0%, #2a1e5e 0%, #171233 45%, #0b0820 100%);
-        color: #f4f4f4; font-family: "VT323", "Courier New", monospace; padding: 24px; box-sizing: border-box; }
-      .card { max-width: 420px; width: 100%; text-align: center; background: #1e1845;
-        border: 3px solid #0b0820; box-shadow: inset 0 0 0 2px #4a5fc9, 5px 5px 0 rgba(0,0,0,.6); padding: 28px 22px; }
-      h1 { font-family: "Press Start 2P", monospace; font-size: 13px; line-height: 1.7; color: #5ce1ff; margin: 0 0 16px; }
-      p { font-size: 22px; line-height: 1.25; color: #e6defc; margin: 0 0 20px; }
-      a { display: inline-block; font-family: "Press Start 2P", monospace; font-size: 10px; color: #fff;
-        background: #2b7fd4; border: 3px solid #0b0820; padding: 14px 18px; text-decoration: none;
-        box-shadow: inset 0 4px 0 rgba(255,255,255,.4), inset 0 -5px 0 rgba(0,0,0,.4), 4px 4px 0 rgba(0,0,0,.65); }
-    </style>
-  </head>
-  <body>
-    <main class="card">
-      <h1>IMMUTABLE PASSPORT<br />TESTNET</h1>
-      <p id="msg">…</p>
-      <a id="back" href="/" hidden>BACK TO ORC SHELTER</a>
-    </main>
-    <script type="module">${script}</script>
-  </body>
-</html>
-`;
-}
 
 // ------------------------------------------------------------------
 // /docs — guía completa del juego, generada desde las constantes
@@ -502,7 +355,7 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
   { id: "missions", en: "Quests", es: "Misiones" },
   { id: "offline", en: "Offline", es: "Sin conexión" },
   { id: "strategy", en: "Strategy", es: "Estrategia" },
-  { id: "passport", en: "Passport (testnet)", es: "Passport (testnet)" },
+  { id: "privy", en: "Privy wallet", es: "Wallet Privy" },
   { id: "faq", en: "FAQ", es: "Preguntas frecuentes" },
 ];
 
@@ -862,21 +715,21 @@ function docsBody(lang: Lang): string {
      T(lang, "The gear at the top right opens Settings: pause/resume, music/sound/ambience volumes, master mute, English/Español, this guide and reset. Your language choice also applies here in /docs.",
         "El engranaje arriba a la derecha abre Configuración: pausa/reanudar, volúmenes de música/sonidos/ambiente, silencio general, English/Español, esta guía y reiniciar. Tu elección de idioma también se aplica aquí en /docs.")],
   ];
-  const passportSec = sec("passport", T(lang, "Immutable Passport (testnet trial)", "Immutable Passport (prueba en testnet)"), [
+  const privySec = sec("privy", T(lang, "Privy wallet (Base Sepolia testnet)", "Wallet Privy (Base Sepolia, testnet)"), [
     p(T(lang,
-      "Orc Shelter is trialling <b>Immutable Passport</b> on <b>testnet</b> (sandbox, Immutable zkEVM Testnet, chainId 13473). Passport is Immutable's wallet with social/email login: no seed phrase and no browser extension — signing in creates your wallet automatically.",
-      "Orc Shelter está probando <b>Immutable Passport</b> en <b>testnet</b> (sandbox, Immutable zkEVM Testnet, chainId 13473). Passport es la wallet de Immutable con inicio de sesión social/correo: sin frase semilla y sin extensión del navegador; al iniciar sesión tu wallet se crea automáticamente.")),
+      "Ghorzun uses <b>Privy</b> embedded wallets on <b>Base Sepolia</b> (testnet, chainId 84532). Privy is a wallet with email/Google login: no seed phrase and no browser extension — signing in creates your embedded wallet automatically.",
+      "Ghorzun usa wallets embebidas de <b>Privy</b> en <b>Base Sepolia</b> (testnet, chainId 84532). Privy es una wallet con inicio de sesión por correo/Google: sin frase semilla y sin extensión del navegador; al iniciar sesión tu wallet embebida se crea automáticamente.")),
     ul([
-      T(lang, "<b>Where:</b> the CONNECT PASSPORT (TESTNET) button in your player profile (avatar, top left) and in Settings (gear).",
-        "<b>Dónde:</b> el botón CONECTAR PASSPORT (TESTNET) en tu perfil de jugador (avatar, arriba a la izquierda) y en Configuración (engranaje)."),
-      T(lang, "<b>What it does in this trial:</b> login, wallet address and a persistent session. Your save and username are linked to the wallet, and the profile shows the shortened address and the network. DISCONNECT closes the Passport session without leaving the game.",
-        "<b>Qué hace en esta prueba:</b> inicio de sesión, dirección de wallet y sesión persistente. Tu partida y tu nombre de usuario se vinculan a la wallet, y el perfil muestra la dirección abreviada y la red. DESCONECTAR cierra la sesión de Passport sin salir del juego."),
+      T(lang, "<b>Where:</b> the CONNECT WALLET button in your player profile (avatar, top left) and in Settings (gear).",
+        "<b>Dónde:</b> el botón CONECTAR WALLET en tu perfil de jugador (avatar, arriba a la izquierda) y en Configuración (engranaje)."),
+      T(lang, "<b>What it does in this trial:</b> email/Google login, embedded wallet address and a persistent session. Your save and username are linked to the wallet, and the profile shows the shortened address and the network (Base Sepolia). DISCONNECT closes the Privy session without leaving the game.",
+        "<b>Qué hace en esta prueba:</b> inicio de sesión con correo/Google, dirección de wallet embebida y sesión persistente. Tu partida y tu nombre de usuario se vinculan a la wallet, y el perfil muestra la dirección abreviada y la red (Base Sepolia). DESCONECTAR cierra la sesión de Privy sin salir del juego."),
       T(lang, "<b>What it does not do:</b> no minting, no transactions, no purchases. Gold, resources and production stay exactly as they are — the game economy is untouched, and testnet assets have no real value.",
         "<b>Qué no hace:</b> sin minteo, sin transacciones, sin compras. El oro, los recursos y la producción quedan exactamente igual: la economía del juego no se toca, y los activos de testnet no tienen valor real."),
-      T(lang, "<b>Optional:</b> the game plays exactly the same without connecting. While the Immutable Hub project is being switched on, the button shows as pending setup and stays disabled.",
-        "<b>Opcional:</b> el juego se juega exactamente igual sin conectar. Mientras se activa el proyecto en Immutable Hub, el botón se muestra como pendiente de configurar y permanece deshabilitado."),
-      T(lang, "<b>Under the hood:</b> the official Immutable SDK is not packed into the game file (its browser bundle is ~3.96 MB, which would take the single-file game from ~0.56 MB to ~4.5 MB). It loads on demand from the jsDelivr CDN, pinned to version 2.26.0, only when you open your profile or Settings and tap connect — so the game itself stays light and plays the same offline of Passport.",
-        "<b>Por dentro:</b> el SDK oficial de Immutable no va empaquetado en el archivo del juego (su bundle de navegador pesa ~3,96 MB y llevaría el juego de un solo archivo de ~0,56 MB a ~4,5 MB). Se carga bajo demanda desde el CDN jsDelivr, fijado a la versión 2.26.0, solo cuando abres tu perfil o Configuración y tocas conectar: así el juego sigue ligero y se juega igual sin Passport."),
+      T(lang, "<b>Optional:</b> the game plays exactly the same without connecting.",
+        "<b>Opcional:</b> el juego se juega exactamente igual sin conectar."),
+      T(lang, "<b>Under the hood:</b> the official Privy SDK (@privy-io/react-auth) is not packed into the game file. Measured on 2026-12-20, its main module on the jsDelivr CDN (v3.54.0, +esm) is 391,550 bytes and the main modules it pulls in (js-sdk-core, viem, react-dom, headlessui, jose…) add up to ~1.35 MB uncompressed, which would take the single-file game from ~0.56 MB to ~1.9 MB. It loads on demand from jsDelivr, pinned to version 3.54.0, only when you open your profile or Settings and tap connect — so the game itself stays light and plays the same without Privy.",
+        "<b>Por dentro:</b> el SDK oficial de Privy (@privy-io/react-auth) no va empaquetado en el archivo del juego. Medido el 2026-12-20, su módulo principal en el CDN jsDelivr (v3.54.0, +esm) pesa 391.550 bytes y los módulos principales que arrastra (js-sdk-core, viem, react-dom, headlessui, jose…) suman ~1,35 MB sin comprimir, lo que llevaría el juego de un solo archivo de ~0,56 MB a ~1,9 MB. Se carga bajo demanda desde jsDelivr, fijado a la versión 3.54.0, solo cuando abres tu perfil o Configuración y tocas conectar: así el juego sigue ligero y se juega igual sin Privy."),
     ]),
   ].join(""));
 
@@ -888,11 +741,11 @@ function docsBody(lang: Lang): string {
     DOC_SECTIONS.map((s) => `<a href="#${s.id}-${lang}">${esc(s[lang])}</a>`).join("")
   }</nav>`;
   const hero = `<div class="hero">
-    <h1>ORC SHELTER</h1>
+    <h1>GHORZUN</h1>
     <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
       "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
   </div>`;
-  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${roomsSec}${orcsSec}${trainingSec}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${passportSec}${faqSec}
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${roomsSec}${orcsSec}${trainingSec}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${privySec}${faqSec}
   <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
   <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
     "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;
@@ -959,7 +812,7 @@ footer{text-align:center;padding:10px 0 30px;color:#a8b8e8}
 function apply(lang){
   document.documentElement.dataset.lang=lang;
   document.documentElement.lang=lang;
-  document.title=lang==="es"?"Orc Shelter — Guía completa (/docs)":"Orc Shelter — Complete guide (/docs)";
+  document.title=lang==="es"?"Ghorzun — Guía completa (/docs)":"Ghorzun — Complete guide (/docs)";
   var back=document.getElementById("back-btn");
   if(back)back.textContent=lang==="es"?"\\u2190 JUEGO":"\\u2190 GAME";
   ["en","es"].forEach(function(c){
@@ -985,16 +838,16 @@ apply(document.documentElement.dataset.lang==="es"?"es":"en");
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#100c26" />
-    <meta name="description" content="Orc Shelter complete guide / guía completa: rooms, items, enemies, training tables, quests, offline rules and strategy with the game's real numbers. Salas, ítems, enemigos, entrenamiento, misiones y estrategia." />
+    <meta name="description" content="Ghorzun complete guide / guía completa: rooms, items, enemies, training tables, quests, offline rules and strategy with the game's real numbers. Salas, ítems, enemigos, entrenamiento, misiones y estrategia." />
     <link rel="icon" href="${favicon}" />
-    <title>Orc Shelter — Complete guide (/docs)</title>
+    <title>Ghorzun — Complete guide (/docs)</title>
     ${headScript}
     <style>${css}</style>
   </head>
   <body>
     <header>
       <a id="back-btn" class="btn" href="/">← GAME</a>
-      <span class="brand">ORC SHELTER · DOCS</span>
+      <span class="brand">GHORZUN · DOCS</span>
       <button id="lang-en" class="btn langbtn" type="button" aria-pressed="true" aria-label="English">EN</button>
       <button id="lang-es" class="btn langbtn" type="button" aria-pressed="false" aria-label="Español">ES</button>
     </header>
