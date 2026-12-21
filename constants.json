@@ -537,5 +537,53 @@
     "repair": "sala danada sin arruinar: reparar a vida completa por ceil(reconstruccion * dano), minimo 5",
     "defense": "un orco solo pega/recibe cuando entro fisicamente a la sala (arrivesAt segun distancia caminando), nunca desde fuera"
   },
-  "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7 para que el inicio siga neto positivo con produccion -20% (comida/agua +0.07/min, energia +0.54/min)"
+  "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7 para que el inicio siga neto positivo con produccion -20% (comida/agua +0.07/min, energia +0.54/min)",
+  "login": {
+    "provider": "privy",
+    "mandatory_before_play": true,
+    "method": "email one-time 6-digit code (headless, game UI; Google not required)",
+    "embedded_wallet_chain": "Base Sepolia (84532)",
+    "existing_save": "linked to the account, not lost",
+    "logout": "Settings/profile LOG OUT returns to the sign-in screen"
+  },
+  "referrals": {
+    "code_length": 6,
+    "code_alphabet": "letters+numbers without 0/O/1/I",
+    "invite_url": "https://orc-shelter.vercel.app/?ref=CODE",
+    "welcome_gold_min": 100,
+    "welcome_gold_max": 2500,
+    "welcome_rare_items": [
+      "hacha_hierro",
+      "amuleto_chaman",
+      "botas_rapidas",
+      "collar_jefe"
+    ],
+    "welcome_once_per_account": true,
+    "self_referral": false,
+    "referrer_rate": 0.05,
+    "gold_generated_counts": [
+      "forge/workshop production incl. offline",
+      "market sales",
+      "objective rewards",
+      "daily/weekly quest rewards",
+      "enemy loot"
+    ],
+    "gold_generated_excludes": [
+      "demolition/training refunds",
+      "surprise box",
+      "welcome box",
+      "referral claims"
+    ],
+    "claim": "manual button, idempotent unique claim id, balance to zero",
+    "backend": "Vercel serverless /api/referrals + private Vercel Blob store ghorzun-referrals (one JSON doc, ETag optimistic concurrency); identity = Privy access token verified vs public JWKS",
+    "anti_abuse": [
+      "one code per account",
+      "no self-referral",
+      "welcome once",
+      "joined-with code immutable",
+      "idempotent claims",
+      "first report sets baseline only",
+      "credited generation capped by elapsed time (3000 + 3000/hour)"
+    ]
+  }
 }

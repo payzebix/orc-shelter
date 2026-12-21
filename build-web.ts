@@ -24,7 +24,8 @@ import {
   BUILD_COST_GROWTH, BUILD_ORDER, CANDIDATE_TTL_MS, CONSUMPTION, DAILY_MISSIONS,
   DEMOLISH_REFUND, ENEMIES, ENERGY_PER_LEVEL, GRID_COLS, GRID_ROWS, MARKET_BASE,
   MARKET_FLUCTUATION, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, OFFLINE_CAP_MIN,
-  OFFLINE_RATE, ORC_MAX_LEVEL, PRICE_MULT, PROD_MULT, RADIO_THRESHOLD, REBUILD_COST,
+  OFFLINE_RATE, ORC_MAX_LEVEL, PRICE_MULT, PROD_MULT, RADIO_THRESHOLD, RARE_ITEM_IDS,
+  REBUILD_COST, REFERRAL_RATE, REFERRAL_WELCOME_GOLD_MAX, REFERRAL_WELCOME_GOLD_MIN,
   ROOM_HP, ROOMS, ROOM_MAX_LEVEL, SHOP,
   START, STATS, STAT_CAP, STORAGE_BASE, STORAGE_PER_LEVEL, TOTAL_CELLS, TRAIN_COST, TRAIN_TABLE,
   UPGRADE_COST_MULT, UPGRADE_PROD_MULT, WEEKLY_MISSIONS, cocinaWaterPerWorker,
@@ -88,7 +89,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "privy.ts", "privy-config.ts", "referrals.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   if (!existsSync(join(STAGE, "node_modules"))) {
@@ -309,6 +310,13 @@ createRoot(rootEl).render(
   await writeFile(docsPath, docsHtml);
   console.log(`OK ${docsPath}: ${Buffer.byteLength(docsHtml)} bytes`);
 
+  // 7b. Backend de referidos: función serverless /api/referrals
+  // (fuente en ~/workspace/orc-shelter/api/referrals.js, se copia a
+  // web/api/ para que el despliegue la suba junto al juego).
+  await mkdir(join(OUT_DIR, "api"), { recursive: true });
+  await cp(join(ROOT, "api", "referrals.js"), join(OUT_DIR, "api", "referrals.js"));
+  console.log(`OK ${join(OUT_DIR, "api", "referrals.js")}: función de referidos copiada`);
+
   // 8. Estado de Privy según la misma config que usa el juego.
   const privyCfg = await readFile(join(SPACE_SRC, "game", "privy-config.ts"), "utf8");
   const appId = privyCfg.match(/appId:\s*"([^"]*)"/)?.[1] ?? "";
@@ -363,7 +371,8 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
   { id: "missions", en: "Quests", es: "Misiones" },
   { id: "offline", en: "Offline", es: "Sin conexión" },
   { id: "strategy", en: "Strategy", es: "Estrategia" },
-  { id: "privy", en: "Privy wallet", es: "Wallet Privy" },
+  { id: "privy", en: "Privy account", es: "Cuenta Privy" },
+  { id: "referrals", en: "Invites & referrals", es: "Invitaciones y referidos" },
   { id: "faq", en: "FAQ", es: "Preguntas frecuentes" },
 ];
 
@@ -400,8 +409,8 @@ function docsBody(lang: Lang): string {
         "<b>Toca la roca</b> (las celdas con pico) para excavar y construir una sala. <b>Toca una sala construida</b> para asignar orcos, mejorarla o demolerla."),
       T(lang, "<b>Top bar:</b> your avatar (player profile), resource chips with amount and net rate per minute, and the gear (settings: pause, audio, language, this guide, reset).",
         "<b>Barra superior:</b> tu avatar (perfil del jugador), los recursos con cantidad y tasa neta por minuto, y el engranaje (configuración: pausa, audio, idioma, esta guía, reiniciar)."),
-      T(lang, "<b>Bottom buttons:</b> BUILD, ORCS, QUESTS, SHOP, MARKET and NEWS, plus the current one-time objective and its progress.",
-        "<b>Botones inferiores:</b> CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO y ANUNCIOS, más el objetivo único actual y su progreso."),
+      T(lang, "<b>Bottom buttons:</b> BUILD, ORCS, QUESTS, SHOP, MARKET, INVITE and NEWS, plus the current one-time objective and its progress.",
+        "<b>Botones inferiores:</b> CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO, INVITAR y ANUNCIOS, más el objetivo único actual y su progreso."),
       T(lang, `Each room holds up to <b>${MAX_WORKERS} orcs</b>. Orcs walk to their post; a room with nobody in it has its lights off and uses no energy.`,
         `Cada sala admite hasta <b>${MAX_WORKERS} orcos</b>. Los orcos caminan hasta su puesto; una sala sin nadie tiene las luces apagadas y no consume energía.`),
     ]),
@@ -723,23 +732,42 @@ function docsBody(lang: Lang): string {
      T(lang, "The gear at the top right opens Settings: pause/resume, music/sound/ambience volumes, master mute, English/Español, this guide and reset. Your language choice also applies here in /docs.",
         "El engranaje arriba a la derecha abre Configuración: pausa/reanudar, volúmenes de música/sonidos/ambiente, silencio general, English/Español, esta guía y reiniciar. Tu elección de idioma también se aplica aquí en /docs.")],
   ];
-  const privySec = sec("privy", T(lang, "Privy wallet (Base Sepolia testnet)", "Wallet Privy (Base Sepolia, testnet)"), [
+  const privySec = sec("privy", T(lang, "Privy account & mandatory sign-in (Base Sepolia testnet)", "Cuenta Privy e inicio de sesión obligatorio (Base Sepolia, testnet)"), [
     p(T(lang,
-      "Ghorzun uses <b>Privy</b> embedded wallets on <b>Base Sepolia</b> (testnet, chainId 84532). Privy is a wallet with <b>email-only</b> login (Google is not required): no seed phrase and no browser extension — you enter your email, Privy sends you a one-time code, and signing in creates your embedded wallet automatically.",
-      "Ghorzun usa wallets embebidas de <b>Privy</b> en <b>Base Sepolia</b> (testnet, chainId 84532). Privy es una wallet con inicio de sesión <b>solo con correo</b> (Google no es obligatorio): sin frase semilla y sin extensión del navegador; pones tu correo, Privy te envía un código de un solo uso y al iniciar sesión tu wallet embebida se crea automáticamente.")),
+      "Ghorzun starts with your <b>Privy</b> account: <b>signing in or registering is mandatory before playing</b>. Login is <b>email only</b> (Google is not required): no seed phrase and no browser extension — you enter your email, Privy sends you a one-time 6-digit code, and signing in creates your embedded wallet on <b>Base Sepolia</b> (testnet, chainId 84532) automatically. Your existing save is linked to your account, not lost.",
+      "Ghorzun empieza con tu cuenta <b>Privy</b>: <b>iniciar sesión o registrarse es obligatorio antes de jugar</b>. El inicio es <b>solo con correo</b> (Google no es obligatorio): sin frase semilla y sin extensión del navegador; pones tu correo, Privy te envía un código de 6 dígitos de un solo uso y al iniciar sesión tu wallet embebida en <b>Base Sepolia</b> (testnet, chainId 84532) se crea automáticamente. Tu partida guardada se vincula a tu cuenta, no se pierde.")),
     ul([
-      T(lang, "<b>Where:</b> the Privy wallet panel in your player profile (avatar, top left) and in Settings (gear): type your email, tap SEND CODE, then type the 6-digit code from your inbox and tap VERIFY AND CONNECT.",
-        "<b>Dónde:</b> el panel de wallet Privy en tu perfil de jugador (avatar, arriba a la izquierda) y en Configuración (engranaje): escribe tu correo, toca ENVIAR CÓDIGO, luego escribe el código de 6 dígitos de tu bandeja y toca VERIFICAR Y CONECTAR."),
-      T(lang, "<b>What it does in this trial:</b> email login, embedded wallet address and a persistent session. Your save and username are linked to the wallet, and the profile shows the shortened address and the network (Base Sepolia). DISCONNECT closes the Privy session without leaving the game.",
-        "<b>Qué hace en esta prueba:</b> inicio de sesión con correo, dirección de wallet embebida y sesión persistente. Tu partida y tu nombre de usuario se vinculan a la wallet, y el perfil muestra la dirección abreviada y la red (Base Sepolia). DESCONECTAR cierra la sesión de Privy sin salir del juego."),
+      T(lang, "<b>Where:</b> the sign-in screen when you open the game: type your email, tap SEND CODE, then type the 6-digit code from your inbox and tap VERIFY AND CONNECT. The session persists, so you only do this once per device. Your profile (avatar, top left) and Settings (gear) show your account and the LOG OUT button, which returns you to the sign-in screen.",
+        "<b>Dónde:</b> la pantalla de inicio al abrir el juego: escribe tu correo, toca ENVIAR CÓDIGO, luego escribe el código de 6 dígitos de tu bandeja y toca VERIFICAR Y CONECTAR. La sesión persiste, así que solo lo haces una vez por dispositivo. Tu perfil (avatar, arriba a la izquierda) y Configuración (engranaje) muestran tu cuenta y el botón CERRAR SESIÓN, que te devuelve a la pantalla de inicio."),
+      T(lang, "<b>What it does:</b> email login/registration, embedded wallet address, a persistent session and your identity for the invite system (see Invites &amp; referrals). Your save and username are linked to the account, and the profile shows the shortened wallet address and the network (Base Sepolia). If Privy cannot load, the sign-in screen says so with the real error detail and a RETRY button instead of trapping you. If the session is created but the embedded wallet does not appear (create-on-login can miss), the game creates it explicitly via the SDK create-wallet hook with bounded retries and surfaces Privy's real error if it is rejected.",
+        "<b>Qué hace:</b> inicio de sesión/registro con correo, dirección de wallet embebida, sesión persistente y tu identidad para el sistema de invitaciones (ver Invitaciones y referidos). Tu partida y tu nombre de usuario se vinculan a la cuenta, y el perfil muestra la wallet abreviada y la red (Base Sepolia). Si Privy no puede cargar, la pantalla de inicio lo dice con el detalle real del error y un botón REINTENTAR en vez de dejarte atrapado. Si la sesión se crea pero la wallet embebida no aparece (la creación al login puede fallar), el juego la crea explícitamente con el hook de creación del SDK, con reintentos acotados, y muestra el error real de Privy si lo rechaza."),
       T(lang, "<b>What it does not do:</b> no minting, no transactions, no purchases. Gold, resources and production stay exactly as they are — the game economy is untouched, and testnet assets have no real value.",
         "<b>Qué no hace:</b> sin minteo, sin transacciones, sin compras. El oro, los recursos y la producción quedan exactamente igual: la economía del juego no se toca, y los activos de testnet no tienen valor real."),
-      T(lang, "<b>Optional:</b> the game plays exactly the same without connecting.",
-        "<b>Opcional:</b> el juego se juega exactamente igual sin conectar."),
-      T(lang, "<b>Under the hood:</b> the official Privy SDK (@privy-io/react-auth) is not packed into the game file. Measured on 2026-12-20, its full module closure on the jsDelivr CDN (v3.54.0, +esm) is 133 modules and 3,877,971 bytes uncompressed (~3.66 MB once duplicate React copies are unified, see below), so packing it in would multiply the single-file game several times over. It loads on demand from jsDelivr, pinned to version 3.54.0, only when you open your profile or Settings and tap connect — so the game itself stays light and plays the same without Privy.",
-        "<b>Por dentro:</b> el SDK oficial de Privy (@privy-io/react-auth) no va empaquetado en el archivo del juego. Medido el 2026-12-20, su cierre completo de módulos en el CDN jsDelivr (v3.54.0, +esm) son 133 módulos y 3.877.971 bytes sin comprimir (~3,66 MB una vez unificadas las copias duplicadas de React, ver abajo), así que empaquetarlo multiplicaría el juego de un solo archivo varias veces. Se carga bajo demanda desde jsDelivr, fijado a la versión 3.54.0, solo cuando abres tu perfil o Configuración y tocas conectar: así el juego sigue ligero y se juega igual sin Privy."),
+      T(lang, "<b>Not optional:</b> without a Privy session the game does not start. That account is what makes invite codes, welcome boxes and the 5% referral gold work across devices.",
+        "<b>No es opcional:</b> sin sesión de Privy el juego no arranca. Esa cuenta es lo que hace que los códigos de invitación, las cajas de bienvenida y el 5% de oro de referidos funcionen entre dispositivos."),
+      T(lang, "<b>Under the hood:</b> the official Privy SDK (@privy-io/react-auth) is not packed into the game file. Measured on 2026-12-20, its full module closure on the jsDelivr CDN (v3.54.0, +esm) is 133 modules and 3,877,971 bytes uncompressed (~3.66 MB once duplicate React copies are unified, see below), so packing it in would multiply the single-file game several times over. It loads on demand from jsDelivr, pinned to version 3.54.0, when you open the game, to restore your session or show the sign-in screen — so the game file itself stays light.",
+        "<b>Por dentro:</b> el SDK oficial de Privy (@privy-io/react-auth) no va empaquetado en el archivo del juego. Medido el 2026-12-20, su cierre completo de módulos en el CDN jsDelivr (v3.54.0, +esm) son 133 módulos y 3.877.971 bytes sin comprimir (~3,66 MB una vez unificadas las copias duplicadas de React, ver abajo), así que empaquetarlo multiplicaría el juego de un solo archivo varias veces. Se carga bajo demanda desde jsDelivr, fijado a la versión 3.54.0, al abrir el juego, para restaurar tu sesión o mostrar la pantalla de inicio: así el archivo del juego sigue ligero."),
       T(lang, "<b>Fixed on 2026-12-20:</b> CONNECT WALLET failed with “Privy could not connect” because jsDelivr's +esm bundles resolve each package's peer dependencies separately, so the SDK closure loaded six extra copies of React (18.2.0–19.2.4) besides Privy's 19.3.1, and the provider crashed while rendering before ever becoming ready; Privy's own login modal also would not render from the CDN (its lazy screens bundle their own internal context and stay empty). The page now carries an import map that redirects every duplicate React/react-dom URL to the single 19.3.1 copy, and sign-in uses the game's own email-code UI (headless Privy) instead of their modal. Bundling the SDK into the game was measured and rejected: its npm tree exceeds the package-approval limit (615 new packages on v2.25.0) with unresolvable transitive version conflicts on v3.54.0. Verified in a browser from the game's origin against Privy's real API: the provider initializes, sending a code answers 200, and a wrong code returns invalid_credentials. If connecting ever fails again, the panel shows the real error detail (Privy code/message) instead of a generic message.",
         "<b>Arreglado el 2026-12-20:</b> CONECTAR WALLET fallaba con «Privy no pudo conectar» porque los bundles +esm de jsDelivr resuelven las dependencias peer de cada paquete por separado, así que el cierre del SDK cargaba seis copias extra de React (18.2.0–19.2.4) además de la 19.3.1 de Privy, y el proveedor explotaba al renderizar sin llegar nunca a estar listo; el modal de login de Privy tampoco renderizaba desde el CDN (sus pantallas diferidas empaquetan su propio contexto interno y quedan vacías). La página lleva ahora un import map que redirige cada URL duplicada de React/react-dom a la única copia 19.3.1, y el inicio de sesión usa la UI propia del juego de correo + código (Privy headless) en vez de su modal. Empaquetar el SDK en el juego se midió y se descartó: su árbol npm supera el límite de aprobación de paquetes (615 paquetes nuevos en v2.25.0) con conflictos de versiones transitivas sin resolver en v3.54.0. Verificado en navegador desde el origen del juego contra la API real de Privy: el proveedor inicializa, enviar un código responde 200 y un código erróneo devuelve invalid_credentials. Si conectar volviera a fallar, el panel muestra el detalle real del error (código/mensaje de Privy) en vez de un mensaje genérico."),
+    ]),
+  ].join(""));
+
+  const rareNames = RARE_ITEM_IDS.map((id) => esc(shopName(lang, id))).join(", ");
+  const referralsSec = sec("referrals", T(lang, "Invites & referrals", "Invitaciones y referidos"), [
+    p(T(lang,
+      `Every player has a unique <b>6-character invite code</b> (letters and numbers) and an invite link (<b>https://orc-shelter.vercel.app/?ref=CODE</b>) in the <b>INVITE</b> panel (bottom button, or from your profile), with copy buttons for both.`,
+      `Cada jugador tiene un <b>código de invitación único de 6 caracteres</b> (letras y números) y un link de invitación (<b>https://orc-shelter.vercel.app/?ref=CODIGO</b>) en el panel <b>INVITAR</b> (botón inferior, o desde tu perfil), con botones para copiar ambos.`)),
+    ul([
+      T(lang, `<b>Welcome box:</b> whoever registers/signs in after arriving with your link (or code) gets a random box of <b>${fmt(lang, REFERRAL_WELCOME_GOLD_MIN, 0)}–${fmt(lang, REFERRAL_WELCOME_GOLD_MAX, 0)} gold</b> plus <b>one rare item</b> — the shop gear (${rareNames}), each +2 to a stat. The box opening shows the exact amount. Once per account, never with your own code, and the code you joined with cannot be changed later.`,
+        `<b>Caja de bienvenida:</b> quien se registra/inicia sesión tras llegar con tu link (o código) recibe una caja aleatoria de <b>${fmt(lang, REFERRAL_WELCOME_GOLD_MIN, 0)} a ${fmt(lang, REFERRAL_WELCOME_GOLD_MAX, 0)} de oro</b> y <b>un ítem raro</b>: el equipo de la tienda (${rareNames}), cada uno +2 a un stat. La apertura de la caja muestra el monto exacto. Una sola vez por cuenta, nunca con tu propio código, y el código con el que entraste no se puede cambiar después.`),
+      T(lang, `<b>You earn ${fmt(lang, REFERRAL_RATE * 100, 0)}%</b> of all the gold your referrals <b>generate</b>: forge/workshop production (including offline), market sales, one-time objective and daily/weekly quest rewards, and enemy loot. Refunds (demolition, training), the surprise box, welcome boxes and referral claims themselves do not count. The ${fmt(lang, REFERRAL_RATE * 100, 0)}% piles up as a claimable balance — it is not added automatically.`,
+        `<b>Ganas el ${fmt(lang, REFERRAL_RATE * 100, 0)}%</b> de todo el oro que <b>generen</b> tus referidos: producción de forja/taller (incluida la offline), ventas en el mercado, recompensas de objetivos únicos y misiones diarias/semanales, y botín de enemigos. No cuentan los reembolsos (demolición, entrenamiento), la caja sorpresa, las cajas de bienvenida ni los propios reclamos de referidos. El ${fmt(lang, REFERRAL_RATE * 100, 0)}% se acumula como saldo reclamable: no se suma solo.`),
+      T(lang, "<b>Panel:</b> INVITE shows your code and link, the gold waiting to claim, and your referral list with each player's username or email, their join date, the gold they have generated and what they have earned you. <b>CLAIM REFERRAL GOLD</b> adds the balance to your gold and leaves it at zero; double-tapping cannot duplicate it.",
+        "<b>Panel:</b> INVITAR muestra tu código y tu link, el oro esperando reclamo y tu lista de referidos con el nombre de usuario o correo de cada jugador, su fecha de registro, el oro que ha generado y lo que te ha generado a ti. <b>RECLAMAR ORO DE REFERIDOS</b> suma el saldo a tu oro y lo deja en cero; el doble toque no lo duplica."),
+      T(lang, "<b>Backend (real, shared between players):</b> a serverless function on the game's own Vercel deployment (<b>/api/referrals</b>) with a private Vercel Blob store (<b>ghorzun-referrals</b>, one JSON document: accounts, codes, welcome boxes, balances and claims). Your identity is your Privy access token, verified on the server against Privy's public JWKS — no app secret in the game, and nobody can act as your account without your session. Writes use optimistic concurrency (ETag), so simultaneous requests cannot overwrite each other.",
+        "<b>Backend (real, compartido entre jugadores):</b> una función serverless en el propio despliegue de Vercel del juego (<b>/api/referrals</b>) con un almacén privado de Vercel Blob (<b>ghorzun-referrals</b>, un documento JSON: cuentas, códigos, cajas de bienvenida, saldos y reclamos). Tu identidad es tu token de acceso de Privy, verificado en el servidor contra el JWKS público de Privy: sin secreto de app en el juego, y nadie puede actuar como tu cuenta sin tu sesión. Las escrituras usan concurrencia optimista (ETag), así que peticiones simultáneas no se pisan."),
+      T(lang, "<b>Anti-abuse limits, honestly:</b> one code per account, no self-referral, welcome box once, the joined-with code is immutable, claims are idempotent (unique claim id applied once), the first gold report only sets the baseline (the past is never credited), and credited generation is capped by elapsed time so a tampered client cannot mint referral gold out of thin air. Gold generation itself is reported by the game client (the simulation runs on your device), so treat the 5% as a friendly bonus system, not a bank.",
+        "<b>Límites anti-abuso, con honestidad:</b> un código por cuenta, sin auto-referido, caja de bienvenida una sola vez, el código de entrada es inmutable, los reclamos son idempotentes (id único aplicado una vez), el primer reporte de oro solo fija la base (el pasado nunca se acredita) y la generación acreditada tiene tope por tiempo transcurrido, así que un cliente manipulado no puede acuñar oro de referidos de la nada. La generación de oro la reporta el cliente del juego (la simulación corre en tu dispositivo), así que trata el 5% como un bonus amistoso, no como un banco."),
     ]),
   ].join(""));
 
@@ -755,7 +783,7 @@ function docsBody(lang: Lang): string {
     <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
       "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
   </div>`;
-  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${roomsSec}${orcsSec}${trainingSec}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${privySec}${faqSec}
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${roomsSec}${orcsSec}${trainingSec}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${privySec}${referralsSec}${faqSec}
   <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
   <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
     "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;

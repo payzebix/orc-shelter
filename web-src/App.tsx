@@ -47,10 +47,16 @@ type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
 import {
-  disconnectPrivy, isPrivyConfigured, preloadPrivy, sendPrivyCode,
-  shortAddress, storedPrivySession, verifyPrivyCode, type PrivySession,
+  disconnectPrivy, ensureWallet, isPrivyConfigured, sendPrivyCode,
+  shortAddress, startPrivy, storedPrivySession, subscribePrivyAuth,
+  verifyPrivyCode, type PrivyAuthState, type PrivySession,
 } from "./game/privy";
 import { PRIVY_NETWORK_NAME } from "./game/privy-config";
+import {
+  capturePendingRef, claimReferralGold, clearPendingRef,
+  confirmClaimApplied, confirmWelcomeClaimed, fetchReferralState,
+  reportGoldGenerated, type ReferralState,
+} from "./game/referrals";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -63,6 +69,7 @@ type Sheet =
   | { kind: "anuncios" }
   | { kind: "ajustes" }
   | { kind: "perfil" }
+  | { kind: "referidos" }
   | null;
 
 const fmt = (n: number, lang: Lang = "en") =>
@@ -130,6 +137,28 @@ export function App() {
   const [privyStep, setPrivyStep] = useState<"email" | "code">("email");
   const [privyEmail, setPrivyEmail] = useState("");
   const [privyCode, setPrivyCode] = useState("");
+  // Puerta de login obligatorio: sin sesión Privy confirmada no se
+  // juega. La partida se carga detrás y se vincula a la cuenta.
+  const [authState, setAuthState] = useState<PrivyAuthState>({
+    ready: false, authenticated: false, session: null, mountError: null,
+    walletError: null,
+  });
+  const [gateError, setGateError] = useState<string | null>(null);
+  const [gateSlow, setGateSlow] = useState(false);
+  const authenticated =
+    authState.ready && authState.authenticated && !!authState.session;
+  // Referidos: estado del backend compartido + caja de bienvenida.
+  const [referrals, setReferrals] = useState<ReferralState | null>(null);
+  const [referralsError, setReferralsError] = useState<string | null>(null);
+  const [referralsBusy, setReferralsBusy] = useState(false);
+  const [welcomeBox, setWelcomeBox] = useState<
+    { gold: number; itemId: string } | null
+  >(null);
+  const pendingRefRef = useRef<string | null>(null);
+  if (pendingRefRef.current === null) {
+    pendingRefRef.current = capturePendingRef() ?? "";
+  }
+  const referralsInitForRef = useRef<string>("");
   const initialSettingsRef = useRef<{ settings: Settings; stored: boolean } | null>(null);
   if (!initialSettingsRef.current) initialSettingsRef.current = loadSettings();
   const [settings, setSettingsState] = useState<Settings>(initialSettingsRef.current.settings);
@@ -138,7 +167,7 @@ export function App() {
   const lang = settings.lang;
   const [portraitPhone, setPortraitPhone] = useState(false);
   const pausedRef = useRef(false);
-  pausedRef.current = paused || portraitPhone;
+  pausedRef.current = paused || portraitPhone || !authenticated;
 
   const gameRef = useRef<GameState | null>(null);
   const dirtyRef = useRef(false);
@@ -226,6 +255,8 @@ export function App() {
       // Aunque el logout falle en red, la sesión local se limpia.
     } finally {
       setPrivySession(null);
+      setReferrals(null);
+      referralsInitForRef.current = "";
       linkWallet("");
       setPrivyStep("email");
       setPrivyCode("");
@@ -347,18 +378,196 @@ export function App() {
     dirtyRef.current = true;
   }, [showToast]);
 
-  // Precarga del SDK al abrir perfil/configuración: así el modal de
-  // login de Privy sale directamente del clic en CONECTAR y la
-  // sesión persistente se restaura (o se limpia si ya no existe)
-  // sin pulsar nada. Sin abrir esos paneles no se carga el SDK.
+  // Puerta de login: el SDK de Privy se carga al abrir el juego y
+  // la sesión persistente se restaura sola; sin sesión confirmada
+  // se muestra la pantalla de inicio/registro (correo + código).
+  // Si Privy no carga, error claro con reintentar.
   useEffect(() => {
-    if (sheet?.kind === "perfil" || sheet?.kind === "ajustes") {
-      preloadPrivy((session) => {
-        setPrivySession(session);
-        linkWallet(session?.address ?? "");
+    const unsubscribe = subscribePrivyAuth((state) => {
+      setAuthState(state);
+      if (state.ready) {
+        setPrivySession(state.authenticated ? state.session : null);
+        linkWallet(state.authenticated ? (state.session?.address ?? "") : "");
+      }
+      if (state.mountError) setGateError(state.mountError);
+    });
+    if (isPrivyConfigured()) {
+      startPrivy().catch((error: unknown) => {
+        setGateError(error instanceof Error ? error.message : String(error));
       });
+    } else {
+      setGateError("privy-not-configured");
     }
-  }, [sheet, linkWallet]);
+    const slow = window.setTimeout(() => setGateSlow(true), 25_000);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(slow);
+    };
+  }, [linkWallet]);
+
+  const retryGate = useCallback(() => {
+    setGateError(null);
+    setGateSlow(false);
+    startPrivy()
+      .then(() => ensureWallet().catch(() => undefined))
+      .catch((error: unknown) => {
+        setGateError(error instanceof Error ? error.message : String(error));
+      });
+    window.setTimeout(() => setGateSlow(true), 25_000);
+  }, []);
+
+  // Referidos: perfil que se manda al backend (nombre visible para
+  // quien refirió + correo de la sesión).
+  const referralProfile = useCallback(
+    () => ({
+      email: authState.session?.email ?? privySession?.email ?? "",
+      name: gameRef.current?.playerName ?? "",
+    }),
+    [authState.session, privySession],
+  );
+
+  // Aplica a la partida lo que el backend tenga pendiente (caja de
+  // bienvenida y/o reclamo sin aplicar), una sola vez por id.
+  const applyReferralPending = useCallback(
+    (state: ReferralState) => {
+      const g = gameRef.current;
+      if (!g) return;
+      if (state.welcome) {
+        const welcome = state.welcome;
+        if (g.referralWelcomeId !== welcome.id) {
+          update((s) => {
+            s.resources.oro += welcome.gold;
+            s.inventory[welcome.itemId] =
+              (s.inventory[welcome.itemId] ?? 0) + 1;
+            s.referralWelcomeId = welcome.id;
+          }, { sfx: "objective" });
+          setWelcomeBox({ gold: welcome.gold, itemId: welcome.itemId });
+        }
+        void confirmWelcomeClaimed(referralProfile(), welcome.id)
+          .then(setReferrals)
+          .catch(() => undefined);
+      }
+      if (state.lastClaim && g.referralClaimId !== state.lastClaim.id) {
+        const claim = state.lastClaim;
+        update((s) => {
+          s.resources.oro += claim.amount;
+          s.referralClaimId = claim.id;
+        }, { sfx: "sell" });
+        showToast(
+          t(settingsRef.current.lang, "refClaimedToast", {
+            gold: fmt(claim.amount, settingsRef.current.lang),
+          }),
+        );
+        void confirmClaimApplied(referralProfile(), claim.id)
+          .then(setReferrals)
+          .catch(() => undefined);
+      }
+    },
+    [referralProfile, showToast, update],
+  );
+
+  const refreshReferrals = useCallback(async () => {
+    setReferralsBusy(true);
+    try {
+      const state = await fetchReferralState(
+        referralProfile(),
+        pendingRefRef.current || null,
+      );
+      setReferrals(state);
+      setReferralsError(null);
+      if (pendingRefRef.current) {
+        if (state.refError === "ref_not_found") {
+          showToast(t(settingsRef.current.lang, "refBadCode"));
+        } else if (state.refError === "ref_self") {
+          showToast(t(settingsRef.current.lang, "refSelfCode"));
+        }
+        pendingRefRef.current = "";
+        clearPendingRef();
+      }
+      applyReferralPending(state);
+    } catch (error) {
+      setReferralsError(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setReferralsBusy(false);
+    }
+  }, [applyReferralPending, referralProfile, showToast]);
+
+  // Al confirmar sesión (y con la partida cargada): vincular
+  // cuenta, aplicar código pendiente y traer el estado de
+  // referidos. Una vez por cuenta; el panel refresca al abrirse.
+  useEffect(() => {
+    if (!authenticated || !game) return;
+    const userId = authState.session?.userId ?? authState.session?.address ?? "";
+    if (!userId || referralsInitForRef.current === userId) return;
+    referralsInitForRef.current = userId;
+    void refreshReferrals();
+  }, [authenticated, game, authState.session, refreshReferrals]);
+
+  // Reporte del oro generado cada minuto jugando (acredita el 5%
+  // a quien refirió) y al abrir el panel de referidos.
+  useEffect(() => {
+    if (!authenticated) return;
+    const report = () => {
+      const g = gameRef.current;
+      if (!g) return;
+      void reportGoldGenerated(
+        referralProfile(),
+        g.goldGeneratedTotal ?? 0,
+      )
+        .then((state) => {
+          setReferrals(state);
+          applyReferralPending(state);
+        })
+        .catch(() => undefined);
+    };
+    const timer = window.setInterval(report, 60_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, applyReferralPending, referralProfile]);
+
+  useEffect(() => {
+    if (sheet?.kind === "referidos" && authenticated) {
+      void refreshReferrals();
+      const g = gameRef.current;
+      if (g) {
+        void reportGoldGenerated(referralProfile(), g.goldGeneratedTotal ?? 0)
+          .then(setReferrals)
+          .catch(() => undefined);
+      }
+    }
+  }, [sheet, authenticated, refreshReferrals, referralProfile]);
+
+  const onClaimReferrals = useCallback(async () => {
+    setReferralsBusy(true);
+    try {
+      const state = await claimReferralGold(referralProfile());
+      setReferrals(state);
+      setReferralsError(null);
+      applyReferralPending(state);
+    } catch (error) {
+      setReferralsError(
+        error instanceof Error ? error.message : String(error),
+      );
+      gameAudio.play("error");
+    } finally {
+      setReferralsBusy(false);
+    }
+  }, [applyReferralPending, referralProfile]);
+
+  const copyText = useCallback(
+    async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(t(settingsRef.current.lang, "refCopied"));
+        gameAudio.play("objective");
+      } catch {
+        showToast(t(settingsRef.current.lang, "refCopyFail"));
+        gameAudio.play("error");
+      }
+    },
+    [showToast],
+  );
 
   // Tick de simulación (1s, con dt real acotado). La animación del
   // refugio va en el lienzo; aquí solo se animan los paneles abiertos.
@@ -626,6 +835,45 @@ export function App() {
     );
   }
 
+  // Puerta de login obligatorio con Privy: sin sesión confirmada
+  // no se entra a jugar. La partida ya cargó detrás y se vincula
+  // a la cuenta al entrar (no se pierde).
+  if (!authenticated) {
+    return (
+      <LoginGate
+        lang={lang}
+        onLang={(code) => updateSettings({ lang: code })}
+        ready={authState.ready}
+        gateError={
+          gateError ??
+          (authState.walletError
+            ? `wallet_create_failed: ${authState.walletError}`
+            : null)
+        }
+        creatingWallet={
+          authState.ready && authState.authenticated && !authState.session
+        }
+        gateSlow={gateSlow}
+        onRetry={retryGate}
+        pendingRef={pendingRefRef.current || null}
+        busy={privyBusy}
+        error={privyError}
+        step={privyStep}
+        email={privyEmail}
+        code={privyCode}
+        onEmail={setPrivyEmail}
+        onCode={setPrivyCode}
+        onSendCode={onSendPrivyCode}
+        onVerifyCode={onVerifyPrivyCode}
+        onChangeEmail={() => {
+          setPrivyStep("email");
+          setPrivyCode("");
+          setPrivyError(null);
+        }}
+      />
+    );
+  }
+
   const d = derived(game);
   const now = Date.now();
   const claimable = OBJECTIVES.filter(
@@ -864,6 +1112,7 @@ export function App() {
               </span>
             </span>
           </div>
+          <NavBtn icon="regalo" label={t(lang, "navInvite")} color="#c026d3" badge={referrals && referrals.pending >= 1 ? Math.floor(referrals.pending) : undefined} active={sheet?.kind === "referidos"} onClick={() => setSheet({ kind: "referidos" })} />
           <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" active={sheet?.kind === "anuncios"} onClick={() => setSheet({ kind: "anuncios" })} />
         </div>
       </nav>
@@ -956,6 +1205,41 @@ export function App() {
               className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]"
             >
               {t(lang, "workBtn")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {welcomeBox && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-4">
+          <div
+            className="px-frame px-rise w-full max-w-sm bg-[#1e1845] p-4 text-center"
+            style={{ ["--frame" as string]: "#c026d3" }}
+            role="alertdialog"
+            aria-label={t(lang, "refWelcomeTitle")}
+          >
+            <div className="flex justify-center" aria-hidden>
+              <PxIcon name="regalo" size={56} />
+            </div>
+            <h2 className="font-pixel mt-2 text-[12px] leading-6 text-[#ffcd75]">
+              {pxText(t(lang, "refWelcomeTitle"))}
+            </h2>
+            <p className="mt-2 flex items-center justify-center gap-2 text-2xl leading-7 text-white">
+              <PxIcon name="oro" size={24} />
+              +{fmt(welcomeBox.gold, lang)}
+            </p>
+            <p className="mt-1 text-xl leading-6 text-[#cdbcf5]">
+              {t(lang, "refWelcomeBody", {
+                gold: fmt(welcomeBox.gold, lang),
+                item: shopName(lang, welcomeBox.itemId),
+              })}
+            </p>
+            <button
+              type="button"
+              onClick={() => setWelcomeBox(null)}
+              className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+            >
+              {t(lang, "refWelcomeBtn")}
             </button>
           </div>
         </div>
@@ -1099,6 +1383,17 @@ export function App() {
             />
           )}
           {sheet.kind === "anuncios" && <AnunciosSheet lang={lang} />}
+          {sheet.kind === "referidos" && (
+            <ReferidosSheet
+              lang={lang}
+              state={referrals}
+              error={referralsError}
+              busy={referralsBusy}
+              onRetry={() => void refreshReferrals()}
+              onClaim={() => void onClaimReferrals()}
+              onCopy={(text) => void copyText(text)}
+            />
+          )}
           {sheet.kind === "perfil" && (
             <PerfilSheet
               game={game}
@@ -1111,6 +1406,7 @@ export function App() {
                 });
               }}
               onTribe={() => setSheet({ kind: "orcos" })}
+              onInvite={() => setSheet({ kind: "referidos" })}
               privySession={privySession}
               privyBusy={privyBusy}
               privyError={privyError}
@@ -1175,6 +1471,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "anuncios": return t(lang, "newsTitle");
     case "ajustes": return t(lang, "settingsTitle");
     case "perfil": return t(lang, "profile");
+    case "referidos": return t(lang, "refTitle");
   }
 }
 
@@ -2543,6 +2840,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-20", time: "21:47",
+    title: { es: "Inicio de sesión obligatorio e invitaciones con referidos", en: "Mandatory sign-in and invite referrals" },
+    body: {
+      es: "Ghorzun ahora empieza con tu cuenta Privy: al abrir el juego inicias sesión o te registras solo con tu correo (código de 6 dígitos, sin Google) antes de jugar; tu partida guardada se vincula a tu cuenta y no se pierde, y puedes cerrar sesión en Configuración o en tu perfil. Si la wallet embebida no se crea sola al entrar, el juego la crea explícitamente con reintentos y muestra el detalle real si Privy lo rechaza. Nuevo sistema de invitaciones: cada jugador tiene un código único de 6 caracteres (letras y números) y un link de invitación en el botón INVITAR. Quien entra con tu código recibe una caja de bienvenida aleatoria de 100 a 2.500 de oro y un ítem raro del equipo (hacha de hierro, amuleto de chamán, botas rápidas o collar de jefe), una sola vez por cuenta y sin poder usar tu propio código. Tú ganas el 5% de todo el oro que generen tus referidos (producción de forja/taller, ventas en el mercado, recompensas de misiones/objetivos y botín de enemigos): se acumula en el panel INVITAR, donde ves cada referido con su nombre o correo, su fecha de registro y el oro que te ha generado, y lo cobras con el botón RECLAMAR ORO DE REFERIDOS.",
+      en: "Ghorzun now starts with your Privy account: when you open the game you sign in or register with email only (6-digit code, no Google) before playing; your saved game is linked to your account and is not lost, and you can log out in Settings or your profile. If the embedded wallet does not appear on sign-in, the game creates it explicitly with retries and shows the real detail if Privy rejects it. New invite system: every player gets a unique 6-character code (letters and numbers) and an invite link under the INVITE button. Whoever joins with your code gets a random welcome box of 100–2,500 gold plus a rare gear item (iron axe, shaman amulet, swift boots or chief collar), once per account and never with their own code. You earn 5% of all the gold your referrals generate (forge/workshop production, market sales, quest/objective rewards and enemy loot): it piles up in the INVITE panel, where you see each referral with their name or email, join date and the gold they have earned you, and you collect it with the CLAIM REFERRAL GOLD button.",
+    },
+  },
+  {
     date: "2026-12-20", time: "21:15",
     title: { es: "Wallet Privy arreglada: solo correo", en: "Privy wallet fixed: email only" },
     body: {
@@ -2701,6 +3006,297 @@ function DocsLink({ lang }: { lang: Lang }) {
   );
 }
 
+
+// Puerta de login obligatorio: pantalla de inicio/registro con
+// Privy (solo correo, código de 6 dígitos, UI propia) antes de
+// jugar. Si Privy no carga: mensaje claro con reintentar.
+function LoginGate({
+  lang, onLang, ready, gateError, creatingWallet, gateSlow, onRetry, pendingRef,
+  busy, error, step, email, code,
+  onEmail, onCode, onSendCode, onVerifyCode, onChangeEmail,
+}: {
+  lang: Lang;
+  onLang: (lang: Lang) => void;
+  ready: boolean;
+  gateError: string | null;
+  creatingWallet: boolean;
+  gateSlow: boolean;
+  onRetry: () => void;
+  pendingRef: string | null;
+  busy: boolean;
+  error: string | null;
+  step: "email" | "code";
+  email: string;
+  code: string;
+  onEmail: (email: string) => void;
+  onCode: (code: string) => void;
+  onSendCode: () => void;
+  onVerifyCode: () => void;
+  onChangeEmail: () => void;
+}) {
+  const checking = (!ready || creatingWallet) && !gateError;
+  return (
+    <div
+      className="flex min-h-dvh items-center justify-center overflow-y-auto px-4 py-6"
+      style={{
+        background:
+          "radial-gradient(120% 70% at 50% 0%, #2a1e5e 0%, #171233 50%, #0b0820 100%)",
+      }}
+    >
+      <div
+        className="px-frame px-rise w-full max-w-md bg-[#1e1845] px-4 py-5 pt-safe"
+        style={{ ["--frame" as string]: "#2b7fd4" }}
+      >
+        <p
+          className="font-pixel text-center text-[20px] leading-7 text-[#a7f070]"
+          style={{ textShadow: "3px 3px 0 #0b0820, 0 0 18px rgba(56,183,100,0.45)" }}
+        >
+          GHORZUN
+        </p>
+        <div className="mt-3 flex justify-center gap-2" role="group" aria-label={t(lang, "language")}>
+          {([
+            { code: "en" as Lang, label: "ENGLISH" },
+            { code: "es" as Lang, label: "ESPANOL" },
+          ]).map(({ code: c, label }) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => onLang(c)}
+              aria-pressed={lang === c}
+              className={`px-btn font-pixel px-3 py-2 text-[9px] ${lang === c ? "bg-[#ffcd75] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <h1 className="font-pixel mt-4 text-center text-[12px] leading-6 text-white">
+          {pxText(t(lang, "loginGateTitle"))}
+        </h1>
+        <p className="mt-2 text-center text-xl leading-6 text-[#cdbcf5]">
+          {t(lang, "loginGateBody")}
+        </p>
+        {pendingRef && (
+          <p className="mt-3 flex items-center justify-center gap-2 border-2 border-[#c026d3] bg-[#0b0820]/70 px-2.5 py-2 text-center text-lg leading-5 text-[#f0abfc]">
+            <PxIcon name="regalo" size={20} />
+            {t(lang, "loginGateRef", { code: pendingRef })}
+          </p>
+        )}
+        {checking ? (
+          <div className="mt-5 text-center">
+            <p className="font-pixel px-blink text-[10px] leading-5 text-[#a7f070]">
+              {pxText(t(lang, "loginGateChecking"))}
+            </p>
+            {gateSlow && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
+              >
+                {t(lang, "loginGateRetry")}
+              </button>
+            )}
+          </div>
+        ) : gateError && (!ready || creatingWallet) ? (
+          <div className="mt-5 text-center">
+            <p className="break-words text-lg leading-5 text-[#ef7d57]" role="alert">
+              {t(lang, "loginGateError")} {gateError}
+            </p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
+            >
+              {t(lang, "loginGateRetry")}
+            </button>
+          </div>
+        ) : (
+          <PrivyPanel
+            lang={lang}
+            session={null}
+            busy={busy}
+            error={error}
+            step={step}
+            email={email}
+            code={code}
+            onEmail={onEmail}
+            onCode={onCode}
+            onSendCode={onSendCode}
+            onVerifyCode={onVerifyCode}
+            onChangeEmail={onChangeEmail}
+            onDisconnect={() => undefined}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Panel de referidos: mi código y link para copiar, saldo
+// reclamable con botón de reclamo y lista de referidos con
+// nombre/correo, fecha de registro y oro generado.
+function ReferidosSheet({
+  lang, state, error, busy, onRetry, onClaim, onCopy,
+}: {
+  lang: Lang;
+  state: ReferralState | null;
+  error: string | null;
+  busy: boolean;
+  onRetry: () => void;
+  onClaim: () => void;
+  onCopy: (text: string) => void;
+}) {
+  if (!state) {
+    return (
+      <div className="text-center">
+        {error ? (
+          <>
+            <p className="break-words text-lg leading-5 text-[#ef7d57]" role="alert">
+              {t(lang, "refError")} {error}
+            </p>
+            <button
+              type="button"
+              onClick={onRetry}
+              disabled={busy}
+              className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
+            >
+              {t(lang, "refRetry")}
+            </button>
+          </>
+        ) : (
+          <p className="font-pixel px-blink text-[10px] leading-5 text-[#a7f070]">
+            {pxText(t(lang, "refLoading"))}
+          </p>
+        )}
+      </div>
+    );
+  }
+  const fmtDate = (ms: number) =>
+    new Date(ms).toLocaleDateString(lang === "es" ? "es-ES" : "en-US", {
+      day: "numeric", month: "short", year: "numeric",
+    });
+  return (
+    <div>
+      <p className="flex items-start gap-2 text-xl leading-6 text-[#cdbcf5]">
+        <PxIcon name="regalo" size={26} />
+        {t(lang, "refIntro")}
+      </p>
+
+      <div className="mt-4 grid gap-2.5 min-[560px]:grid-cols-2">
+        <div className="border-[3px] border-black bg-[#100c26] px-3 py-2.5">
+          <p className="font-pixel text-[8px] text-[#5ce1ff]">{pxText(t(lang, "refMyCode"))}</p>
+          <p className="font-pixel mt-1.5 text-[18px] tracking-[0.2em] text-[#ffcd75]">
+            {state.code}
+          </p>
+          <button
+            type="button"
+            onClick={() => onCopy(state.code)}
+            aria-label={t(lang, "refCopyCode")}
+            className="px-btn font-pixel mt-2.5 w-full bg-[#3b5dc9] py-2.5 text-[9px] text-white"
+          >
+            {t(lang, "refCopyCode")}
+          </button>
+        </div>
+        <div className="border-[3px] border-black bg-[#100c26] px-3 py-2.5">
+          <p className="font-pixel text-[8px] text-[#5ce1ff]">{pxText(t(lang, "refMyLink"))}</p>
+          <p className="mt-1.5 break-all text-lg leading-5 text-white">
+            {state.inviteUrl}
+          </p>
+          <button
+            type="button"
+            onClick={() => onCopy(state.inviteUrl)}
+            aria-label={t(lang, "refCopyLink")}
+            className="px-btn font-pixel mt-2.5 w-full bg-[#c026d3] py-2.5 text-[9px] text-white"
+          >
+            {t(lang, "refCopyLink")}
+          </button>
+        </div>
+      </div>
+
+      {state.referredByCode && (
+        <p className="mt-2.5 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "refReferredBy", { code: state.referredByCode })}
+        </p>
+      )}
+
+      <div
+        className="mt-4 border-[3px] border-black bg-[#100c26] px-3 py-3 text-center"
+        style={{ boxShadow: "inset 0 0 0 2px rgba(242,184,59,0.45)" }}
+      >
+        <p className="font-pixel text-[8px] leading-4 text-[#5ce1ff]">
+          {pxText(t(lang, "refPending"))}
+        </p>
+        <p className="mt-1.5 flex items-center justify-center gap-2 text-3xl leading-8 text-[#ffcd75]">
+          <PxIcon name="oro" size={28} />
+          {fmt(state.pending, lang)}
+        </p>
+        <button
+          type="button"
+          onClick={onClaim}
+          disabled={busy || state.pending <= 0}
+          aria-label={t(lang, "refClaimBtn")}
+          className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3.5 text-[10px] leading-4 text-[#100c26]"
+        >
+          <PxIcon name="oro" size={20} />
+          {busy ? t(lang, "refClaiming") : pxText(t(lang, "refClaimBtn"))}
+        </button>
+        {state.pending <= 0 && (
+          <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+            {t(lang, "refNothing")}
+          </p>
+        )}
+        <p className="mt-2 text-lg leading-5 text-[#8fa3c9]">
+          {t(lang, "refTotalEarned", {
+            gold: fmt(state.totalEarned, lang),
+            claimed: fmt(state.totalClaimed, lang),
+          })}
+        </p>
+      </div>
+
+      {error && (
+        <p className="mt-3 break-words text-lg leading-5 text-[#ef7d57]" role="alert">
+          {t(lang, "refError")} {error}
+        </p>
+      )}
+
+      <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
+        {pxText(t(lang, "refListTitle", { n: state.referrals.length }))}
+      </h3>
+      {state.referrals.length === 0 ? (
+        <p className="text-xl leading-6 text-[#cdbcf5]">{t(lang, "refEmpty")}</p>
+      ) : (
+        <ol className="space-y-2">
+          {state.referrals.map((ref, i) => (
+            <li
+              key={`${ref.email}-${ref.registeredAt}-${i}`}
+              className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-3 py-2.5"
+            >
+              <PxIcon name="orco" size={28} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xl leading-6 text-white">
+                  {ref.name || ref.email || "—"}
+                </p>
+                {ref.name && ref.email && (
+                  <p className="truncate text-lg leading-5 text-[#8fa3c9]">
+                    {ref.email}
+                  </p>
+                )}
+                <p className="text-lg leading-5 text-[#cdbcf5]">
+                  {t(lang, "refRegistered", { date: fmtDate(ref.registeredAt) })}
+                  {" · "}
+                  {t(lang, "refGenerated", { gold: fmt(ref.generated, lang) })}
+                </p>
+              </div>
+              <p className="flex shrink-0 items-center gap-1.5 text-xl text-[#a7f070]">
+                <PxIcon name="oro" size={18} />
+                +{fmt(ref.earned, lang)}
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
 
 // Privy (Base Sepolia testnet): login headless por correo (UI del
 // juego, sin modal de Privy) desde el perfil y Configuración. Sin configurar se
@@ -3084,7 +3680,7 @@ function AjustesSheet({
 // Perfil del jugador (avatar superior izquierdo): nombre de usuario
 // editable y guardado, nivel del refugio y datos de la partida.
 function PerfilSheet({
-  game, lang, frame, onSaveName, onTribe,
+  game, lang, frame, onSaveName, onTribe, onInvite,
   privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
   onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
   onPrivyChangeEmail, onDisconnectPrivy,
@@ -3094,6 +3690,7 @@ function PerfilSheet({
   frame: number;
   onSaveName: (name: string) => void;
   onTribe: () => void;
+  onInvite: () => void;
 } & PrivyPanelProps) {
   const [name, setName] = useState(game.playerName ?? "");
   const d = derived(game);
@@ -3209,8 +3806,17 @@ function PerfilSheet({
 
       <button
         type="button"
+        onClick={onInvite}
+        className="px-btn font-pixel mt-4 flex w-full items-center justify-center gap-2 bg-[#c026d3] py-3 text-[10px] text-white"
+      >
+        <PxIcon name="regalo" size={20} />
+        {pxText(t(lang, "refProfileBtn"))}
+      </button>
+
+      <button
+        type="button"
         onClick={onTribe}
-        className="px-btn font-pixel mt-4 flex w-full items-center justify-center gap-2 bg-[#f2760a] py-3 text-[10px] text-white"
+        className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#f2760a] py-3 text-[10px] text-white"
       >
         <PxIcon name="orco" size={20} />
         {t(lang, "viewTribe")}

@@ -134,6 +134,18 @@ export const MARKET_BASE: Record<"comida" | "agua" | "energia" | "minerales", nu
   comida: 0.6, agua: 0.6, energia: 0.5, minerales: 1.5,
 };
 
+/** Referidos: quien invita gana este % del oro que generen sus
+ *  referidos (ver goldGeneratedTotal); quien entra con un código
+ *  recibe una caja de oro aleatoria entre min y max + UN ítem raro.
+ *  Ítems raros = el equipo de la tienda (+2 a un stat, 195 de oro):
+ *  no había rareza definida y son los ítems más valiosos. */
+export const REFERRAL_RATE = 0.05;
+export const REFERRAL_WELCOME_GOLD_MIN = 100;
+export const REFERRAL_WELCOME_GOLD_MAX = 2500;
+export const RARE_ITEM_IDS: string[] = SHOP.filter(
+  (i) => i.kind === "equipo",
+).map((i) => i.id);
+
 const ORC_NAMES = [
   "Ghorza", "Brakk", "Urzog", "Mokna", "Thokk", "Zarga", "Grubnak", "Shagra",
   "Durotan", "Morgra", "Karguk", "Yubba", "Snaga", "Ruknar", "Olga", "Varguk",
@@ -371,6 +383,21 @@ export interface GameState {
   /** Wallet Privy (Base Sepolia testnet) vinculada a la partida.
    *  Solo identidad/prueba: no afecta a la economía. */
   walletAddress?: string;
+  /** Oro GENERADO acumulado (para el 5% de referidos): producción
+   *  de forja/taller (tick y offline), ventas en el mercado,
+   *  recompensas de objetivos/misiones y botín de enemigos. NO
+   *  cuenta reembolsos (demolición/entrenamiento), la caja sorpresa,
+   *  la caja de bienvenida ni reclamos de referidos. El servidor de
+   *  referidos acredita el 5% del incremento desde el último
+   *  reporte. Ausente en partidas anteriores: arranca en lo ya
+   *  producido y el primer reporte fija la base sin acreditar el
+   *  pasado. */
+  goldGeneratedTotal?: number;
+  /** Id de la caja de bienvenida de referidos ya aplicada a esta
+   *  partida (idempotencia: nunca se suma dos veces). */
+  referralWelcomeId?: string;
+  /** Id del último reclamo de oro de referidos ya aplicado. */
+  referralClaimId?: string;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -460,8 +487,17 @@ export function newGame(now: number): GameState {
     nextOrcId: 7,
     lastSeen: now,
     startedAt: now,
+    goldGeneratedTotal: 0,
     log: ["La tribu excava su refugio. ¡A trabajar!"],
   };
+}
+
+/** Suma oro generado al contador de referidos (solo ganancias
+ *  reales: producción, ventas, recompensas y botín). */
+export function addGeneratedGold(s: GameState, amount: number) {
+  if (amount > 0) {
+    s.goldGeneratedTotal = (s.goldGeneratedTotal ?? 0) + amount;
+  }
 }
 
 /** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
@@ -527,6 +563,10 @@ export function ensureState(s: GameState): GameState {
   s.trainFx ??= [];
   s.playerName ??= "";
   s.walletAddress ??= "";
+  // Oro generado (referidos): partidas anteriores arrancan en lo ya
+  // producido por forja/taller; el servidor fija la base en el
+  // primer reporte y no acredita el pasado.
+  s.goldGeneratedTotal ??= s.counters.produced.oro ?? 0;
   // Sesiones de entrenamiento legadas: el orco ya llevaba tiempo
   // acumulando sin pagar; termina esa hora bloqueado sin coste y
   // después rige el pago por adelantado.
@@ -1146,6 +1186,7 @@ export function tick(s: GameState, dt: number, now: number) {
   s.resources.agua = clamp(s.resources.agua + d.net.agua * min, 0, d.storage.agua);
   s.resources.energia = clamp(s.resources.energia + d.net.energia * min, 0, d.storage.energia);
   s.resources.oro = Math.max(0, s.resources.oro + d.net.oro * min);
+  addGeneratedGold(s, d.prod.oro * min);
   s.resources.minerales = clamp(s.resources.minerales + d.net.minerales * min, 0, d.storage.minerales);
 
   const hungry = s.resources.comida <= 0.01;
@@ -1400,6 +1441,7 @@ export function tick(s: GameState, dt: number, now: number) {
         (inc.reward ?? ENEMIES[enemy].reward) + luck * 2 + Math.random() * 20,
       );
       s.resources.oro += reward;
+      addGeneratedGold(s, reward);
       s.counters.incidentsWon++;
       logEvent(
         s,
@@ -1468,6 +1510,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     gains[r] = s.resources[r] - before;
     s.counters.produced[r] += d.prod[r] * minutes * OFFLINE_RATE;
   });
+  addGeneratedGold(s, d.prod.oro * minutes * OFFLINE_RATE);
   // Entrenamiento/estudio offline: la sesión pagada corre en tiempo
   // real; si la hora se cumplió mientras no estabas, la tirada se
   // aplica al volver (una sesión por orco, ya pagada por adelantado).
@@ -1785,6 +1828,7 @@ export function sellResource(
   const gold = sell * price;
   s.resources[resource] -= sell;
   s.resources.oro += gold;
+  addGeneratedGold(s, gold);
   s.counters.soldUnits += sell;
   return {
     ok: true,
@@ -1871,6 +1915,7 @@ export function claimObjective(s: GameState, id: string): ActionResult {
   if (p.cur < p.target) return { ok: false, msg: "Objetivo aún no cumplido." };
   s.objectivesClaimed.push(id);
   s.resources.oro += obj.reward;
+  addGeneratedGold(s, obj.reward);
   logEvent(s, `Objetivo cumplido: ${obj.text} (+${obj.reward} oro).`);
   return { ok: true, msg: `+${obj.reward} de oro por el objetivo.` };
 }
@@ -2053,6 +2098,7 @@ export function claimMission(
   if (cur < def.target) return { ok: false, msg: "Misión aún no cumplida." };
   entry.claimed = true;
   s.resources.oro += def.reward;
+  addGeneratedGold(s, def.reward);
   logEvent(s, `Misión cumplida: ${def.text} (+${def.reward} oro).`);
   return { ok: true, msg: `+${def.reward} de oro por la misión.` };
 }

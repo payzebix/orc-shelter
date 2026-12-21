@@ -1,8 +1,10 @@
 // Ghorzun — Privy (embedded wallets, Base Sepolia testnet).
 //
-// Login solo con correo + wallet embebida creada al iniciar
-// sesión + sesión persistente. Nada de minteo ni transacciones, y
-// la economía del juego no se toca.
+// Login OBLIGATORIO solo con correo antes de jugar + wallet
+// embebida creada al iniciar sesión + sesión persistente (la
+// partida local existente se vincula a la cuenta, no se pierde).
+// Nada de minteo ni transacciones; el token de acceso identifica
+// al jugador ante el backend de referidos (api/referrals.js).
 //
 // El SDK oficial (@privy-io/react-auth) se carga perezosamente
 // desde jsDelivr (versión fijada en privy-config.ts) la primera
@@ -35,11 +37,15 @@ export interface PrivySession {
   address: string;
   /** Correo del login, si Privy lo devuelve. */
   email?: string;
+  /** Id de usuario de Privy (did:privy:…): identidad de la cuenta
+   *  para el sistema de referidos. */
+  userId?: string;
 }
 
 // Superficie mínima del SDK que usamos (tipos propios: el paquete
 // no está instalado en el árbol npm, se carga por CDN en runtime).
 interface PrivyUser {
+  id?: string;
   wallet?: { address?: string } | null;
   email?: { address?: string } | null;
   linkedAccounts?: {
@@ -53,6 +59,7 @@ interface PrivyInterface {
   authenticated: boolean;
   user: PrivyUser | null;
   logout: () => Promise<void>;
+  getAccessToken: () => Promise<string | null>;
 }
 interface PrivyModule {
   PrivyProvider: (props: Record<string, unknown>) => unknown;
@@ -63,6 +70,12 @@ interface PrivyModule {
   }) => {
     sendCode: (args: { email: string }) => Promise<void>;
     loginWithCode: (args: { code: string }) => Promise<void>;
+  };
+  useCreateWallet: (callbacks?: {
+    onSuccess?: () => void;
+    onError?: (error: unknown) => void;
+  }) => {
+    createWallet: () => Promise<unknown>;
   };
 }
 interface ReactModule {
@@ -137,7 +150,7 @@ export function storedPrivySession(): PrivySession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PrivySession>;
     return typeof parsed.address === "string" && parsed.address
-      ? { address: parsed.address, email: parsed.email }
+      ? { address: parsed.address, email: parsed.email, userId: parsed.userId }
       : null;
   } catch {
     return null;
@@ -152,7 +165,7 @@ function sessionFromUser(user: PrivyUser | null): PrivySession | null {
   const address = user.wallet?.address ?? embedded?.address;
   if (!address) return null;
   const email = user.email?.address ?? undefined;
-  return { address, email: email || undefined };
+  return { address, email: email || undefined, userId: user.id || undefined };
 }
 
 // Estado del puente con el proveedor de Privy (raíz React del CDN).
@@ -163,6 +176,10 @@ interface BridgeState {
   sendCode: ((args: { email: string }) => Promise<void>) | null;
   loginWithCode: ((args: { code: string }) => Promise<void>) | null;
   logout: (() => Promise<void>) | null;
+  getAccessToken: (() => Promise<string | null>) | null;
+  createWallet: (() => Promise<unknown>) | null;
+  /** Error al crear la wallet embebida explícitamente. */
+  walletError: string | null;
   /** Error al montar/renderizar PrivyProvider (p. ej. el choque de
    *  copias de React del CDN), capturado por el error boundary. */
   mountError: string | null;
@@ -174,6 +191,9 @@ const bridge: BridgeState = {
   sendCode: null,
   loginWithCode: null,
   logout: null,
+  getAccessToken: null,
+  createWallet: null,
+  walletError: null,
   mountError: null,
 };
 type Listener = (state: BridgeState) => void;
@@ -201,6 +221,7 @@ async function mountPrivy(): Promise<void> {
       function Bridge() {
         const privy = privyMod.usePrivy();
         const { sendCode, loginWithCode } = privyMod.useLoginWithEmail();
+        const { createWallet } = privyMod.useCreateWallet();
         const session = sessionFromUser(privy.user);
         const sessionKey = session
           ? `${session.address}|${session.email ?? ""}`
@@ -212,6 +233,15 @@ async function mountPrivy(): Promise<void> {
           bridge.sendCode = sendCode;
           bridge.loginWithCode = loginWithCode;
           bridge.logout = privy.logout;
+          bridge.getAccessToken = privy.getAccessToken;
+          bridge.createWallet = createWallet;
+          if (session) bridge.walletError = null;
+          // Sesión sin wallet (createOnLogin no la creó: visto en
+          // el teléfono del usuario, wallet_not_created a los 60 s):
+          // crearla explícitamente en vez de solo esperar.
+          if (privy.ready && privy.authenticated && !session) {
+            void ensureWallet().catch(() => undefined);
+          }
           if (privy.ready) {
             // La sesión de Privy manda: si ya no hay sesión (o la
             // wallet cambió), el guardado local se sincroniza.
@@ -335,6 +365,59 @@ async function ensurePrivyReady(): Promise<void> {
   if (!ready) throw new Error("privy_not_ready (30s timeout)");
 }
 
+let walletPromise: Promise<PrivySession> | null = null;
+
+/** Garantiza la wallet embebida tras el login. createOnLogin no
+ *  siempre la crea (fallo real en el teléfono del usuario:
+ *  sesión creada, wallet ausente a los 60 s), así que si no
+ *  aparece en unos segundos se crea EXPLÍCITAMENTE con
+ *  useCreateWallet, con reintentos acotados y el detalle real
+ *  del error si Privy lo rechaza. */
+export function ensureWallet(): Promise<PrivySession> {
+  if (bridge.session) return Promise.resolve(bridge.session);
+  if (walletPromise) return walletPromise;
+  walletPromise = (async () => {
+    // Margen corto por si createOnLogin está en curso.
+    const appeared = await waitFor(
+      () => bridge.session !== null || !bridge.authenticated,
+      8_000,
+    );
+    if (appeared && bridge.session) return bridge.session;
+    if (!bridge.authenticated) throw new Error("login_not_completed");
+    if (!bridge.createWallet) {
+      throw new Error("wallet_create_unavailable (no createWallet)");
+    }
+    let lastError = "";
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await bridge.createWallet();
+      } catch (error) {
+        lastError = privyErrorDetail(error);
+        // "already exists" y similares: la wallet puede aparecer
+        // igualmente en el estado; se comprueba antes de reintentar.
+      }
+      const arrived = await waitFor(() => bridge.session !== null, 15_000);
+      if (arrived && bridge.session) {
+        bridge.walletError = null;
+        saveSession(bridge.session);
+        emit();
+        return bridge.session;
+      }
+      if (attempt < 3) {
+        await new Promise((r) => window.setTimeout(r, 2_000 * attempt));
+      }
+    }
+    const detail = lastError || "wallet_not_created (createWallet sin efecto)";
+    bridge.walletError = detail;
+    emit();
+    throw new Error(`wallet_create_failed: ${detail}`);
+  })();
+  walletPromise.catch(() => {
+    walletPromise = null;
+  });
+  return walletPromise;
+}
+
 /** Paso 1 del login por correo: Privy envía un código de un solo
  *  uso al correo. Sin modal: la UI es del juego. */
 export async function sendPrivyCode(email: string): Promise<void> {
@@ -363,20 +446,13 @@ export async function verifyPrivyCode(code: string): Promise<PrivySession> {
   } catch (error) {
     throw new Error(privyErrorDetail(error));
   }
-  // La wallet embebida puede tardar unos segundos tras el login.
-  const arrived = await waitFor(
-    () => bridge.authenticated && bridge.session !== null,
-    60_000,
-  );
-  if (!arrived || !bridge.session) {
-    throw new Error(
-      bridge.authenticated
-        ? "wallet_not_created (60s timeout)"
-        : "login_not_completed (60s timeout)",
-    );
-  }
-  saveSession(bridge.session);
-  return bridge.session;
+  const loggedIn = await waitFor(() => bridge.authenticated, 30_000);
+  if (!loggedIn) throw new Error("login_not_completed (30s timeout)");
+  // Sesión sí o sí con wallet: si createOnLogin no la crea, se
+  // crea explícitamente (ensureWallet) con detalle real si falla.
+  const session = await ensureWallet();
+  saveSession(session);
+  return session;
 }
 
 /** Desconecta Privy sin salir del juego. */
@@ -396,4 +472,58 @@ export function shortAddress(address: string): string {
   return address.length > 12
     ? `${address.slice(0, 6)}…${address.slice(-4)}`
     : address;
+}
+
+/** Estado de sesión para la puerta de login obligatorio: el juego
+ *  no arranca hasta que Privy confirma sesión (ready+authenticated)
+ *  o muestra el formulario / el error con reintentar. */
+export interface PrivyAuthState {
+  ready: boolean;
+  authenticated: boolean;
+  session: PrivySession | null;
+  mountError: string | null;
+  walletError: string | null;
+}
+
+export function subscribePrivyAuth(
+  listener: (state: PrivyAuthState) => void,
+): () => void {
+  const fn: Listener = (state) =>
+    listener({
+      ready: state.ready,
+      authenticated: state.authenticated,
+      session: state.session,
+      mountError: state.mountError,
+      walletError: state.walletError,
+    });
+  listeners.add(fn);
+  fn(bridge);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+/** Arranca la carga del SDK (puerta de login al abrir el juego).
+ *  Rechaza con detalle si el CDN/red falla, para mostrar
+ *  reintentar en vez de dejar al jugador atrapado. */
+export async function startPrivy(): Promise<void> {
+  await ensurePrivyReady();
+}
+
+/** Token de acceso de Privy (JWT ES256) para el backend de
+ *  referidos, que lo verifica contra el JWKS público de la app.
+ *  Null si no hay sesión. */
+export async function getPrivyAccessToken(): Promise<string | null> {
+  if (!isPrivyConfigured()) return null;
+  try {
+    await ensurePrivyReady();
+  } catch {
+    return null;
+  }
+  if (!bridge.authenticated || !bridge.getAccessToken) return null;
+  try {
+    return await bridge.getAccessToken();
+  } catch {
+    return null;
+  }
 }

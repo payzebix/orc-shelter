@@ -1,0 +1,446 @@
+// Ghorzun — backend de referidos (función serverless de Vercel).
+//
+// POST /api/referrals  { action, ... }  con Authorization: Bearer
+// <token de acceso de Privy>. El token es un JWT ES256 que se
+// verifica aquí contra el JWKS público de la app de Privy (sin
+// App Secret): identidad real del jugador (sub = did:privy:…).
+//
+// Almacenamiento: un único JSON privado en Vercel Blob
+// (store "ghorzun-referrals", pathname ghorzun/referrals.json),
+// leído/escrito por REST con el token BLOB_READ_WRITE_TOKEN que
+// Vercel inyecta al conectar el store. Escrituras con concurrencia
+// optimista (x-if-match + reintento): dos peticiones a la vez no
+// se pisan. Sin dependencias npm: fetch + node:crypto.
+//
+// Reglas (anti-abuso básico):
+// - Código propio único de 6 caracteres alfanuméricos por cuenta.
+// - El código de referido se fija UNA vez, nunca el propio, y no
+//   se puede cambiar. Caja de bienvenida una sola vez por cuenta:
+//   oro aleatorio 100–2500 (crypto) + 1 ítem raro del equipo.
+// - Quien refiere gana el 5% del oro GENERADO por sus referidos
+//   (producción forja/taller, ventas de mercado, recompensas de
+//   objetivos/misiones y botín; el cliente reporta su contador
+//   acumulado y aquí se acredita el incremento, con tope por
+//   tiempo transcurrido). Se acumula como saldo reclamable.
+// - Reclamos idempotentes: el reclamo crea un id único; el cliente
+//   lo aplica una vez a su partida y confirma; reintentar devuelve
+//   el mismo reclamo sin duplicar.
+
+"use strict";
+
+const crypto = require("node:crypto");
+
+const PRIVY_APP_ID = "cmxwk1kdb00ih0ikzjmz2ie5f";
+const JWKS_URL = `https://auth.privy.io/api/v1/apps/${PRIVY_APP_ID}/jwks.json`;
+const BLOB_PATHNAME = "ghorzun/referrals.json";
+const REFERRAL_RATE = 0.05;
+const WELCOME_GOLD_MIN = 100;
+const WELCOME_GOLD_MAX = 2500;
+// Ítems raros = equipo de la tienda (+2 a un stat). Debe coincidir
+// con RARE_ITEM_IDS de client/src/game/engine.ts.
+const RARE_ITEM_IDS = ["hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe"];
+// Alfabeto del código: letras y números sin 0/O/1/I (confusos).
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CODE_LENGTH = 6;
+// Tope de oro generado acreditable por reporte según el tiempo
+// desde el último reporte (anti-trampa básico: ni la mejor forja
+// genera esto por hora; el excedente no se acredita ni se pierde
+// la base: la base avanza igual).
+const MAX_GENERATED_PER_HOUR = 3000;
+const MAX_GENERATED_ALLOWANCE = 3000;
+
+// ------------------------------------------------------------------
+// Privy JWT (ES256) contra JWKS público
+// ------------------------------------------------------------------
+
+let jwksCache = { keys: null, at: 0 };
+
+async function getJwks() {
+  if (jwksCache.keys && Date.now() - jwksCache.at < 60 * 60_000) {
+    return jwksCache.keys;
+  }
+  const res = await fetch(JWKS_URL);
+  if (!res.ok) throw new Error(`jwks_${res.status}`);
+  const data = await res.json();
+  jwksCache = { keys: data.keys || [], at: Date.now() };
+  return jwksCache.keys;
+}
+
+function b64urlToBuffer(s) {
+  return Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+}
+
+/** Verifica el token y devuelve { userId } o lanza Error con código. */
+async function verifyPrivyToken(token) {
+  if (!token || typeof token !== "string") throw new Error("no_token");
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("bad_token");
+  let header, payload;
+  try {
+    header = JSON.parse(b64urlToBuffer(parts[0]).toString("utf8"));
+    payload = JSON.parse(b64urlToBuffer(parts[1]).toString("utf8"));
+  } catch {
+    throw new Error("bad_token");
+  }
+  if (header.alg !== "ES256") throw new Error("bad_alg");
+  const keys = await getJwks();
+  const jwk = keys.find((k) => k.kid === header.kid) || keys[0];
+  if (!jwk) throw new Error("no_jwk");
+  const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
+  const ok = crypto.verify(
+    "sha256",
+    Buffer.from(`${parts[0]}.${parts[1]}`),
+    { key, dsaEncoding: "ieee-p1363" },
+    b64urlToBuffer(parts[2]),
+  );
+  if (!ok) throw new Error("bad_signature");
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.iss !== "privy.io") throw new Error("bad_iss");
+  if (payload.aud !== PRIVY_APP_ID) throw new Error("bad_aud");
+  if (!payload.exp || payload.exp < now) throw new Error("expired");
+  if (!payload.sub || !String(payload.sub).startsWith("did:privy:")) {
+    throw new Error("bad_sub");
+  }
+  return { userId: String(payload.sub) };
+}
+
+// ------------------------------------------------------------------
+// Vercel Blob (privado) por REST, protocolo del SDK oficial
+// ------------------------------------------------------------------
+
+function blobAuth() {
+  const token =
+    process.env.BLOB_READ_WRITE_TOKEN || process.env.VERCEL_OIDC_TOKEN || "";
+  let storeId = (process.env.BLOB_STORE_ID || "").replace(/^store_/, "");
+  if (!storeId && token) storeId = token.split("_")[3] || "";
+  return { token, storeId };
+}
+
+async function blobRead() {
+  const { token, storeId } = blobAuth();
+  if (!token || !storeId) throw new Error("blob_not_configured");
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0`;
+  const res = await fetch(url, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return { db: emptyDb(), etag: null };
+  if (!res.ok) throw new Error(`blob_read_${res.status}`);
+  const text = await res.text();
+  let db;
+  try {
+    db = JSON.parse(text);
+  } catch {
+    throw new Error("blob_corrupt");
+  }
+  return { db: normalizeDb(db), etag: res.headers.get("etag") };
+}
+
+async function blobWrite(db, etag) {
+  const { token, storeId } = blobAuth();
+  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`;
+  const headers = {
+    authorization: `Bearer ${token}`,
+    "x-api-version": "13",
+    "x-vercel-blob-store-id": storeId,
+    "x-vercel-blob-access": "private",
+    "x-content-type": "application/json",
+    "x-add-random-suffix": "0",
+    "x-allow-overwrite": "1",
+    "x-cache-control-max-age": "0",
+  };
+  if (etag) headers["x-if-match"] = etag;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify(db),
+  });
+  if (res.status === 412) return false; // otro escribió antes: reintentar
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`blob_write_${res.status}:${detail.slice(0, 120)}`);
+  }
+  return true;
+}
+
+/** Lee, aplica la mutación (pura sobre db) y escribe con
+ *  concurrencia optimista; reintenta si otro proceso escribió. */
+async function mutateDb(mutator) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { db, etag } = await blobRead();
+    const result = mutator(db);
+    if (result && result.__noWrite) return result.value;
+    const written = await blobWrite(db, etag);
+    if (written) return result;
+  }
+  throw new Error("blob_conflict");
+}
+
+// ------------------------------------------------------------------
+// Modelo de datos
+// ------------------------------------------------------------------
+
+function emptyDb() {
+  return { version: 1, users: {}, codes: {} };
+}
+
+function normalizeDb(db) {
+  if (!db || typeof db !== "object") return emptyDb();
+  db.users = db.users && typeof db.users === "object" ? db.users : {};
+  db.codes = db.codes && typeof db.codes === "object" ? db.codes : {};
+  return db;
+}
+
+function newCode(db) {
+  for (let tries = 0; tries < 50; tries++) {
+    let code = "";
+    const bytes = crypto.randomBytes(CODE_LENGTH);
+    for (let i = 0; i < CODE_LENGTH; i++) {
+      code += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+    }
+    if (!db.codes[code]) return code;
+  }
+  throw new Error("code_exhausted");
+}
+
+function ensureUser(db, userId, profile, now) {
+  let user = db.users[userId];
+  if (!user) {
+    const code = newCode(db);
+    user = {
+      code,
+      email: profile.email || "",
+      name: profile.name || "",
+      createdAt: now,
+      referredBy: null, // userId de quien lo refirió
+      welcome: null, // { id, gold, itemId, claimed }
+      pending: 0, // saldo reclamable (5% acumulado)
+      totalEarned: 0,
+      totalClaimed: 0,
+      lastClaim: null, // { id, amount, applied }
+      goldReported: null, // base del contador reportado
+      goldReportedAt: null,
+      generatedCredited: 0, // oro generado acreditado a su referidor
+      earnedForReferrer: 0,
+    };
+    db.users[userId] = user;
+    db.codes[code] = userId;
+  } else {
+    if (profile.email) user.email = profile.email;
+    if (profile.name) user.name = profile.name;
+  }
+  return user;
+}
+
+function publicState(db, userId) {
+  const user = db.users[userId];
+  const referrals = Object.entries(db.users)
+    .filter(([, u]) => u.referredBy === userId)
+    .map(([, u]) => ({
+      name: u.name || "",
+      email: u.email || "",
+      registeredAt: u.createdAt,
+      generated: round2(u.generatedCredited || 0),
+      earned: round2(u.earnedForReferrer || 0),
+    }))
+    .sort((a, b) => a.registeredAt - b.registeredAt);
+  const referrer = user.referredBy ? db.users[user.referredBy] : null;
+  return {
+    code: user.code,
+    inviteUrl: `https://orc-shelter.vercel.app/?ref=${user.code}`,
+    referredByCode: referrer ? referrer.code : null,
+    welcome:
+      user.welcome && !user.welcome.claimed
+        ? {
+            id: user.welcome.id,
+            gold: user.welcome.gold,
+            itemId: user.welcome.itemId,
+          }
+        : null,
+    welcomeClaimed: !!(user.welcome && user.welcome.claimed),
+    referrals,
+    pending: round2(user.pending || 0),
+    totalEarned: round2(user.totalEarned || 0),
+    totalClaimed: round2(user.totalClaimed || 0),
+    lastClaim:
+      user.lastClaim && !user.lastClaim.applied
+        ? { id: user.lastClaim.id, amount: round2(user.lastClaim.amount) }
+        : null,
+  };
+}
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function cleanProfile(body) {
+  const email =
+    typeof body.email === "string" ? body.email.trim().slice(0, 254) : "";
+  const name =
+    typeof body.name === "string" ? body.name.trim().slice(0, 24) : "";
+  return { email, name };
+}
+
+// ------------------------------------------------------------------
+// Acciones
+// ------------------------------------------------------------------
+
+const actions = {
+  /** Estado propio; crea la cuenta (y su código) si es nueva y
+   *  aplica el código de referido pendiente si viene uno válido. */
+  me(db, userId, body, now) {
+    const user = ensureUser(db, userId, cleanProfile(body), now);
+    let refError = null;
+    const refCode =
+      typeof body.refCode === "string"
+        ? body.refCode.trim().toUpperCase()
+        : "";
+    if (refCode && !user.referredBy && !user.welcome) {
+      const referrerId = db.codes[refCode];
+      if (!referrerId) refError = "ref_not_found";
+      else if (referrerId === userId) refError = "ref_self";
+      else {
+        user.referredBy = referrerId;
+        const gold =
+          WELCOME_GOLD_MIN +
+          crypto.randomInt(WELCOME_GOLD_MAX - WELCOME_GOLD_MIN + 1);
+        const itemId =
+          RARE_ITEM_IDS[crypto.randomInt(RARE_ITEM_IDS.length)];
+        user.welcome = {
+          id: crypto.randomUUID(),
+          gold,
+          itemId,
+          claimed: false,
+        };
+      }
+    }
+    return { ...publicState(db, userId), refError };
+  },
+
+  /** El cliente aplicó la caja de bienvenida a su partida. */
+  welcomeClaimed(db, userId, body, now) {
+    const user = ensureUser(db, userId, cleanProfile(body), now);
+    if (user.welcome && user.welcome.id === body.welcomeId) {
+      user.welcome.claimed = true;
+    }
+    return publicState(db, userId);
+  },
+
+  /** Reporte del contador acumulado de oro generado: acredita el
+   *  5% del incremento al referidor (con tope por tiempo). */
+  report(db, userId, body, now) {
+    const user = ensureUser(db, userId, cleanProfile(body), now);
+    const total = Number(body.goldGeneratedTotal);
+    if (!Number.isFinite(total) || total < 0) {
+      return { __noWrite: true, value: { error: "bad_total" } };
+    }
+    if (user.goldReported === null || user.goldReported === undefined) {
+      // Primer reporte: fija la base, no acredita el pasado.
+      user.goldReported = total;
+      user.goldReportedAt = now;
+      return publicState(db, userId);
+    }
+    const delta = total - user.goldReported;
+    const hours = Math.max(0, (now - (user.goldReportedAt || now)) / 3_600_000);
+    user.goldReported = total;
+    user.goldReportedAt = now;
+    if (delta > 0 && user.referredBy) {
+      const cap = MAX_GENERATED_ALLOWANCE + MAX_GENERATED_PER_HOUR * hours;
+      const credited = Math.min(delta, cap);
+      const earn = credited * REFERRAL_RATE;
+      const referrer = db.users[user.referredBy];
+      if (referrer) {
+        referrer.pending = round2((referrer.pending || 0) + earn);
+        referrer.totalEarned = round2((referrer.totalEarned || 0) + earn);
+        user.generatedCredited = round2(
+          (user.generatedCredited || 0) + credited,
+        );
+        user.earnedForReferrer = round2(
+          (user.earnedForReferrer || 0) + earn,
+        );
+      }
+    }
+    return publicState(db, userId);
+  },
+
+  /** Reclamar el saldo: mueve pending a un reclamo con id único.
+   *  Reintentar sin confirmar devuelve el mismo reclamo. */
+  claim(db, userId, body, now) {
+    const user = ensureUser(db, userId, cleanProfile(body), now);
+    if (user.lastClaim && !user.lastClaim.applied) {
+      return publicState(db, userId);
+    }
+    const amount = round2(user.pending || 0);
+    if (amount > 0) {
+      user.pending = 0;
+      user.totalClaimed = round2((user.totalClaimed || 0) + amount);
+      user.lastClaim = { id: crypto.randomUUID(), amount, applied: false };
+    }
+    return publicState(db, userId);
+  },
+
+  /** El cliente aplicó el reclamo a su oro. */
+  claimApplied(db, userId, body, now) {
+    const user = ensureUser(db, userId, cleanProfile(body), now);
+    if (user.lastClaim && user.lastClaim.id === body.claimId) {
+      user.lastClaim.applied = true;
+    }
+    return publicState(db, userId);
+  },
+};
+
+// ------------------------------------------------------------------
+// HTTP
+// ------------------------------------------------------------------
+
+function send(res, status, obj) {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-headers", "authorization, content-type");
+  res.setHeader("access-control-allow-methods", "POST, OPTIONS");
+  res.end(JSON.stringify(obj));
+}
+
+module.exports = async (req, res) => {
+  if (req.method === "OPTIONS") return send(res, 204, {});
+  if (req.method !== "POST") return send(res, 405, { error: "method" });
+  let body = req.body;
+  if (typeof body === "string") {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      body = null;
+    }
+  }
+  if (!body || typeof body !== "object") {
+    // Sin body parseado por la plataforma: leer el stream.
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    } catch {
+      return send(res, 400, { error: "bad_json" });
+    }
+  }
+  const action = actions[body.action];
+  if (!action) return send(res, 400, { error: "bad_action" });
+  const auth = String(req.headers.authorization || "");
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  let userId;
+  try {
+    ({ userId } = await verifyPrivyToken(token));
+  } catch (error) {
+    return send(res, 401, { error: String(error.message || "unauthorized") });
+  }
+  try {
+    const now = Date.now();
+    const result = await mutateDb((db) => action(db, userId, body, now));
+    if (result && result.error) return send(res, 400, result);
+    return send(res, 200, { ok: true, ...result });
+  } catch (error) {
+    return send(res, 500, { error: String(error.message || "server_error") });
+  }
+};
+
+// Para pruebas locales (no se usa en producción).
+module.exports._test = { actions, emptyDb, verifyPrivyToken, publicState };

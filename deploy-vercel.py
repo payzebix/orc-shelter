@@ -24,6 +24,11 @@ pid = proj['id']
 
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
 docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
+# Backend de referidos: función serverless /api/referrals (fuente en
+# ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
+# web/api/). Necesita el store privado de Vercel Blob
+# "ghorzun-referrals" conectado al proyecto (BLOB_READ_WRITE_TOKEN).
+referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referrals.js'), encoding='utf-8').read()
 # cleanUrls: /docs sirve docs.html y / sirve index.html. La wallet
 # Privy no necesita páginas de callback.
 vercel_json = json.dumps({'cleanUrls': True})
@@ -31,6 +36,7 @@ s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
+              {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'vercel.json', 'data': vercel_json}],
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))

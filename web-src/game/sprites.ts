@@ -370,6 +370,27 @@ const ICON_DEFS: Record<string, IconDef> = {
       "................",
     ],
   },
+  regalo: {
+    pal: { p: "#c026d3", P: "#7c1d8f", g: "#f2b83b", G: "#b97e1e", l: "#ffd75e" },
+    rows: [
+      "....gg....gg....",
+      "...gllg..gllg...",
+      "...gllggggllg...",
+      "....gggggggg....",
+      "..ppppggggpppp..",
+      ".ppppppggpppppp.",
+      ".ppppppggpppppp.",
+      "..pppppggppppp..",
+      "..pppppggppppp..",
+      "..PppppggppppP..",
+      "..PppppggppppP..",
+      "..PPpppGGpppPP..",
+      "...PPPPPPPPPP...",
+      "................",
+      "................",
+      "................",
+    ],
+  },
   hoguera: {
     pal: { f: "#e05a1e", o: "#f28c28", y: "#ffcd3b", w: "#7a4a20", W: "#3a1e0c", s: "#6b7f8f" },
     rows: [
