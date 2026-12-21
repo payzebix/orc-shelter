@@ -57,6 +57,11 @@
 // (contrato V2 sin límites creado y probado, sin desplegar;
 // hasta desplegarlo, transferencia directa verificable) es
 // normal: +0,001 => 0.158.
+// La ronda de conectar GhorzunGoldShopV2 ya desplegado en Base
+// Sepolia (2026-12-21, confirmación expresa «Sí, despliega el
+// contrato V2»: buyGold sin límite diario y acreditación
+// verificando el evento GoldPurchased del V2) es normal:
+// +0,001 => 0.159.
 //
 // Por qué el banner no apareció en 0.101 (diagnóstico
 // 2026-12-21): el comprobador nació en la propia 0.101, así que
@@ -75,7 +80,7 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.158";
+export const GAME_VERSION = "0.159";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

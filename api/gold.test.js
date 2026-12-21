@@ -1,4 +1,4 @@
-// Pruebas de verificación de pago ETH y sesión por wallet (v0.158, sin límite diario).
+// Pruebas de verificación de pago ETH y sesión por wallet (v0.159, contrato V2 sin límite diario).
 // Uso: node api/gold.test.js  (sin red: fetch simulado)
 "use strict";
 const assert = require("node:assert");
@@ -20,9 +20,10 @@ const HASH_OLD = "0x" + "cd".repeat(32);
 assert.equal(GOLD_CONFIG.treasury, TREASURY);
 assert.equal(GOLD_CONFIG.chainId, 84532);
 assert.equal(GOLD_CONFIG.pricePerGoldEth, 0.005);
-// V1 desplegado con límites (ya no se usa) y V2 sin desplegar.
+// V1 desplegado con límites (ya no se usa) y V2 desplegado
+// en Base Sepolia (v0.159, bloque 74815013).
 assert.equal(GOLD_CONFIG.legacyContractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
-assert.equal(GOLD_CONFIG.contractAddressV2, "");
+assert.equal(GOLD_CONFIG.contractAddressV2, "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0");
 // Montos exactos en wei por paquete (0,005 ETH por oro).
 assert.equal(ethWei(packageById("oro_20")), 100000000000000000n);
 assert.equal(ethWei(packageById("oro_110")), 550000000000000000n);
@@ -125,7 +126,7 @@ assert.throws(
 
 // ---- Verificación del evento del contrato de cobro
 {
-  const contract = "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06";
+  const contract = "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0";
   GOLD_CONFIG.contractAddressV2 = contract;
   const word = (n) => BigInt(n).toString(16).padStart(64, "0");
   const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
@@ -156,9 +157,8 @@ assert.throws(
     () => verifyContractTx({ tx, receipt: { ...receipt, logs: [] }, pkg, buyerAddress: PLAYER }),
     /wrong_event/,
   );
-  // La integración de abajo simula la vía actual de
-  // transferencia directa (V2 aún sin desplegar).
-  GOLD_CONFIG.contractAddressV2 = "";
+  // La integración de abajo simula la vía actual: buyGold en
+  // el V2 desplegado, acreditado por su evento GoldPurchased.
 }
 
 // ---- Migración de la cuenta anterior a la wallet
@@ -191,7 +191,37 @@ let db = {
     },
   },
 };
-let mockTx = goodTx;
+// Compra simulada vía contrato V2: tx a buyGold + recibo con
+// evento GoldPurchased exacto del paquete.
+const CONTRACT_V2 = "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0";
+const PKG_INDEX = { oro_20: 0, oro_110: 1, oro_240: 2 };
+function contractPurchase(p) {
+  const word = (n) => BigInt(n).toString(16).padStart(64, "0");
+  const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
+  const paid = ethWei(p);
+  const referralWei = (paid * 500n) / 10000n;
+  return {
+    tx: {
+      from: PLAYER, to: CONTRACT_V2,
+      value: "0x" + paid.toString(16), input: "0x70a55c20",
+    },
+    receipt: {
+      status: "0x1", to: CONTRACT_V2, blockNumber: "0x10",
+      logs: [{
+        address: CONTRACT_V2,
+        topics: [
+          "0x3634e2d8c94c330cef3b53b8b205ef876c5b902e171d6bea8bb6c0faac9a4009",
+          topicAddr(PLAYER), "0x" + word(PKG_INDEX[p.id]), topicAddr(OTHER),
+        ],
+        data: "0x" + word(p.gold) + word(paid) + word(referralWei) +
+          word(paid - referralWei),
+      }],
+    },
+  };
+}
+let mock = contractPurchase(pkg);
+let mockTx = mock.tx;
+let mockReceipt = mock.receipt;
 global.fetch = async (url, opts = {}) => {
   const u = String(url);
   if (u.includes("private.blob.vercel-storage.com")) {
@@ -208,7 +238,7 @@ global.fetch = async (url, opts = {}) => {
     const result =
       method === "eth_chainId" ? "0x14a34"
       : method === "eth_getTransactionByHash" ? mockTx
-      : method === "eth_getTransactionReceipt" ? goodReceipt
+      : method === "eth_getTransactionReceipt" ? mockReceipt
       : method === "eth_getBlockByNumber"
         ? { timestamp: "0x" + Math.floor(Date.now() / 1000).toString(16) }
       : null;
@@ -274,7 +304,8 @@ global.fetch = async (url, opts = {}) => {
   // por encima del antiguo tope de 240/día.
   const HASH_CAP = "0x" + "78".repeat(32);
   const pkg240cap = packageById("oro_240");
-  mockTx = { ...goodTx, value: "0x" + ethWei(pkg240cap).toString(16) };
+  mock = contractPurchase(pkg240cap);
+  mockTx = mock.tx; mockReceipt = mock.receipt;
   const overOldCap = await handleAction(USER, {
     action: "verify", txHash: HASH_CAP, packageId: "oro_240",
   });
@@ -300,7 +331,8 @@ global.fetch = async (url, opts = {}) => {
   delete db.purchases[HASH2];
   delete db.purchases[HASH_CAP];
   const pkg240 = packageById("oro_240");
-  mockTx = { ...goodTx, value: "0x" + ethWei(pkg240).toString(16) };
+  mock = contractPurchase(pkg240);
+  mockTx = mock.tx; mockReceipt = mock.receipt;
   const today240 = await handleAction(USER, {
     action: "verify", txHash: HASH3, packageId: "oro_240",
   });
@@ -309,7 +341,8 @@ global.fetch = async (url, opts = {}) => {
 
   // Otra wallet: el pago simulado sale de USER.
   const HASH4 = "0x" + "56".repeat(32);
-  mockTx = goodTx;
+  mock = contractPurchase(pkg);
+  mockTx = mock.tx; mockReceipt = mock.receipt;
   const otherUser = await handleAction(OTHER, {
     action: "verify", txHash: HASH4, packageId: "oro_110",
   }).catch((e) => e);
@@ -362,7 +395,7 @@ global.fetch = async (url, opts = {}) => {
   assert.ok(sync3.creditedEarned <= 26);
   assert.ok(sync3.clamp.hierro < 99999999);
 
-  console.log("OK gold.test.js: sesión por firma, evento V2 y migración verificados; transferencia directa ETH aceptada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; SIN limite diario de compra en servidor");
+  console.log("OK gold.test.js: sesión por firma, evento GoldPurchased del V2 desplegado y migración verificados; compra buyGold acreditada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; SIN limite diario de compra en servidor");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

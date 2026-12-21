@@ -1,5 +1,5 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.158).
+// (función serverless de Vercel, v0.159).
 //
 // v0.146 (orden del usuario 2026-12-21): fuera el login por
 // correo con wallet embebida y su límite de usuarios. La
@@ -20,12 +20,13 @@
 // - verify { txHash, packageId }: verifica el pago ON-CHAIN y
 //   solo entonces registra la compra acreditable. Sin límite
 //   diario (v0.158): el contrato V1 desplegado aplica límites
-//   en cadena y ya no se usa; GhorzunGoldShopV2 (sin límites)
-//   está creado y probado, sin desplegar. Hasta desplegar V2,
-//   transferencia directa verificable a la tesorería; con V2
-//   configurado, llamada a buyGold(paquete, referidor) con
-//   evento GoldPurchased exacto y reparto 95/5. Idempotente
-//   por hash.
+//   en cadena y ya no se usa. GhorzunGoldShopV2 (sin límites)
+//   está desplegado en Base Sepolia desde v0.159 en
+//   0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0 (tx 0x4f6d92c9b31841877f4b2a063275de2215f7370c33f91dec0faba823a57c2db0,
+//   bloque 74815013): la tienda llama buyGold(paquete,
+//   referidor) y aquí se acredita verificando el evento
+//   GoldPurchased exacto del V2 y el reparto 95/5.
+//   Idempotente por hash.
 // - confirmApplied { txHash }: la partida ya sumó el oro.
 // - syncBalance: libro mayor de oro en servidor (v0.134):
 //   compras verificadas suman; lo ganado jugando se acredita
@@ -57,11 +58,12 @@ const GOLD_CONFIG = {
   explorerUrl: "https://sepolia.basescan.org",
   treasury: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
   // Contrato V1 desplegado (límites diarios en cadena): ya no
-  // se usa para comprar. V2 sin límites: dirección vacía hasta
-  // desplegarlo con confirmación del dueño. Mismas direcciones
-  // que en gold-config.ts.
+  // se usa para comprar. V2 sin límites desplegado en Base
+  // Sepolia (v0.159, bloque 74815013): se acredita verificando
+  // su evento GoldPurchased. Mismas direcciones que en
+  // gold-config.ts.
   legacyContractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
-  contractAddressV2: "",
+  contractAddressV2: "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0",
   pricePerGoldEth: 0.005,
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1 },

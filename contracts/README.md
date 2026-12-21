@@ -60,13 +60,24 @@ futuro (p. ej. mainnet) requiere de nuevo vista previa y
 confirmación expresa del dueño, y pegar la nueva dirección
 en los dos sitios de arriba.
 
-## GhorzunGoldShopV2 — SIN límites diarios (v0.158, SIN DESPLEGAR)
+## GhorzunGoldShopV2 — SIN límites diarios (DESPLEGADO, v0.159)
 
 Orden del usuario 2026-12-21: «quita la limitación diaria de
 compra de oro por ahora». El V1 desplegado aplica 1
 paquete/día y tope 240/día **en cadena** y no se pueden
-apagar, así que la tienda ya no lo usa.
+apagar, así que la tienda ya no lo usa. El dueño confirmó el
+despliegue del V2 («Sí, despliega el contrato V2») y desde la
+v0.159 la tienda cobra por este contrato.
 
+- **Dirección (Base Sepolia, 84532):**
+  [`0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0`](https://sepolia.basescan.org/address/0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0)
+- **Tx de despliegue:**
+  [`0x4f6d92c9b31841877f4b2a063275de2215f7370c33f91dec0faba823a57c2db0`](https://sepolia.basescan.org/tx/0x4f6d92c9b31841877f4b2a063275de2215f7370c33f91dec0faba823a57c2db0)
+  — bloque **74815013**, gas usado **679615**, código
+  desplegado **2677 bytes**, estado exitoso.
+- **Treasury y owner verificados en cadena:**
+  `0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77` (la wallet
+  principal del dueño).
 - `src/GhorzunGoldShopV2.sol`: igual que el V1 (paquetes
   20/110/240 a 0,005 ETH/oro, reparto 95% tesorería / 5%
   referidor, referidor único, pausa/dueño/tesorería, evento
@@ -75,11 +86,9 @@ apagar, así que la tienda ya no lo usa.
 - Probado: `forge test` **10/10** en
   `test/GhorzunGoldShopV2.t.sol` (incluye mismo paquete 5
   veces el mismo día y 590 de oro en un día).
-- **Dirección configurable:** `contractAddressV2` en
+- **Conectado al juego en la v0.159:** `contractAddressV2` en
   `client/src/game/gold-config.ts` y en `GOLD_CONFIG` de
-  `api/gold.js`, vacía por ahora.
-- **SIN desplegar ni firmar.** Hasta desplegarlo (con vista
-  previa y confirmación expresa del dueño, script
-  `script/DeployV2.s.sol`), la compra es una **transferencia
-  directa verificable a la tesorería** y el servidor acredita
-  tras verificarla en cadena, sin límite diario.
+  `api/gold.js` llevan la dirección de arriba; la tienda
+  llama `buyGold(paquete, referidor)` sin límite diario y el
+  servidor acredita verificando el evento `GoldPurchased`
+  del V2.

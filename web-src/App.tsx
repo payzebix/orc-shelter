@@ -4155,8 +4155,8 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
 // en ETH de Base Sepolia testnet (1 oro = 0,005 ETH), SIN
 // limitación diaria por ahora (v0.158), pagados con la wallet
-// de extensión del navegador: transferencia directa verificable
-// a la tesorería hasta desplegar GhorzunGoldShopV2.
+// de extensión del navegador llamando buyGold en el contrato
+// GhorzunGoldShopV2 desplegado (v0.159).
 // Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
@@ -5085,6 +5085,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "16:28",
+    title: { es: "v0.159 — Cobro por contrato sin límites", en: "v0.159 — Contract payments with no limits" },
+    body: {
+      es: "Comprar oro pasa por el contrato V2 en Base Sepolia, sin límite diario y con reparto de referidos en la misma transacción.",
+      en: "Buying gold now goes through the V2 contract on Base Sepolia, with no daily limit and the referral share paid in the same transaction.",
+    },
+  },
   {
     date: "2026-12-21", time: "15:59",
     title: { es: "v0.158 — Compra de oro sin límite diario", en: "v0.158 — Gold purchases with no daily limit" },

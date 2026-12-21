@@ -1,16 +1,17 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.158, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
-// por ahora SIN limitación diaria de compra).
+// (v0.159, Base Sepolia testnet: 1 oro = 0,005 ETH de faucet;
+// por ahora SIN limitación diaria de compra, cobro por el
+// contrato GhorzunGoldShopV2 ya desplegado).
 //
 // Flujo seguro: el cliente firma el pago nativo en ETH con la
 // wallet de extensión del navegador (directo, sin WalletConnect
 // ni servidor de terceros) y espera el recibo; el oro se
 // acredita SOLO cuando el servidor propio (/api/gold en el
 // despliegue de Vercel, como /api/referrals) verifica la
-// transacción on-chain: recibo exitoso, destino (la tesorería
-// en transferencia directa, o el contrato GhorzunGoldShopV2
-// cuando esté desplegado y configurado; el V1 con límites
-// diarios en cadena ya no se usa), monto exacto del paquete
+// transacción on-chain: recibo exitoso, destino = contrato
+// GhorzunGoldShopV2 desplegado con su evento GoldPurchased
+// exacto (el V1 con límites diarios en cadena ya no se usa),
+// monto exacto del paquete
 // en wei y remitente = wallet autenticada por la firma de
 // sesión. Idempotente por hash: el mismo hash nunca acredita
 // dos veces (el servidor guarda la compra y la partida guarda
@@ -179,9 +180,8 @@ export async function estimateTransferGasWei(
 }
 
 /** Firma y envía el pago nativo en ETH Sepolia con la wallet
- *  de extensión del navegador: transferencia directa a la
- *  tesorería hasta desplegar GhorzunGoldShopV2 (sin límites
- *  diarios); con V2 configurado, buyGold(paquete, referidor)
+ *  de extensión del navegador: buyGold(paquete, referidor) en
+ *  GhorzunGoldShopV2 (sin límites diarios, v0.159), que
  *  reparte el 5% a quien refirió. Devuelve el hash. La confirmación
  *  explícita del jugador va antes (vista previa del juego) y
  *  la extensión muestra además la suya. */
