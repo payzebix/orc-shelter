@@ -1,16 +1,20 @@
 // Ghorzun — audio procedural con WebAudio, sin archivos externos.
-// Música chiptune tranquila de cueva (melodía pentatónica con onda
-// triángulo/cuadrada + bajo suave), ambiente (viento, goteo con eco,
-// crepitar de fuego, zumbido del generador según salas activas) y
-// efectos (construir, demoler, comprar, vender, asignar, objetivo,
-// alarma de incidente, recluta, clics).
+// Música de cueva rehecha (2026-12-21): 8 compases Am9–Fmaj7–
+// Cmaj7–G6–Am9–Em7–Fmaj7–E7 a 72 BPM con melodía pentatónica,
+// colchón armónico, bajo raíz/quinta y eco de caverna; invasión
+// en Re menor a 132 BPM con tambores. Ambiente suave (viento,
+// goteo con eco, crepitar, zumbido según salas) equilibrado con
+// la música, y efectos con golpes de combate por equipo.
 // Arranca tras la primera interacción (política del navegador) y
 // respeta los volúmenes/mute de Configuración en vivo.
 
 export type SfxKind =
   | "click" | "build" | "upgrade" | "demolish" | "buy" | "sell"
   | "assign" | "unassign" | "objective" | "alarm" | "recruit"
-  | "error" | "equip" | "potion" | "pause" | "resume" | "train";
+  | "error" | "equip" | "potion" | "pause" | "resume" | "train"
+  | "down" | "revive";
+
+export type OrcHitKind = "hacha" | "magia" | "patada" | "grito" | "puno";
 
 export interface AudioSettings {
   music: number; // 0-100
@@ -39,6 +43,9 @@ class GameAudio {
   private waterGain: GainNode | null = null;
   private started = false;
   private battle = false;
+  private melodyEcho: DelayNode | null = null;
+  private lastHitAt = new Map<string, number>();
+  private hitTimes: number[] = [];
 
   /** Crea el contexto tras un gesto del usuario. Idempotente. */
   unlock() {
@@ -94,8 +101,8 @@ class GameAudio {
     this.layers = layers;
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    this.humGain?.gain.setTargetAtTime(layers.hum * 0.035, now, 0.8);
-    this.waterGain?.gain.setTargetAtTime(layers.water * 0.05, now, 0.8);
+    this.humGain?.gain.setTargetAtTime(layers.hum * 0.018, now, 0.8);
+    this.waterGain?.gain.setTargetAtTime(layers.water * 0.028, now, 0.8);
   }
 
   /** Tema de invasión: más rápido y tenso mientras haya enemigo. */
@@ -219,7 +226,7 @@ class GameAudio {
     const now = this.ctx.currentTime;
     const vol = (v: number, max: number) => Math.pow(v / 100, 1.6) * max;
     this.master.gain.setTargetAtTime(this.settings.muted ? 0 : 0.9, now, 0.05);
-    this.musicGain.gain.setTargetAtTime(vol(this.settings.music, 0.5), now, 0.08);
+    this.musicGain.gain.setTargetAtTime(vol(this.settings.music, 0.42), now, 0.08);
     this.sfxGain.gain.setTargetAtTime(vol(this.settings.sfx, 0.9), now, 0.05);
     this.ambGain.gain.setTargetAtTime(vol(this.settings.ambience, 0.8), now, 0.08);
   }
@@ -233,67 +240,137 @@ class GameAudio {
     const ctx = this.ctx!;
     this.nextStepTime = ctx.currentTime + 0.1;
     this.step = 0;
-    const calmDur = 60 / 76 / 2; // corcheas a 76 BPM
-    const battleDur = 60 / 138 / 2; // invasión: 138 BPM, urgente
+    // Eco de cueva para la melodía: retardo de corchea con
+    // puntillo, realimentación suave y paso bajo para que las
+    // repeticiones se oscurezcan como en una caverna.
+    const echo = ctx.createDelay(2);
+    echo.delayTime.value = 0.625;
+    const echoFilter = ctx.createBiquadFilter();
+    echoFilter.type = "lowpass";
+    echoFilter.frequency.value = 1700;
+    const echoGain = ctx.createGain();
+    echoGain.gain.value = 0.30;
+    const echoWet = ctx.createGain();
+    echoWet.gain.value = 0.20;
+    echo.connect(echoFilter);
+    echoFilter.connect(echoGain);
+    echoGain.connect(echo);
+    echoFilter.connect(echoWet);
+    echoWet.connect(this.musicGain!);
+    this.melodyEcho = echo;
+
+    const f = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
+    const calmDur = 60 / 72 / 2; // corcheas a 72 BPM
+    const battleDur = 60 / 132 / 2; // invasión: 132 BPM, urgente
+    // 8 compases de cueva tranquila (64 corcheas, ~27 s): Am9 –
+    // Fmaj7 – Cmaj7 – G6 – Am9 – Em7 – Fmaj7 – E7, con melodía
+    // pentatónica de pregunta/respuesta sobre notas del acorde,
+    // colchón de triángulos con ataque lento, bajo raíz/quinta y
+    // arpegio muy suave. Sin ondas cuadradas ásperas ni saltos
+    // disonantes: el bucle no se nota porque la frase resuelve.
     const chords = [
-      { bass: 110.0, arp: [220.0, 261.63, 329.63] }, // Am
-      { bass: 87.31, arp: [174.61, 220.0, 261.63] }, // F
-      { bass: 130.81, arp: [261.63, 329.63, 392.0] }, // C
-      { bass: 98.0, arp: [196.0, 246.94, 293.66] }, // G
+      { bass: 45, pad: [52, 55, 59], arp: [57, 60, 64, 67] }, // Am9
+      { bass: 41, pad: [57, 60, 64], arp: [53, 57, 60, 64] }, // Fmaj7
+      { bass: 48, pad: [52, 55, 59], arp: [60, 64, 67, 71] }, // Cmaj7
+      { bass: 43, pad: [59, 62, 64], arp: [55, 59, 62, 64] }, // G6
+      { bass: 45, pad: [52, 55, 59], arp: [57, 60, 64, 71] }, // Am9
+      { bass: 40, pad: [55, 59, 62], arp: [52, 55, 59, 62] }, // Em7
+      { bass: 41, pad: [57, 60, 64], arp: [53, 57, 60, 65] }, // Fmaj7
+      { bass: 40, pad: [56, 59, 62], arp: [52, 56, 59, 62] }, // E7
     ];
-    // Melodía por corchea (32 pasos); 0 = silencio. Frecuencias Hz.
     const melody = [
-      440.0, 0, 523.25, 0, 659.25, 0, 523.25, 0,
-      440.0, 0, 349.23, 0, 440.0, 0, 0, 0,
-      523.25, 0, 659.25, 0, 783.99, 0, 659.25, 0,
-      587.33, 0, 493.88, 0, 440.0, 0, 0, 0,
+      76, 0, 72, 0, 71, 0, 69, 0,
+      69, 0, 72, 0, 76, 0, 74, 0,
+      76, 0, 79, 0, 76, 0, 74, 0,
+      74, 0, 71, 0, 74, 0, 0, 0,
+      76, 0, 79, 0, 81, 0, 79, 0,
+      76, 0, 74, 0, 71, 0, 67, 0,
+      69, 0, 72, 0, 77, 0, 76, 0,
+      74, 0, 71, 0, 68, 0, 0, 0,
     ];
-    // Tema de invasión: Re menor, bajo martilleante en corcheas,
-    // arpegio menor rápido y golpes de tambor de ruido.
+    // Invasión: Re menor tenso pero musical (Dm – Dm – Bb – A7 –
+    // Dm – Gm – Bb – A7), bajo en corcheas, tambores de guerra y
+    // melodía corta en cuadrada suave. El A7 crea la tensión que
+    // resuelve al Dm, sin disonancias sueltas.
     const battleChords = [
-      { bass: 73.42, arp: [293.66, 349.23, 440.0] }, // Dm
-      { bass: 73.42, arp: [293.66, 349.23, 466.16] }, // Dm/Bb
-      { bass: 87.31, arp: [349.23, 440.0, 523.25] }, // F
-      { bass: 65.41, arp: [261.63, 311.13, 392.0] }, // Cm (tensión)
+      { bass: 38, arp: [62, 65, 69] }, // Dm
+      { bass: 38, arp: [62, 65, 69] }, // Dm
+      { bass: 46, arp: [62, 65, 70] }, // Bb
+      { bass: 45, arp: [61, 64, 69] }, // A7
+      { bass: 38, arp: [62, 65, 69] }, // Dm
+      { bass: 43, arp: [62, 67, 70] }, // Gm
+      { bass: 46, arp: [62, 65, 70] }, // Bb
+      { bass: 45, arp: [61, 64, 69] }, // A7
     ];
     const battleMelody = [
-      587.33, 0, 587.33, 698.46, 0, 587.33, 466.16, 0,
-      587.33, 0, 587.33, 698.46, 880.0, 0, 698.46, 0,
-      698.46, 0, 659.25, 587.33, 0, 523.25, 587.33, 0,
-      466.16, 0, 440.0, 0, 587.33, 0, 0, 0,
+      74, 0, 77, 74, 0, 69, 0, 0,
+      74, 0, 77, 81, 0, 79, 77, 0,
+      77, 0, 74, 0, 70, 0, 74, 0,
+      73, 0, 76, 0, 69, 0, 0, 0,
+      74, 0, 77, 74, 0, 69, 0, 0,
+      79, 0, 77, 74, 0, 70, 0, 0,
+      77, 0, 74, 0, 70, 0, 74, 0,
+      73, 0, 76, 73, 69, 0, 0, 0,
     ];
     const tick = () => {
       if (!this.ctx || !this.musicGain) return;
       while (this.nextStepTime < ctx.currentTime + 0.35) {
         const battle = this.battle;
         const stepDur = battle ? battleDur : calmDur;
-        const s = this.step % 32;
+        const s = this.step % 64;
         const bar = Math.floor(s / 8);
-        const chord = (battle ? battleChords : chords)[bar]!;
+        const inBar = s % 8;
         const when = this.nextStepTime;
         if (battle) {
-          // Bajo en cada corchea + tambor en los tiempos fuertes.
-          this.tone(when, chord.bass, stepDur * 0.95, "sawtooth", 0.13, this.musicGain);
-          if (s % 4 === 0) this.tone(when, 55, stepDur * 1.6, "sine", 0.30, this.musicGain, 38);
-          if (s % 8 === 4) this.noiseBurstAt(when, 0.09, 0.10, "highpass", 1800, this.musicGain);
-          const note = chord.arp[s % 3]!;
-          this.tone(when, note, stepDur * 0.8, "square", 0.045, this.musicGain);
-          const mel = battleMelody[s]!;
-          if (mel > 0) this.tone(when, mel, stepDur * 1.1, "square", 0.075, this.musicGain);
-        } else {
-          // Bajo: raíz al inicio y quinta suave a mitad de compás.
-          if (s % 8 === 0) this.tone(when, chord.bass, stepDur * 7, "triangle", 0.16, this.musicGain);
-          if (s % 8 === 4) this.tone(when, chord.bass * 1.5, stepDur * 3, "triangle", 0.07, this.musicGain);
-          // Arpegio cuadrado tenue en corcheas alternas.
-          if (s % 2 === 0) {
-            const note = chord.arp[(s / 2) % 3]!;
-            this.tone(when, note, stepDur * 0.9, "square", 0.028, this.musicGain);
+          const chord = battleChords[bar]!;
+          // Bajo martilleante + tambores en los tiempos.
+          this.tone(when, f(chord.bass), stepDur * 0.92, "sawtooth", 0.055, this.musicGain);
+          this.tone(when, f(chord.bass + 12), stepDur * 0.5, "triangle", 0.05, this.musicGain);
+          if (inBar === 0 || inBar === 4) {
+            this.tone(when, 118, stepDur * 1.5, "sine", 0.22, this.musicGain, 44);
           }
-          // Melodía principal con eco.
+          if (inBar === 2 || inBar === 6) {
+            this.noiseBurstAt(when, 0.09, 0.065, "bandpass", 1900, this.musicGain, 900);
+          }
+          if (inBar % 2 === 1) {
+            this.noiseBurstAt(when, 0.04, 0.014, "highpass", 6500, this.musicGain);
+          }
+          const arpNote = chord.arp[[0, 1, 2, 1][Math.floor(inBar / 2)]!]!;
+          if (inBar % 2 === 0) {
+            this.tone(when, f(arpNote), stepDur * 0.85, "square", 0.016, this.musicGain);
+          }
+          const mel = battleMelody[s]!;
+          if (mel > 0) {
+            this.tone(when, f(mel), stepDur * 1.15, "square", 0.038, this.musicGain);
+          }
+        } else {
+          const chord = chords[bar]!;
+          // Colchón al inicio del compás, ataque lento.
+          if (inBar === 0) {
+            for (const note of chord.pad) {
+              this.padTone(when, f(note), stepDur * 8.4, 0.030, this.musicGain);
+            }
+          }
+          // Bajo: raíz larga y quinta suave a mitad de compás.
+          if (inBar === 0) {
+            this.tone(when, f(chord.bass), stepDur * 3.6, "triangle", 0.13, this.musicGain);
+          }
+          if (inBar === 4) {
+            this.tone(when, f(chord.bass + 7), stepDur * 2.6, "triangle", 0.06, this.musicGain);
+          }
+          if (inBar === 6) {
+            this.tone(when, f(chord.bass + 12), stepDur * 1.6, "triangle", 0.035, this.musicGain);
+          }
+          // Arpegio tenue en corcheas pares.
+          if (inBar % 2 === 0) {
+            const arpNote = chord.arp[[0, 2, 1, 3][Math.floor(inBar / 2)]!]!;
+            this.tone(when, f(arpNote), stepDur * 1.7, "triangle", 0.020, this.musicGain);
+          }
+          // Melodía con eco de cueva y brillo de octava.
           const mel = melody[s]!;
           if (mel > 0) {
-            this.tone(when, mel, stepDur * 1.8, "triangle", 0.14, this.musicGain);
-            this.tone(when + stepDur * 0.75, mel, stepDur * 1.2, "triangle", 0.045, this.musicGain);
+            this.tone(when, f(mel), stepDur * 1.9, "triangle", 0.105, this.musicGain, undefined, this.melodyEcho ?? undefined);
+            this.tone(when, f(mel + 12), stepDur * 1.2, "sine", 0.018, this.musicGain);
           }
         }
         this.nextStepTime += stepDur;
@@ -333,13 +410,13 @@ class GameAudio {
     wind.loop = true;
     const windFilter = ctx.createBiquadFilter();
     windFilter.type = "lowpass";
-    windFilter.frequency.value = 320;
+    windFilter.frequency.value = 240;
     const windGain = ctx.createGain();
-    windGain.gain.value = 0.14;
+    windGain.gain.value = 0.07;
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.07;
     const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.06;
+    lfoGain.gain.value = 0.025;
     lfo.connect(lfoGain);
     lfoGain.connect(windGain.gain);
     wind.connect(windFilter);
@@ -383,11 +460,11 @@ class GameAudio {
     const schedule = () => {
       if (!this.ctx) return;
       const roll = Math.random();
-      if (roll < 0.45) this.drip();
+      if (roll < 0.30) this.drip();
       if (this.layers.fire > 0 && Math.random() < 0.35 + this.layers.fire * 0.5) {
         this.crackle();
       }
-      window.setTimeout(schedule, 900 + Math.random() * 2600);
+      window.setTimeout(schedule, 1400 + Math.random() * 3400);
     };
     window.setTimeout(schedule, 1200);
   }
@@ -408,7 +485,7 @@ class GameAudio {
       osc.frequency.setValueAtTime(f, t0);
       osc.frequency.exponentialRampToValueAtTime(f * 0.45, t0 + 0.09);
       const g = ctx.createGain();
-      const peak = 0.12 / (echo + 1);
+      const peak = 0.07 / (echo + 1);
       g.gain.setValueAtTime(0, t0);
       g.gain.linearRampToValueAtTime(peak, t0 + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
@@ -431,7 +508,7 @@ class GameAudio {
       filter.frequency.value = 900 + Math.random() * 2200;
       filter.Q.value = 1.2;
       const g = ctx.createGain();
-      const peak = (0.03 + Math.random() * 0.07) * (0.4 + this.layers.fire * 0.6);
+      const peak = (0.018 + Math.random() * 0.04) * (0.4 + this.layers.fire * 0.6);
       g.gain.setValueAtTime(peak, t0);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.03 + Math.random() * 0.05);
       src.connect(filter);
@@ -446,7 +523,7 @@ class GameAudio {
   private tone(
     when: number, freq: number, dur: number,
     type: OscillatorType, peak: number, dest: GainNode,
-    slideTo?: number,
+    slideTo?: number, echoSend?: AudioNode,
   ) {
     const ctx = this.ctx!;
     const osc = ctx.createOscillator();
@@ -457,6 +534,24 @@ class GameAudio {
     g.gain.setValueAtTime(0, when);
     g.gain.linearRampToValueAtTime(peak, when + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    osc.connect(g);
+    g.connect(dest);
+    if (echoSend) g.connect(echoSend);
+    osc.start(when);
+    osc.stop(when + dur + 0.05);
+  }
+
+  /** Colchón armónico: triángulo con ataque y caída lentos. */
+  private padTone(when: number, freq: number, dur: number, peak: number, dest: GainNode) {
+    const ctx = this.ctx!;
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freq, when);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, when);
+    g.gain.linearRampToValueAtTime(peak, when + dur * 0.28);
+    g.gain.setValueAtTime(peak, when + dur * 0.62);
+    g.gain.linearRampToValueAtTime(0, when + dur);
     osc.connect(g);
     g.connect(dest);
     osc.start(when);
@@ -489,6 +584,78 @@ class GameAudio {
     filter.connect(g);
     g.connect(dest);
     src.start(when, Math.random(), dur + 0.05);
+  }
+
+  /** Volumen de golpe según cuántos suenan a la vez: con varios
+   *  orcos peleando cada golpe se oye claro sin saturar. */
+  private hitGain(now: number): number {
+    this.hitTimes = this.hitTimes.filter((t) => now - t < 0.25);
+    this.hitTimes.push(now);
+    return 1 / Math.sqrt(Math.min(6, this.hitTimes.length));
+  }
+
+  private hitReady(key: string, now: number, gapSec: number): boolean {
+    const last = this.lastHitAt.get(key) ?? -Infinity;
+    if (now - last < gapSec) return false;
+    this.lastHitAt.set(key, now);
+    return true;
+  }
+
+  /** Golpe de un orco al enemigo, según su equipo. Se llama al
+   *  aparecer el daño flotante (combatFx), sincronizado con la
+   *  animación de ataque. */
+  playOrcHit(kind: OrcHitKind) {
+    if (!this.ctx || !this.sfxGain || this.settings.muted || this.settings.sfx <= 0) return;
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => undefined);
+    const now = this.ctx.currentTime;
+    if (!this.hitReady(`orc-${kind}`, now, 0.055)) return;
+    const dest = this.sfxGain;
+    const g = this.hitGain(now);
+    const vary = 0.92 + Math.random() * 0.16;
+    switch (kind) {
+      case "hacha":
+        // Tajo: silbido de acero que cae + impacto carnoso.
+        this.noiseBurst(now, 0.14, 0.16 * g, "bandpass", 3200 * vary, 700);
+        this.tone(now + 0.05, 190 * vary, 0.16, "sine", 0.26 * g, dest, 68);
+        this.noiseBurst(now + 0.05, 0.10, 0.14 * g, "lowpass", 900, 220);
+        break;
+      case "magia":
+        // Rayo arcano: barrido descendente con chispa.
+        this.tone(now, 1500 * vary, 0.20, "sawtooth", 0.075 * g, dest, 320);
+        this.tone(now, 2250 * vary, 0.14, "sine", 0.09 * g, dest, 640);
+        this.noiseBurst(now + 0.08, 0.12, 0.10 * g, "bandpass", 2400, 900);
+        break;
+      case "patada":
+        // Patada: whoosh + golpe sordo de bota.
+        this.noiseBurst(now, 0.11, 0.10 * g, "bandpass", 900 * vary, 2400);
+        this.tone(now + 0.06, 150 * vary, 0.18, "sine", 0.30 * g, dest, 52);
+        break;
+      case "grito":
+        // Grito de guerra: dos sierras desafinadas que suben.
+        this.tone(now, 196 * vary, 0.26, "sawtooth", 0.085 * g, dest, 294 * vary);
+        this.tone(now, 207 * vary, 0.26, "sawtooth", 0.07 * g, dest, 311 * vary);
+        this.noiseBurst(now, 0.22, 0.05 * g, "bandpass", 1100, 1600);
+        break;
+      default:
+        // Puñetazo: impacto seco y grave.
+        this.tone(now, 165 * vary, 0.15, "sine", 0.28 * g, dest, 58);
+        this.noiseBurst(now, 0.07, 0.16 * g, "bandpass", 1400 * vary, 500);
+    }
+  }
+
+  /** Golpe del enemigo a un orco defensor (enemyFx): más grave y
+   *  áspero que los golpes de los orcos, para distinguirlo. */
+  playEnemyHit() {
+    if (!this.ctx || !this.sfxGain || this.settings.muted || this.settings.sfx <= 0) return;
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => undefined);
+    const now = this.ctx.currentTime;
+    if (!this.hitReady("enemy", now, 0.08)) return;
+    const dest = this.sfxGain;
+    const g = this.hitGain(now);
+    const vary = 0.9 + Math.random() * 0.2;
+    this.tone(now, 110 * vary, 0.22, "sine", 0.32 * g, dest, 42);
+    this.noiseBurst(now, 0.16, 0.18 * g, "lowpass", 1100, 180);
+    this.noiseBurst(now + 0.02, 0.10, 0.09 * g, "bandpass", 2600 * vary, 1200);
   }
 
   play(kind: SfxKind) {
@@ -563,6 +730,18 @@ class GameAudio {
         break;
       case "resume":
         this.tone(now, 392, 0.12, "square", 0.07, dest, 523.25);
+        break;
+      case "down":
+        // Caída: golpe sordo grave + tono que se apaga.
+        this.tone(now, 140, 0.5, "sine", 0.30, dest, 48);
+        this.noiseBurst(now, 0.35, 0.18, "lowpass", 700, 140);
+        this.tone(now + 0.12, 392, 0.5, "triangle", 0.10, dest, 196);
+        break;
+      case "revive":
+        // Revivir: subida luminosa con brillo.
+        [392, 523.25, 659.25, 783.99].forEach((f, i) =>
+          this.tone(now + i * 0.09, f, 0.3, "triangle", 0.14, dest));
+        this.tone(now + 0.36, 1046.5, 0.45, "sine", 0.12, dest);
         break;
       case "train":
         // Subida de stat: arpegio rápido de power-up + brillo final.

@@ -51,14 +51,16 @@ function persistGame(state: string) {
   }
 }
 import {
-BUILD_ORDER, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, ROOMS, STORAGE_PER_LEVEL,
+BUILD_ORDER, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
 SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
 demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
-newGame, roomStatus, roomWorkers, sellResource, shopPrice, tick, trainCostFor, trainCostFactor,
+newGame, orcArrived, radioEtaSec, roomOrcs, roomStatus, roomUnderAttack,
+roomWorkers, sellResource, shopPrice, tick, trainCostFor, trainCostFactor,
 trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
 upgradeRoom, useItem, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -843,6 +845,7 @@ export function App() {
           : fromRoom
             ? ROOMS[fromRoom.type].frame
             : "#4a5fc9",
+        speed: orc.medical === "toInfirmary" ? FLEE_SPEED_MULT : 1,
       });
     }
     if (news.length) {
@@ -919,7 +922,9 @@ export function App() {
 
   // Ambiente según salas activas + sonidos de eventos del tick
   // (incidente, candidato nuevo, recluta aceptado, objetivo listo).
-  const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number; trainFxId: number } | null>(null);
+  const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number; trainFxId: number; down: number } | null>(null);
+  const lastCombatFxRef = useRef<number | null>(null);
+  const lastEnemyFxRef = useRef<number | null>(null);
   const lastEnemySoundRef = useRef(0);
   const lastAttackSoundRef = useRef(0);
   useEffect(() => {
@@ -951,14 +956,45 @@ export function App() {
         gameAudio.playEnemy(enemyOf(game.incident), game.incident.level ?? 1);
       }
     }
+    // Golpes audibles sincronizados con la animación y el daño
+    // flotante: cada combatFx nuevo suena según el equipo del
+    // orco (hacha/magia/patada/grito/puño) y cada enemyFx es el
+    // golpe del enemigo a un orco. El módulo de audio limita la
+    // cadencia y baja el volumen si pelean varios a la vez.
+    const combatFx = game.combatFx ?? [];
+    const enemyFx = game.enemyFx ?? [];
+    if (lastCombatFxRef.current === null) {
+      lastCombatFxRef.current = Math.max(0, ...combatFx.map((fx) => fx.id));
+    } else {
+      for (const fx of combatFx) {
+        if (fx.id > lastCombatFxRef.current) gameAudio.playOrcHit(fx.kind);
+      }
+      lastCombatFxRef.current = Math.max(
+        lastCombatFxRef.current, ...combatFx.map((fx) => fx.id),
+      );
+    }
+    if (lastEnemyFxRef.current === null) {
+      lastEnemyFxRef.current = Math.max(0, ...enemyFx.map((fx) => fx.id));
+    } else {
+      for (const fx of enemyFx) {
+        if (fx.id > lastEnemyFxRef.current) gameAudio.playEnemyHit();
+      }
+      lastEnemyFxRef.current = Math.max(
+        lastEnemyFxRef.current, ...enemyFx.map((fx) => fx.id),
+      );
+    }
     const prev = prevEventsRef.current;
     const candidatesNow = game.candidates?.length ?? 0;
     const trainFxId = Math.max(0, ...(game.trainFx ?? []).map((fx) => fx.id));
+    const downNow = game.orcs.filter((o) => o.down).length;
     prevEventsRef.current = {
       incident: !!game.incident, orcs: game.orcs.length,
       candidates: candidatesNow, claimable: claimableNow, trainFxId,
+      down: downNow,
     };
     if (!prev) return;
+    if (downNow > prev.down) gameAudio.play("down");
+    if (downNow < prev.down) gameAudio.play("revive");
     if (trainFxId > prev.trainFxId) gameAudio.play("train");
     if (game.incident && !prev.incident) gameAudio.play("alarm");
     if (candidatesNow > prev.candidates) gameAudio.play("recruit");
@@ -1109,8 +1145,9 @@ export function App() {
   const claimable = OBJECTIVES.filter(
     (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
   ).length + claimableMissions(game, now);
-  const unassigned = game.orcs.filter((o) => o.room === null);
+  const unassigned = game.orcs.filter((o) => o.room === null && !o.down && !o.medical);
   const candidatesCount = game.candidates?.length ?? 0;
+  const downCount = game.orcs.filter((o) => o.down).length;
   const assigningOrc = assigning !== null ? game.orcs.find((o) => o.id === assigning) : undefined;
   const tribeLevel = playerLevel(game);
   const chief = game.orcs[0];
@@ -1215,7 +1252,7 @@ export function App() {
           <HudChip grow={1.25} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} onDetail={() => openRateDetail("energia")} />
           <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} onDetail={() => openRateDetail("minerales")} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
-          <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} onDetail={() => openRateDetail("poblacion")} />
+          <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={downCount ? (downCount === 1 ? t(lang, "downBadge") : t(lang, "downBadgeN", { n: downCount })) : candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} onDetail={() => openRateDetail("poblacion")} />
           <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} onDetail={() => openRateDetail("felicidad")} />
           {/* Objetivo actual integrado en la misma fila (pantallas anchas) */}
           <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 border-l-2 border-white/15 pl-3 min-[1100px]:flex">
@@ -1314,7 +1351,7 @@ export function App() {
                   {pxText(t(lang, game.incident.phase === "arriving"
                     ? "incidentArriving"
                     : roomWorkers(game, game.incident.cell).some(
-                          (o) => o.health > 5 && (o.arrivesAt ?? 0) <= Date.now(),
+                          (o) => o.health > 0 && (o.arrivesAt ?? 0) <= Date.now(),
                         )
                       ? "incidentBanner"
                       : "incidentRoomHit", {
@@ -1368,7 +1405,7 @@ export function App() {
       >
         <div className="nav-bar mx-auto flex max-w-6xl flex-wrap items-stretch gap-1.5 px-2 py-2 [@media(orientation:landscape)_and_(max-height:540px)]:flex-nowrap [@media(orientation:landscape)_and_(max-height:540px)]:py-1.5">
           <NavBtn icon="martillo" label={t(lang, "navBuild")} color="#2ecc40" badge={firstEmpty >= 0 ? 1 : undefined} onClick={openBuild} />
-          <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
+          <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount + downCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
           <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
           <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
@@ -2133,6 +2170,21 @@ function OrcRow({
           <span className="block truncate text-lg leading-5 text-[#cdbcf5]">
             {room ? roomName(lang, room.type) : t(lang, "noRoom")} · {statCode(lang, "FUE")} {effectiveStat(orc, "FUE")} {statCode(lang, "AGI")} {effectiveStat(orc, "AGI")} {statCode(lang, "INT")} {effectiveStat(orc, "INT")} {statCode(lang, "CAR")} {effectiveStat(orc, "CAR")}
             {(orc.stats.EFI ?? 0) > 0 && <> · {statCode(lang, "EFI")} {orc.stats.EFI}</>}
+            {orc.down && (
+              <span className="font-pixel px-blink ml-1.5 bg-[#b13e53] px-1 py-px text-[7px] text-white">
+                {t(lang, "downBadge")}
+              </span>
+            )}
+            {orc.medical && (
+              <span className="font-pixel ml-1.5 bg-[#1e8a7d] px-1 py-px text-[7px] text-white">
+                {t(lang, "patientBadge")}
+              </span>
+            )}
+            {!orc.down && !orc.medical && orc.room !== null && !orcArrived(orc) && (
+              <span className="font-pixel ml-1.5 bg-[#8a6d1e] px-1 py-px text-[7px] text-white">
+                {t(lang, "onTheWay")}
+              </span>
+            )}
             {orcLocked(orc, Date.now()) && (
               <span className="font-pixel ml-1.5 bg-[#8b2fc9] px-1 py-px text-[7px] text-white">
                 {t(lang, "trainLockedBadge", { time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000) })}
@@ -2169,11 +2221,15 @@ function RoomSheet({
   if (!room) return <p className="text-xl">{t(lang, "unexcavatedRock")}</p>;
   const def = ROOMS[room.type];
   const workers = roomWorkers(game, cell);
+  const occupants = roomOrcs(game, cell);
+  const presentWorkers = workers.filter((o) => orcArrived(o));
+  const onTheWay = occupants.filter((o) => !orcArrived(o) && !o.down).length;
+  const underAttack = roomUnderAttack(game, cell);
   const status = roomStatus(game, cell);
   const prod = status.prod;
   const cost = upgradeCost(room);
   const maxed = room.level >= 5;
-  const idle = game.orcs.filter((o) => o.room === null);
+  const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical);
   const d = derived(game);
   const invested = roomInvested(room);
   const refund = demolishRefund(room);
@@ -2197,7 +2253,21 @@ function RoomSheet({
               )}
             </p>
           )}
-          {!room.ruined && workers.length === 0 && room.type !== "almacen" && (
+          {underAttack && !room.ruined && (
+            <p className="flex items-center gap-1.5 text-xl leading-6" role="alert">
+              <PxIcon name="espadas" size={18} />
+              <span className="font-pixel px-blink text-[9px] leading-4 text-[#ff6b7a]">
+                {pxText(t(lang, "underAttackBadge"))}
+              </span>
+              <span className="text-[#ff8fa3]">{t(lang, "underAttackNoProd")}</span>
+            </p>
+          )}
+          {!underAttack && onTheWay > 0 && def.prod && (
+            <p className="text-lg leading-5 text-[#ffcd75]">
+              {t(lang, "onTheWayHint", { n: onTheWay })}
+            </p>
+          )}
+          {!room.ruined && presentWorkers.length === 0 && occupants.length === 0 && room.type !== "almacen" && (
             <p className="flex items-center gap-1.5 text-xl leading-6 text-[#8fa3c9]">
               <PxIcon name="silencio" size={18} />
               {t(lang, "lightsOff")}
@@ -2263,7 +2333,26 @@ function RoomSheet({
               <p className="text-lg leading-5 text-[#cdbcf5]">
                 {t(lang, "recruitSignal")} {game.orcs.length >= d.cap ? t(lang, "noCap") : ""}
               </p>
-              <Bar value={game.radioProgress} max={240} color="#5ce1ff" />
+              {/* Barra = avance real hasta el próximo candidato:
+                  progreso acumulado / umbral (900). Si cambia el
+                  personal no salta: solo cambia la velocidad. */}
+              <Bar value={game.radioProgress} max={RADIO_THRESHOLD} color="#5ce1ff" />
+              <p className="mt-0.5 text-lg leading-5 text-[#8fa3c9]">
+                {(() => {
+                  const pct = Math.min(100, Math.floor((game.radioProgress / RADIO_THRESHOLD) * 100));
+                  if ((game.candidates?.length ?? 0) >= MAX_CANDIDATES) {
+                    return t(lang, "radioPausedFull", { pct });
+                  }
+                  if (underAttack) return t(lang, "radioPausedAttack", { pct });
+                  const eta = radioEtaSec(game, Date.now(), d.powered);
+                  if (!Number.isFinite(eta)) return t(lang, "radioPausedNoCrew", { pct });
+                  const mins = Math.max(1, Math.round(eta / 60));
+                  return t(lang, "radioEta", {
+                    pct,
+                    time: mins >= 60 ? `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m` : `${mins} min`,
+                  });
+                })()}
+              </p>
               {(game.candidates?.length ?? 0) >= MAX_CANDIDATES && (
                 <p className="font-pixel mt-1 text-[8px] leading-4 text-[#ffcd75]" role="alert">
                   {pxText(t(lang, "radioFull"))}
@@ -2509,13 +2598,13 @@ function RoomSheet({
       {!room.ruined && room.type !== "almacen" && (
         <>
           <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-            {t(lang, "working", { n: workers.length, max: MAX_WORKERS })}
+            {t(lang, "working", { n: presentWorkers.length, max: MAX_WORKERS })}
           </h3>
-          {workers.length === 0 ? (
+          {occupants.length === 0 ? (
             <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyWorking")}</p>
           ) : (
             <ul className="space-y-2">
-              {workers.map((orc) => (
+              {occupants.map((orc) => (
                 <OrcRow
                   key={orc.id}
                   game={game}
@@ -2524,7 +2613,19 @@ function RoomSheet({
                   frame={frame}
                   onTap={() => onOrc(orc.id)}
                   action={
-                    orcLocked(orc, Date.now()) ? (
+                    orc.down ? (
+                      <span className="font-pixel px-blink shrink-0 bg-[#b13e53] px-2 py-2 text-[7px] leading-3 text-white">
+                        {t(lang, "downBadge")}
+                      </span>
+                    ) : orc.medical ? (
+                      <span className="font-pixel shrink-0 bg-[#1e8a7d] px-2 py-2 text-[7px] leading-3 text-white">
+                        {t(lang, "patientBadge")}
+                      </span>
+                    ) : !orcArrived(orc) ? (
+                      <span className="font-pixel shrink-0 bg-[#8a6d1e] px-2 py-2 text-[7px] leading-3 text-white">
+                        {t(lang, "onTheWay")}
+                      </span>
+                    ) : orcLocked(orc, Date.now()) ? (
                       <span className="font-pixel shrink-0 bg-[#8b2fc9] px-2 py-2 text-[7px] leading-3 text-white">
                         {t(lang, "trainLockedBadge", {
                           time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000),
@@ -2561,7 +2662,7 @@ function RoomSheet({
               ))}
             </ul>
           )}
-          {workers.length < MAX_WORKERS && idle.length > 0 && (
+          {occupants.length < MAX_WORKERS && idle.length > 0 && (
             <>
               <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
               {isTrainingRoom(room.type) && (
@@ -2595,7 +2696,7 @@ function RoomSheet({
               </ul>
             </>
           )}
-          {workers.length < MAX_WORKERS && idle.length === 0 && (
+          {occupants.length < MAX_WORKERS && idle.length === 0 && (
             <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
               {t(lang, "allAssigned")}
             </p>
@@ -2713,6 +2814,7 @@ function OrcSheet({
   onBanish: () => void;
 }) {
   const [confirmBanish, setConfirmBanish] = useState(false);
+  const [confirmRevive, setConfirmRevive] = useState<string | null>(null);
   const orc = game.orcs.find((o) => o.id === orcId);
   if (!orc) return <p className="text-xl">{t(lang, "orcGone")}</p>;
   const room = orc.room !== null ? game.cells[orc.room] : null;
@@ -2724,7 +2826,7 @@ function OrcSheet({
   );
   const roomsWithSpace = game.cells
     .map((r, i) => ({ r, i }))
-    .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && i !== orc.room && roomWorkers(game, i).length < MAX_WORKERS);
+    .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && i !== orc.room && roomOrcs(game, i).length < MAX_WORKERS);
 
   return (
     <div>
@@ -2788,7 +2890,87 @@ function OrcSheet({
         </p>
       )}
 
-      {room && isTrainingRoom(room.type) && (
+      {orc.down && (
+        <div
+          className="px-frame mt-4 bg-[#2c1428] px-3 py-3"
+          style={{ ["--frame" as string]: "#b13e53" }}
+          role="alert"
+        >
+          <p className="font-pixel px-blink text-center text-[10px] leading-5 text-[#ff8fa3]">
+            {pxText(t(lang, "downTitle", { name: orc.name.toUpperCase() }))}
+          </p>
+          <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
+            {t(lang, "downBody", {
+              room: room ? roomName(lang, room.type) : t(lang, "aRoomLower"),
+              pct: Math.round(REVIVE_HEALTH_FRAC * 100),
+            })}
+          </p>
+          {potions > 0 ? (
+            confirmRevive !== "pocion_salud" ? (
+              <button
+                type="button"
+                onClick={() => setConfirmRevive("pocion_salud")}
+                aria-label={t(lang, "reviveAria", { name: orc.name, n: potions })}
+                className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+              >
+                <PxIcon name="pocion" size={18} />
+                {t(lang, "reviveBtn", { n: potions })}
+              </button>
+            ) : (
+              <div className="mt-3" role="alertdialog" aria-label={t(lang, "reviveQ", { name: orc.name.toUpperCase() })}>
+                <p className="text-center text-xl leading-6 text-[#f4f4f4]">
+                  {t(lang, "reviveBody", {
+                    item: shopName(lang, "pocion_salud"),
+                    name: orc.name,
+                    pct: Math.round(REVIVE_HEALTH_FRAC * 100),
+                  })}
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setConfirmRevive(null); onPotion(); }}
+                    aria-label={t(lang, "reviveAria", { name: orc.name, n: potions })}
+                    className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+                  >
+                    {t(lang, "yesRevive")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRevive(null)}
+                    className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-3 text-[10px] text-white"
+                  >
+                    {t(lang, "cancel")}
+                  </button>
+                </div>
+              </div>
+            )
+          ) : (
+            <p className="mt-2 text-center text-lg leading-5 text-[#ffcd75]" role="alert">
+              {t(lang, "downNoPotion", { name: orc.name })}
+            </p>
+          )}
+        </div>
+      )}
+
+      {orc.medical && (
+        <div
+          className="px-frame mt-4 bg-[#10261f] px-3 py-3"
+          style={{ ["--frame" as string]: "#1e8a7d" }}
+          role="status"
+        >
+          <p className="font-pixel text-center text-[10px] leading-5 text-[#7bf0a0]">
+            {pxText(t(lang, "patientTitle", { name: orc.name.toUpperCase() }))}
+          </p>
+          <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
+            {t(lang, orc.medical === "toInfirmary" ? "fleeingBody" : "patientBody", {
+              name: orc.name,
+              pct: Math.round(RECOVER_HEALTH_FRAC * 100),
+            })}
+          </p>
+        </div>
+      )}
+
+      {room && isTrainingRoom(room.type) && !orc.down && !orc.medical && (
         <div className="mt-3">
           <p className="flex justify-between text-lg leading-5">
             <span className="text-[#cdbcf5]">
@@ -2856,7 +3038,7 @@ function OrcSheet({
         <button
           type="button"
           onClick={onAssignMode}
-          disabled={orcLocked(orc, Date.now())}
+          disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
           className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[9px] leading-4 text-[#100c26]"
         >
           {t(lang, "assignToRoom")}
@@ -2865,7 +3047,7 @@ function OrcSheet({
           <button
             type="button"
             onClick={onUnassign}
-            disabled={orcLocked(orc, Date.now())}
+            disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
             aria-label={t(lang, "removeFromRoomAria", { name: orc.name })}
             className="px-btn font-pixel bg-[#b13e53] px-3 py-3 text-[9px] text-white"
           >
@@ -2874,9 +3056,11 @@ function OrcSheet({
         )}
         <button
           type="button"
-          onClick={onPotion}
+          onClick={orc.down ? () => setConfirmRevive("pocion_salud") : onPotion}
           disabled={potions <= 0}
-          aria-label={t(lang, "potionAria", { name: orc.name, n: potions })}
+          aria-label={orc.down
+            ? t(lang, "reviveAria", { name: orc.name, n: potions })
+            : t(lang, "potionAria", { name: orc.name, n: potions })}
           className="px-btn font-pixel flex items-center gap-1.5 bg-[#5d275d] px-3 py-3 text-[9px] text-white"
         >
           <PxIcon name="pocion" size={18} /> x{potions}
@@ -2889,7 +3073,7 @@ function OrcSheet({
         <>
           <button
             type="button"
-            disabled={orcLocked(orc, Date.now())}
+            disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
             onClick={() => setConfirmBanish(true)}
             aria-label={t(lang, "banishAria", { name: orc.name })}
             className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#7a1e2e] py-3 text-[10px] text-white"
@@ -2976,14 +3160,46 @@ function OrcSheet({
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onUseItem(item.id)}
-                  aria-label={t(lang, "useItemAria", { item: shopName(lang, item.id), name: orc.name, n: game.inventory[item.id] ?? 0 })}
-                  className="px-btn font-pixel shrink-0 bg-[#7c3aed] px-2.5 py-2.5 text-[8px] text-white"
-                >
-                  {t(lang, "shopUse")}
-                </button>
+                {orc.down && item.id === "pocion_mayor" && confirmRevive === item.id ? (
+                  <span className="flex shrink-0 flex-col gap-1.5">
+                    <span className="max-w-[180px] text-base leading-4 text-[#f4f4f4]">
+                      {t(lang, "reviveBody", {
+                        item: shopName(lang, item.id),
+                        name: orc.name,
+                        pct: Math.round(REVIVE_GREATER_FRAC * 100),
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setConfirmRevive(null); onUseItem(item.id); }}
+                      aria-label={t(lang, "reviveAria", { name: orc.name, n: game.inventory[item.id] ?? 0 })}
+                      className="px-btn font-pixel bg-[#38b764] px-2.5 py-2.5 text-[8px] text-[#100c26]"
+                    >
+                      {t(lang, "yesRevive")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevive(null)}
+                      className="px-btn font-pixel bg-[#3b5dc9] px-2.5 py-2.5 text-[8px] text-white"
+                    >
+                      {t(lang, "cancel")}
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!!orc.down && item.id !== "pocion_mayor"}
+                    onClick={orc.down && item.id === "pocion_mayor"
+                      ? () => setConfirmRevive(item.id)
+                      : () => onUseItem(item.id)}
+                    aria-label={orc.down && item.id === "pocion_mayor"
+                      ? t(lang, "reviveAria", { name: orc.name, n: game.inventory[item.id] ?? 0 })
+                      : t(lang, "useItemAria", { item: shopName(lang, item.id), name: orc.name, n: game.inventory[item.id] ?? 0 })}
+                    className="px-btn font-pixel shrink-0 bg-[#7c3aed] px-2.5 py-2.5 text-[8px] text-white"
+                  >
+                    {orc.down && item.id === "pocion_mayor" ? t(lang, "yesRevive") : t(lang, "shopUse")}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -2998,13 +3214,13 @@ function OrcSheet({
               <button
                 key={i}
                 type="button"
-                disabled={orcLocked(orc, Date.now())}
+                disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
                 onClick={() => onAssignRoom(i)}
                 aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, r!.type) })}
                 className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
                 style={{ background: ROOMS[r!.type].wall }}
               >
-                {pxText(roomName(lang, r!.type).toUpperCase())} {roomWorkers(game, i).length}/{MAX_WORKERS}
+                {pxText(roomName(lang, r!.type).toUpperCase())} {roomOrcs(game, i).length}/{MAX_WORKERS}
               </button>
             ))}
           </div>
@@ -3455,6 +3671,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "09:55",
+    title: { es: "Combate de verdad: nadie duerme ni produce bajo ataque, heridos a la enfermería y golpes que se oyen", en: "Real combat: nobody sleeps or produces under attack, wounded run to the infirmary and hits you can hear" },
+    body: {
+      es: "Tus 7 correcciones. 1) DORMITORIO BAJO ATAQUE: los orcos ya no aparecen durmiendo con Zzz mientras les pegan; se levantan y pelean como en cualquier sala, también en las vecinas de un jefe NV3. 2) SALA BAJO ATAQUE NO PRODUCE: mientras el enemigo golpea, la sala (y las vecinas del jefe) deja de producir y de consumir insumos porque los orcos están luchando; los flotantes, la tasa del panel y el detalle al dejar presionado lo muestran, con cartel BAJO ATAQUE en la sala. Al terminar el incidente reanuda. 3) PRODUCCIÓN SOLO AL LLEGAR: un orco no produce hasta que llega físicamente a su puesto; mientras camina por escaleras y pasillos aporta 0 (cartel EN CAMINO en su ficha y en la sala), y al cambiar de sala deja de producir en la anterior al salir. 4) BARRA DE SEÑAL: la barra de la radio ahora es el avance real hasta el próximo candidato (umbral de 900 puntos) con porcentaje y tiempo estimado según el personal presente; si cambias el personal no salta, solo cambia la velocidad, y si se pausa lo dice (lista llena, bajo ataque o sin personal). 5) HERIDOS Y CAÍDOS: si un orco baja al 20% de vida por golpes de enemigo, deja de pelear y corre a la enfermería (si hay una construida, con cupo y energía), se tumba en camilla y vuelve a su sala al llegar al 70% de vida. La enfermería cura según su nivel (6/8/10/12/14 por minuto) más el bono de cada médico presente. Si no hay enfermería disponible, sigue peleando hasta caer: queda tirado en el piso de su sala con cartel CAIDO, sin producir ni contar como trabajador y sin curarse solo, hasta que uses una poción de vida en ese orco desde su ficha o tocándolo, con confirmación: revive con el 15% de vida (30% con la poción mayor) y corre a la enfermería si para entonces existe; si no, queda con poca vida y vulnerable. En un incidente normal no cae la tribu; un jefe NV3 sí puede tumbar orcos. 6) MÚSICA NUEVA: chiptune de cueva rehecho, 8 compases con melodía y armonía coherentes y eco de caverna, sin disonancias ni bucle evidente; la invasión suena tensa pero musical, y el ambiente (viento, goteo, fuego) baja para equilibrarse. Los sliders de música/efectos/ambiente y el silencio general quedan igual. 7) GOLPES AUDIBLES: cada golpe de orco suena según su equipo (hacha, magia, patada, grito o puño) sincronizado con la animación y el daño flotante, con volumen que se ajusta si pelean varios para no saturar; los golpes del enemigo a tus orcos también se oyen, más graves. Umbrales y números en /docs.",
+      en: "Your 7 fixes. 1) DORMITORY UNDER ATTACK: orcs no longer show sleeping with Zzz while being hit; they get up and fight like in any room, including a LV3 boss's neighboring rooms. 2) A ROOM UNDER ATTACK DOES NOT PRODUCE: while the enemy is hitting, the room (and the boss's neighbors) stops producing and consuming inputs because the orcs are fighting; floaters, the panel rate and the long-press detail reflect the stop, with an UNDER ATTACK badge on the room. Production resumes when the incident ends. 3) PRODUCTION ONLY ON ARRIVAL: an orc produces nothing until it physically reaches its post; while walking stairs and corridors it contributes 0 (ON THE WAY badge on its card and in the room), and when switching rooms it stops producing in the old one as it leaves. 4) SIGNAL BAR: the radio bar is now the real progress toward the next candidate (900-point threshold) with a percentage and an estimated time based on the crew present; changing staff never makes it jump, only its speed changes, and if it pauses it says why (list full, under attack, or no crew). 5) WOUNDED AND DOWNED: if enemy hits drop an orc to 20% health, it stops fighting and runs to the infirmary (if one is built, has space and power), lies on a bed and returns to its room at 70% health. The infirmary heals by level (6/8/10/12/14 per minute) plus each present medic's bonus. With no infirmary available it keeps fighting until it falls: it lies on the floor of its room with a DOWN badge, producing nothing, not counting as a worker and not healing on its own, until you use a health potion on that orc from its card or by tapping it, with confirmation: it revives at 15% health (30% with the greater potion) and runs to the infirmary if one exists by then; if not, it stays at low health and vulnerable. A normal incident will not down the tribe; a LV3 boss can. 6) NEW MUSIC: the cave chiptune is redone, 8 bars with a coherent melody and harmony and cavern echo, no dissonance or obvious loop; invasions sound tense but musical, and ambience (wind, drips, fire) is lowered to balance. The music/effects/ambience sliders and master mute stay as they are. 7) AUDIBLE HITS: every orc hit sounds by weapon (axe, magic, kick, shout or fist), synced with the animation and floating damage, with volume that adjusts when several fight so it never saturates; enemy hits on your orcs are audible too, deeper. Thresholds and numbers in /docs.",
+    },
+  },
   {
     date: "2026-12-21", time: "09:27",
     title: { es: "Cada enemigo se ve y ataca distinto según su nivel", en: "Every enemy looks and attacks differently by level" },

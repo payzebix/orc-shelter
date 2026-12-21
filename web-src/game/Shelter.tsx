@@ -11,7 +11,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, enemyLevelOf, enemyOf, neighborCells, roomMaxHp, roomStatus, roomWorkers, weaponKind,
+MAX_WORKERS, ROOMS, enemyLevelOf, enemyOf, neighborCells, orcArrived, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
@@ -29,6 +29,8 @@ export interface Walker {
   skin: number;
   hair: number;
   shirt: string;
+  /** Multiplicador de velocidad (el herido corre a la enfermería). */
+  speed?: number;
 }
 
 export interface Burst {
@@ -321,7 +323,9 @@ export function Shelter({
       g.cells.forEach((room, cell) => {
         const { y: cellY } = cellXY(cell);
         if (!inView(cellY)) return;
-        const workers = roomWorkers(g, cell);
+        // Presentes de verdad (llegados, incluidos caído/paciente):
+        // quien aún camina hacia la sala no la enciende ni produce.
+        const workers = roomOrcs(g, cell).filter((o) => orcArrived(o));
         const working = workers.length > 0;
         const phase = cell * 1.37;
 
@@ -742,7 +746,7 @@ export function Shelter({
       const sortedOrcs = [...g.orcs].sort((a, b) => {
         const depthOf = (o: Orc) => {
           if (o.room === null) return 0;
-          const idx = roomWorkers(g, o.room).findIndex((w) => w.id === o.id);
+          const idx = roomOrcs(g, o.room).findIndex((w) => w.id === o.id);
           return postFrac(Math.max(0, idx)).feet;
         };
         return depthOf(a) - depthOf(b);
@@ -751,18 +755,21 @@ export function Shelter({
         if (orc.room === null || walkingIds.has(orc.id)) return;
         const room = g.cells[orc.room];
         if (!room) return;
-        const workers = roomWorkers(g, orc.room);
+        const workers = roomOrcs(g, orc.room);
         const idx = workers.findIndex((o) => o.id === orc.id);
         const { x: cellX, y: cellY } = cellXY(orc.room);
         if (!inView(cellY)) return;
         const post = postFrac(Math.max(0, idx));
-        const incidentHere = g.incident?.cell === orc.room && g.incident.phase !== "arriving" &&
-          (orc.arrivesAt ?? 0) <= Date.now();
+        // Bajo ataque: la sala objetivo y las vecinas de un JEFE.
+        // En el dormitorio nadie duerme mientras atacan: se
+        // levantan y luchan como en cualquier sala (sin Zzz).
+        const incidentHere = roomUnderAttack(g, orc.room) &&
+          orcArrived(orc) && !orc.down && !orc.medical;
         // Interacción con la sala: cada orco trabaja en su puesto,
         // luego camina a un segundo punto (mueble/estantería/barril),
         // trabaja ahí mirando al otro lado y vuelve. Ciclo de 16 s
         // desfasado por orco; dormitorio y gym no se desplazan.
-        const canRoam = !incidentHere && !reducedMotion &&
+        const canRoam = !incidentHere && !reducedMotion && !orc.down && !orc.medical &&
           room.type !== "dormitorio" && room.type !== "entrenamiento";
         const roamDir = post.x < 0.5 ? 1 : -1; // hacia el centro/mueble
         const cycle = canRoam ? ((t / 16000 + orc.id * 0.37) % 1 + 1) % 1 : 0;
@@ -836,8 +843,8 @@ export function Shelter({
             sway = Math.sin(ph * 1.5) * 1.0;
             bob = Math.abs(Math.sin(ph * 1.5)) * 2.2;
             break;
-          case "dormitorio": // respirar dormido
-            bob = Math.sin(ph * 0.7) * 0.8;
+          case "dormitorio": // respirar dormido (no bajo ataque)
+            bob = incidentHere ? 0 : Math.sin(ph * 0.7) * 0.8;
             break;
           default:
             sway = Math.sin(ph * 1.6) * 1.6;
@@ -869,12 +876,67 @@ export function Shelter({
         const lunge = incidentHere
           ? Math.max(0, Math.sin(hitPhase * Math.PI * 2 - 0.6)) * cellW * 0.045
           : 0;
-        const orcH = drawOrcAt(
-          orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
-          orc.id, walkingInRoom ? "walk" : "work",
-          cx + jitter + (flip ? -lunge : lunge), feetY,
-          incidentHere ? false : flip, depthScale,
-        );
+        // Caído en el piso o paciente en camilla: sprite tumbado
+        // de lado, sin pose de trabajo ni de dormir. El caído
+        // lleva cruz roja pulsante y cartel CAIDO; el paciente,
+        // cruces verdes de curación subiendo.
+        const lying = orc.down === true || orc.medical === "recovering";
+        let orcH: number;
+        if (lying) {
+          const orcW = cellW * 0.205 * depthScale;
+          orcH = (orcW * 56) / 48;
+          ctx.globalAlpha = 0.42;
+          ctx.fillStyle = "#000000";
+          ctx.beginPath();
+          ctx.ellipse(cx, feetY + 2, orcH * 0.42, orcH * 0.055, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = orc.down ? 0.92 : 1;
+          const img = orcSpriteCanvas(
+            orc.skin, orc.hair, ROOMS[room.type].frame, 0, room.type, orc.id, "work",
+          );
+          ctx.save();
+          ctx.translate(cx, feetY - orcW * 0.42);
+          ctx.rotate(-Math.PI / 2);
+          ctx.drawImage(img, -orcW / 2, -orcH / 2, orcW, orcH);
+          ctx.restore();
+          ctx.globalAlpha = 1;
+          if (orc.down) {
+            const pulse = 0.65 + 0.35 * Math.sin(t * 0.01 + orc.id);
+            ctx.globalAlpha = pulse;
+            ctx.fillStyle = "#ff5a4e";
+            const crossY = feetY - orcW - 10;
+            ctx.fillRect(cx - 2, crossY - 7, 4, 14);
+            ctx.fillRect(cx - 7, crossY - 2, 14, 4);
+            ctx.globalAlpha = 1;
+            ctx.font = `${Math.max(7, Math.round(cellW * 0.042))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "#0b0820";
+            const label = tr(drawLang, "downBadge");
+            ctx.strokeText(label, cx, crossY - 12);
+            ctx.fillStyle = "#ff8fa3";
+            ctx.fillText(label, cx, crossY - 12);
+            ctx.textAlign = "left";
+          } else {
+            for (let i = 0; i < 3; i++) {
+              const cyc = ((t * 0.0006 + i / 3 + orc.id * 0.17) % 1 + 1) % 1;
+              ctx.globalAlpha = 0.9 * (1 - cyc);
+              ctx.fillStyle = "#7bf0a0";
+              const px = cx - cellW * 0.06 + i * cellW * 0.06;
+              const py = feetY - orcW - 6 - cyc * cellH * 0.22;
+              ctx.fillRect(px - 1.5, py - 5, 3, 10);
+              ctx.fillRect(px - 5, py - 1.5, 10, 3);
+            }
+            ctx.globalAlpha = 1;
+          }
+        } else {
+          orcH = drawOrcAt(
+            orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
+            orc.id, walkingInRoom ? "walk" : "work",
+            cx + jitter + (flip ? -lunge : lunge), feetY,
+            incidentHere ? false : flip, depthScale,
+          );
+        }
         if (incidentHere && g.incident) {
           const kind = weaponKind(orc);
           const ex = cellX + cellW * 0.80;
@@ -990,8 +1052,9 @@ export function Shelter({
           ctx.restore();
           ctx.globalAlpha = 1;
         }
-        // Z flotantes al dormir.
-        if (room.type === "dormitorio") {
+        // Z flotantes al dormir: nunca bajo ataque (se levantan a
+        // luchar), ni caído ni paciente.
+        if (room.type === "dormitorio" && !incidentHere && !lying) {
           for (let i = 0; i < 3; i++) {
             const cyc = ((t * 0.00035 + i / 3 + orc.id * 0.21) % 1 + 1) % 1;
             ctx.globalAlpha = 0.95 * (1 - cyc);
@@ -1041,7 +1104,7 @@ export function Shelter({
         }
         // Barra de vida: siempre visible para los defensores durante
         // la invasión (con cifras), y si está herido en general.
-        if (incidentHere || orc.health < orc.maxHealth * 0.6) {
+        if (incidentHere || lying || orc.health < orc.maxHealth * 0.6) {
           const bw = cellW * 0.2;
           const bx = cx - bw / 2;
           const by = feetY - orcH - (incidentHere ? 15 : 7);
@@ -1328,7 +1391,7 @@ export function Shelter({
           // (sin defensores dentro). Con defensores, golpea orcos.
           const roomHere = g.cells[inc.cell];
           const defendersInside = roomWorkers(g, inc.cell).some(
-            (o) => o.health > 5 && (o.arrivesAt ?? 0) <= Date.now(),
+            (o) => o.health > 0 && (o.arrivesAt ?? 0) <= Date.now(),
           );
           if (!arriving && roomHere && !defendersInside) {
             const maxHp = roomMaxHp(roomHere.level);
@@ -1405,8 +1468,8 @@ export function Shelter({
           ? [a, b]
           : [a, { x: shaftX, y: a.y }, { x: shaftX, y: b.y }, b];
         // Longitudes y velocidad constante (sin deslizamiento).
-        const speedH = cellW * 0.95;
-        const speedV = cellH * 1.25;
+        const speedH = cellW * 0.95 * (wk.speed ?? 1);
+        const speedV = cellH * 1.25 * (wk.speed ?? 1);
         const segs: { p0: typeof a; p1: typeof a; len: number; dur: number; vertical: boolean }[] = [];
         let totalDur = 0;
         for (let i = 0; i < points.length - 1; i++) {
@@ -1669,11 +1732,12 @@ export function Shelter({
             cols={cols}
             roomType={room?.type ?? null}
             level={room?.level ?? 0}
-            workers={room ? roomWorkers(game, cell).length : 0}
+            workers={room ? roomWorkers(game, cell).filter((o) => orcArrived(o)).length : 0}
+            downCount={room ? roomOrcs(game, cell).filter((o) => o.down).length : 0}
             block={room ? roomStatus(game, cell).block : null}
             ruined={!!room?.ruined}
             powered={powered.has(cell)}
-            incidentType={game.incident?.cell === cell ? game.incident.type : null}
+            incidentType={room && roomUnderAttack(game, cell) ? (game.incident?.type ?? null) : null}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             adjacent={
               !room &&
@@ -1694,7 +1758,7 @@ export function Shelter({
         .filter((orc) => orc.room !== null)
         .map((orc) => {
           const cell = orc.room as number;
-          const workers = roomWorkers(game, cell);
+          const workers = roomOrcs(game, cell);
           const idx = Math.max(0, workers.findIndex((o) => o.id === orc.id));
           const col = cell % cols;
           const row = Math.floor(cell / cols);
@@ -1707,7 +1771,7 @@ export function Shelter({
               key={orc.id}
               type="button"
               onClick={() => onOrcTap(orc)}
-              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") })}
+              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") }) + (orc.down ? `, ${t(lang, "downBadge")}` : orc.medical ? `, ${t(lang, "patientBadge")}` : "")}
               className="absolute z-20"
               style={{
                 left: `${((col + post.x - 0.1025 * post.scale) / cols) * 100}%`,
@@ -1724,7 +1788,7 @@ export function Shelter({
 }
 
 const CellOverlay = memo(function CellOverlay({
-  cell, cols, roomType, level, workers, block, ruined, powered,
+  cell, cols, roomType, level, workers, downCount, block, ruined, powered,
   incidentType, adjacent, candidates, lang, onTap,
 }: {
   cell: number;
@@ -1734,6 +1798,7 @@ const CellOverlay = memo(function CellOverlay({
   roomType: string | null;
   level: number;
   workers: number;
+  downCount: number;
   block: RoomBlock;
   ruined: boolean;
   powered: boolean;
@@ -1812,7 +1877,37 @@ const CellOverlay = memo(function CellOverlay({
           {t(lang, "noOrcsBadge")}
         </span>
       )}
-      {block && block !== "arruinada" && workers > 0 && (
+      {block === "bajo_ataque" && (
+        <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
+          <img
+            src={iconSprite("espadas")}
+            alt=""
+            width={16}
+            height={16}
+            className="pixelated px-blink"
+            draggable={false}
+          />
+          <span className="font-pixel cell-badge text-[#ff8fa3]">
+            {t(lang, "underAttackBadge")}
+          </span>
+        </span>
+      )}
+      {downCount > 0 && (
+        <span className="iron-badge pointer-events-none absolute bottom-[16%] right-1 flex items-center gap-1 px-1.5 py-0.5">
+          <img
+            src={iconSprite("pocion")}
+            alt=""
+            width={16}
+            height={16}
+            className="pixelated px-blink"
+            draggable={false}
+          />
+          <span className="font-pixel cell-badge text-[#ff8fa3]">
+            {downCount === 1 ? t(lang, "downBadge") : t(lang, "downBadgeN", { n: downCount })}
+          </span>
+        </span>
+      )}
+      {block && block !== "arruinada" && block !== "bajo_ataque" && workers > 0 && (
         <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
           <img
             src={iconSprite(block === "sin_agua" ? "agua" : "minerales")}
