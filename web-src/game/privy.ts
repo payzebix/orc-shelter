@@ -1,27 +1,41 @@
 // Ghorzun — Privy (embedded wallets, Base Sepolia testnet).
 //
 // Login OBLIGATORIO solo con correo antes de jugar + wallet
-// embebida creada al iniciar sesión + sesión persistente (la
-// partida local existente se vincula a la cuenta, no se pierde).
-// Nada de minteo ni transacciones; el token de acceso identifica
-// al jugador ante el backend de referidos (api/referrals.js).
+// embebida + sesión persistente (la partida local existente se
+// vincula a la cuenta, no se pierde). Nada de minteo ni
+// transacciones; el token de acceso identifica al jugador ante
+// el backend de referidos (api/referrals.js).
 //
-// El SDK oficial (@privy-io/react-auth) se carga perezosamente
-// desde jsDelivr (versión fijada en privy-config.ts) la primera
-// vez que hace falta: su cierre completo medido son 133 módulos
-// y ~3,88 MB sin comprimir (ver privy-config.ts, incluido el
-// import map que unifica las copias de React del CDN; sin él el
-// proveedor explota al renderizar). El login es HEADLESS con UI
-// propia del juego (correo -> código -> verificar, vía
-// useLoginWithEmail): el modal de Privy no se usa porque sus
-// pantallas diferidas del CDN no renderizan (cada chunk +esm
-// empaqueta su propia copia del contexto interno). Verificado
-// contra la API real desde el origen del juego: sendCode 200 y
-// código erróneo -> invalid_credentials con detalle.
-// PrivyProvider vive en su propia raíz React (la del CDN), oculta,
-// y un componente puente expone sendCode/loginWithCode/logout y
-// el estado de la sesión al juego. Si no está configurado (sin
-// App ID), ninguna función carga el SDK y el juego funciona igual.
+// VÍA DE LOGIN (2026-12-20, arreglo de la puerta): el formulario
+// de correo NO espera al SDK. El login por código va por la API
+// REST passwordless de Privy (auth.privy.io/api/v1/passwordless/
+// init|authenticate, la misma que usa el SDK por debajo, con la
+// cabecera privy-app-id): respuesta en <1 s con red normal y el
+// formulario visible al instante. Antes la puerta esperaba a que
+// el SDK React (+esm en jsDelivr: 133 módulos, ~3,9 MB) cargara e
+// inicializara para mostrar el formulario: en el teléfono del
+// usuario eso era «COMPROBANDO TU SESIÓN…» eterno y luego un
+// crash del proveedor (provider_failed: Cannot read properties
+// of undefined (reading 'createWallet'), de los chunks diferidos
+// del CDN con su propio contexto interno) sin formulario.
+//
+// El SDK oficial (@privy-io/react-auth, jsDelivr +esm fijado,
+// import map anti-React-duplicado en privy-config.ts) queda solo
+// para lo que REST no puede hacer desde el cliente: CREAR la
+// wallet embebida (las claves viven en el iframe seguro de
+// Privy). Se carga en segundo plano tras el login si la cuenta
+// aún no tiene wallet, con reintentos que remontan el proveedor
+// de verdad; si falla, el detalle real queda en el perfil con
+// botón de reintento y el juego NO se bloquea (la identidad es
+// la cuenta Privy; la wallet se vincula en cuanto aparece).
+// Empaquetar el SDK se midió y no es viable (árbol npm >500
+// paquetes y conflictos transitivos; ver privy-config.ts).
+//
+// Sesión: tokens guardados en localStorage (clave propia +
+// espejo en las claves privy:* del SDK, para que el SDK vea la
+// misma sesión al cargar y para restaurar sesiones creadas por
+// la vía SDK anterior). Restaurar = users/me (o refresco con
+// refresh_token si el acceso caducó), todo REST, sin CDN.
 
 import {
   BASE_SEPOLIA,
@@ -33,7 +47,8 @@ import {
 export { isPrivyConfigured };
 
 export interface PrivySession {
-  /** Dirección de la wallet embebida (Base Sepolia). */
+  /** Dirección de la wallet embebida (Base Sepolia); "" mientras
+   *  la wallet aún se está creando en segundo plano. */
   address: string;
   /** Correo del login, si Privy lo devuelve. */
   email?: string;
@@ -42,72 +57,9 @@ export interface PrivySession {
   userId?: string;
 }
 
-// Superficie mínima del SDK que usamos (tipos propios: el paquete
-// no está instalado en el árbol npm, se carga por CDN en runtime).
-interface PrivyUser {
-  id?: string;
-  wallet?: { address?: string } | null;
-  email?: { address?: string } | null;
-  linkedAccounts?: {
-    type: string;
-    address?: string;
-    walletClientType?: string;
-  }[];
-}
-interface PrivyInterface {
-  ready: boolean;
-  authenticated: boolean;
-  user: PrivyUser | null;
-  logout: () => Promise<void>;
-  getAccessToken: () => Promise<string | null>;
-}
-interface PrivyModule {
-  PrivyProvider: (props: Record<string, unknown>) => unknown;
-  usePrivy: () => PrivyInterface;
-  useLoginWithEmail: (callbacks?: {
-    onComplete?: () => void;
-    onError?: (error: unknown) => void;
-  }) => {
-    sendCode: (args: { email: string }) => Promise<void>;
-    loginWithCode: (args: { code: string }) => Promise<void>;
-  };
-  useCreateWallet: (callbacks?: {
-    onSuccess?: () => void;
-    onError?: (error: unknown) => void;
-  }) => {
-    createWallet: () => Promise<unknown>;
-  };
-}
-interface ReactModule {
-  createElement: (
-    type: unknown,
-    props?: Record<string, unknown> | null,
-    ...children: unknown[]
-  ) => unknown;
-  useEffect: (fn: () => void, deps?: unknown[]) => void;
-  Component: new (props: Record<string, unknown>) => {
-    props: Record<string, unknown>;
-    state: Record<string, unknown>;
-    setState: (state: Record<string, unknown>) => void;
-  };
-}
-interface ReactDomClientModule {
-  createRoot: (container: HTMLElement) => {
-    render: (node: unknown) => void;
-  };
-}
-
-// import() dinámico de una URL externa: el SDK vive en el CDN, no
-// en el bundle; al ser una variable, el bundler lo deja en runtime.
-const dynamicImport = (url: string): Promise<unknown> =>
-  import(/* @vite-ignore */ url) as Promise<unknown>;
-
-const SESSION_KEY = "orc-shelter-privy-v1";
-
-/** Detalle legible de un error de Privy/CDN para mostrar en el
- *  panel y poder diagnosticar desde el teléfono: código de Privy
- *  (privyErrorCode o el string que pasa onError) y/o
- *  mensaje, sin adivinar. */
+/** Detalle legible de un error de Privy/CDN para mostrar en la
+ *  puerta y en el panel: código de Privy y/o mensaje, sin
+ *  adivinar. */
 export function privyErrorDetail(error: unknown): string {
   if (typeof error === "string" && error.trim()) return error.trim();
   if (error && typeof error === "object") {
@@ -135,6 +87,130 @@ export function privyErrorDetail(error: unknown): string {
   return String(error ?? "unknown_error");
 }
 
+// ------------------------------------------------------------ REST
+
+const PRIVY_API = "https://auth.privy.io/api/v1";
+const SESSION_KEY = "orc-shelter-privy-v1";
+const TOKENS_KEY = "orc-shelter-privy-v2";
+
+interface StoredTokens {
+  accessToken: string;
+  refreshToken: string;
+  identityToken?: string;
+}
+
+interface PrivyUserRaw {
+  id?: string;
+  email?: { address?: string } | null;
+  wallet?: { address?: string } | null;
+  linked_accounts?: LinkedAccountRaw[];
+  linkedAccounts?: LinkedAccountRaw[];
+}
+interface LinkedAccountRaw {
+  type: string;
+  address?: string;
+  wallet_client_type?: string;
+  walletClientType?: string;
+  chain_type?: string;
+  chainType?: string;
+}
+
+function sessionFromUser(user: PrivyUserRaw | null | undefined): PrivySession | null {
+  if (!user?.id) return null;
+  const accounts = user.linked_accounts ?? user.linkedAccounts ?? [];
+  const embedded = accounts.find(
+    (a) =>
+      a.type === "wallet" &&
+      (a.wallet_client_type === "privy" || a.walletClientType === "privy") &&
+      (a.chain_type === undefined || a.chain_type === "ethereum") &&
+      a.address,
+  );
+  const emailAccount = accounts.find((a) => a.type === "email" && a.address);
+  return {
+    address: user.wallet?.address ?? embedded?.address ?? "",
+    email: user.email?.address ?? emailAccount?.address ?? undefined,
+    userId: user.id,
+  };
+}
+
+async function privyApi(
+  path: string,
+  init: { method?: string; body?: unknown; token?: string } = {},
+): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 25_000);
+  let res: Response;
+  try {
+    res = await fetch(`${PRIVY_API}${path}`, {
+      method: init.method ?? "GET",
+      credentials: "include",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "privy-app-id": PRIVY_CONFIG.appId,
+        ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
+      },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    });
+  } catch (error) {
+    throw new Error(
+      `network_error: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    window.clearTimeout(timer);
+  }
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const code = typeof data.code === "string" ? data.code : `http_${res.status}`;
+    const message = typeof data.error === "string" ? data.error : res.statusText;
+    throw new Error(`${code}: ${message}`);
+  }
+  return data;
+}
+
+// ------------------------------------------------------- estado
+
+export interface PrivyAuthState {
+  /** La comprobación inicial de sesión terminó (haya o no sesión). */
+  ready: boolean;
+  /** Comprobando/restaurando sesión en segundo plano. */
+  checking: boolean;
+  authenticated: boolean;
+  session: PrivySession | null;
+  /** Error real de la comprobación de sesión (detalle completo). */
+  mountError: string | null;
+  /** Error real al crear la wallet embebida en segundo plano. */
+  walletError: string | null;
+  /** Wallet embebida aún sin crear (SDK en segundo plano). */
+  walletPending: boolean;
+}
+
+const state: PrivyAuthState = {
+  ready: false,
+  checking: false,
+  authenticated: false,
+  session: null,
+  mountError: null,
+  walletError: null,
+  walletPending: false,
+};
+type Listener = (state: PrivyAuthState) => void;
+const listeners = new Set<Listener>();
+function emit() {
+  for (const fn of listeners) fn({ ...state });
+}
+
+export function subscribePrivyAuth(listener: Listener): () => void {
+  listeners.add(listener);
+  listener({ ...state });
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+// ---------------------------------------------------- persistencia
+
 function saveSession(session: PrivySession | null) {
   try {
     if (session) window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
@@ -149,123 +225,402 @@ export function storedPrivySession(): PrivySession | null {
     const raw = window.localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PrivySession>;
-    return typeof parsed.address === "string" && parsed.address
-      ? { address: parsed.address, email: parsed.email, userId: parsed.userId }
+    return parsed.userId || parsed.address
+      ? {
+          address: parsed.address ?? "",
+          email: parsed.email,
+          userId: parsed.userId,
+        }
       : null;
   } catch {
     return null;
   }
 }
 
-function sessionFromUser(user: PrivyUser | null): PrivySession | null {
-  if (!user) return null;
-  const embedded = user.linkedAccounts?.find(
-    (a) => a.type === "wallet" && a.walletClientType === "privy" && a.address,
-  );
-  const address = user.wallet?.address ?? embedded?.address;
-  if (!address) return null;
-  const email = user.email?.address ?? undefined;
-  return { address, email: email || undefined, userId: user.id || undefined };
+function saveTokens(tokens: StoredTokens | null) {
+  try {
+    if (tokens) {
+      window.localStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
+      // Espejo en las claves del SDK: cuando el SDK cargue para
+      // crear la wallet, verá esta misma sesión.
+      window.localStorage.setItem("privy:token", tokens.accessToken);
+      window.localStorage.setItem("privy:refresh_token", tokens.refreshToken);
+      if (tokens.identityToken)
+        window.localStorage.setItem("privy:id_token", tokens.identityToken);
+    } else {
+      window.localStorage.removeItem(TOKENS_KEY);
+      window.localStorage.removeItem("privy:token");
+      window.localStorage.removeItem("privy:refresh_token");
+      window.localStorage.removeItem("privy:id_token");
+    }
+  } catch {
+    // Sin almacenamiento: la sesión vive solo en memoria.
+  }
 }
 
-// Estado del puente con el proveedor de Privy (raíz React del CDN).
-interface BridgeState {
+function loadTokens(): StoredTokens | null {
+  try {
+    const raw = window.localStorage.getItem(TOKENS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredTokens>;
+      if (parsed.accessToken && parsed.refreshToken)
+        return {
+          accessToken: parsed.accessToken,
+          refreshToken: parsed.refreshToken,
+          identityToken: parsed.identityToken,
+        };
+    }
+    // Sesión creada por la vía SDK anterior (antes del arreglo):
+    // sus tokens viven en las claves privy:*.
+    const accessToken = window.localStorage.getItem("privy:token");
+    const refreshToken = window.localStorage.getItem("privy:refresh_token");
+    if (accessToken && refreshToken)
+      return {
+        accessToken,
+        refreshToken,
+        identityToken: window.localStorage.getItem("privy:id_token") ?? undefined,
+      };
+  } catch {
+    // Sin almacenamiento.
+  }
+  return null;
+}
+
+let tokens: StoredTokens | null = null;
+
+function jwtExpiresAt(token: string): number {
+  try {
+    const payload = token.split(".")[1] ?? "";
+    const json = JSON.parse(
+      atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
+    ) as { exp?: number };
+    return typeof json.exp === "number" ? json.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function adoptAuthResponse(data: Record<string, unknown>): PrivySession {
+  const accessToken = typeof data.token === "string" ? data.token : "";
+  const refreshToken =
+    typeof data.refresh_token === "string" ? data.refresh_token : "";
+  if (accessToken && refreshToken) {
+    tokens = {
+      accessToken,
+      refreshToken,
+      identityToken:
+        typeof data.identity_token === "string" ? data.identity_token : undefined,
+    };
+    saveTokens(tokens);
+  }
+  const session = sessionFromUser(data.user as PrivyUserRaw | undefined);
+  if (!session) throw new Error("login_not_completed (sin usuario en la respuesta)");
+  state.authenticated = true;
+  state.session = session;
+  state.ready = true;
+  state.mountError = null;
+  saveSession(session);
+  emit();
+  return session;
+}
+
+async function refreshTokens(): Promise<boolean> {
+  if (!tokens) return false;
+  try {
+    const data = await privyApi("/sessions", {
+      method: "POST",
+      token: tokens.accessToken,
+      body: { refresh_token: tokens.refreshToken },
+    });
+    adoptAuthResponse(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchMe(): Promise<PrivySession> {
+  if (!tokens) throw new Error("no_session");
+  const data = await privyApi("/users/me", { token: tokens.accessToken });
+  const session = sessionFromUser(
+    (data.user as PrivyUserRaw | undefined) ?? (data as PrivyUserRaw),
+  );
+  if (!session) throw new Error("session_check_failed (sin usuario)");
+  state.authenticated = true;
+  state.session = session;
+  saveSession(session);
+  emit();
+  return session;
+}
+
+// ------------------------------------------------- restaurar sesión
+
+let restorePromise: Promise<void> | null = null;
+
+/** Comprueba/restaura la sesión guardada por REST (sin SDK ni
+ *  CDN). La puerta muestra el formulario al instante mientras
+ *  esto corre en segundo plano; si hay sesión válida, el juego
+ *  entra solo. Con force=true reintenta de verdad (REINTENTAR). */
+export function startPrivy(force = false): Promise<void> {
+  if (!isPrivyConfigured()) {
+    state.ready = true;
+    state.mountError = "privy-not-configured";
+    emit();
+    return Promise.resolve();
+  }
+  if (restorePromise && !force) return restorePromise;
+  if (state.authenticated && state.session && !force) return Promise.resolve();
+  state.checking = true;
+  if (force) state.mountError = null;
+  emit();
+  restorePromise = (async () => {
+    tokens = loadTokens();
+    if (!tokens) {
+      state.ready = true;
+      state.checking = false;
+      state.authenticated = false;
+      state.session = null;
+      emit();
+      return;
+    }
+    try {
+      if (jwtExpiresAt(tokens.accessToken) < Date.now() + 60_000) {
+        if (!(await refreshTokens())) throw new Error("session_expired");
+      } else {
+        await fetchMe();
+      }
+      state.mountError = null;
+      if (state.session && !state.session.address)
+        void ensureWallet().catch(() => undefined);
+    } catch (error) {
+      // Token caducado/revocado: se limpia y la puerta pide login
+      // con el formulario (sin error bloqueante). Solo un fallo de
+      // red deja detalle + REINTENTAR, y el formulario sigue ahí.
+      const detail = privyErrorDetail(error);
+      if (detail.startsWith("network_error")) {
+        state.mountError = detail;
+      } else {
+        tokens = null;
+        saveTokens(null);
+        saveSession(null);
+        state.authenticated = false;
+        state.session = null;
+        state.mountError = null;
+      }
+    } finally {
+      state.ready = true;
+      state.checking = false;
+      emit();
+    }
+  })();
+  restorePromise.catch(() => undefined);
+  return restorePromise;
+}
+
+/** Compat: precarga = comprobar sesión por REST. */
+export function preloadPrivy(
+  onSession?: (session: PrivySession | null) => void,
+): void {
+  void startPrivy().then(() => onSession?.(state.session));
+}
+
+// ------------------------------------------------------ login REST
+
+/** Paso 1: Privy envía un código de un solo uso al correo. REST
+ *  directo: no espera a que ningún SDK cargue. */
+export async function sendPrivyCode(email: string): Promise<void> {
+  await privyApi("/passwordless/init", {
+    method: "POST",
+    body: { email: email.trim() },
+  });
+}
+
+/** Paso 2: verifica el código por REST y deja la sesión lista.
+ *  Si la cuenta aún no tiene wallet embebida, su creación arranca
+ *  en segundo plano con el SDK (ensureWallet) sin bloquear. */
+export async function verifyPrivyCode(
+  email: string,
+  code: string,
+): Promise<PrivySession> {
+  const data = await privyApi("/passwordless/authenticate", {
+    method: "POST",
+    body: { email: email.trim(), code: code.trim() },
+  });
+  const session = adoptAuthResponse(data);
+  if (!session.address) void ensureWallet().catch(() => undefined);
+  return session;
+}
+
+/** Token de acceso de Privy (JWT ES256) para el backend de
+ *  referidos, que lo verifica contra el JWKS público de la app.
+ *  Null si no hay sesión. Refresca si está por caducar. */
+export async function getPrivyAccessToken(): Promise<string | null> {
+  if (!tokens) tokens = loadTokens();
+  if (!tokens) return null;
+  if (jwtExpiresAt(tokens.accessToken) < Date.now() + 5 * 60_000)
+    await refreshTokens();
+  return tokens?.accessToken ?? null;
+}
+
+/** Cierra sesión sin salir del juego (REST + limpieza local; si
+ *  el SDK estaba cargado para la wallet, también su logout). */
+export async function disconnectPrivy(): Promise<void> {
+  const current = tokens ?? loadTokens();
+  tokens = null;
+  saveTokens(null);
+  saveSession(null);
+  state.authenticated = false;
+  state.session = null;
+  state.walletError = null;
+  state.walletPending = false;
+  emit();
+  if (current) {
+    await privyApi("/sessions/logout", {
+      method: "POST",
+      token: current.accessToken,
+      body: { refresh_token: current.refreshToken },
+    }).catch(() => undefined);
+  }
+  if (sdkBridge.logout) await sdkBridge.logout().catch(() => undefined);
+  resetPrivySdk();
+}
+
+/** 0x1234…abcd para mostrar la wallet sin ocupar la pantalla. */
+export function shortAddress(address: string): string {
+  return address.length > 12
+    ? `${address.slice(0, 6)}…${address.slice(-4)}`
+    : address;
+}
+
+// ------------------------------------------- wallet vía SDK (fondo)
+//
+// Solo esto necesita el SDK: crear la wallet embebida (claves en
+// el iframe seguro de Privy). Corre en segundo plano, nunca
+// bloquea la puerta ni el juego, y cada reintento remonta el
+// proveedor desde cero.
+
+interface SdkBridge {
   ready: boolean;
   authenticated: boolean;
-  session: PrivySession | null;
-  sendCode: ((args: { email: string }) => Promise<void>) | null;
-  loginWithCode: ((args: { code: string }) => Promise<void>) | null;
-  logout: (() => Promise<void>) | null;
-  getAccessToken: (() => Promise<string | null>) | null;
+  address: string;
   createWallet: (() => Promise<unknown>) | null;
-  /** Error al crear la wallet embebida explícitamente. */
-  walletError: string | null;
-  /** Error al montar/renderizar PrivyProvider (p. ej. el choque de
-   *  copias de React del CDN), capturado por el error boundary. */
+  logout: (() => Promise<void>) | null;
   mountError: string | null;
 }
-const bridge: BridgeState = {
+const sdkBridge: SdkBridge = {
   ready: false,
   authenticated: false,
-  session: null,
-  sendCode: null,
-  loginWithCode: null,
-  logout: null,
-  getAccessToken: null,
+  address: "",
   createWallet: null,
-  walletError: null,
+  logout: null,
   mountError: null,
 };
-type Listener = (state: BridgeState) => void;
-const listeners = new Set<Listener>();
-function emit() {
-  for (const fn of listeners) fn(bridge);
+const sdkListeners = new Set<() => void>();
+function emitSdk() {
+  for (const fn of sdkListeners) fn();
 }
 
-let mountPromise: Promise<void> | null = null;
+interface PrivySdkModule {
+  PrivyProvider: (props: Record<string, unknown>) => unknown;
+  usePrivy: () => {
+    ready: boolean;
+    authenticated: boolean;
+    user: PrivyUserRaw | null;
+    logout: () => Promise<void>;
+  };
+  useCreateWallet?: () => { createWallet?: () => Promise<unknown> } | undefined;
+}
+interface ReactModule {
+  createElement: (
+    type: unknown,
+    props?: Record<string, unknown> | null,
+    ...children: unknown[]
+  ) => unknown;
+  useEffect: (fn: () => void, deps?: unknown[]) => void;
+  Component: new (props: Record<string, unknown>) => {
+    props: Record<string, unknown>;
+    state: Record<string, unknown>;
+    setState: (state: Record<string, unknown>) => void;
+  };
+}
+interface ReactDomClientModule {
+  createRoot: (container: HTMLElement) => {
+    render: (node: unknown) => void;
+    unmount: () => void;
+  };
+}
 
-async function mountPrivy(): Promise<void> {
-  if (!isPrivyConfigured()) throw new Error("privy-not-configured");
-  if (!mountPromise) {
-    bridge.mountError = null;
-    mountPromise = (async () => {
+const dynamicImport = (url: string): Promise<unknown> =>
+  import(/* @vite-ignore */ url) as Promise<unknown>;
+
+let sdkMountPromise: Promise<void> | null = null;
+let sdkRoot: { render: (node: unknown) => void; unmount: () => void } | null =
+  null;
+
+function resetPrivySdk() {
+  try {
+    sdkRoot?.unmount();
+  } catch {
+    // Raíz ya desmontada.
+  }
+  sdkRoot = null;
+  sdkMountPromise = null;
+  sdkBridge.ready = false;
+  sdkBridge.authenticated = false;
+  sdkBridge.address = "";
+  sdkBridge.createWallet = null;
+  sdkBridge.logout = null;
+  sdkBridge.mountError = null;
+  document.getElementById("ghorzun-privy-root")?.remove();
+  emitSdk();
+}
+
+async function mountPrivySdk(): Promise<void> {
+  if (!sdkMountPromise) {
+    sdkBridge.mountError = null;
+    sdkMountPromise = (async () => {
       const [privyMod, reactMod, reactDomMod] = (await Promise.all([
         dynamicImport(PRIVY_SDK_URLS.privy),
         dynamicImport(PRIVY_SDK_URLS.react),
         dynamicImport(PRIVY_SDK_URLS.reactDomClient),
-      ])) as [PrivyModule, ReactModule, ReactDomClientModule];
+      ])) as [PrivySdkModule, ReactModule, ReactDomClientModule];
       const React = reactMod;
 
-      // Componente puente: vive dentro de PrivyProvider y refleja
-      // el estado de la sesión hacia el juego.
       function Bridge() {
         const privy = privyMod.usePrivy();
-        const { sendCode, loginWithCode } = privyMod.useLoginWithEmail();
-        const { createWallet } = privyMod.useCreateWallet();
+        // Guardado: en el teléfono del usuario este hook explotó
+        // leyendo 'createWallet' de undefined y tumbó el
+        // proveedor entero. Si el módulo no lo expone como se
+        // espera, la wallet queda pendiente con detalle, no un
+        // crash de la puerta.
+        let createWallet: (() => Promise<unknown>) | null = null;
+        try {
+          createWallet = privyMod.useCreateWallet?.()?.createWallet ?? null;
+        } catch {
+          createWallet = null;
+        }
         const session = sessionFromUser(privy.user);
-        const sessionKey = session
-          ? `${session.address}|${session.email ?? ""}`
-          : "";
+        const address = session?.address ?? "";
         React.useEffect(() => {
-          bridge.ready = privy.ready;
-          bridge.authenticated = privy.authenticated;
-          bridge.session = session;
-          bridge.sendCode = sendCode;
-          bridge.loginWithCode = loginWithCode;
-          bridge.logout = privy.logout;
-          bridge.getAccessToken = privy.getAccessToken;
-          bridge.createWallet = createWallet;
-          if (session) bridge.walletError = null;
-          // Sesión sin wallet (createOnLogin no la creó: visto en
-          // el teléfono del usuario, wallet_not_created a los 60 s):
-          // crearla explícitamente en vez de solo esperar.
-          if (privy.ready && privy.authenticated && !session) {
-            void ensureWallet().catch(() => undefined);
-          }
-          if (privy.ready) {
-            // La sesión de Privy manda: si ya no hay sesión (o la
-            // wallet cambió), el guardado local se sincroniza.
-            saveSession(privy.authenticated ? session : null);
-          }
-          emit();
-          // sessionKey resume la sesión; las funciones son estables.
+          sdkBridge.ready = privy.ready;
+          sdkBridge.authenticated = privy.authenticated;
+          sdkBridge.address = address;
+          sdkBridge.createWallet = createWallet;
+          sdkBridge.logout = privy.logout;
+          emitSdk();
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [privy.ready, privy.authenticated, sessionKey]);
+        }, [privy.ready, privy.authenticated, address]);
         return null;
       }
 
-      // Si PrivyProvider explota al renderizar (así murió con las
-      // copias duplicadas de React del CDN), el error queda
-      // capturado con su detalle en vez de dejar el botón esperando
-      // a un ready que nunca llega.
       class PrivyErrorBoundary extends React.Component {
         constructor(props: Record<string, unknown>) {
           super(props);
           this.state = { failed: false };
         }
         static getDerivedStateFromError(error: unknown) {
-          bridge.mountError = privyErrorDetail(error);
-          emit();
+          sdkBridge.mountError = privyErrorDetail(error);
+          emitSdk();
           return { failed: true };
         }
         render() {
@@ -279,251 +634,115 @@ async function mountPrivy(): Promise<void> {
         container.id = "ghorzun-privy-root";
         document.body.appendChild(container);
       }
-      reactDomMod.createRoot(container).render(
+      sdkRoot = reactDomMod.createRoot(container);
+      sdkRoot.render(
         React.createElement(
           PrivyErrorBoundary,
           null,
           React.createElement(
             privyMod.PrivyProvider,
-          {
-            appId: PRIVY_CONFIG.appId,
-            config: {
-              loginMethods: [...PRIVY_CONFIG.loginMethods],
-              appearance: { theme: "dark", accentColor: "#38b764" },
-              embeddedWallets: {
-                ethereum: { createOnLogin: PRIVY_CONFIG.createOnLogin },
+            {
+              appId: PRIVY_CONFIG.appId,
+              config: {
+                loginMethods: [...PRIVY_CONFIG.loginMethods],
+                appearance: { theme: "dark", accentColor: "#38b764" },
+                embeddedWallets: {
+                  ethereum: { createOnLogin: PRIVY_CONFIG.createOnLogin },
+                },
+                defaultChain: BASE_SEPOLIA,
+                supportedChains: [BASE_SEPOLIA],
               },
-              defaultChain: BASE_SEPOLIA,
-              supportedChains: [BASE_SEPOLIA],
             },
-          },
             React.createElement(Bridge),
           ),
         ),
       );
     })();
-    // Si la carga falla (red/CDN), permitir reintentar al pulsar.
-    mountPromise.catch(() => {
-      mountPromise = null;
+    sdkMountPromise.catch(() => {
+      sdkMountPromise = null;
     });
   }
-  return mountPromise;
+  return sdkMountPromise;
 }
 
-function waitFor(
-  check: () => boolean,
-  timeoutMs: number,
-): Promise<boolean> {
+function waitForSdk(check: () => boolean, timeoutMs: number): Promise<boolean> {
   if (check()) return Promise.resolve(true);
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => {
-      listeners.delete(onChange);
+      sdkListeners.delete(onChange);
       resolve(check());
     }, timeoutMs);
     const onChange = () => {
       if (check()) {
         window.clearTimeout(timer);
-        listeners.delete(onChange);
+        sdkListeners.delete(onChange);
         resolve(true);
       }
     };
-    listeners.add(onChange);
+    sdkListeners.add(onChange);
   });
-}
-
-/** Precarga el SDK al abrir perfil/configuración (si está
- *  configurado) para que el modal de login salga del clic y la
- *  sesión persistente se restaure sin pulsar nada. */
-export function preloadPrivy(
-  onSession?: (session: PrivySession | null) => void,
-): void {
-  if (!isPrivyConfigured()) return;
-  if (onSession) {
-    const once: Listener = (state) => {
-      if (!state.ready) return;
-      listeners.delete(once);
-      onSession(state.authenticated ? state.session : null);
-    };
-    listeners.add(once);
-  }
-  void mountPrivy().catch(() => undefined);
-}
-
-async function ensurePrivyReady(): Promise<void> {
-  try {
-    await mountPrivy();
-  } catch (error) {
-    throw new Error(`sdk_load_failed: ${privyErrorDetail(error)}`);
-  }
-  const ready = await waitFor(
-    () => bridge.ready || bridge.mountError !== null,
-    30_000,
-  );
-  if (bridge.mountError) {
-    throw new Error(`provider_failed: ${bridge.mountError}`);
-  }
-  if (!ready) throw new Error("privy_not_ready (30s timeout)");
 }
 
 let walletPromise: Promise<PrivySession> | null = null;
 
-/** Garantiza la wallet embebida tras el login. createOnLogin no
- *  siempre la crea (fallo real en el teléfono del usuario:
- *  sesión creada, wallet ausente a los 60 s), así que si no
- *  aparece en unos segundos se crea EXPLÍCITAMENTE con
- *  useCreateWallet, con reintentos acotados y el detalle real
- *  del error si Privy lo rechaza. */
+/** Garantiza la wallet embebida tras el login, en segundo plano.
+ *  createOnLogin no siempre la crea (fallo real en el teléfono:
+ *  sesión creada, wallet ausente), así que se crea
+ *  EXPLÍCITAMENTE con el SDK, con reintentos que remontan el
+ *  proveedor de verdad y el detalle real si Privy lo rechaza.
+ *  Nunca bloquea la puerta ni el juego. */
 export function ensureWallet(): Promise<PrivySession> {
-  if (bridge.session) return Promise.resolve(bridge.session);
+  if (state.session?.address) return Promise.resolve(state.session);
   if (walletPromise) return walletPromise;
+  state.walletPending = true;
+  emit();
   walletPromise = (async () => {
-    // Margen corto por si createOnLogin está en curso.
-    const appeared = await waitFor(
-      () => bridge.session !== null || !bridge.authenticated,
-      8_000,
-    );
-    if (appeared && bridge.session) return bridge.session;
-    if (!bridge.authenticated) throw new Error("login_not_completed");
-    if (!bridge.createWallet) {
-      throw new Error("wallet_create_unavailable (no createWallet)");
-    }
     let lastError = "";
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        await bridge.createWallet();
+        if (attempt > 1) resetPrivySdk();
+        await mountPrivySdk();
+        const ready = await waitForSdk(
+          () => (sdkBridge.ready && sdkBridge.authenticated) || !!sdkBridge.mountError,
+          90_000,
+        );
+        if (sdkBridge.mountError)
+          throw new Error(`provider_failed: ${sdkBridge.mountError}`);
+        if (!ready) throw new Error("privy_sdk_not_ready (90s timeout)");
+        // Margen por si createOnLogin está en curso.
+        await waitForSdk(() => !!sdkBridge.address, 8_000);
+        if (!sdkBridge.address) {
+          if (!sdkBridge.createWallet)
+            throw new Error("wallet_create_unavailable (sin createWallet en el SDK)");
+          await sdkBridge.createWallet();
+          await waitForSdk(() => !!sdkBridge.address, 30_000);
+        }
+        if (!sdkBridge.address)
+          throw new Error("wallet_not_created (createWallet sin efecto)");
+        // Confirmar por REST y vincular la wallet a la sesión.
+        const session = await fetchMe().catch(() => null);
+        const finalSession: PrivySession = session?.address
+          ? session
+          : { ...(state.session ?? { address: "" }), address: sdkBridge.address };
+        state.session = finalSession;
+        state.walletError = null;
+        state.walletPending = false;
+        saveSession(finalSession);
+        emit();
+        return finalSession;
       } catch (error) {
         lastError = privyErrorDetail(error);
-        // "already exists" y similares: la wallet puede aparecer
-        // igualmente en el estado; se comprueba antes de reintentar.
-      }
-      const arrived = await waitFor(() => bridge.session !== null, 15_000);
-      if (arrived && bridge.session) {
-        bridge.walletError = null;
-        saveSession(bridge.session);
-        emit();
-        return bridge.session;
-      }
-      if (attempt < 3) {
-        await new Promise((r) => window.setTimeout(r, 2_000 * attempt));
+        if (attempt < 3)
+          await new Promise((r) => window.setTimeout(r, 2_000 * attempt));
       }
     }
-    const detail = lastError || "wallet_not_created (createWallet sin efecto)";
-    bridge.walletError = detail;
+    state.walletPending = false;
+    state.walletError = lastError || "wallet_not_created";
     emit();
-    throw new Error(`wallet_create_failed: ${detail}`);
+    throw new Error(`wallet_create_failed: ${state.walletError}`);
   })();
   walletPromise.catch(() => {
     walletPromise = null;
   });
   return walletPromise;
-}
-
-/** Paso 1 del login por correo: Privy envía un código de un solo
- *  uso al correo. Sin modal: la UI es del juego. */
-export async function sendPrivyCode(email: string): Promise<void> {
-  await ensurePrivyReady();
-  if (!bridge.sendCode) throw new Error("privy_not_ready (no sendCode)");
-  try {
-    await bridge.sendCode({ email: email.trim() });
-  } catch (error) {
-    throw new Error(privyErrorDetail(error));
-  }
-}
-
-/** Paso 2: verifica el código; al iniciar sesión Privy crea la
- *  wallet embebida (createOnLogin) y se devuelve la sesión. */
-export async function verifyPrivyCode(code: string): Promise<PrivySession> {
-  await ensurePrivyReady();
-  if (bridge.authenticated && bridge.session) {
-    saveSession(bridge.session);
-    return bridge.session;
-  }
-  if (!bridge.loginWithCode) {
-    throw new Error("privy_not_ready (no loginWithCode)");
-  }
-  try {
-    await bridge.loginWithCode({ code: code.trim() });
-  } catch (error) {
-    throw new Error(privyErrorDetail(error));
-  }
-  const loggedIn = await waitFor(() => bridge.authenticated, 30_000);
-  if (!loggedIn) throw new Error("login_not_completed (30s timeout)");
-  // Sesión sí o sí con wallet: si createOnLogin no la crea, se
-  // crea explícitamente (ensureWallet) con detalle real si falla.
-  const session = await ensureWallet();
-  saveSession(session);
-  return session;
-}
-
-/** Desconecta Privy sin salir del juego. */
-export async function disconnectPrivy(): Promise<void> {
-  saveSession(null);
-  if (!isPrivyConfigured()) return;
-  await mountPrivy();
-  await waitFor(() => bridge.ready, 30_000);
-  if (bridge.authenticated && bridge.logout) await bridge.logout();
-  bridge.session = null;
-  bridge.authenticated = false;
-  emit();
-}
-
-/** 0x1234…abcd para mostrar la wallet sin ocupar la pantalla. */
-export function shortAddress(address: string): string {
-  return address.length > 12
-    ? `${address.slice(0, 6)}…${address.slice(-4)}`
-    : address;
-}
-
-/** Estado de sesión para la puerta de login obligatorio: el juego
- *  no arranca hasta que Privy confirma sesión (ready+authenticated)
- *  o muestra el formulario / el error con reintentar. */
-export interface PrivyAuthState {
-  ready: boolean;
-  authenticated: boolean;
-  session: PrivySession | null;
-  mountError: string | null;
-  walletError: string | null;
-}
-
-export function subscribePrivyAuth(
-  listener: (state: PrivyAuthState) => void,
-): () => void {
-  const fn: Listener = (state) =>
-    listener({
-      ready: state.ready,
-      authenticated: state.authenticated,
-      session: state.session,
-      mountError: state.mountError,
-      walletError: state.walletError,
-    });
-  listeners.add(fn);
-  fn(bridge);
-  return () => {
-    listeners.delete(fn);
-  };
-}
-
-/** Arranca la carga del SDK (puerta de login al abrir el juego).
- *  Rechaza con detalle si el CDN/red falla, para mostrar
- *  reintentar en vez de dejar al jugador atrapado. */
-export async function startPrivy(): Promise<void> {
-  await ensurePrivyReady();
-}
-
-/** Token de acceso de Privy (JWT ES256) para el backend de
- *  referidos, que lo verifica contra el JWKS público de la app.
- *  Null si no hay sesión. */
-export async function getPrivyAccessToken(): Promise<string | null> {
-  if (!isPrivyConfigured()) return null;
-  try {
-    await ensurePrivyReady();
-  } catch {
-    return null;
-  }
-  if (!bridge.authenticated || !bridge.getAccessToken) return null;
-  try {
-    return await bridge.getAccessToken();
-  } catch {
-    return null;
-  }
 }

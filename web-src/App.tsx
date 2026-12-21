@@ -140,13 +140,15 @@ export function App() {
   // Puerta de login obligatorio: sin sesión Privy confirmada no se
   // juega. La partida se carga detrás y se vincula a la cuenta.
   const [authState, setAuthState] = useState<PrivyAuthState>({
-    ready: false, authenticated: false, session: null, mountError: null,
-    walletError: null,
+    ready: false, checking: true, authenticated: false, session: null,
+    mountError: null, walletError: null, walletPending: false,
   });
   const [gateError, setGateError] = useState<string | null>(null);
-  const [gateSlow, setGateSlow] = useState(false);
+  // La identidad es la cuenta Privy: se entra en cuanto la sesión
+  // está confirmada, aunque la wallet embebida aún se esté
+  // creando en segundo plano (nunca bloquea el juego).
   const authenticated =
-    authState.ready && authState.authenticated && !!authState.session;
+    authState.authenticated && !!authState.session?.userId;
   // Referidos: estado del backend compartido + caja de bienvenida.
   const [referrals, setReferrals] = useState<ReferralState | null>(null);
   const [referralsError, setReferralsError] = useState<string | null>(null);
@@ -233,7 +235,7 @@ export function App() {
     setPrivyBusy(true);
     setPrivyError(null);
     try {
-      const session = await verifyPrivyCode(privyCode);
+      const session = await verifyPrivyCode(privyEmail, privyCode);
       setPrivySession(session);
       linkWallet(session.address);
       setPrivyStep("email");
@@ -245,7 +247,7 @@ export function App() {
     } finally {
       setPrivyBusy(false);
     }
-  }, [privyCode, linkWallet, privyFail]);
+  }, [privyCode, privyEmail, linkWallet, privyFail]);
 
   const onDisconnectPrivy = useCallback(async () => {
     setPrivyBusy(true);
@@ -378,43 +380,47 @@ export function App() {
     dirtyRef.current = true;
   }, [showToast]);
 
-  // Puerta de login: el SDK de Privy se carga al abrir el juego y
-  // la sesión persistente se restaura sola; sin sesión confirmada
-  // se muestra la pantalla de inicio/registro (correo + código).
-  // Si Privy no carga, error claro con reintentar.
+  // Puerta de login: el formulario de correo se muestra AL
+  // INSTANTE y la sesión guardada se comprueba en segundo plano
+  // por REST (sin esperar a que cargue ningún SDK). Si hay sesión
+  // válida se entra solo; si no, el jugador ya puede escribir su
+  // correo. El error, si lo hay, se muestra con su detalle real
+  // encima del formulario, nunca en su lugar.
   useEffect(() => {
     const unsubscribe = subscribePrivyAuth((state) => {
       setAuthState(state);
-      if (state.ready) {
-        setPrivySession(state.authenticated ? state.session : null);
-        linkWallet(state.authenticated ? (state.session?.address ?? "") : "");
+      if (state.session) {
+        setPrivySession(state.session);
+        if (state.session.address) linkWallet(state.session.address);
+      } else if (state.ready && !state.authenticated) {
+        setPrivySession(null);
+        linkWallet("");
       }
-      if (state.mountError) setGateError(state.mountError);
+      setGateError(state.mountError);
     });
-    if (isPrivyConfigured()) {
-      startPrivy().catch((error: unknown) => {
-        setGateError(error instanceof Error ? error.message : String(error));
-      });
-    } else {
-      setGateError("privy-not-configured");
-    }
-    const slow = window.setTimeout(() => setGateSlow(true), 25_000);
-    return () => {
-      unsubscribe();
-      window.clearTimeout(slow);
-    };
+    void startPrivy();
+    return unsubscribe;
   }, [linkWallet]);
 
+  // REINTENTAR reintenta de verdad: vuelve a comprobar la sesión
+  // por REST y, si la wallet falta, remonta el SDK desde cero.
   const retryGate = useCallback(() => {
     setGateError(null);
-    setGateSlow(false);
-    startPrivy()
-      .then(() => ensureWallet().catch(() => undefined))
-      .catch((error: unknown) => {
-        setGateError(error instanceof Error ? error.message : String(error));
-      });
-    window.setTimeout(() => setGateSlow(true), 25_000);
+    void startPrivy(true).then(() => {
+      if (!storedPrivySession()?.address)
+        void ensureWallet().catch(() => undefined);
+    });
   }, []);
+
+  const onRetryWallet = useCallback(() => {
+    setPrivyError(null);
+    ensureWallet()
+      .then((session) => {
+        setPrivySession(session);
+        linkWallet(session.address);
+      })
+      .catch((error: unknown) => privyFail(error));
+  }, [linkWallet, privyFail]);
 
   // Referidos: perfil que se manda al backend (nombre visible para
   // quien refirió + correo de la sesión).
@@ -843,17 +849,8 @@ export function App() {
       <LoginGate
         lang={lang}
         onLang={(code) => updateSettings({ lang: code })}
-        ready={authState.ready}
-        gateError={
-          gateError ??
-          (authState.walletError
-            ? `wallet_create_failed: ${authState.walletError}`
-            : null)
-        }
-        creatingWallet={
-          authState.ready && authState.authenticated && !authState.session
-        }
-        gateSlow={gateSlow}
+        checking={authState.checking}
+        gateError={gateError}
         onRetry={retryGate}
         pendingRef={pendingRefRef.current || null}
         busy={privyBusy}
@@ -1419,6 +1416,9 @@ export function App() {
               onVerifyPrivyCode={onVerifyPrivyCode}
               onPrivyChangeEmail={() => { setPrivyStep("email"); setPrivyCode(""); setPrivyError(null); }}
               onDisconnectPrivy={onDisconnectPrivy}
+              privyWalletError={authState.walletError}
+              privyWalletPending={authState.walletPending}
+              onRetryWallet={onRetryWallet}
             />
           )}
           {sheet.kind === "ajustes" && (
@@ -1445,6 +1445,9 @@ export function App() {
               onVerifyPrivyCode={onVerifyPrivyCode}
               onPrivyChangeEmail={() => { setPrivyStep("email"); setPrivyCode(""); setPrivyError(null); }}
               onDisconnectPrivy={onDisconnectPrivy}
+              privyWalletError={authState.walletError}
+              privyWalletPending={authState.walletPending}
+              onRetryWallet={onRetryWallet}
             />
           )}
         </SheetShell>
@@ -2840,6 +2843,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-20", time: "22:10",
+    title: { es: "Puerta de login arreglada: formulario al instante", en: "Sign-in gate fixed: form right away" },
+    body: {
+      es: "La puerta de inicio se quedaba en «COMPROBANDO TU SESIÓN…» y luego solo mostraba REINTENTAR, sin formulario de correo: esperaba a que el SDK de Privy cargara entero desde el CDN (133 módulos) y en el teléfono el proveedor explotaba antes de mostrar nada. Arreglado de raíz: el formulario de correo aparece al instante, el código se envía y se verifica por la API REST de Privy sin esperar a ningún SDK, y tu sesión guardada se comprueba en segundo plano (si sigue válida, entras solo). Si algo falla, el error se muestra con su detalle real encima del formulario y REINTENTAR vuelve a comprobar la sesión de verdad. La wallet embebida se crea en segundo plano tras entrar, con reintentos y detalle en tu perfil si Privy la rechaza, sin bloquear el juego.",
+      en: "The sign-in gate was stuck on “CHECKING YOUR SESSION…” and then only showed RETRY, with no email form: it waited for the whole Privy SDK to load from the CDN (133 modules) and on the phone the provider crashed before showing anything. Fixed at the root: the email form appears right away, the code is sent and verified through Privy's REST API without waiting for any SDK, and your saved session is checked in the background (if it is still valid, you enter automatically). If anything fails, the error shows with its real detail above the form and RETRY truly re-checks the session. The embedded wallet is created in the background after you enter, with retries and the real detail in your profile if Privy rejects it, without blocking the game.",
+    },
+  },
+  {
     date: "2026-12-20", time: "21:47",
     title: { es: "Inicio de sesión obligatorio e invitaciones con referidos", en: "Mandatory sign-in and invite referrals" },
     body: {
@@ -3011,16 +3022,14 @@ function DocsLink({ lang }: { lang: Lang }) {
 // Privy (solo correo, código de 6 dígitos, UI propia) antes de
 // jugar. Si Privy no carga: mensaje claro con reintentar.
 function LoginGate({
-  lang, onLang, ready, gateError, creatingWallet, gateSlow, onRetry, pendingRef,
+  lang, onLang, checking, gateError, onRetry, pendingRef,
   busy, error, step, email, code,
   onEmail, onCode, onSendCode, onVerifyCode, onChangeEmail,
 }: {
   lang: Lang;
   onLang: (lang: Lang) => void;
-  ready: boolean;
+  checking: boolean;
   gateError: string | null;
-  creatingWallet: boolean;
-  gateSlow: boolean;
   onRetry: () => void;
   pendingRef: string | null;
   busy: boolean;
@@ -3034,17 +3043,16 @@ function LoginGate({
   onVerifyCode: () => void;
   onChangeEmail: () => void;
 }) {
-  const checking = (!ready || creatingWallet) && !gateError;
   return (
     <div
-      className="flex min-h-dvh items-center justify-center overflow-y-auto px-4 py-6"
+      className="flex h-dvh-safe items-start justify-center overflow-y-auto px-4 pb-safe pt-6"
       style={{
         background:
           "radial-gradient(120% 70% at 50% 0%, #2a1e5e 0%, #171233 50%, #0b0820 100%)",
       }}
     >
       <div
-        className="px-frame px-rise w-full max-w-md bg-[#1e1845] px-4 py-5 pt-safe"
+        className="px-frame px-rise my-auto w-full max-w-md bg-[#1e1845] px-4 py-5"
         style={{ ["--frame" as string]: "#2b7fd4" }}
       >
         <p
@@ -3072,7 +3080,7 @@ function LoginGate({
         <h1 className="font-pixel mt-4 text-center text-[12px] leading-6 text-white">
           {pxText(t(lang, "loginGateTitle"))}
         </h1>
-        <p className="mt-2 text-center text-xl leading-6 text-[#cdbcf5]">
+        <p className="mt-2 text-center text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "loginGateBody")}
         </p>
         {pendingRef && (
@@ -3081,36 +3089,29 @@ function LoginGate({
             {t(lang, "loginGateRef", { code: pendingRef })}
           </p>
         )}
-        {checking ? (
-          <div className="mt-5 text-center">
-            <p className="font-pixel px-blink text-[10px] leading-5 text-[#a7f070]">
-              {pxText(t(lang, "loginGateChecking"))}
-            </p>
-            {gateSlow && (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
-              >
-                {t(lang, "loginGateRetry")}
-              </button>
-            )}
-          </div>
-        ) : gateError && (!ready || creatingWallet) ? (
-          <div className="mt-5 text-center">
+        {/* El formulario va SIEMPRE visible: la comprobación de
+            sesión corre en segundo plano y el error, si lo hay,
+            se muestra encima con su detalle real + REINTENTAR. */}
+        {checking && (
+          <p className="font-pixel px-blink mt-4 text-center text-[10px] leading-5 text-[#a7f070]">
+            {pxText(t(lang, "loginGateChecking"))}
+          </p>
+        )}
+        {gateError && (
+          <div className="mt-4 text-center">
             <p className="break-words text-lg leading-5 text-[#ef7d57]" role="alert">
               {t(lang, "loginGateError")} {gateError}
             </p>
             <button
               type="button"
               onClick={onRetry}
-              className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
+              className="px-btn font-pixel mt-3 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]"
             >
               {t(lang, "loginGateRetry")}
             </button>
           </div>
-        ) : (
-          <PrivyPanel
+        )}
+        <PrivyPanel
             lang={lang}
             session={null}
             busy={busy}
@@ -3124,8 +3125,11 @@ function LoginGate({
             onVerifyCode={onVerifyCode}
             onChangeEmail={onChangeEmail}
             onDisconnect={() => undefined}
+            walletError={null}
+            walletPending={false}
+            onRetryWallet={() => undefined}
+            compact
           />
-        )}
       </div>
     </div>
   );
@@ -3305,6 +3309,7 @@ function ReferidosSheet({
 function PrivyPanel({
   lang, session, busy, error, step, email, code,
   onEmail, onCode, onSendCode, onVerifyCode, onChangeEmail, onDisconnect,
+  walletError, walletPending, onRetryWallet, compact = false,
 }: {
   lang: Lang;
   session: PrivySession | null;
@@ -3319,15 +3324,23 @@ function PrivyPanel({
   onVerifyCode: () => void;
   onChangeEmail: () => void;
   onDisconnect: () => void;
+  walletError: string | null;
+  walletPending: boolean;
+  onRetryWallet: () => void;
+  /** Puerta de login: sin título ni texto secundario, para que el
+   *  formulario se vea sin scroll en vertical. */
+  compact?: boolean;
 }) {
   const configured = isPrivyConfigured();
   const inputClass =
     "w-full border-[3px] border-black bg-[#0b0820] px-3 py-2.5 text-xl text-white outline-none focus:border-[#ffcd75] disabled:opacity-60";
   return (
-    <div className="mt-6">
-      <h3 className="font-pixel mb-2 text-[9px] text-[#5ce1ff]">
-        {t(lang, "privyTitle")}
-      </h3>
+    <div className={compact ? "mt-4" : "mt-6"}>
+      {!compact && (
+        <h3 className="font-pixel mb-2 text-[9px] text-[#5ce1ff]">
+          {t(lang, "privyTitle")}
+        </h3>
+      )}
       <div
         className="border-[3px] border-black bg-[#100c26] px-3 py-3"
         style={{ boxShadow: "inset 0 0 0 2px rgba(92,225,255,0.35), inset 0 2px 0 rgba(255,255,255,0.12)" }}
@@ -3338,9 +3351,31 @@ function PrivyPanel({
               <PxIcon name="pergamino" size={20} />
               {t(lang, "privyConnected")}
             </p>
-            <p className="font-pixel mt-2 break-all text-[11px] leading-5 text-white" title={session.address}>
-              {shortAddress(session.address)}
-            </p>
+            {session.address ? (
+              <p className="font-pixel mt-2 break-all text-[11px] leading-5 text-white" title={session.address}>
+                {shortAddress(session.address)}
+              </p>
+            ) : (
+              <>
+                <p className="font-pixel px-blink mt-2 text-[10px] leading-5 text-[#ffcd75]">
+                  {pxText(t(lang, "privyWalletCreating"))}
+                </p>
+                {walletError && (
+                  <p className="mt-1.5 break-words text-lg leading-5 text-[#ef7d57]" role="alert">
+                    {t(lang, "privyError")} {walletError}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={onRetryWallet}
+                  disabled={walletPending}
+                  aria-label={t(lang, "loginGateRetry")}
+                  className="px-btn font-pixel mt-2.5 w-full bg-[#ffc21f] py-2.5 text-[10px] text-[#100c26]"
+                >
+                  {t(lang, "loginGateRetry")}
+                </button>
+              </>
+            )}
             {session.email && (
               <p className="mt-1 break-all text-lg leading-5 text-[#cdbcf5]">{session.email}</p>
             )}
@@ -3360,9 +3395,11 @@ function PrivyPanel({
           </>
         ) : (
           <>
-            <p className="text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, configured ? "privyHint" : "privyNotConfiguredHint")}
-            </p>
+            {!compact && (
+              <p className="text-lg leading-5 text-[#cdbcf5]">
+                {t(lang, configured ? "privyHint" : "privyNotConfiguredHint")}
+              </p>
+            )}
             {!configured && (
               <p className="font-pixel mt-2.5 text-center text-[8px] leading-4 text-[#ffcd75]">
                 {pxText(t(lang, "privyNotConfigured").toUpperCase())}
@@ -3499,6 +3536,9 @@ type PrivyPanelProps = {
   onVerifyPrivyCode: () => void;
   onPrivyChangeEmail: () => void;
   onDisconnectPrivy: () => void;
+  privyWalletError: string | null;
+  privyWalletPending: boolean;
+  onRetryWallet: () => void;
 };
 
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
@@ -3508,6 +3548,7 @@ function AjustesSheet({
   privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
   onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
   onPrivyChangeEmail, onDisconnectPrivy,
+  privyWalletError, privyWalletPending, onRetryWallet,
 }: {
   game: GameState;
   lang: Lang;
@@ -3619,6 +3660,9 @@ function AjustesSheet({
         onVerifyCode={onVerifyPrivyCode}
         onChangeEmail={onPrivyChangeEmail}
         onDisconnect={onDisconnectPrivy}
+        walletError={privyWalletError}
+        walletPending={privyWalletPending}
+        onRetryWallet={onRetryWallet}
       />
 
       <DocsLink lang={lang} />
@@ -3684,6 +3728,7 @@ function PerfilSheet({
   privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
   onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
   onPrivyChangeEmail, onDisconnectPrivy,
+  privyWalletError, privyWalletPending, onRetryWallet,
 }: {
   game: GameState;
   lang: Lang;
@@ -3790,6 +3835,9 @@ function PerfilSheet({
         onVerifyCode={onVerifyPrivyCode}
         onChangeEmail={onPrivyChangeEmail}
         onDisconnect={onDisconnectPrivy}
+        walletError={privyWalletError}
+        walletPending={privyWalletPending}
+        onRetryWallet={onRetryWallet}
       />
 
       <div className="mt-5 grid grid-cols-2 gap-1.5 min-[640px]:grid-cols-3">

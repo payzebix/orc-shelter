@@ -48,9 +48,12 @@ export const PRIVY_CHAIN_ID = 84532;
 // único: medido el 2026-12-20, su cierre completo de módulos en
 // jsDelivr (+esm, v3.54.0) son 133 módulos y 3.877.971 bytes sin
 // comprimir; empaquetarlo llevaría el juego de ~0,56 MB a varios
-// MB. En su lugar se carga perezosamente, solo cuando el jugador
-// abre el perfil/configuración y pulsa conectar, desde el CDN
-// jsDelivr con la versión fijada. React y react-dom se cargan del
+// MB. Desde el arreglo de la puerta (2026-12-20 22:10) el login
+// por código y la sesión van por la API REST passwordless de
+// Privy (ver privy.ts) y el SDK se carga perezosamente SOLO en
+// segundo plano si la cuenta aún no tiene wallet embebida
+// (crear la wallet necesita el iframe seguro de Privy), desde el
+// CDN jsDelivr con la versión fijada. React y react-dom se cargan del
 // mismo CDN en la versión que el bundle +esm de Privy resuelve
 // (19.3.1), para que el proveedor de Privy viva en su propia raíz
 // React sin duplicar la del juego.
