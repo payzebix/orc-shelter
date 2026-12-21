@@ -2299,7 +2299,7 @@
   "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
   "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
  },
- "anuncio_24h_vigente": "v0.161 — Barra arreglada y paquetes con bonus / La barra superior ya no se solapa, la Fundición consume agua, minerales y hierro, y los paquetes grandes salen más baratos: 110 de oro por 0,5 ETH y 240 por 1,0 ETH",
+ "anuncio_24h_vigente": "v0.162 — Contrato configurable activo / Comprar oro pasa por el contrato V3: precios y paquetes se leen de la cadena y se pueden ajustar sin crear contratos nuevos.",
  "fundicion_0_157": {
   "descripcion": "Sala tardía que genera oro (v0.157, actualización grande). Última en el orden de excavación; solo una construida a la vez (si se demuele puede volver a comprarse).",
   "requisito_jugador": "nivel 15 o más para comprarla/construirla",
@@ -2423,5 +2423,11 @@
   "paquetes_con_descuento": "20 oro = 0,1 ETH, 110 oro = 0,5 ETH (+10% extra frente al precio base 0,005 ETH/oro; antes 0,55) y 240 oro = 1,0 ETH (+20% extra; antes 1,2), para que el usuario reciba un poco más por un precio un poco más bajo; la tienda muestra el bonus y el ETH por oro con 4 decimales; sin límite diario",
   "contrato_v3_configurable": "GhorzunGoldShopV3 creado, compilado (solc 0.8.24, creación 5.953 bytes, desplegado 5.411) y probado (Foundry 17/17; suite total 39/39), SIN desplegar ni firmar: precios ajustables por paquete, paquetes añadibles/editables/desactivables (hasta 256, varios paquetes no solo 20/110/240), reparto de referidos ajustable (inicial 5%, máx. 50%) y tesorería ajustable, todo solo-owner con eventos PackageAdded/PackageUpdated/ReferralBpsUpdated/TreasuryUpdated; getPackages() para que la tienda lea paquetes y precios de la cadena cuando esté desplegado y configurado, y el servidor verifica paquetes contract:<índice> contra el paquete en cadena, así cambiar un precio no exige actualizar el juego",
   "compra_actual": "hasta desplegar el V3, transferencia directa verificable a la tesorería 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77 a los precios nuevos; el V2 desplegado (0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0) tiene los precios viejos grabados y ya no se usa para comprar, pero una compra V2 anterior aún sin verificar se acredita a los precios viejos (0,55/1,2) verificando su evento GoldPurchased y registrando el ETH realmente pagado; servidor idempotente por hash, rechazo solo por pago de más de 1 hora (tx_too_old)"
+ },
+ "actualizacion_0_162": {
+  "version": "0.162 (normal +0,001 desde 0.161, confirmación expresa del dueño 2026-12-21 «Sí, despliega el contrato V3»)",
+  "contrato_v3_desplegado": "GhorzunGoldShopV3 desplegado en Base Sepolia en 0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d, tx 0xa78d8307834668ec01a695091f8bd29ee2b4b7718ae2105c8095083e5ec2b3eb, bloque 74829256, gas usado 1520657, código desplegado 5411 bytes; treasury y owner verificados en cadena = 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77; paquetes en cadena verificados 20 = 0,1 ETH, 110 = 0,5 y 240 = 1,0, los tres activos",
+  "compra_actual": "contractAddressV3 configurada en client/src/game/gold-config.ts y en GOLD_CONFIG de api/gold.js: la tienda lee paquetes y precios del contrato V3 (getPackages), compra con buyGold sin límite diario con reparto 95/5 en la misma transacción y el servidor acredita verificando el evento GoldPurchased del V3 contra el paquete en cadena, idempotente por hash; precios/paquetes/reparto/tesorería ajustables por el dueño sin redesplegar ni actualizar el juego",
+  "compras_anteriores": "una compra anterior aún sin verificar (transferencia directa de la v0.161 a la tesorería o V2 a precios viejos 0,55/1,2) sigue acreditándose; el V2 y el V1 quedan solo como referencia histórica"
  }
 }

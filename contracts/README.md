@@ -93,7 +93,7 @@ v0.159 la tienda cobra por este contrato.
   servidor acredita verificando el evento `GoldPurchased`
   del V2.
 
-## GhorzunGoldShopV3 — precios con descuento y configurable (SIN DESPLEGAR, v0.161)
+## GhorzunGoldShopV3 — precios con descuento y configurable (DESPLEGADO, v0.162)
 
 Orden del usuario 2026-12-21: «la compra de oro ejemplo la de
 0.55 debe costar es 0.5 así el usuario recibe un poco más por
@@ -124,6 +124,17 @@ verificar, a los precios viejos).
   contrato con `getPackages()` cuando está desplegado y el
   servidor verifica la compra contra el paquete en cadena,
   así cambiar un precio no exige actualizar el juego.
+- **Dirección (Base Sepolia, 84532):**
+  [`0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d`](https://sepolia.basescan.org/address/0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d)
+- **Tx de despliegue:**
+  [`0xa78d8307834668ec01a695091f8bd29ee2b4b7718ae2105c8095083e5ec2b3eb`](https://sepolia.basescan.org/tx/0xa78d8307834668ec01a695091f8bd29ee2b4b7718ae2105c8095083e5ec2b3eb)
+  — bloque **74829256**, gas usado **1520657**, código
+  desplegado **5411 bytes**, estado exitoso.
+- **Treasury y owner verificados en cadena:**
+  `0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77` (la wallet
+  principal del dueño). Paquetes en cadena verificados:
+  **20 = 0,1 ETH**, **110 = 0,5 ETH** y **240 = 1,0 ETH**,
+  los tres activos.
 - Compilado con solc 0.8.24, optimizador 200: bytecode de
   creación 5.953 bytes, desplegado 5.411 bytes.
 - Probado: `forge test` **17/17** en
@@ -135,13 +146,13 @@ verificar, a los precios viejos).
   5 veces el mismo día, 590 de oro en un día, monto exacto,
   referidor único, pausa, dueño, tesorería); suite total
   **39/39** con V1 y V2.
-- **SIN desplegar ni firmar:** desplegarlo es una firma y
-  requiere vista previa y confirmación expresa del dueño
-  (`script/DeployV3.s.sol`, tesorería por defecto la del
-  dueño). Hasta desplegarlo, la compra es por **transferencia
-  directa verificable a la tesorería** a los precios nuevos
-  (el servidor `/api/gold` verifica recibo, remitente,
-  destino y monto exacto, idempotente por hash). Al
-  desplegarlo hay que pegar su dirección en
-  `contractAddressV3` de `client/src/game/gold-config.ts` y
-  en `GOLD_CONFIG` de `api/gold.js`.
+- **Conectado al juego en la v0.162:** el dueño confirmó el
+  despliegue («Sí, despliega el contrato V3») y
+  `contractAddressV3` en `client/src/game/gold-config.ts` y
+  en `GOLD_CONFIG` de `api/gold.js` llevan la dirección de
+  arriba; la tienda lee paquetes y precios del contrato
+  (`getPackages`), compra con `buyGold` sin límite diario y
+  el servidor acredita verificando el evento `GoldPurchased`
+  del V3 contra el paquete en cadena. Una compra anterior
+  aún sin verificar (transferencia directa de la v0.161 o V2
+  a precios viejos) también se acredita.

@@ -4318,9 +4318,10 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 // en ETH de Base Sepolia testnet con descuento (v0.161:
 // 20 = 0,1, 110 = 0,5 con +10% extra, 240 = 1,0 con +20%
 // extra), SIN limitación diaria por ahora (v0.158), pagados
-// con la wallet de extensión del navegador por transferencia
-// directa verificable a la tesorería hasta desplegar el V3
-// (el V2 desplegado tiene los precios viejos grabados).
+// con la wallet de extensión del navegador por el contrato
+// configurable GhorzunGoldShopV3 desplegado en la v0.162
+// (la tienda lee paquetes y precios de la cadena; el V2
+// desplegado tiene los precios viejos grabados).
 // Vista previa + confirmación
 // explícita antes de firmar; el oro se acredita SOLO tras la
 // verificación del servidor (/api/gold), idempotente por hash.
@@ -5283,6 +5284,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "17:15",
+    title: { es: "v0.162 — Contrato configurable activo", en: "v0.162 — Configurable contract live" },
+    body: {
+      es: "Comprar oro pasa por el contrato V3: precios y paquetes se leen de la cadena y se pueden ajustar sin crear contratos nuevos.",
+      en: "Buying gold now goes through the V3 contract: prices and packages are read from the chain and can be adjusted without creating new contracts.",
+    },
+  },
   {
     date: "2026-12-21", time: "17:03",
     title: { es: "v0.161 — Barra arreglada y paquetes con bonus", en: "v0.161 — Top bar fixed and bonus packages" },

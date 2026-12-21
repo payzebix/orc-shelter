@@ -1,4 +1,6 @@
-// Ghorzun — configuración de la tienda de oro (v0.161, orden
+// Ghorzun — configuración de la tienda de oro (v0.162: el
+// contrato configurable V3 ya está desplegado y activo;
+// paquetes con descuento de la v0.161, orden
 // del usuario 2026-12-21: paquetes con descuento para que el
 // usuario reciba un poco más por un precio un poco más bajo:
 // 20 oro = 0,1 ETH, 110 oro = 0,5 ETH (+10% extra frente al
@@ -13,23 +15,24 @@
 // aparte de la tienda de ítems y se abre tocando el icono de
 // oro de la barra superior.
 //
-// Cobro y distribución: el contrato desplegado
-// GhorzunGoldShopV2 (0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0,
-// bloque 74815013) tiene los precios VIEJOS grabados
-// (0,55/1,2 ETH) y no se pueden cambiar, así que desde la
-// v0.161 ya no se usa para comprar. GhorzunGoldShopV3, con
-// los precios nuevos, sin límite diario y reparto 95/5, está
-// creado, compilado y probado pero SIN desplegar (desplegar
-// es una firma y requiere confirmación expresa del dueño).
-// Hasta desplegarlo, la compra es por transferencia directa
-// verificable a la tesorería a los precios nuevos. El
-// servidor propio (/api/gold) acredita solo tras verificar
-// en cadena recibo exitoso, destino = tesorería (o el V3
-// cuando exista, con su evento GoldPurchased exacto), monto
-// exacto en wei y remitente = wallet autenticada por firma.
-// Una compra V2 anterior aún sin verificar (precios viejos)
-// también se acredita. Idempotente por hash; el cliente
-// nunca acredita por su cuenta.
+// Cobro y distribución: GhorzunGoldShopV3
+// (0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d, bloque
+// 74829256, desplegado en la v0.162 con confirmación expresa
+// del dueño «Sí, despliega el contrato V3») es el contrato
+// activo: la tienda lee paquetes y precios de la cadena
+// (getPackages), compra con buyGold sin límite diario y
+// reparte 95% tesorería / 5% referidor en la misma
+// transacción; precios, paquetes, reparto y tesorería son
+// ajustables por el dueño sin redesplegar. El V2 desplegado
+// tiene los precios VIEJOS grabados (0,55/1,2 ETH) y desde
+// la v0.161 ya no se usa para comprar. El servidor propio
+// (/api/gold) acredita solo tras verificar en cadena recibo
+// exitoso, destino = el V3 con su evento GoldPurchased
+// exacto, monto exacto en wei y remitente = wallet
+// autenticada por firma. Una compra anterior aún sin
+// verificar (transferencia directa de la v0.161 o V2 a
+// precios viejos) también se acredita. Idempotente por
+// hash; el cliente nunca acredita por su cuenta.
 
 export interface GoldPackage {
   id: string;
@@ -70,14 +73,19 @@ export const GOLD_PURCHASE_CONFIG = {
    *  CONFIGURABLE por el dueño sin redesplegar: precios,
    *  paquetes añadibles/editables/desactivables, reparto y
    *  tesorería ajustables, todo solo-owner con eventos):
-   *  creado y probado en v0.161 pero SIN desplegar. Vacía =
-   *  compra por transferencia directa a la tesorería a los
-   *  precios de abajo. Al desplegarlo (con confirmación
-   *  expresa del dueño) se pega aquí y en GOLD_CONFIG de
-   *  api/gold.js: la compra pasa a buyGold y la tienda lee
-   *  paquetes y precios del contrato (getPackages), así
-   *  cambiar un precio no exige actualizar el juego. */
-  contractAddressV3: "" as string,
+   *  desplegado en Base Sepolia en la v0.162 (bloque
+   *  74829256, paquetes en cadena verificados 20 = 0,1,
+   *  110 = 0,5 y 240 = 1,0 ETH, los tres activos). La misma
+   *  dirección va en GOLD_CONFIG de api/gold.js: la compra
+   *  es buyGold y la tienda lee paquetes y precios del
+   *  contrato (getPackages), así cambiar un precio no exige
+   *  actualizar el juego. */
+  contractAddressV3: "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d" as string,
+  /** Tx de despliegue del V3 (bloque 74829256, gas usado
+   *  1520657, código desplegado 5411 bytes; treasury y owner
+   *  verificados = la tesorería del dueño). */
+  contractV3DeployTx: "0xa78d8307834668ec01a695091f8bd29ee2b4b7718ae2105c8095083e5ec2b3eb" as string,
+  contractV3DeployBlock: 74829256,
   /** Tx de despliegue del V2 (bloque 74815013). */
   contractV2DeployTx: "0x4f6d92c9b31841877f4b2a063275de2215f7370c33f91dec0faba823a57c2db0" as string,
   contractV2DeployBlock: 74815013,
@@ -87,7 +95,9 @@ export const GOLD_PURCHASE_CONFIG = {
   /** Faucet de ETH Base Sepolia: sin saldo para el paquete o
    *  para el gas no se cobra nada y se enlaza aquí. */
   ethFaucetUrl: "https://www.alchemy.com/faucets/base-sepolia",
-  /** Paquetes a la venta con descuento (v0.161): el de 110
+  /** Paquetes iniciales con descuento (v0.161), respaldo
+   *  local: la tienda lee los vigentes del contrato V3. El
+   *  de 110
    *  lleva +10% de oro extra frente al precio base (antes
    *  costaba 0,55) y el de 240 +20% (antes 1,2). Sin
    *  limitación diaria por ahora (v0.158). */
@@ -115,8 +125,7 @@ export function explorerTxUrl(txHash: string): string {
   return `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`;
 }
 
-/** Contrato de cobro activo: el V3 cuando esté desplegado;
- *  vacío = transferencia directa a la tesorería (v0.161). */
+/** Contrato de cobro activo: el V3 desplegado (v0.162). */
 export function activeGoldContract(): string {
   return GOLD_PURCHASE_CONFIG.contractAddressV3;
 }

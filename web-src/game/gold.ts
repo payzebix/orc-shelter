@@ -1,20 +1,19 @@
 // Ghorzun — cliente de la tienda de oro en ETH Sepolia
-// (v0.161, Base Sepolia testnet: paquetes con descuento
-// 20 = 0,1 / 110 = 0,5 / 240 = 1,0 ETH de faucet; por ahora
-// SIN limitación diaria de compra. El V2 desplegado tiene
-// los precios viejos grabados y ya no se usa; el V3 con los
-// precios nuevos está creado y probado pero sin desplegar,
-// así que el cobro es por transferencia directa verificable
-// a la tesorería).
+// (v0.162, Base Sepolia testnet: paquetes con descuento
+// 20 = 0,1 / 110 = 0,5 / 240 = 1,0 ETH de faucet leídos del
+// contrato configurable GhorzunGoldShopV3 desplegado
+// 0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d; por ahora SIN
+// limitación diaria de compra. El V2 desplegado tiene los
+// precios viejos grabados y ya no se usa para comprar).
 //
 // Flujo seguro: el cliente firma el pago nativo en ETH con la
 // wallet de extensión del navegador (directo, sin WalletConnect
 // ni servidor de terceros) y espera el recibo; el oro se
 // acredita SOLO cuando el servidor propio (/api/gold en el
 // despliegue de Vercel, como /api/referrals) verifica la
-// transacción on-chain: recibo exitoso, destino = tesorería
-// (o el contrato V3 con su evento GoldPurchased exacto
-// cuando esté desplegado), monto exacto del paquete
+// transacción on-chain: recibo exitoso, destino = el
+// contrato V3 con su evento GoldPurchased exacto, monto
+// exacto del paquete
 // en wei y remitente = wallet autenticada por la firma de
 // sesión. Idempotente por hash: el mismo hash nunca acredita
 // dos veces (el servidor guarda la compra y la partida guarda
@@ -182,11 +181,10 @@ export async function estimateTransferGasWei(
   }
 }
 
-/** Paquetes leídos del contrato V3 (getPackages) cuando está
- *  desplegado y configurado: el dueño puede cambiar precios,
- *  añadir paquetes o desactivarlos sin actualizar el juego y
- *  la tienda muestra lo que diga la cadena. Null si el V3 no
- *  está configurado (compra directa a los precios locales).
+/** Paquetes leídos del contrato V3 desplegado (getPackages,
+ *  v0.162): el dueño puede cambiar precios, añadir paquetes o
+ *  desactivarlos sin actualizar el juego y la tienda muestra
+ *  lo que diga la cadena. Null si el V3 no está configurado.
  *  Lanza si la lectura falla: con V3 activo no se vende a
  *  precios locales que podrían estar viejos. */
 export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
@@ -227,10 +225,9 @@ export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
 }
 
 /** Firma y envía el pago nativo en ETH Sepolia con la wallet
- *  de extensión del navegador: transferencia directa a la
- *  tesorería a los precios con descuento (v0.161; buyGold en
- *  el V3 cuando esté desplegado, que repartirá el 5% a quien
- *  refirió). Devuelve el hash. La confirmación
+ *  de extensión del navegador: buyGold en el contrato V3
+ *  desplegado (v0.162), que reparte el 5% a quien refirió.
+ *  Devuelve el hash. La confirmación
  *  explícita del jugador va antes (vista previa del juego) y
  *  la extensión muestra además la suya. */
 export async function payGoldPackage(

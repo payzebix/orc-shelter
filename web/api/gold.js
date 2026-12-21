@@ -1,5 +1,5 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.161).
+// (función serverless de Vercel, v0.162).
 //
 // v0.146 (orden del usuario 2026-12-21): fuera el login por
 // correo con wallet embebida y su límite de usuarios. La
@@ -21,16 +21,16 @@
 //   solo entonces registra la compra acreditable. Sin límite
 //   diario (v0.158). Paquetes con descuento desde v0.161
 //   (orden del usuario): 20 = 0,1, 110 = 0,5 (+10% extra) y
-//   240 = 1,0 ETH (+20% extra). El V2 desplegado
-//   (0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0, bloque
-//   74815013) tiene los precios viejos (0,55/1,2) grabados y
-//   ya no se usa para comprar; GhorzunGoldShopV3 con los
-//   precios nuevos está creado y probado pero SIN desplegar.
-//   Hasta desplegarlo, la compra es por transferencia directa
-//   verificable a la tesorería a los precios nuevos; una
-//   compra V2 anterior aún sin verificar se acredita a los
-//   precios viejos verificando su evento GoldPurchased y el
-//   reparto 95/5. Idempotente por hash.
+//   240 = 1,0 ETH (+20% extra). GhorzunGoldShopV3
+//   configurable está desplegado desde la v0.162
+//   (0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d, bloque
+//   74829256): la compra es buyGold y se acredita verificando
+//   su evento GoldPurchased contra el paquete en cadena, sin
+//   límite diario. El V2 desplegado tiene los precios viejos
+//   (0,55/1,2) grabados y ya no se usa para comprar; una
+//   compra anterior aún sin verificar (transferencia directa
+//   de la v0.161 o V2 a precios viejos) también se acredita.
+//   Idempotente por hash.
 // - confirmApplied { txHash }: la partida ya sumó el oro.
 // - syncBalance: libro mayor de oro en servidor (v0.134):
 //   compras verificadas suman; lo ganado jugando se acredita
@@ -65,12 +65,12 @@ const GOLD_CONFIG = {
   // se usa para comprar. V2 sin límites desplegado en Base
   // Sepolia (v0.159, bloque 74815013) con los precios viejos:
   // desde v0.161 solo acredita compras V2 anteriores aún sin
-  // verificar. V3 con precios con descuento creado y probado
-  // pero SIN desplegar: vacía = transferencia directa a la
-  // tesorería. Mismas direcciones que en gold-config.ts.
+  // verificar. V3 configurable desplegado en la v0.162
+  // (bloque 74829256): contrato activo de compra. Mismas
+  // direcciones que en gold-config.ts.
   legacyContractAddress: "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06",
   contractAddressV2: "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0",
-  contractAddressV3: "",
+  contractAddressV3: "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d",
   pricePerGoldEth: 0.005,
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1, bonusPct: 0 },
@@ -590,10 +590,10 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now()) {
     rpc("eth_getTransactionByHash", [txHash]),
     rpc("eth_getTransactionReceipt", [txHash]),
   ]);
-  // Destino manda (v0.161): tesorería = transferencia directa
-  // a los precios nuevos; V3 (cuando exista) = buyGold a los
-  // precios nuevos; V2 = compra anterior a los precios viejos
-  // (0,55/1,2) aún sin verificar.
+  // Destino manda (v0.162): V3 desplegado = buyGold a los
+  // precios en cadena; tesorería = transferencia directa
+  // anterior (v0.161) aún sin verificar; V2 = compra anterior
+  // a los precios viejos (0,55/1,2) aún sin verificar.
   if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
   const dest = lower(tx.to);
   let from;

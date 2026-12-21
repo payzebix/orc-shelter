@@ -1,4 +1,4 @@
-// Pruebas de verificación de pago ETH y sesión por wallet (v0.161, paquetes con descuento, transferencia directa y V2 antiguo).
+// Pruebas de verificación de pago ETH y sesión por wallet (v0.162, contrato V3 desplegado, transferencia directa anterior y V2 antiguo).
 // Uso: node api/gold.test.js  (sin red: fetch simulado)
 "use strict";
 const assert = require("node:assert");
@@ -21,11 +21,11 @@ assert.equal(GOLD_CONFIG.treasury, TREASURY);
 assert.equal(GOLD_CONFIG.chainId, 84532);
 assert.equal(GOLD_CONFIG.pricePerGoldEth, 0.005);
 // V1 desplegado con límites (ya no se usa), V2 desplegado
-// con precios viejos (v0.159, bloque 74815013) y V3 con
-// descuento creado y probado pero SIN desplegar (v0.161).
+// con precios viejos (v0.159, bloque 74815013) y V3
+// configurable desplegado (v0.162, bloque 74829256).
 assert.equal(GOLD_CONFIG.legacyContractAddress, "0x515F37Ba5e65E43b61201998B7EBbc279d0f0A06");
 assert.equal(GOLD_CONFIG.contractAddressV2, "0xa8D68015EAdbE0A1f3Fe8A05CbE2d934333e54b0");
-assert.equal(GOLD_CONFIG.contractAddressV3, "");
+assert.equal(GOLD_CONFIG.contractAddressV3, "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d");
 // Montos exactos en wei por paquete con descuento (v0.161):
 // 20 = 0,1, 110 = 0,5 (+10% extra), 240 = 1,0 ETH (+20%).
 assert.equal(ethWei(packageById("oro_20")), 100000000000000000n);
@@ -373,11 +373,12 @@ global.fetch = async (url, opts = {}) => {
   assert.equal(legacyV2.purchase.gold, 110);
   assert.equal(legacyV2.purchase.eth, 0.55);
 
-  // Paquete del contrato V3 configurable (v0.161): el dueño
-  // añadió el paquete 3 (500 oro = 1,8 ETH) sin actualizar el
-  // juego; el servidor lo lee de la cadena y acredita.
-  const CONTRACT_V3 = "0x3333333333333333333333333333333333333333";
-  GOLD_CONFIG.contractAddressV3 = CONTRACT_V3;
+  // Paquete del contrato V3 configurable desplegado (v0.162):
+  // el dueño añadió el paquete 3 (500 oro = 1,8 ETH) sin
+  // actualizar el juego; el servidor lo lee de la cadena y
+  // acredita verificando el evento GoldPurchased del V3.
+  const CONTRACT_V3 = "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d";
+  assert.equal(GOLD_CONFIG.contractAddressV3, CONTRACT_V3);
   const word3 = (n) => BigInt(n).toString(16).padStart(64, "0");
   const topicAddr3 = (a) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
   const paid3 = 1800000000000000000n;
@@ -404,7 +405,7 @@ global.fetch = async (url, opts = {}) => {
   });
   assert.equal(chainPkg.purchase.gold, 500);
   assert.equal(chainPkg.purchase.eth, 1.8);
-  GOLD_CONFIG.contractAddressV3 = "";
+  assert.equal(GOLD_CONFIG.contractAddressV3, "0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d");
 
   // Otra wallet: el pago simulado sale de USER.
   const HASH4 = "0x" + "56".repeat(32);
@@ -462,7 +463,7 @@ global.fetch = async (url, opts = {}) => {
   assert.ok(sync3.creditedEarned <= 26);
   assert.ok(sync3.clamp.hierro < 99999999);
 
-  console.log("OK gold.test.js: sesión por firma, transferencia directa con descuento y evento GoldPurchased del V2 antiguo verificados; compra acreditada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; SIN limite diario de compra en servidor");
+  console.log("OK gold.test.js: sesión por firma, evento GoldPurchased del V3 desplegado (paquete en cadena), transferencia directa anterior y V2 antiguo verificados; compra acreditada; monto/destino/remitente/calldata/revertido y hash repetido rechazados; historial USDC antiguo legacy; SIN limite diario de compra en servidor");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

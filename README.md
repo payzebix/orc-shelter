@@ -8,10 +8,12 @@ oro y referidos por dirección). Contratos de cobro y distribución en `contract
 Sepolia): V1 y V2 desplegados con precios viejos (ya no se
 usan para comprar) y GhorzunGoldShopV3 configurable por el
 dueño (precios ajustables, paquetes añadibles/editables/
-desactivables, reparto y tesorería ajustables) creado y
-probado sin desplegar (v0.161); hasta desplegarlo, la tienda
-de oro cobra por transferencia directa verificable a la
-tesorería con paquetes con descuento (20 = 0,1, 110 = 0,5,
+desactivables, reparto y tesorería ajustables) desplegado
+en la v0.162 en
+[`0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d`](https://sepolia.basescan.org/address/0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d)
+(bloque 74829256); la tienda de oro lee paquetes y precios
+del contrato y cobra con `buyGold` sin límite diario
+(paquetes iniciales con descuento: 20 = 0,1, 110 = 0,5,
 240 = 1,0 ETH).
 
 **Jugar:** https://orc-shelter.vercel.app (en teléfono, orientación horizontal)
