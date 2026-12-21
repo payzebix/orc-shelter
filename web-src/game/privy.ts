@@ -41,6 +41,19 @@
 // la vía SDK anterior). Restaurar = users/me (o refresco con
 // refresh_token si el acceso caducó), todo REST, sin CDN.
 //
+// CAUSA RAÍZ del «send_transaction_unavailable» al comprar oro
+// (2026-12-21, v0.135): el bundle SÍ exporta useSendTransaction
+// (verificado en el export final de privy-sdk-3.54.0-r2.js),
+// pero el proveedor solo se montaba para CREAR la wallet. Con
+// la wallet ya creada, ensureWallet() devolvía la sesión sin
+// montar el SDK y la firma esperaba 45 s a un puente que nunca
+// existió. Ahora abrir la tienda de oro prepara la firma en
+// segundo plano y sendEmbeddedTransaction monta el proveedor
+// (con reintentos que remontan de verdad) antes de firmar,
+// tenga o no wallet previa la cuenta. Si aun así la firma no
+// está disponible, el error es «signing_unavailable» y la UI
+// lo muestra en lenguaje simple, sin jerga interna.
+//
 // CAUSA RAÍZ del «privy_sdk_not_ready (45s)» en el teléfono
 // (2026-12-21, bundle mismo-dominio incluido): el adaptador de
 // almacenamiento del SDK guarda cada valor con JSON.stringify y
@@ -772,10 +785,12 @@ async function mountPrivySdk(): Promise<void> {
         } catch {
           createWallet = null;
         }
-        // Firmar el pago ETH al comprar oro (v0.123). Guardado
-        // igual que createWallet: un bundle viejo sin este hook
-        // deja sendTransaction en null y la compra avisa con el
-        // detalle real en vez de tumbar el proveedor.
+        // Firmar el pago ETH al comprar oro (v0.123): el
+        // bundle r2 exporta useSendTransaction y el hook
+        // devuelve {sendTransaction}. Guardado igual que
+        // createWallet: si algo falla, sendTransaction queda
+        // en null y la compra avisa en lenguaje simple en vez
+        // de tumbar el proveedor.
         let sendTransaction: SendTransactionFn | null = null;
         try {
           sendTransaction =
@@ -868,6 +883,96 @@ function waitForSdk(check: () => boolean, timeoutMs: number): Promise<boolean> {
   });
 }
 
+/** ¿El puente del SDK ya sirve para lo que se pide? */
+function sdkBridgeReady(needSendTransaction: boolean): boolean {
+  return (
+    sdkBridge.ready &&
+    sdkBridge.authenticated &&
+    (!needSendTransaction || !!sdkBridge.sendTransaction)
+  );
+}
+
+let sdkBridgePromise: Promise<void> | null = null;
+
+/** Monta el proveedor del SDK y espera a que esté listo y
+ *  autenticado (y, si se pide, con sendTransaction del hook
+ *  useSendTransaction ya en el puente). Es LA vía de firma
+ *  real del bundle 3.54.0-r2: su export final incluye
+ *  useSendTransaction y el hook devuelve {sendTransaction}.
+ *  Antes solo se montaba para crear la wallet, así que una
+ *  cuenta con wallet previa nunca llegaba a firmar (v0.135).
+ *  Reintenta remontando el proveedor de verdad; un montaje
+ *  viejo sin sesión o con error se descarta al instante en
+ *  vez de esperar el timeout entero. Llamadas simultáneas
+ *  (preparar al abrir la tienda + firmar) comparten espera. */
+function ensureSdkBridge(options: {
+  needSendTransaction?: boolean;
+  attempts?: number;
+} = {}): Promise<void> {
+  const needSend = options.needSendTransaction === true;
+  if (sdkBridgeReady(needSend)) return Promise.resolve();
+  if (sdkBridgePromise) return sdkBridgePromise;
+  const attempts = Math.max(1, options.attempts ?? 3);
+  sdkBridgePromise = (async () => {
+    let lastError = "";
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        if (sdkBridgeReady(needSend)) return;
+        // Montaje inservible (error, o listo sin sesión porque
+        // se montó antes del login): remontar desde cero ya.
+        if (
+          attempt > 1 ||
+          sdkBridge.mountError ||
+          (sdkRoot && sdkBridge.ready && !sdkBridge.authenticated)
+        )
+          resetPrivySdk();
+        // Token fresco + espejo en el formato exacto del SDK
+        // antes de montar (teléfonos con el espejo crudo
+        // anterior: el proveedor moría en JSON.parse).
+        await getPrivyAccessToken().catch(() => null);
+        if (!tokens) tokens = loadTokens();
+        if (tokens) syncSdkStorage(tokens, state.session?.userId);
+        await mountPrivySdk();
+        const ready = await waitForSdk(
+          () => sdkBridgeReady(needSend) || !!sdkBridge.mountError,
+          45_000,
+        );
+        if (sdkBridge.mountError)
+          throw new Error(`provider_failed: ${sdkBridge.mountError}`);
+        if (!ready || !sdkBridgeReady(needSend))
+          throw new Error(
+            `privy_sdk_not_ready (45s timeout, ready=${sdkBridge.ready} authenticated=${sdkBridge.authenticated} send=${!!sdkBridge.sendTransaction})`,
+          );
+        return;
+      } catch (error) {
+        lastError = privyErrorDetail(error);
+        if (attempt < attempts)
+          await new Promise((r) => window.setTimeout(r, 2_000 * attempt));
+      }
+    }
+    throw new Error(lastError || "privy_sdk_not_ready");
+  })();
+  sdkBridgePromise.catch(() => undefined).finally(() => {
+    sdkBridgePromise = null;
+  });
+  return sdkBridgePromise;
+}
+
+/** Prepara la firma en segundo plano (al abrir la tienda de
+ *  oro): descarga el bundle y monta el proveedor para que al
+ *  confirmar la compra Privy pida la firma sin esperas. No
+ *  firma nada ni muestra modal; si falla, la compra lo
+ *  reintenta al confirmar y avisa en lenguaje simple. */
+export async function prepareEmbeddedSigning(): Promise<boolean> {
+  if (!state.session?.address) return false;
+  try {
+    await ensureSdkBridge({ needSendTransaction: true, attempts: 2 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 let walletPromise: Promise<PrivySession> | null = null;
 
 /** Garantiza la wallet embebida tras el login, en segundo plano.
@@ -886,23 +991,9 @@ export function ensureWallet(): Promise<PrivySession> {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         if (attempt > 1) resetPrivySdk();
-        // Reparar el espejo de sesión en el formato del SDK
-        // antes de montarlo (teléfonos con el espejo crudo
-        // anterior: el proveedor moría en JSON.parse y nunca
-        // llegaba a ready+authenticated).
-        if (!tokens) tokens = loadTokens();
-        if (tokens) syncSdkStorage(tokens, state.session?.userId);
-        await mountPrivySdk();
-        const ready = await waitForSdk(
-          () => (sdkBridge.ready && sdkBridge.authenticated) || !!sdkBridge.mountError,
-          45_000,
-        );
-        if (sdkBridge.mountError)
-          throw new Error(`provider_failed: ${sdkBridge.mountError}`);
-        if (!ready)
-          throw new Error(
-            `privy_sdk_not_ready (45s timeout, ready=${sdkBridge.ready} authenticated=${sdkBridge.authenticated})`,
-          );
+        // Montar el proveedor (token fresco + espejo en el
+        // formato del SDK) y esperar ready+authenticated.
+        await ensureSdkBridge({ attempts: 1 });
         // Margen por si createOnLogin está en curso.
         await waitForSdk(() => !!sdkBridge.address, 8_000);
         if (!sdkBridge.address) {
@@ -955,30 +1046,40 @@ export async function sendEmbeddedTransaction(input: {
   chainId: number;
   address: string;
 }): Promise<string> {
-  const session = await ensureWallet();
+  const session = await ensureWallet().catch(() => {
+    throw new Error("signing_unavailable");
+  });
   const address = input.address || session.address;
-  if (!address) throw new Error("wallet_not_created (sin dirección)");
+  if (!address) throw new Error("signing_unavailable");
   if (
     session.address &&
     address.toLowerCase() !== session.address.toLowerCase()
   )
-    throw new Error("wallet_mismatch (la wallet de la sesión es otra)");
-  const ready = await waitForSdk(
-    () =>
-      (sdkBridge.ready && sdkBridge.authenticated && !!sdkBridge.sendTransaction) ||
-      !!sdkBridge.mountError,
-    45_000,
-  );
-  if (sdkBridge.mountError)
-    throw new Error(`provider_failed: ${sdkBridge.mountError}`);
-  if (!ready || !sdkBridge.sendTransaction)
-    throw new Error(
-      "send_transaction_unavailable (el bundle de Privy cargado no expone useSendTransaction; actualiza el juego)",
+    throw new Error("signing_unavailable");
+  // Montar el proveedor AUNQUE la wallet ya exista (v0.135:
+  // sin esto el puente de firma nunca aparecía en cuentas con
+  // wallet previa). Si tras los reintentos la firma no está
+  // disponible, error interno corto que la UI traduce a
+  // lenguaje simple; el detalle real queda en consola.
+  try {
+    await ensureSdkBridge({ needSendTransaction: true, attempts: 3 });
+  } catch (error) {
+    console.warn("Ghorzun: firma no disponible:", privyErrorDetail(error));
+    throw new Error("signing_unavailable");
+  }
+  if (!sdkBridge.sendTransaction) throw new Error("signing_unavailable");
+  let result: { hash: string };
+  try {
+    result = await sdkBridge.sendTransaction(
+      { to: input.to, data: input.data, chainId: input.chainId, value: input.value ?? 0n },
+      { address },
     );
-  const result = await sdkBridge.sendTransaction(
-    { to: input.to, data: input.data, chainId: input.chainId, value: input.value ?? 0n },
-    { address },
-  );
+  } catch (error) {
+    const detail = privyErrorDetail(error);
+    if (/reject|denied|cancel/i.test(detail))
+      throw new Error("signing_rejected");
+    throw error instanceof Error ? error : new Error(detail);
+  }
   const hash = typeof result?.hash === "string" ? result.hash : "";
   if (!/^0x[0-9a-fA-F]{64}$/.test(hash))
     throw new Error(`bad_tx_hash: ${String(result?.hash ?? "")}`);

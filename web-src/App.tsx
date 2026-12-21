@@ -84,7 +84,8 @@ type Lang, type Settings,
 import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
 import {
-  disconnectPrivy, ensureWallet, getPrivyAccessToken, isPrivyConfigured, sendPrivyCode,
+  disconnectPrivy, ensureWallet, getPrivyAccessToken, isPrivyConfigured,
+  prepareEmbeddedSigning, sendPrivyCode,
   shortAddress, startPrivy, storedPrivySession, subscribePrivyAuth,
   verifyPrivyCode, type PrivyAuthState, type PrivySession,
 } from "./game/privy";
@@ -4148,6 +4149,14 @@ function GoldShopSheet({
     void loadBalances();
   }, [loadBalances]);
 
+  // Preparar la firma al abrir la tienda (v0.135): monta el
+  // proveedor de Privy en segundo plano aunque la wallet ya
+  // exista, para que al confirmar aparezca su modal de firma
+  // sin esperas. No firma ni cobra nada.
+  useEffect(() => {
+    if (walletAddress) void prepareEmbeddedSigning();
+  }, [walletAddress]);
+
   const fail = (message: string, hash?: string | null) => {
     setError(message);
     setErrorHash(hash ?? null);
@@ -4239,18 +4248,26 @@ function GoldShopSheet({
       // Rechazo del servidor por límite diario: aviso claro en el
       // idioma del juego (no se acreditó nada), con el hash.
       fail(
-        message.startsWith("daily_limit")
-          ? t(lang, "buyGoldDailyLimitWarn", {
-              time: fmtCountdown(resetInMs / 1000),
-            })
-          : message.startsWith("daily_cap")
-            ? t(lang, "buyGoldDailyCapWarn", {
-                bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
-                time: fmtCountdown(resetInMs / 1000),
-              })
-            : message.startsWith("tx_too_old")
-              ? t(lang, "buyGoldTxTooOld")
-              : message,
+        // Firma no disponible / cancelada: lenguaje simple,
+        // sin códigos internos (v0.135).
+        message.startsWith("signing_unavailable")
+          ? t(lang, "buyGoldSigningUnavailable")
+          : message.startsWith("signing_rejected")
+            ? t(lang, "buyGoldSigningRejected")
+            : message.startsWith("bad_tx_hash")
+              ? t(lang, "buyGoldSigningFailed")
+              : message.startsWith("daily_limit")
+                ? t(lang, "buyGoldDailyLimitWarn", {
+                    time: fmtCountdown(resetInMs / 1000),
+                  })
+                : message.startsWith("daily_cap")
+                  ? t(lang, "buyGoldDailyCapWarn", {
+                      bought: boughtGoldToday, cap: DAILY_GOLD_CAP,
+                      time: fmtCountdown(resetInMs / 1000),
+                    })
+                  : message.startsWith("tx_too_old")
+                    ? t(lang, "buyGoldTxTooOld")
+                    : message,
         txHash || null,
       );
       onRefreshHistory();
@@ -5014,6 +5031,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "14:25",
+    title: { es: "v0.135 — Compra de oro corregida", en: "v0.135 — Gold purchase fixed" },
+    body: {
+      es: "La firma de la compra de oro ya funciona con tu wallet. Si algo falla, el aviso será claro y no se cobra nada.",
+      en: "Signing a gold purchase now works with your wallet. If anything fails, the notice will be clear and nothing is charged.",
+    },
+  },
   {
     date: "2026-12-21", time: "14:14",
     title: { es: "v0.134 — Economía segura y justa", en: "v0.134 — Safe, fair economy" },
