@@ -111,8 +111,10 @@ class GameAudio {
     return this.battle;
   }
 
-  /** Sonido de ataque único por tipo de enemigo. */
-  playEnemy(type: string) {
+  /** Sonido de ataque único por tipo de enemigo; el nivel 2
+   *  añade un golpe grave y el JEFE (nivel 3) rugido y tambores
+   *  de guerra propios sobre el sonido de su tipo. */
+  playEnemy(type: string, level: 1 | 2 | 3 = 1) {
     if (!this.ctx || !this.sfxGain || this.settings.muted || this.settings.sfx <= 0) return;
     if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => undefined);
     const now = this.ctx.currentTime;
@@ -153,6 +155,62 @@ class GameAudio {
         break;
       default:
         this.tone(now, 220, 0.2, "sawtooth", 0.10, dest, 160);
+    }
+    if (level === 2) {
+      this.tone(now, 98, 0.28, "sine", 0.16, dest, 55);
+      this.noiseBurst(now, 0.18, 0.08, "lowpass", 420, 160);
+    } else if (level === 3) {
+      // JEFE: rugido grave largo + tres tambores de guerra.
+      this.tone(now, 65, 0.9, "sawtooth", 0.24, dest, 41);
+      this.tone(now + 0.06, 98, 0.7, "square", 0.12, dest, 62);
+      this.noiseBurst(now, 0.8, 0.16, "lowpass", 380, 110);
+      [0, 0.22, 0.44].forEach((off) => {
+        this.tone(now + off, 74, 0.24, "sine", 0.26, dest, 40);
+        this.noiseBurst(now + off, 0.1, 0.1, "lowpass", 300, 120);
+      });
+    }
+  }
+
+  /** Sonido del ataque especial (cada 4º golpe), distinto por
+   *  tipo y más grave/fuerte según el nivel; el JEFE suma tambor. */
+  playEnemyAttack(type: string, level: 1 | 2 | 3 = 1) {
+    if (!this.ctx || !this.sfxGain || this.settings.muted || this.settings.sfx <= 0) return;
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => undefined);
+    const now = this.ctx.currentTime;
+    const dest = this.sfxGain;
+    const deep = level === 3 ? 0.6 : level === 2 ? 0.8 : 1;
+    switch (type) {
+      case "incendio":
+        this.noiseBurst(now, 0.7, 0.24, "bandpass", 400 * deep, 3200);
+        this.noiseBurst(now + 0.12, 0.5, 0.14, "highpass", 2800);
+        break;
+      case "aranas":
+        for (let i = 0; i < 10; i++) this.noiseBurst(now + i * 0.035, 0.03, 0.1, "highpass", 4200);
+        this.tone(now + 0.05, 1100 * deep, 0.3, "sine", 0.08, dest, 500);
+        break;
+      case "rata":
+        [0, 0.09, 0.18].forEach((off) =>
+          this.tone(now + off, 2800 * deep, 0.07, "sine", 0.1, dest, 1900));
+        break;
+      case "goblin":
+        [1320, 990, 1320, 1760].forEach((f, i) =>
+          this.tone(now + i * 0.06, f * deep, 0.08, "square", 0.08, dest, f * 0.9));
+        if (level === 3) this.noiseBurst(now + 0.1, 0.5, 0.26, "lowpass", 600, 90);
+        break;
+      case "murcielago":
+        this.tone(now, 5200 * deep, 0.35, "sine", 0.09, dest, 1400);
+        this.noiseBurst(now + 0.05, 0.25, 0.08, "bandpass", 1200, 500);
+        break;
+      case "troll":
+        this.tone(now, 58 * deep + 20, 0.6, "sine", 0.3, dest, 36);
+        this.noiseBurst(now, 0.45, 0.2, "lowpass", 420, 90);
+        break;
+      default:
+        this.tone(now, 220 * deep, 0.25, "sawtooth", 0.12, dest, 140);
+    }
+    if (level === 3) {
+      this.tone(now, 74, 0.3, "sine", 0.26, dest, 40);
+      this.tone(now + 0.24, 74, 0.3, "sine", 0.22, dest, 40);
     }
   }
 

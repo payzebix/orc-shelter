@@ -477,7 +477,86 @@
     },
     "arrival": "entra caminando y baja/sube por las escaleras hasta la sala; el combate y el plazo empiezan al llegar",
     "hits": "golpea a un defensor cada ~1.2s (rota), dano flotante sobre el orco y barra de vida de cada defensor; dano total/s = attack",
-    "balance_note": "2026-12-21: ataque base +50% y escala mas dura (con defensores 8-16s e hiere); dano a sala sin defensores x0.8 con tope 40% vida max por incidente (un incidente ignorado no arruina)"
+    "balance_note": "2026-12-21: ataque base +50% y escala mas dura (con defensores 8-16s e hiere); dano a sala sin defensores x0.8 con tope 40% vida max por incidente (un incidente ignorado no arruina)",
+    "levels": {
+      "1": {
+        "hp_mult": 1,
+        "ataque_mult": 1,
+        "botin_mult": 1,
+        "plazo_mult": 1,
+        "tope_sala_frac": 0.4,
+        "area_frac": 0
+      },
+      "2": {
+        "hp_mult": 2,
+        "ataque_mult": 1.6,
+        "botin_mult": 2,
+        "plazo_mult": 1.25,
+        "tope_sala_frac": 0.4,
+        "area_frac": 0,
+        "desbloqueo": "7+ salas u 10+ orcos",
+        "prob_max": 0.45
+      },
+      "3": {
+        "hp_mult": 4,
+        "ataque_mult": 2.5,
+        "botin_mult": 4,
+        "plazo_mult": 1.75,
+        "tope_sala_frac": 0.7,
+        "tope_vecina_frac": 0.4,
+        "area_frac": 0.5,
+        "desbloqueo": "12+ salas y 16+ orcos",
+        "prob_max": 0.18,
+        "area": "sala objetivo y vecinas (izq/der/arriba/abajo); defensores vecinos tambien golpean al jefe"
+      },
+      "probabilidad": "poder = salas + 0.5*orcos + 1.5*nivel_jugador; p2 = min(0.45, max(0.08, (poder-10)/60)) si 7+ salas u 10+ orcos; p3 = min(0.18, max(0.03, (poder-28)/120)) si 12+ salas y 16+ orcos",
+      "especial_cada_golpes": 4
+    },
+    "attacks": {
+      "incendio": {
+        "1": "Quemadura: golpe + 30% extra en 3s (DoT)",
+        "2": "Llamarada: todos los defensores al 45%",
+        "3": "Infierno: defensores sala+vecinas al 40%, area a salas x2"
+      },
+      "aranas": {
+        "1": "Mordida: golpe normal",
+        "2": "Veneno: golpe + 50% extra en 4s (DoT)",
+        "3": "Red: inmoviliza un defensor 4s + area"
+      },
+      "rata": {
+        "1": "Mordida rapida: 2x55%",
+        "2": "Embestida: 180% + aturde 1.5s",
+        "3": "Jauria: todos los defensores al 35% + area"
+      },
+      "goblin": {
+        "1": "Punalada: 25% critico x2",
+        "2": "Robo: roba 2+0.5*ataque oro (max 15), recuperable al vencer",
+        "3": "Bomba: defensores al 50%, sala objetivo 150% del area"
+      },
+      "murcielago": {
+        "1": "Chillido: golpe + aturde 0.9s",
+        "2": "Drenaje: se cura el dano hecho",
+        "3": "Enjambre: vecinas al 75%, se cura mitad del dano"
+      },
+      "troll": {
+        "1": "Garrotazo: 130%",
+        "2": "Golpe sismico: aturde 2s + sala 30%",
+        "3": "Terremoto: defensores 50%, salas objetivo+vecinas 100% del area"
+      }
+    },
+    "simulacion": {
+      "escenarios": "temprana 5 salas/8 orcos/nvJug3/FUE5; media 10/20/8/FUE9; avanzada 19/61/26/FUE15; 4 defensores con hacha, contra JEFE +8 vecinos",
+      "avanzada_troll": {
+        "nv1": "hp 2335, muerte 22s, dano/def 55, botin 1022",
+        "nv2": "hp 4670, muerte 45s, dano/def 175, botin 2044",
+        "nv3_jefe": "hp 9341, muerte 30s con vecinos, dano/def 182, botin 4087"
+      },
+      "media_goblin": {
+        "nv1": "hp 483, muerte 7s, dano/def 6, botin 239",
+        "nv2": "hp 965, muerte 14s, dano/def 19, botin 478"
+      },
+      "tabla_completa": "/docs seccion Enemigos (calculada desde ENEMIES/ENEMY_LEVELS)"
+    }
   },
   "missions": {
     "daily": {

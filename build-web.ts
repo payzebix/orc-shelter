@@ -27,7 +27,7 @@ import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_mod
 import {
   BUILD_COST_GROWTH, BUILD_ORDER, CAJA_SORPRESA_EV, CAJA_SORPRESA_TABLE,
   CANDIDATE_TTL_MS, CONSUMPTION, DAILY_MISSIONS,
-  DEMOLISH_REFUND, ENEMIES, ENERGY_PER_LEVEL, GRID_COLS, GRID_ROWS, MARKET_BASE,
+  DEMOLISH_REFUND, ENEMIES, ENEMY_ATTACKS, ENEMY_LEVELS, ENEMY_SPECIAL_EVERY, ENERGY_PER_LEVEL, GRID_COLS, GRID_ROWS, MARKET_BASE,
   MARKET_FLUCTUATION, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, OFFLINE_CAP_MIN, ORC_XP_PER_MIN,
   OFFLINE_RATE, ORC_MAX_LEVEL, OVERFLOW_GOLD_RATE, PRICE_MULT, PROD_MULT, RADIO_THRESHOLD, RARE_ITEM_IDS,
   REBUILD_COST, REFERRAL_RATE, REFERRAL_WELCOME_GOLD_MAX, REFERRAL_WELCOME_GOLD_MIN,
@@ -36,7 +36,7 @@ import {
   START, STATS, STAT_CAP, STORAGE_BASE, STORAGE_PER_LEVEL, TOTAL_CELLS,
   TRAIN_TABLE, TRAIN_TIME_MIN,
   UPGRADE_COST_MULT, UPGRADE_PROD_MULT, WEEKLY_MISSIONS, cocinaWaterPerWorker,
-  derived, forjaMineralPerWorker, levelPointsRequired, newGame,
+  derived, enemyLevelChances, forjaMineralPerWorker, levelPointsRequired, newGame,
   trainCostFactor, trainCostForSkill, trainDurationMin, xpForLevel,
   type EnemyType, type RoomType,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/engine.ts";
@@ -793,6 +793,72 @@ function docsBody(lang: Lang): string {
     table(
       [T(lang, "Enemy (base stats)", "Enemigo (stats base)"), T(lang, "Health", "Vida"), T(lang, "Attack", "Ataque"), T(lang, "Loot (gold)", "Botín (oro)"), T(lang, "Deadline", "Plazo"), T(lang, "Appears from", "Aparece desde"), T(lang, "Weight", "Peso")],
       enemyRows),
+    `<h3>${T(lang, "Difficulty levels (since 2026-12-21)", "Niveles de dificultad (desde el 2026-12-21)")}</h3>`,
+    p(T(lang,
+      `Every enemy also rolls a <b>difficulty level</b> based on your progress (rooms, orcs and player level). Early on everything is <b>level 1</b>. From <b>7+ rooms or 10+ orcs</b> the <b>LV2 elite</b> appears (bigger, darker, red mark; chance grows with progress up to ~45%). From <b>12+ rooms and 16+ orcs</b> the <b>LV3 BOSS</b> of each type can appear (up to ~18%): much bigger sprite with golden crown, pulsing aura, glowing eyes and its own roar-and-drums sound. The invasion banner and the enemy health bar show the level (e.g. TROLL LV3 BOSS). A <b>BOSS attacks in an area</b>: every hit also damages the <b>target room even with defenders inside</b> (half the hit) and the <b>neighboring rooms</b> (left/right/up/down, marked in red) — one defender in each neighbor if present, or the room itself if empty. In exchange, <b>orcs in neighboring rooms can also hit the boss</b>: keeping the neighbors staffed is how you bring it down. Per-incident room-damage caps: level 1/2 and boss neighbors ${fmt(lang, ENEMY_LEVELS[1].roomCapFrac * 100, 0)}% of the room's max health; a boss's target room ${fmt(lang, ENEMY_LEVELS[3].roomCapFrac * 100, 0)}% — an ignored boss can ruin an already damaged room, but not a healthy one in a single incident.`,
+      `Cada enemigo además tira un <b>nivel de dificultad</b> según tu avance (salas, orcos y nivel de jugador). Al principio todo es <b>nivel 1</b>. Desde <b>7+ salas u 10+ orcos</b> aparece el <b>NV2 élite</b> (más grande, oscuro, marca roja; su probabilidad crece con el avance hasta ~45%). Desde <b>12+ salas y 16+ orcos</b> puede salir el <b>NV3 JEFE</b> de cada tipo (hasta ~18%): sprite mucho más grande con corona dorada, aura pulsante, ojos brillantes y sonido propio de rugido y tambores. La banda de invasión y la barra de vida del enemigo muestran el nivel (p. ej. TROLL NV3 JEFE). El <b>JEFE ataca en área</b>: cada golpe daña también la <b>sala objetivo aunque tenga defensores</b> (mitad del golpe) y las <b>salas vecinas</b> (izquierda/derecha/arriba/abajo, marcadas en rojo): a un defensor de cada vecina si lo hay, o a la sala misma si está vacía. A cambio, <b>los orcos de las salas vecinas también pueden golpear al jefe</b>: tener las vecinas con orcos es la forma de tumbarlo. Topes de daño a sala por incidente: nivel 1/2 y vecinas del jefe ${fmt(lang, ENEMY_LEVELS[1].roomCapFrac * 100, 0)}% de la vida máxima de la sala; la sala objetivo de un jefe ${fmt(lang, ENEMY_LEVELS[3].roomCapFrac * 100, 0)}%: un jefe ignorado puede arruinar una sala ya dañada, pero no una sana en un solo incidente.`)),
+    table(
+      [T(lang, "Level", "Nivel"), T(lang, "Health", "Vida"), T(lang, "Attack", "Ataque"), T(lang, "Loot", "Botín"), T(lang, "Deadline", "Plazo"), T(lang, "Room cap", "Tope a sala"), T(lang, "Area", "Área")],
+      ([1, 2, 3] as const).map((lv) => {
+        const L = ENEMY_LEVELS[lv];
+        return [
+          lv === 3 ? T(lang, "<b>LV3 BOSS</b>", "<b>NV3 JEFE</b>") : lv === 2 ? T(lang, "LV2 elite", "NV2 élite") : T(lang, "Level 1", "Nivel 1"),
+          `×${fmt(lang, L.hpMult)}`, `×${fmt(lang, L.attackMult)}`, `×${fmt(lang, L.rewardMult)}`,
+          `×${fmt(lang, L.deadlineMult)}`, `${fmt(lang, L.roomCapFrac * 100, 0)}%`,
+          L.areaFrac > 0 ? T(lang, `Neighbors at ${fmt(lang, L.areaFrac * 100, 0)}% of the hit`, `Vecinas al ${fmt(lang, L.areaFrac * 100, 0)}% del golpe`) : "—",
+        ];
+      })),
+    `<h3>${T(lang, "Special attack per type and level", "Ataque especial por tipo y nivel")}</h3>`,
+    p(T(lang,
+      `Every ${fmt(lang, ENEMY_SPECIAL_EVERY, 0)}th hit is the enemy's <b>named special attack</b> for its type and level: the banner shows its name as it lands, with its own animation burst, floating name and sound. Percentages are of that enemy's normal hit. Appearance also changes per level: LV2 is bigger, darker and gains extra traits (spikes, scars, glowing eyes, more flames or swarm members); the LV3 BOSS is much bigger with crown/horns, a special palette, entrance ring and type-specific pieces (pack rats, bomb, egg sac, mini bats, glowing runes, blue-white fire core).`,
+      `Cada ${fmt(lang, ENEMY_SPECIAL_EVERY, 0)}º golpe es el <b>ataque especial con nombre</b> de su tipo y nivel: la banda muestra su nombre al caer, con su estallido de animación, nombre flotante y sonido propios. Los porcentajes son sobre el golpe normal de ese enemigo. El aspecto también cambia por nivel: el NV2 es más grande, oscuro y gana rasgos extra (pinchos, cicatrices, ojos brillantes, más llamas o miembros del enjambre); el NV3 JEFE es mucho más grande con corona/cuernos, paleta especial, anillo de entrada y piezas propias de su tipo (jauría, bomba, saco de huevos, mini murciélagos, runas brillantes, núcleo de fuego blanco-azul).`)),
+    table(
+      [T(lang, "Enemy", "Enemigo"), T(lang, "Level 1", "Nivel 1"), T(lang, "LV2 elite", "NV2 élite"), T(lang, "LV3 BOSS", "NV3 JEFE")],
+      (Object.keys(ENEMIES) as EnemyType[]).map((type) => [
+        `<b>${esc(enemyName(lang, type).replaceAll("!", "").replaceAll("¡", ""))}</b>`,
+        ...([1, 2, 3] as const).map((lv) =>
+          `<b>${esc(ENEMY_ATTACKS[type][lv].name[lang])}</b>: ${esc(ENEMY_ATTACKS[type][lv].desc[lang])}`),
+      ])),
+    p(T(lang,
+      `Chance by progress (power = rooms + 0.5 × orcs + 1.5 × player level): mid game (10 rooms, 20 orcs, player lv8) LV2 ${fmt(lang, enemyLevelChances(10, 20, 8).p2 * 100, 0)}%, BOSS ${fmt(lang, enemyLevelChances(10, 20, 8).p3 * 100, 0)}%; late game (19 rooms, 61 orcs, player lv26) LV2 ${fmt(lang, enemyLevelChances(19, 61, 26).p2 * 100, 0)}%, BOSS ${fmt(lang, enemyLevelChances(19, 61, 26).p3 * 100, 0)}%. Simulated kill time and damage per defender (4 defenders with axe; against a BOSS, 8 more orcs in neighboring rooms also hit it):`,
+      `Probabilidad según avance (poder = salas + 0,5 × orcos + 1,5 × nivel de jugador): partida media (10 salas, 20 orcos, jugador nv8) NV2 ${fmt(lang, enemyLevelChances(10, 20, 8).p2 * 100, 0)}%, JEFE ${fmt(lang, enemyLevelChances(10, 20, 8).p3 * 100, 0)}%; partida avanzada (19 salas, 61 orcos, jugador nv26) NV2 ${fmt(lang, enemyLevelChances(19, 61, 26).p2 * 100, 0)}%, JEFE ${fmt(lang, enemyLevelChances(19, 61, 26).p3 * 100, 0)}%. Tiempo de muerte y daño por defensor simulados (4 defensores con hacha; contra un JEFE, 8 orcos más de las salas vecinas también lo golpean):`)),
+    table(
+      [T(lang, "Scenario", "Escenario"), T(lang, "Enemy", "Enemigo"), T(lang, "Health", "Vida"), T(lang, "Kill time", "Tiempo de muerte"), T(lang, "Damage/defender", "Daño/defensor"), T(lang, "Loot", "Botín")],
+      (() => {
+        const scenarios = [
+          { label: T(lang, "Early (5 rooms, 8 orcs)", "Temprana (5 salas, 8 orcos)"), rooms: 5, pop: 8, maxOrc: 5, fue: 5, nDef: 0 },
+          { label: T(lang, "Mid (10 rooms, 20 orcs)", "Media (10 salas, 20 orcos)"), rooms: 10, pop: 20, maxOrc: 12, fue: 9, nDef: 4 },
+          { label: T(lang, "Late (19 rooms, 61 orcs)", "Avanzada (19 salas, 61 orcos)"), rooms: 19, pop: 61, maxOrc: 25, fue: 15, nDef: 8 },
+        ];
+        const rows: string[][] = [];
+        for (const sc of scenarios) {
+          const scale = 1 + sc.rooms * 0.1 + sc.pop * 0.06 + sc.maxOrc * 0.05;
+          const dpsOrc = (4 + sc.fue * 1.3) / 0.9;
+          for (const type of Object.keys(ENEMIES) as EnemyType[]) {
+            const e = ENEMIES[type];
+            if (sc.rooms < e.minRooms || sc.pop < e.minPop) continue;
+            for (const lv of [1, 2, 3] as const) {
+              const ch = enemyLevelChances(sc.rooms, sc.pop, sc.rooms >= 19 ? 26 : sc.rooms >= 10 ? 8 : 3);
+              if (lv === 2 && ch.p2 === 0) continue;
+              if (lv === 3 && ch.p3 === 0) continue;
+              const L = ENEMY_LEVELS[lv];
+              const hp = Math.round(e.hp * scale * L.hpMult);
+              const atk = e.attack * (1.2 + scale * 0.45) * L.attackMult;
+              const attackers = 4 + (lv === 3 ? sc.nDef : 0);
+              const ttk = hp / (dpsOrc * attackers);
+              rows.push([
+                sc.label,
+                `${esc(enemyName(lang, type).replaceAll("!", "").replaceAll("¡", ""))} ${lv === 3 ? T(lang, "LV3 BOSS", "NV3 JEFE") : lv === 2 ? "NV2" : "NV1"}`,
+                fmt(lang, hp, 0),
+                `${fmt(lang, ttk, 0)}s / ${fmt(lang, e.deadlineSec * L.deadlineMult, 0)}s`,
+                fmt(lang, atk * ttk / 4, 0),
+                fmt(lang, Math.round(e.reward * (0.85 + scale * 0.3) * L.rewardMult), 0),
+              ]);
+            }
+          }
+        }
+        return rows;
+      })()),
     p(T(lang,
       `Base stats scale with your progress: <b>scale = 1 + 0.10 × rooms + 0.06 × orcs + 0.05 × highest orc level</b>. Health = base × scale; attack = base × (1.2 + 0.45 × scale); loot = base × (0.85 + 0.3 × scale) + 2 × defenders' total ${stat("SUE")} + 0–20 random. (Hardened on 2026-12-21: with defenders the fight now lasts about 8–16 s and truly wounds — a Troll leaves roughly 18 damage on each of 4 defenders — instead of melting in 6–12 s.) The weight is its relative chance among the enemies currently unlocked. If the deadline runs out, the enemy steals 15% of your food and 10% of your gold and the tribe loses 8 happiness.`,
       `Los stats base escalan con tu progreso: <b>escala = 1 + 0,10 × salas + 0,06 × orcos + 0,05 × nivel del orco más alto</b>. Vida = base × escala; ataque = base × (1,2 + 0,45 × escala); botín = base × (0,85 + 0,3 × escala) + 2 × ${stat("SUE")} total de los defensores + 0–20 al azar. (Endurecido el 2026-12-21: con defensores el combate dura ahora unos 8–16 s y hiere de verdad —un Troll deja unos 18 de daño a cada uno de 4 defensores— en vez de derretirse en 6–12 s.) El peso es su probabilidad relativa entre los enemigos desbloqueados. Si vence el plazo, el enemigo roba el 15% de tu comida y el 10% de tu oro y la tribu pierde 8 de felicidad.`)),

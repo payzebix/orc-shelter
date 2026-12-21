@@ -2929,7 +2929,7 @@ export function rockScene(seed: number): string {
 // Sprites pixel propios por tipo de enemigo (64x56, 4 frames de ataque),
 // con contorno oscuro chunky como los orcos.
 
-function drawEnemy(c: Ctx, type: EnemyType, frame: number) {
+function drawEnemy(c: Ctx, type: EnemyType, frame: number, level: 1 | 2 | 3 = 1) {
   const f = ((frame % 4) + 4) % 4;
   const bob = [0, 1, 2, 1][f] ?? 0;
   const lunge = f === 2 ? -3 : 0; // embiste hacia los orcos (izquierda)
@@ -3196,27 +3196,173 @@ function drawEnemy(c: Ctx, type: EnemyType, frame: number) {
       break;
     }
   }
+  if (level === 2 || level === 3) drawEnemyTraits(c, type, level, f, bob, lunge);
 }
 
-export function enemySpriteCanvas(type: EnemyType, frame: number): HTMLCanvasElement {
+/** Rasgos visuales por nivel (orden del usuario 2026-12-21): el
+ *  NV2 es más oscuro/intenso con rasgos extra y el JEFE lleva
+ *  corona/cuernos y elementos propios de su tipo. No es solo
+ *  escalar el sprite base: cada tipo gana piezas distintas. */
+function drawEnemyTraits(
+  c: Ctx, type: EnemyType, level: 2 | 3, f: number, bob: number, lunge: number,
+) {
+  const boss = level === 3;
+  const crown = (cx: number, topY: number, w: number) => {
+    R(c, cx - w / 2, topY + w * 0.22, w, w * 0.2, "#ffcd3b");
+    for (let i = 0; i < 3; i++) {
+      const sx = cx - w / 2 + (w / 3) * i + w * 0.04;
+      tri(c, sx, topY - w * 0.05, w * 0.2, w * 0.3, "#ffcd3b", false);
+      R(c, sx + w * 0.06, topY + w * 0.24, 3, 3, i === 1 ? "#e03a2e" : "#5ce1ff");
+    }
+  };
+  switch (type) {
+    case "incendio": {
+      // NV2: llamas laterales extra y punta azul; JEFE: núcleo
+      // blanco-azul, corona de llamas doradas y anillo de brasas.
+      tri(c, 6, 34 + bob, 12, 20, "#c22e3e", false);
+      tri(c, 48, 34 + bob, 12, 20, "#c22e3e", false);
+      tri(c, 28, 12 + bob, 8, 14, "#5ce1ff", false);
+      if (boss) {
+        tri(c, 26, 30 + bob, 13, 20, "#eef6fc", false);
+        tri(c, 29, 34 + bob, 7, 12, "#5ce1ff", false);
+        crown(32, 2 + bob, 20);
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2 + f * 0.7;
+          R(c, 32 + Math.cos(a) * 24, 34 + Math.sin(a) * 14, 3, 3, "#ffcd3b");
+        }
+      }
+      break;
+    }
+    case "aranas": {
+      // NV2: más arañas del enjambre y gotas de veneno verdes;
+      // JEFE: corona, saco de huevos grande y ojos verdes brillantes.
+      for (const [x, y] of [[8, 46], [52, 44]] as const) {
+        ell(c, x, y + bob, 6, 4, "#2c1a3e");
+        for (let i = 0; i < 4; i++) limb(c, x - 5 + i * 3, y + 2, x - 8 + i * 5, y + 7, 2, "#1a0e2e");
+        R(c, x - 2, y - 2, 2, 2, "#a7f070");
+        R(c, x + 1, y - 2, 2, 2, "#a7f070");
+      }
+      R(c, 26 + lunge, 42 + bob, 3, 5, "#38b764");
+      R(c, 38 + lunge, 42 + bob, 3, 5, "#38b764");
+      if (boss) {
+        ell(c, 50, 30 + bob, 9, 10, "#e8e0c8");
+        ell(c, 47, 27 + bob, 3, 3, "#c9b896");
+        ell(c, 53, 34 + bob, 3, 3, "#c9b896");
+        crown(30 + lunge, 8 + bob, 18);
+        for (let i = 0; i < 4; i++) R(c, 22 + lunge + i * 5, 30 + bob, 3, 3, "#a7f070");
+      }
+      break;
+    }
+    case "rata": {
+      // NV2: púas del lomo más grandes con puntas rojas, cicatriz
+      // y ojos rojos; JEFE: corona y jauría detrás.
+      for (let i = 0; i < 6; i++) {
+        tri(c, 22 + lunge + i * 5, 20 + bob + (i % 2) * 2, 6, 11, "#241428", false);
+        R(c, 24 + lunge + i * 5, 19 + bob + (i % 2) * 2, 2, 3, "#c22e3e");
+      }
+      limb(c, 12 + lunge, 30 + bob, 18 + lunge, 38 + bob, 2, "#e88bb0");
+      R(c, 13 + lunge, 33 + bob, 4, 4, "#ff2e2e");
+      if (boss) {
+        for (const [x, y, sc] of [[52, 44, 1], [58, 36, 0.7]] as const) {
+          ell(c, x, y, 9 * sc, 6 * sc, "#3a3a4c");
+          ell(c, x - 8 * sc, y - 2, 5 * sc, 4 * sc, "#4a4a5e");
+          R(c, x - 10 * sc, y - 3, 2, 2, "#ff2e2e");
+          tri(c, x - 4 * sc, y - 8 * sc, 4, 6, "#241428", false);
+        }
+        crown(20 + lunge, 14 + bob, 16);
+      }
+      break;
+    }
+    case "goblin": {
+      // NV2: parche en el ojo, pañuelo rojo y pendiente de oro;
+      // JEFE: corona, capa y bomba con mecha en la mano trasera.
+      R(c, 23 + lunge, 5 + bob, 22, 5, "#c22e3e");
+      R(c, 36 + lunge, 15 + bob, 7, 5, "#1a0e04");
+      limb(c, 30 + lunge, 10 + bob, 42 + lunge, 20 + bob, 2, "#1a0e04");
+      ell(c, 45 + lunge, 20 + bob, 2, 3, GOLD);
+      if (boss) {
+        tri(c, 42 + lunge, 26 + bob, 16, 26, "#6b1a2e");
+        ell(c, 52 + lunge, 42 + bob, 7, 7, "#241428");
+        ell(c, 49 + lunge, 39 + bob, 2, 2, "#8a8aa3");
+        limb(c, 52 + lunge, 35 + bob, 56 + lunge, 30 + bob, 2, "#c9a86a");
+        R(c, 55 + lunge, 27 + bob, 4, 4, f % 2 ? "#ffcd3b" : "#f2760a");
+        crown(33 + lunge, 0 + bob, 18);
+      }
+      break;
+    }
+    case "murcielago": {
+      // NV2: membranas rojizas, colmillos largos y ojos rojos;
+      // JEFE: corona y mini murciélagos del enjambre alrededor.
+      ell(c, 12, 26 + bob, 9, 6, "rgba(194,46,62,0.55)");
+      ell(c, 52, 26 + bob, 9, 6, "rgba(194,46,62,0.55)");
+      tri(c, 27 + lunge, 36 + bob, 4, 8, BONE);
+      tri(c, 34 + lunge, 36 + bob, 4, 8, BONE);
+      R(c, 26 + lunge, 27 + bob, 4, 4, "#ff2e2e");
+      R(c, 35 + lunge, 27 + bob, 4, 4, "#ff2e2e");
+      if (boss) {
+        for (const [x, y] of [[8, 12], [54, 10], [48, 44]] as const) {
+          const flap = f % 2 ? -2 : 2;
+          tri(c, x - 8, y + flap, 9, 6, "#3a2a5e");
+          tri(c, x + 1, y + flap, 9, 6, "#3a2a5e");
+          ell(c, x, y + 2, 3, 4, "#4a3a7a");
+          R(c, x - 2, y, 2, 2, "#ff2e2e");
+        }
+        crown(32 + lunge, 8 + bob, 16);
+      }
+      break;
+    }
+    case "troll": {
+      // NV2: pinchos en los hombros y pintura de guerra;
+      // JEFE: cuernos, corona y runas brillantes en el pecho.
+      for (const sx of [14, 46]) {
+        tri(c, sx + lunge, 16 + bob, 7, 12, "#d8cfb8", false);
+        tri(c, sx + 4 + lunge, 20 + bob, 5, 8, "#b8ab8c", false);
+      }
+      R(c, 24 + lunge, 20 + bob, 16, 3, "#c22e3e");
+      R(c, 27 + lunge, 26 + bob, 3, 7, "#c22e3e");
+      R(c, 35 + lunge, 26 + bob, 3, 7, "#c22e3e");
+      if (boss) {
+        tri(c, 16 + lunge, 6 + bob, 8, 14, "#e8e0c8", false);
+        tri(c, 42 + lunge, 6 + bob, 8, 14, "#e8e0c8", false);
+        crown(32 + lunge, 2 + bob, 18);
+        const glow = f % 2 ? "#5ce1ff" : "#a7f070";
+        R(c, 28 + lunge, 36 + bob, 3, 8, glow);
+        R(c, 34 + lunge, 36 + bob, 3, 8, glow);
+        R(c, 28 + lunge, 39 + bob, 9, 3, glow);
+      }
+      break;
+    }
+  }
+}
+
+export function enemySpriteCanvas(
+  type: EnemyType, frame: number, level: 1 | 2 | 3 = 1,
+): HTMLCanvasElement {
   const f = ((frame % 4) + 4) % 4;
-  return cachedCanvas(`enemy1-${type}-${f}`, 64, 56, (c) => {
+  return cachedCanvas(`enemy2-${type}-${level}-${f}`, 64, 56, (c) => {
     const tmp = document.createElement("canvas");
     tmp.width = 64;
     tmp.height = 56;
     const tc = tmp.getContext("2d");
     if (!tc) {
-      drawEnemy(c, type, f);
+      drawEnemy(c, type, f, level);
       return;
     }
-    drawEnemy(tc, type, f);
+    drawEnemy(tc, type, f, level);
     c.filter = "brightness(0)";
     c.globalAlpha = 0.88;
     for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]] as const) {
       c.drawImage(tmp, ox, oy);
     }
-    c.filter = "none";
+    // Paleta por nivel: NV2 más oscuro e intenso; JEFE con
+    // tinte especial saturado (además de sus rasgos propios).
+    c.filter = level === 3
+      ? "saturate(1.55) contrast(1.12) brightness(0.97)"
+      : level === 2
+        ? "brightness(0.78) saturate(1.4) contrast(1.1)"
+        : "none";
     c.globalAlpha = 1;
     c.drawImage(tmp, 0, 0);
+    c.filter = "none";
   });
 }

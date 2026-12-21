@@ -72,7 +72,7 @@ import {
 Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
 import {
-engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
+enemyAttackName, engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
 roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
 type Lang, type Settings,
 } from "./game/i18n";
@@ -921,6 +921,7 @@ export function App() {
   // (incidente, candidato nuevo, recluta aceptado, objetivo listo).
   const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number; trainFxId: number } | null>(null);
   const lastEnemySoundRef = useRef(0);
+  const lastAttackSoundRef = useRef(0);
   useEffect(() => {
     if (!game) return;
     let fire = 0, hum = 0, water = 0;
@@ -940,9 +941,14 @@ export function App() {
     gameAudio.setBattle(!!game.incident);
     if (game.incident) {
       const nowMs = Date.now();
+      const attackAt = game.incident.lastAttackAt ?? 0;
+      if (attackAt > lastAttackSoundRef.current) {
+        lastAttackSoundRef.current = attackAt;
+        gameAudio.playEnemyAttack(enemyOf(game.incident), game.incident.level ?? 1);
+      }
       if (nowMs - lastEnemySoundRef.current > 1900) {
         lastEnemySoundRef.current = nowMs;
-        gameAudio.playEnemy(enemyOf(game.incident));
+        gameAudio.playEnemy(enemyOf(game.incident), game.incident.level ?? 1);
       }
     }
     const prev = prevEventsRef.current;
@@ -1153,17 +1159,18 @@ export function App() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[#100c26] text-[#f4f4f4]">
-      {/* HUD compacto en una sola fila: retrato del jefe, chips de
-          pizarra semitransparente a medida (sin espacio vacío) con
-          borde fino brillante por recurso, objetivo integrado y
-          pausa/ajustes azules. Agrupados: oro | comida/agua/energía
-          | población/felicidad. */}
+      {/* Franja superior integrada (2026-12-21): sin rectángulos
+          por recurso. Retrato/nivel a la izquierda, recursos como
+          icono + cantidad separados por divisiones sutiles en
+          orden oro | comida/agua/energía/minerales | orcos/vida,
+          objetivo en pantallas anchas y ojo/engranaje como iconos
+          sin caja a la derecha. */}
       <header className="relative z-30 shrink-0 border-b-[3px] border-black pt-safe" style={{ background: "linear-gradient(180deg,rgba(59,93,201,0.92) 0%,rgba(26,42,94,0.94) 55%,rgba(16,23,54,0.96) 100%)", boxShadow: "inset 0 2px 0 rgba(255,255,255,0.4), inset 0 -2px 0 rgba(0,0,0,0.5)" }}>
         {hudHidden ? (
-          /* Modo ocultar: SOLO dos chips compactos (oro con su
-             +/min en rojo/verde y vida %) y el ojo, en una esquina.
-             Nada de barras enormes vacías: el tablero gana el alto. */
-          <div className="mx-auto flex max-w-[1600px] items-center justify-end gap-1.5 px-2 py-1">
+          /* Modo ocultar: SOLO oro (con su +/min en rojo/verde) y
+             vida %, sin rectángulos y con la misma división sutil,
+             más el ojo como icono. El tablero gana el alto. */
+          <div className="mx-auto flex max-w-[1600px] items-center justify-end px-2 py-0.5">
             <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} rateAlways valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("oro")} />
             <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
             <button
@@ -1171,18 +1178,18 @@ export function App() {
               onClick={() => updateSettings({ hudHidden: false })}
               aria-label={t(lang, "showHud")}
               aria-pressed={true}
-              className="px-btn flex h-9 w-9 shrink-0 items-center justify-center bg-[#4a2d8f] text-white"
+              className="hud-icon-btn flex h-9 w-10 shrink-0 items-center justify-center"
             >
               <EyeIcon hidden={true} />
             </button>
           </div>
         ) : (
-        <div className="hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center gap-1 px-1.5 py-1.5 min-[760px]:flex-nowrap min-[760px]:gap-1.5 min-[760px]:px-2">
+        <div className="hud-bar mx-auto flex max-w-[1600px] flex-wrap items-center px-1 py-1 min-[760px]:flex-nowrap min-[760px]:px-2">
           <button
             type="button"
             onClick={() => setSheet({ kind: "perfil" })}
             aria-label={t(lang, "profileAria", { level: tribeLevel })}
-            className="hud-avatar relative shrink-0"
+            className="hud-avatar relative mr-1.5 shrink-0"
           >
             <img
               src={orcPortrait(chief?.skin ?? 0, chief?.hair ?? 2)}
@@ -1202,16 +1209,16 @@ export function App() {
               al dejar presionado el chip. Oro en rojo si genera
               poco (<1/min neto), verde si genera bien. */}
           <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("oro")} />
-          <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
+          <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
           <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
           <HudChip grow={1.25} icon="energia" label={resourceName(lang, "energia")} accent="#ffcd3b" value={`${fmt(game.resources.energia, lang)}/${d.storage.energia}`} rate={d.net.energia} danger={game.resources.energia <= 0.01 && d.net.energia < 0} capacity={[game.resources.energia, d.storage.energia]} raw={game.resources.energia} onDetail={() => openRateDetail("energia")} />
           <HudChip grow={1.25} icon="minerales" label={resourceName(lang, "minerales")} accent="#c084fc" value={`${fmt(game.resources.minerales, lang)}/${d.storage.minerales}`} rate={d.net.minerales} badge={forgeBlock ? t(lang, forgeBlock === "sin_mina" ? "forgeMineBadge" : "forgeMineralsBadge") : undefined} capacity={[game.resources.minerales, d.storage.minerales]} raw={game.resources.minerales} onDetail={() => openRateDetail("minerales")} />
-          <span className="hidden h-8 w-px shrink-0 bg-white/20 min-[900px]:block" aria-hidden />
+          <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={0.85} icon="poblacion" label={t(lang, "population")} accent="#38b764" value={`${game.orcs.length}/${d.cap}`} badge={candidatesCount ? t(lang, candidatesCount === 1 ? "candidateBadge" : "candidatesBadge", { n: candidatesCount }) : unassigned.length ? t(lang, "noRoomBadge", { n: unassigned.length }) : undefined} capacity={[game.orcs.length, d.cap]} onDetail={() => openRateDetail("poblacion")} />
           <HudChip grow={0.9} icon="corazon" label={t(lang, "happiness")} accent="#ff6b8a" value={`${Math.round(d.happinessAvg)}%`} capacity={[d.happinessAvg, 100]} onDetail={() => openRateDetail("felicidad")} />
           {/* Objetivo actual integrado en la misma fila (pantallas anchas) */}
-          <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 min-[1100px]:flex">
+          <div className="mx-1 hidden min-w-0 flex-1 items-center gap-2 border-l-2 border-white/15 pl-3 min-[1100px]:flex">
             <PxIcon name="pergamino" size={18} />
             <div className="min-w-0 flex-1">
               <p className="font-pixel truncate text-[8px] leading-3 text-[#cdbcf5]">
@@ -1243,7 +1250,7 @@ export function App() {
               </span>
             )}
           </div>
-          <div className="ml-auto flex shrink-0 gap-1.5 min-[1100px]:ml-0">
+          <div className="ml-auto flex shrink-0 items-center border-l-2 border-white/15 pl-1 min-[1100px]:ml-0">
             {/* Ojo: oculta la barra completa y deja solo oro y vida
                 compactos; al tocarlo de nuevo vuelve. */}
             <button
@@ -1251,7 +1258,7 @@ export function App() {
               onClick={() => updateSettings({ hudHidden: true })}
               aria-label={t(lang, "hideHud")}
               aria-pressed={false}
-              className="px-btn hud-gear flex items-center justify-center bg-[#4a2d8f] text-white"
+              className="hud-icon-btn hud-gear flex items-center justify-center"
             >
               <EyeIcon hidden={false} />
             </button>
@@ -1259,9 +1266,9 @@ export function App() {
               type="button"
               onClick={() => setSheet({ kind: "ajustes" })}
               aria-label={t(lang, "settings")}
-              className="px-btn hud-gear flex items-center justify-center bg-[#2b9df4]"
+              className="hud-icon-btn hud-gear flex items-center justify-center"
             >
-              <PxIcon name="ajustes" size={24} />
+              <PxIcon name="ajustes" size={26} />
             </button>
           </div>
         </div>
@@ -1302,7 +1309,7 @@ export function App() {
         {(game.incident || assigningOrc) && (
           <div className="pointer-events-none absolute inset-x-1.5 top-1.5 z-30 flex flex-col gap-1">
             {game.incident && (
-              <div className="border-2 border-black bg-[#b13e53]/92 px-3 py-1.5 text-center" role="alert" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.35), 3px 3px 0 rgba(0,0,0,0.55)" }}>
+              <div className={`border-2 border-black px-3 py-1.5 text-center ${game.incident.level === 3 ? "bg-[#7a1f2b]/95" : "bg-[#b13e53]/92"}`} role="alert" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.35), 3px 3px 0 rgba(0,0,0,0.55)" }}>
                 <span className="font-pixel px-blink text-[9px] leading-4 text-white">
                   {pxText(t(lang, game.incident.phase === "arriving"
                     ? "incidentArriving"
@@ -1311,11 +1318,19 @@ export function App() {
                         )
                       ? "incidentBanner"
                       : "incidentRoomHit", {
-                    incident: incidentName(lang, game.incident.type),
+                    incident: incidentName(lang, game.incident.type, game.incident.level ?? 1),
                     room: game.cells[game.incident.cell]
                       ? roomName(lang, game.cells[game.incident.cell]!.type).toUpperCase()
                       : t(lang, "aRoom"),
                   }))}
+                  {game.incident.lastAttackAt &&
+                    Date.now() - game.incident.lastAttackAt < 2500 && (
+                    <span className="text-[#ffcd3b]">
+                      {" — "}{pxText(enemyAttackName(
+                        lang, enemyOf(game.incident), game.incident.level ?? 1,
+                      ).toUpperCase())}!
+                    </span>
+                  )}
                 </span>
               </div>
             )}
@@ -1743,7 +1758,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
 /** Ojo pixel para ocultar/mostrar la barra superior. */
 function EyeIcon({ hidden }: { hidden: boolean }) {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden focusable="false" style={{ imageRendering: "pixelated" }}>
+    <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden focusable="false" style={{ imageRendering: "pixelated" }}>
       <path d="M2 12 L6 6 H18 L22 12 L18 18 H6 Z" fill="#f4f4f4" stroke="#0b0820" strokeWidth="2" />
       <rect x="9" y="9" width="6" height="6" fill={hidden ? "#8fa3c9" : "#2b7fd4"} stroke="#0b0820" strokeWidth="1.5" />
       {hidden && <path d="M3 21 L21 3" stroke="#ff6b7a" strokeWidth="3" />}
@@ -1821,7 +1836,7 @@ function HudChip({
       onPointerLeave={clearPress}
       onPointerCancel={clearPress}
       onContextMenu={(e) => e.preventDefault()}
-      className={`hud-chip flex items-center pb-1 text-left ${compact ? "hud-chip-compact" : ""}`}
+      className={`hud-chip flex items-center text-left ${compact ? "hud-chip-compact" : ""}`}
       style={{ ["--chip" as string]: accent, flexGrow: compact ? 0 : grow }}
       aria-label={`${label} ${value}${rate !== undefined ? `, ${fmtRate(rate)}` : ""}${badge ? `, ${badge}` : ""}${ariaExtra ? `, ${ariaExtra}` : ""}`}
     >
@@ -3440,6 +3455,30 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "09:27",
+    title: { es: "Cada enemigo se ve y ataca distinto según su nivel", en: "Every enemy looks and attacks differently by level" },
+    body: {
+      es: "Aspecto y ataques propios por tipo y nivel. ASPECTO: el NV2 es más grande y oscuro con rasgos extra (incendio con llamas laterales y punta azul, arañas con más enjambre y veneno verde, rata con púas rojas y cicatriz, goblin con parche y pañuelo rojo, murciélago con membranas rojizas y colmillos largos, troll con pinchos y pintura de guerra); el NV3 JEFE es mucho más grande con corona/cuernos, paleta especial, anillo de entrada y piezas de su tipo (núcleo blanco-azul, saco de huevos, jauría detrás, bomba con mecha, mini murciélagos, runas brillantes). ATAQUES: cada 4º golpe es el especial con nombre de su tipo/nivel, con animación, sonido y efecto real, y la banda lo muestra al caer: Incendio Quemadura/Llamarada/Infierno, Arañas Mordida/Veneno/Red que inmoviliza 4 s, Rata Mordida rápida/Embestida/Jauría, Goblin Puñalada/Robo de oro recuperable/Bomba, Murciélago Chillido/Drenaje que se cura/Enjambre, Troll Garrotazo/Golpe sísmico/Terremoto. Los estados se ven en los orcos: red blanca, estrellas de aturdido, tinte verde de veneno y naranja de quemadura. Cada ataque con sus números está en /docs.",
+      en: "Distinct look and attacks per type and level. LOOK: LV2 is bigger and darker with extra traits (fire with side flames and a blue tip, spiders with more swarm and green venom, rat with red spikes and a scar, goblin with eye patch and red bandana, bat with reddish membranes and long fangs, troll with spikes and war paint); the LV3 BOSS is much bigger with crown/horns, a special palette, entrance ring and type-specific pieces (blue-white core, egg sac, pack behind it, lit bomb, mini bats, glowing runes). ATTACKS: every 4th hit is the named special for its type/level, with its own animation, sound and real effect, shown in the banner as it lands: Fire Burn/Flare-up/Inferno, Spiders Bite/Venom/Web that immobilizes for 4 s, Rat Quick bite/Charge/Pack, Goblin Stab/gold Steal you can win back/Bomb, Bat Screech/Drain that heals it/Swarm, Troll Club smash/Seismic slam/Earthquake. Statuses show on orcs: white web, stun stars, green venom tint and orange burn tint. Every attack with its numbers is in /docs.",
+    },
+  },
+  {
+    date: "2026-12-21", time: "09:26",
+    title: { es: "Enemigos con nivel de dificultad: NV2 élite y NV3 JEFE que daña varias salas", en: "Enemies with difficulty levels: LV2 elite and LV3 BOSS that damages several rooms" },
+    body: {
+      es: "Cada enemigo (incendio, arañas, rata, goblin, murciélago y troll) ahora tiene nivel de dificultad según el avance de tu partida. Al principio todo es nivel 1; con 7+ salas u 10+ orcos empieza a salir el NV2 (élite: x2 vida, x1,6 daño, x2 botín, más grande y oscuro con marca roja, hasta ~45% en partida avanzada); y con 12+ salas y 16+ orcos puede salir el NV3 JEFE de cada tipo (hasta ~18%): x4 vida, x2,5 daño, x4 botín, más plazo para matarlo, sprite mucho más grande con corona dorada, aura y ojos brillantes, y sonido propio de rugido y tambores. La banda de invasión y la barra del enemigo muestran el nivel (TROLL NV3 JEFE). El JEFE además ataca en área: cada golpe daña la sala objetivo aunque tenga defensores y también las salas vecinas (izquierda, derecha, arriba y abajo, marcadas en rojo): a los defensores de las vecinas si los hay —que también pueden golpearlo, así que tener las vecinas con orcos es la forma de tumbarlo— o a esas salas si están vacías. Topes por incidente: nivel 1/2 y salas vecinas 40% de la vida de la sala; la sala objetivo de un jefe 70%, así un jefe ignorado puede arruinar una sala ya dañada pero no tumba una sana de un solo incidente. La tabla completa con tiempos de muerte y daño por tipo y nivel está en /docs.",
+      en: "Every enemy (fire, spiders, rat, goblin, bat and troll) now has a difficulty level based on your game's progress. Early on everything is level 1; from 7+ rooms or 10+ orcs the LV2 starts appearing (elite: x2 health, x1.6 damage, x2 loot, bigger and darker with a red mark, up to ~45% in a late game); and from 12+ rooms and 16+ orcs the LV3 BOSS of each type can appear (up to ~18%): x4 health, x2.5 damage, x4 loot, a longer deadline to kill it, a much bigger sprite with a golden crown, aura and glowing eyes, and its own roar-and-drums sound. The invasion banner and the enemy's health bar show the level (TROLL LV3 BOSS). The BOSS also attacks in an area: every hit damages the target room even if it has defenders, plus the neighboring rooms (left, right, up and down, marked in red): their defenders if any — who can also hit it back, so keeping neighbors staffed is how you bring it down — or those rooms themselves if empty. Per-incident caps: level 1/2 and neighboring rooms 40% of the room's health; a boss's target room 70%, so an ignored boss can ruin an already damaged room but cannot take down a healthy one in a single incident. The full table with kill times and damage by type and level is in /docs.",
+    },
+  },
+  {
+    date: "2026-12-21", time: "09:24",
+    title: { es: "Barra superior sin rectángulos: estadísticas con divisiones sutiles", en: "Top bar without rectangles: stats with subtle dividers" },
+    body: {
+      es: "De tu captura: las estadísticas superiores ya no van cada una en su rectángulo grande de color. Ahora es una sola franja integrada al marco del juego: tu retrato y nivel a la izquierda, cada recurso como icono y cantidad en orden (oro, comida, agua, energía, minerales, orcos y vida) separados por divisiones sutiles, y el ojo y el engranaje a la derecha como iconos sin caja. La barrita de capacidad queda como una línea fina bajo cada número. Todo lo demás sigue igual: en pantallas pequeñas solo icono y cantidad, al dejar presionado un recurso se muestra cuánto genera y consume por minuto y por hora y se cierra a los 10 segundos o al tocar otra cosa, el oro sigue en rojo si genera menos de 0,25/min, y el modo ocultar deja solo oro y vida con el mismo estilo limpio.",
+      en: "From your screenshot: the top stats no longer sit each in its own big colored rectangle. It is now a single strip integrated into the game frame: your portrait and level on the left, each resource as icon and amount in order (gold, food, water, energy, minerals, orcs and health) separated by subtle dividers, and the eye and gear on the right as icons without boxes. The capacity bar stays as a thin line under each number. Everything else is unchanged: on small screens only icon and amount, long-pressing a resource shows how much it generates and consumes per minute and per hour and closes after 10 seconds or when you tap anything else, gold still turns red under 0.25/min, and hide mode keeps only gold and health in the same clean style.",
+    },
+  },
   {
     date: "2026-12-21", time: "09:05",
     title: { es: "Auditoría corregida: partida por cuenta, offline sin trampas, entrenamiento justo, caja que vale lo que cuesta y más", en: "Audit fixed: save per account, honest offline gains, fair training, a crate worth its price and more" },

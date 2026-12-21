@@ -11,13 +11,13 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, enemyOf, roomMaxHp, roomStatus, roomWorkers, weaponKind,
+MAX_WORKERS, ROOMS, enemyLevelOf, enemyOf, neighborCells, roomMaxHp, roomStatus, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
+import { enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
 
 export interface Walker {
@@ -1005,6 +1005,40 @@ export function Shelter({
           }
           ctx.globalAlpha = 1;
         }
+        // Estados de ataques especiales: red blanca que inmoviliza,
+        // estrellas de aturdido, tinte verde veneno / naranja quemadura.
+        if ((orc.stunUntil ?? 0) > Date.now()) {
+          if (orc.stunKind === "red") {
+            ctx.strokeStyle = "rgba(244,244,244,0.9)";
+            ctx.lineWidth = 2;
+            for (let i = 0; i < 4; i++) {
+              ctx.beginPath();
+              ctx.moveTo(cx - cellW * 0.1, feetY - orcH + (orcH / 4) * i);
+              ctx.lineTo(cx + cellW * 0.1, feetY - orcH + (orcH / 4) * (i + 1));
+              ctx.stroke();
+              ctx.beginPath();
+              ctx.moveTo(cx + cellW * 0.1, feetY - orcH + (orcH / 4) * i);
+              ctx.lineTo(cx - cellW * 0.1, feetY - orcH + (orcH / 4) * (i + 1));
+              ctx.stroke();
+            }
+          } else {
+            ctx.fillStyle = "#ffcd3b";
+            for (let i = 0; i < 3; i++) {
+              const a = t * 0.01 + (i * Math.PI * 2) / 3;
+              ctx.fillRect(
+                cx + Math.cos(a) * cellW * 0.09 - 2,
+                feetY - orcH - 8 + Math.sin(a) * 3,
+                4, 4,
+              );
+            }
+          }
+        }
+        if ((orc.dotUntil ?? 0) > Date.now()) {
+          ctx.globalAlpha = 0.28 + 0.14 * Math.sin(t * 0.02);
+          ctx.fillStyle = orc.dotKind === "veneno" ? "#38b764" : "#f2760a";
+          ctx.fillRect(cx - cellW * 0.1, feetY - orcH, cellW * 0.2, orcH);
+          ctx.globalAlpha = 1;
+        }
         // Barra de vida: siempre visible para los defensores durante
         // la invasión (con cifras), y si está herido en general.
         if (incidentHere || orc.health < orc.maxHealth * 0.6) {
@@ -1138,7 +1172,10 @@ export function Shelter({
         }
         if (inView(feet - cellH)) {
           const frame = Math.floor(t / (arriving ? 150 : 190)) % 4;
-          const ew = cellW * (enemy === "troll" ? 0.42 : enemy === "murcielago" ? 0.40 : 0.35);
+          const eLevel = enemyLevelOf(inc);
+          // Nivel 2 más grande; JEFE mucho más grande.
+          const levelScale = eLevel === 3 ? 1.38 : eLevel === 2 ? 1.18 : 1;
+          const ew = cellW * (enemy === "troll" ? 0.42 : enemy === "murcielago" ? 0.40 : 0.35) * levelScale;
           const eh = (ew * 56) / 64;
           const hover = enemy === "murcielago" ? Math.sin(t * 0.008) * cellH * 0.05 + cellH * 0.10 : 0;
           // Sombra y resplandor de peligro.
@@ -1153,11 +1190,28 @@ export function Shelter({
           ctx.arc(ex, feet - eh * 0.5 - hover, ew * 0.62, 0, Math.PI * 2);
           ctx.fill();
           ctx.globalAlpha = 1;
+          // JEFE: aura dorada pulsante y salas vecinas marcadas en
+          // rojo (su área las está dañando).
+          if (eLevel === 3 && !arriving) {
+            const pulse = 0.5 + 0.5 * Math.sin(t * 0.012);
+            ctx.strokeStyle = `rgba(255,205,59,${0.55 + 0.35 * pulse})`;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(ex, feet - eh * 0.5 - hover, ew * (0.66 + 0.05 * pulse), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = `rgba(224,58,46,${0.5 + 0.4 * pulse})`;
+            ctx.lineWidth = 3;
+            for (const cell of neighborCells(inc.cell)) {
+              if (!g.cells[cell] || g.cells[cell]?.ruined) continue;
+              const { x: nx, y: ny } = cellXY(cell);
+              ctx.strokeRect(nx + 3, ny + 3, cellW - 6, cellH - 6);
+            }
+          }
           // Destello blanco al recibir golpes recientes.
           const recentHit = (g.combatFx ?? []).some(
             (fx) => Date.now() - fx.at < 160,
           );
-          const img = enemySpriteCanvas(enemy, frame);
+          const img = enemySpriteCanvas(enemy, frame, eLevel);
           if (recentHit && !arriving) ctx.filter = "brightness(1.9) saturate(0.4)";
           if (enemyFlip) {
             ctx.save();
@@ -1169,7 +1223,51 @@ export function Shelter({
             ctx.drawImage(img, ex - ew / 2, feet - eh - hover, ew, eh);
           }
           ctx.filter = "none";
+          // Ataque especial reciente: estallido de color del tipo
+          // y nombre flotante sobre el enemigo.
+          const attackAge = inc.lastAttackAt ? Date.now() - inc.lastAttackAt : Infinity;
+          if (!arriving && attackAge < 900) {
+            const k = attackAge / 900;
+            const burstColor: Record<string, string> = {
+              incendio: "#f2760a", aranas: "#a7f070", rata: "#e88bb0",
+              goblin: "#ffcd3b", murcielago: "#c084fc", troll: "#5ce1ff",
+            };
+            ctx.globalAlpha = 0.55 * (1 - k);
+            ctx.strokeStyle = burstColor[enemy] ?? "#ffffff";
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(ex, feet - eh * 0.5 - hover, ew * (0.35 + k * 0.55), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+            ctx.font = `${Math.max(8, Math.round(cellW * 0.05))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = "#0b0820";
+            const atkLabel = enemyAttackName(drawLang, enemy, eLevel).toUpperCase() + "!";
+            ctx.strokeText(atkLabel, ex, feet - eh - hover - 26 - k * 14);
+            ctx.fillStyle = "#ffcd3b";
+            ctx.fillText(atkLabel, ex, feet - eh - hover - 26 - k * 14);
+            ctx.textAlign = "left";
+          }
           if (arriving) {
+            // Entrada del JEFE: anillo dorado expansivo y aviso.
+            if (eLevel === 3) {
+              const pulse = 0.5 + 0.5 * Math.sin(t * 0.016);
+              ctx.strokeStyle = `rgba(255,205,59,${0.5 + 0.4 * pulse})`;
+              ctx.lineWidth = 4;
+              ctx.beginPath();
+              ctx.ellipse(ex, feet + 2, ew * (0.5 + 0.18 * pulse), eh * 0.14, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.font = `${Math.max(9, Math.round(cellW * 0.055))}px "Press Start 2P", monospace`;
+              ctx.textAlign = "center";
+              ctx.lineWidth = 4;
+              ctx.strokeStyle = "#0b0820";
+              const bossLabel = drawLang === "es" ? "¡JEFE!" : "BOSS!";
+              ctx.strokeText(bossLabel, ex, feet - eh - hover - 30);
+              ctx.fillStyle = "#ffcd3b";
+              ctx.fillText(bossLabel, ex, feet - eh - hover - 30);
+              ctx.textAlign = "left";
+            }
             // Aviso de llegada sobre el enemigo en camino.
             const bounce = Math.abs(Math.sin(t * 0.008)) * cellH * 0.04;
             ctx.font = `${Math.max(12, Math.round(cellW * 0.09))}px "Press Start 2P", monospace`;
@@ -1182,7 +1280,7 @@ export function Shelter({
             ctx.textAlign = "left";
           }
           // Nombre + barra de vida con cifras.
-          const bw = cellW * 0.46;
+          const bw = cellW * (eLevel === 3 ? 0.64 : eLevel === 2 ? 0.54 : 0.46);
           const bx = Math.min(W - bw - 3, Math.max(3, ex - bw / 2));
           const by = Math.max(24, feet - eh - hover - 16);
           ctx.textAlign = "center";
@@ -1198,7 +1296,7 @@ export function Shelter({
           ctx.font = `${Math.max(7, Math.round(cellW * 0.04))}px "Press Start 2P", monospace`;
           ctx.fillStyle = "#ffffff";
           ctx.fillText(
-            `${Math.max(0, Math.ceil(inc.hp))}/${inc.maxHp}`,
+            `${eLevel === 3 ? (drawLang === "es" ? "NV3 JEFE " : "LV3 BOSS ") : eLevel === 2 ? (drawLang === "es" ? "NV2 " : "LV2 ") : ""}${Math.max(0, Math.ceil(inc.hp))}/${inc.maxHp}`,
             bx + bw / 2, by + 8,
           );
           ctx.textAlign = "left";

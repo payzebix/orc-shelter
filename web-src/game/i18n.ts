@@ -5,8 +5,8 @@
 // demolición), que se traducen por patrones sin tocar la lógica.
 
 import {
-  DAILY_MISSIONS, OBJECTIVES, RESOURCE_NAMES, ROOMS, SHOP, STAT_NAMES, WEEKLY_MISSIONS,
-  type EnemyType, type IncidentType, type Resource, type RoomType, type Stat,
+  DAILY_MISSIONS, ENEMY_ATTACKS, OBJECTIVES, RESOURCE_NAMES, ROOMS, SHOP, STAT_NAMES, WEEKLY_MISSIONS,
+  type EnemyLevel, type EnemyType, type IncidentType, type Resource, type RoomType, type Stat,
 } from "./engine";
 
 export type Lang = "en" | "es";
@@ -949,11 +949,22 @@ const INCIDENT_I18N: Record<IncidentType, Record<Lang, string>> = {
   troll: { en: "CAVERN TROLL!", es: "¡TROLL DE LAS CAVERNAS!" },
   invasion: { en: "GOBLIN RAIDER!", es: "¡GOBLIN SAQUEADOR!" },
 };
-export function incidentName(lang: Lang, type: IncidentType): string {
+export function incidentName(
+  lang: Lang, type: IncidentType, level: 1 | 2 | 3 = 1,
+): string {
+  const base = INCIDENT_I18N[type][lang].replace(/!$/, "");
+  if (level === 3) return lang === "es" ? `${base} NV3 JEFE!` : `${base} LV3 BOSS!`;
+  if (level === 2) return lang === "es" ? `${base} NV2!` : `${base} LV2!`;
   return INCIDENT_I18N[type][lang];
 }
 export function enemyName(lang: Lang, type: EnemyType): string {
   return INCIDENT_I18N[type][lang];
+}
+/** Nombre del ataque especial de un tipo/nivel (banda y flotante). */
+export function enemyAttackName(
+  lang: Lang, type: EnemyType, level: EnemyLevel = 1,
+): string {
+  return ENEMY_ATTACKS[type][level].name[lang];
 }
 
 const MISSION_EN: Record<string, string> = {
@@ -1120,14 +1131,15 @@ const RULES_EN: Rule[] = [
       const room = m[2] === "una sala" ? "a room" : roomEn(m[2] ?? "");
       return `${inc} in the ${room}. Defend the room!`;
     }],
-  [/^Enemigo derrotado: (.+)\. Botín: \+(\d+) de oro\.$/,
+  [/^Enemigo derrotado: (.+?)( NV2| NV3 JEFE)?\. Botín: \+(\d+) de oro\.$/,
     (m) => {
       const ENEMY_ES_TO_EN: Record<string, string> = {
         "Incendio": "Fire", "Arañas de cueva": "Cave spiders",
         "Rata de cueva": "Cave rat", "Goblin saqueador": "Goblin raider",
         "Murciélago gigante": "Giant bat", "Troll de las cavernas": "Cavern troll",
       };
-      return `Enemy defeated: ${ENEMY_ES_TO_EN[m[1] ?? ""] ?? m[1]}. Loot: +${m[2]} gold.`;
+      const tag = m[2] === " NV3 JEFE" ? " LV3 BOSS" : m[2] === " NV2" ? " LV2" : "";
+      return `Enemy defeated: ${ENEMY_ES_TO_EN[m[1] ?? ""] ?? m[1]}${tag}. Loot: +${m[3]} gold.`;
     }],
   [/^Misión cumplida: (.+) \(\+(\d+) oro\)\.$/,
     (m) => {
@@ -1136,6 +1148,9 @@ const RULES_EN: Rule[] = [
     }],
   [/^\+(\d+) de oro por la misión\.$/, (m) => `+${m[1]} gold for the mission.`],
   [/^(.+) huye herido del incidente\.$/, (m) => `${m[1]} flees the incident wounded.`],
+  [/^¡Red! (.+) queda inmovilizado 4 s\.$/, (m) => `Web! ${m[1]} is immobilized for 4 s.`],
+  [/^El goblin roba (\d+) de oro\. Recupéralo derrotándolo\.$/,
+    (m) => `The goblin steals ${m[1]} gold. Win it back by defeating it.`],
   [/^Incidente resuelto\. Botín: \+(\d+) de oro\.$/,
     (m) => `Incident resolved. Loot: +${m[1]} gold.`],
   [/^El incidente causó daños: -(\d+) comida, -(\d+) oro\.$/,
@@ -1254,16 +1269,17 @@ const RULES_EN: Rule[] = [
     (m) => `${roomEn(m[1] ?? "")} relocated as the shelter narrowed.`],
   [/^(.+) no cabía en el refugio estrechado: \+(\d+) de oro \(100% de lo invertido\)\.$/,
     (m) => `${roomEn(m[1] ?? "")} did not fit in the narrowed shelter: +${m[2]} gold (100% of what was invested).`],
-  [/^¡(.+)! viene hacia (.+)\. ¡Defiende la sala!$/,
+  [/^¡(.+?)( NV2| NV3 JEFE)?! viene hacia (.+)\. ¡Defiende la sala!( Su ataque de área también daña las salas vecinas\.)?$/,
     (m) => {
       const ENEMY_ES_TO_EN: Record<string, string> = {
-        "Incendio": "Fire!", "Arañas de cueva": "Cave spiders!",
-        "Rata de cueva": "Cave rat!", "Goblin saqueador": "Goblin raider!",
-        "Murciélago gigante": "Giant bat!", "Troll de las cavernas": "Cavern troll!",
+        "Incendio": "Fire", "Arañas de cueva": "Cave spiders",
+        "Rata de cueva": "Cave rat", "Goblin saqueador": "Goblin raider",
+        "Murciélago gigante": "Giant bat", "Troll de las cavernas": "Cavern troll",
       };
-      const inc = ENEMY_ES_TO_EN[m[1] ?? ""] ?? `${m[1]}!`;
-      const room = m[2] === "una sala" ? "a room" : roomEn(m[2] ?? "");
-      return `${inc} is coming toward the ${room}. Defend the room!`;
+      const tag = m[2] === " NV3 JEFE" ? " LV3 BOSS" : m[2] === " NV2" ? " LV2" : "";
+      const inc = `${ENEMY_ES_TO_EN[m[1] ?? ""] ?? m[1]}${tag}!`;
+      const room = m[3] === "una sala" ? "a room" : roomEn(m[3] ?? "");
+      return `${inc} is coming toward the ${room}. Defend the room!${m[4] ? " Its area attack also damages neighboring rooms." : ""}`;
     }],
 ];
 

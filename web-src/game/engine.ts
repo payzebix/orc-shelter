@@ -285,6 +285,16 @@ export interface Orc {
    *  hasta ella. Hasta entonces no defiende: un enemigo en esa sala
    *  golpea la sala, no a él, y él no le pega desde fuera. */
   arrivesAt?: number | null;
+  /** Daño en el tiempo de un ataque especial enemigo (veneno de
+   *  arañas NV2, quemadura de incendio NV1): dps hasta dotUntil. */
+  dotDps?: number;
+  dotUntil?: number;
+  dotKind?: "veneno" | "quemadura";
+  /** Inmovilizado/aturdido por un ataque especial (red de arañas
+   *  JEFE, golpe sísmico de troll NV2, embestida de rata NV2,
+   *  chillido de murciélago NV1): no golpea hasta stunUntil. */
+  stunUntil?: number;
+  stunKind?: "red" | "aturdido";
 }
 
 export interface Room {
@@ -374,6 +384,18 @@ export interface Incident {
    *  vida máxima: un solo incidente ignorado no la arruina). */
   roomDamage?: number;
   roomDamageWarned?: boolean;
+  /** Nivel de dificultad 1/2/3 (3 = JEFE, orden del usuario
+   *  2026-12-21). Ausente en partidas anteriores = nivel 1. */
+  level?: EnemyLevel;
+  /** Daño a sala ya hecho por celda en este incidente (jefe en
+   *  área: sala objetivo y vecinas, cada una con su tope). */
+  areaDamage?: Record<string, number>;
+  /** Golpes dados: cada 4º es el ataque especial de su tipo/nivel. */
+  hitCount?: number;
+  /** Momento del último ataque especial (banda, animación, sonido). */
+  lastAttackAt?: number;
+  /** Oro robado por un goblin NV2: se recupera entero al vencerlo. */
+  stolenGold?: number;
 }
 export interface EnemyDef {
   name: string;
@@ -416,6 +438,120 @@ export const INCIDENT_NAMES: Record<IncidentType, string> = {
 export function enemyOf(inc: Incident): EnemyType {
   return inc.type === "invasion" ? "goblin" : inc.type;
 }
+
+/** Nivel de dificultad de cada enemigo (orden del usuario
+ *  2026-12-21): 1 normal, 2 élite y 3 JEFE de su tipo. El jefe
+ *  tiene mucha más vida, golpea mucho más, da mucho más botín,
+ *  da más plazo para matarlo y su ataque de área daña la sala
+ *  objetivo y las vecinas (izquierda/derecha/arriba/abajo):
+ *  a los defensores de las vecinas (que también pueden
+ *  golpearlo) o a esas salas si están vacías. */
+export type EnemyLevel = 1 | 2 | 3;
+export interface EnemyLevelDef {
+  hpMult: number;
+  attackMult: number;
+  rewardMult: number;
+  deadlineMult: number;
+  /** Tope de daño a la sala objetivo en un incidente (fracción
+   *  de su vida máxima). Nivel 1/2: 40% (un incidente ignorado
+   *  no arruina una sala sana). JEFE: 70% — puede arruinar una
+   *  sala ya dañada si nadie defiende, pero tampoco tumba una
+   *  sala a vida completa de un solo incidente. */
+  roomCapFrac: number;
+  /** Tope por sala vecina alcanzada por el área del jefe. */
+  neighborCapFrac: number;
+  /** Daño de área a cada vecina, como fracción del golpe. */
+  areaFrac: number;
+}
+export const ENEMY_LEVELS: Record<EnemyLevel, EnemyLevelDef> = {
+  1: { hpMult: 1, attackMult: 1, rewardMult: 1, deadlineMult: 1, roomCapFrac: ROOM_DAMAGE_CAP_FRAC, neighborCapFrac: 0, areaFrac: 0 },
+  2: { hpMult: 2, attackMult: 1.6, rewardMult: 2, deadlineMult: 1.25, roomCapFrac: ROOM_DAMAGE_CAP_FRAC, neighborCapFrac: 0, areaFrac: 0 },
+  3: { hpMult: 4, attackMult: 2.5, rewardMult: 4, deadlineMult: 1.75, roomCapFrac: 0.7, neighborCapFrac: ROOM_DAMAGE_CAP_FRAC, areaFrac: 0.5 },
+};
+export function enemyLevelOf(inc: Incident): EnemyLevel {
+  return inc.level === 2 || inc.level === 3 ? inc.level : 1;
+}
+/** Probabilidades de nivel 2 y de JEFE según el avance de la
+ *  partida (salas, orcos y nivel de jugador). Temprano todo es
+ *  nivel 1; el nivel 2 entra con 7+ salas u 10+ orcos y crece
+ *  hasta ~45%; el JEFE exige 12+ salas y 16+ orcos y crece
+ *  hasta ~18% en partida avanzada. */
+export function enemyLevelChances(
+  roomsBuilt: number, pop: number, playerLvl: number,
+): { p2: number; p3: number } {
+  const power = roomsBuilt + pop * 0.5 + playerLvl * 1.5;
+  const p2 = roomsBuilt >= 7 || pop >= 10
+    ? Math.min(0.45, Math.max(0.08, (power - 10) / 60))
+    : 0;
+  const p3 = roomsBuilt >= 12 && pop >= 16
+    ? Math.min(0.18, Math.max(0.03, (power - 28) / 120))
+    : 0;
+  return { p2, p3 };
+}
+export function rollEnemyLevel(
+  roomsBuilt: number, pop: number, playerLvl: number,
+  rand: () => number = Math.random,
+): EnemyLevel {
+  const { p2, p3 } = enemyLevelChances(roomsBuilt, pop, playerLvl);
+  const roll = rand();
+  if (roll < p3) return 3;
+  if (roll < p3 + p2) return 2;
+  return 1;
+}
+/** Celdas vecinas (izquierda/derecha/arriba/abajo) dentro de la
+ *  cuadrícula: las que alcanza el área de un JEFE. */
+export function neighborCells(cell: number): number[] {
+  const col = cell % GRID_COLS;
+  const row = Math.floor(cell / GRID_COLS);
+  const out: number[] = [];
+  if (col > 0) out.push(cell - 1);
+  if (col < GRID_COLS - 1) out.push(cell + 1);
+  if (row > 0) out.push(cell - GRID_COLS);
+  if (row < GRID_ROWS - 1) out.push(cell + GRID_COLS);
+  return out;
+}
+/** Ataque especial de cada tipo y nivel (orden del usuario
+ *  2026-12-21): cada 4º golpe del enemigo es su ataque con
+ *  nombre, animación y sonido propios y efecto real. Los
+ *  porcentajes son sobre el golpe normal de ese enemigo. */
+export interface EnemyAttackDef {
+  name: { es: string; en: string };
+  desc: { es: string; en: string };
+}
+export const ENEMY_SPECIAL_EVERY = 4;
+export const ENEMY_ATTACKS: Record<EnemyType, Record<EnemyLevel, EnemyAttackDef>> = {
+  incendio: {
+    1: { name: { es: "Quemadura", en: "Burn" }, desc: { es: "Golpe + quemadura: 30% del golpe extra en 3 s sobre un defensor.", en: "Hit + burn: extra 30% of the hit over 3 s on one defender." } },
+    2: { name: { es: "Llamarada", en: "Flare-up" }, desc: { es: "Hiere a TODOS los defensores de la sala al 45% del golpe.", en: "Hits ALL defenders in the room at 45% of the hit." } },
+    3: { name: { es: "Infierno", en: "Inferno" }, desc: { es: "Todos los defensores de la sala y vecinas al 40% y daño a salas vecinas doble en ese golpe.", en: "All defenders in the room and neighbors at 40%, double room area damage on that hit." } },
+  },
+  aranas: {
+    1: { name: { es: "Mordida", en: "Bite" }, desc: { es: "Golpe normal a un defensor.", en: "Normal hit on one defender." } },
+    2: { name: { es: "Veneno", en: "Venom" }, desc: { es: "Golpe + veneno: 50% del golpe extra en 4 s sobre un defensor.", en: "Hit + venom: extra 50% of the hit over 4 s on one defender." } },
+    3: { name: { es: "Red", en: "Web" }, desc: { es: "Inmoviliza a un defensor 4 s (no golpea) además del área de jefe.", en: "Immobilizes one defender for 4 s (cannot hit), on top of the boss area." } },
+  },
+  rata: {
+    1: { name: { es: "Mordida rápida", en: "Quick bite" }, desc: { es: "Dos mordidas seguidas al 55% del golpe sobre el mismo defensor.", en: "Two quick bites at 55% of the hit on the same defender." } },
+    2: { name: { es: "Embestida", en: "Charge" }, desc: { es: "Golpe al 180% y aturde al defensor 1,5 s.", en: "180% hit and stuns the defender for 1.5 s." } },
+    3: { name: { es: "Jauría", en: "Pack" }, desc: { es: "Toda la jauría muerde: todos los defensores de la sala al 35%, además del área de jefe.", en: "The whole pack bites: all defenders in the room at 35%, on top of the boss area." } },
+  },
+  goblin: {
+    1: { name: { es: "Puñalada", en: "Stab" }, desc: { es: "Golpe con 25% de crítico x2.", en: "Hit with 25% chance to crit x2." } },
+    2: { name: { es: "Robo", en: "Steal" }, desc: { es: "Golpe y roba oro (2 + 0,5 × ataque, máx. 15); se recupera entero al vencerlo.", en: "Hit and steals gold (2 + 0.5 × attack, max 15); fully recovered when you defeat it." } },
+    3: { name: { es: "Bomba", en: "Bomb" }, desc: { es: "Explosión: todos los defensores de la sala al 50% y daño a la sala objetivo al 150% del área.", en: "Explosion: all defenders in the room at 50% and target-room damage at 150% of the area hit." } },
+  },
+  murcielago: {
+    1: { name: { es: "Chillido", en: "Screech" }, desc: { es: "Golpe y aturde al defensor 0,9 s.", en: "Hit and stuns the defender for 0.9 s." } },
+    2: { name: { es: "Drenaje", en: "Drain" }, desc: { es: "Golpe y se cura el daño hecho.", en: "Hit and heals itself for the damage dealt." } },
+    3: { name: { es: "Enjambre", en: "Swarm" }, desc: { es: "El enjambre ataca las vecinas al 75% del golpe (en vez de 50%) y se cura la mitad del daño total.", en: "The swarm hits neighbors at 75% of the hit (instead of 50%) and heals half the total damage." } },
+  },
+  troll: {
+    1: { name: { es: "Garrotazo", en: "Club smash" }, desc: { es: "Golpe pesado al 130% a un defensor.", en: "Heavy 130% hit on one defender." } },
+    2: { name: { es: "Golpe sísmico", en: "Seismic slam" }, desc: { es: "Golpe, aturde al defensor 2 s y daña la sala al 30% del golpe.", en: "Hit, stuns the defender 2 s and damages the room at 30% of the hit." } },
+    3: { name: { es: "Terremoto", en: "Earthquake" }, desc: { es: "Todos los defensores de la sala al 50% y daño a sala objetivo y vecinas al 100% del área.", en: "All defenders in the room at 50% and target + neighbor room damage at 100% of the area hit." } },
+  },
+};
+
 /** Arma según el equipo equipado: manda la animación y el daño. */
 export type WeaponKind = "hacha" | "magia" | "patada" | "grito" | "puno";
 export function weaponKind(orc: Orc): WeaponKind {
@@ -760,6 +896,7 @@ export function ensureState(s: GameState): GameState {
     const def = ENEMIES[enemyOf(s.incident)];
     s.incident.reward ??= def.reward;
     s.incident.attack ??= def.attack;
+    s.incident.level ??= 1;
   }
   // El nivel de jugador nunca baja: el suelo se actualiza al
   // máximo alcanzado cada vez que se toca el estado.
@@ -1734,24 +1871,30 @@ export function tick(s: GameState, dt: number, now: number) {
       const def = ENEMIES[type];
       const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
       const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05;
-      const hp = Math.round(def.hp * scale);
+      // Nivel de dificultad según el avance (1/2/3 JEFE): multiplica
+      // vida, ataque, botín y plazo sobre la escala de progreso.
+      const level = rollEnemyLevel(roomsBuilt, s.orcs.length, playerLevel(s));
+      const lvl = ENEMY_LEVELS[level];
+      const hp = Math.round(def.hp * scale * lvl.hpMult);
       // El enemigo entra caminando y baja/sube por las escaleras
       // hasta la sala: el combate (y el plazo) empieza al llegar.
       const arriveMs = 2600 + Math.floor(cell / GRID_COLS) * 900 + (cell % GRID_COLS) * 220;
       s.incident = {
-        type, cell, hp, maxHp: hp,
+        type, cell, hp, maxHp: hp, level,
         phase: "arriving",
         arriveStart: now,
         arriveEnd: now + arriveMs,
-        deadline: now + arriveMs + def.deadlineSec * 1000,
-        reward: Math.round(def.reward * (0.85 + scale * 0.3)),
-        attack: def.attack * (1.2 + scale * 0.45),
+        deadline: now + arriveMs + def.deadlineSec * lvl.deadlineMult * 1000,
+        reward: Math.round(def.reward * (0.85 + scale * 0.3) * lvl.rewardMult),
+        attack: def.attack * (1.2 + scale * 0.45) * lvl.attackMult,
         hitAcc: 0,
         enemyHitAcc: 0,
         enemyTargetIdx: 0,
+        areaDamage: {},
       };
       const roomName = s.cells[cell] ? ROOMS[s.cells[cell]!.type].name : "una sala";
-      logEvent(s, `${def.name} viene hacia ${roomName}. ¡Defiende la sala!`);
+      const lvlTag = level === 3 ? " NV3 JEFE" : level === 2 ? " NV2" : "";
+      logEvent(s, `${def.name.replace(/!$/, "")}${lvlTag}! viene hacia ${roomName}. ¡Defiende la sala!${level === 3 ? " Su ataque de área también daña las salas vecinas." : ""}`);
     } else {
       s.nextIncidentAt = now + 60_000;
     }
@@ -1764,29 +1907,59 @@ export function tick(s: GameState, dt: number, now: number) {
     const inc = s.incident;
     const enemy = enemyOf(inc);
     const room = s.cells[inc.cell];
+    const level = enemyLevelOf(inc);
+    const lvl = ENEMY_LEVELS[level];
+    const isBoss = level === 3;
+    // Salas vecinas que alcanza el área del JEFE (solo nivel 3).
+    const neighbors = isBoss ? neighborCells(inc.cell) : [];
     // Heridos graves sin bloquear huyen: no defienden ni estorban.
-    for (const o of roomWorkers(s, inc.cell)) {
-      if (o.health <= 5 && !orcLocked(o, now)) {
-        o.room = null;
-        o.arrivesAt = null;
-        logEvent(s, `${o.name} huye herido del incidente.`);
+    // Contra un jefe también huyen los de las salas vecinas.
+    for (const cell of [inc.cell, ...neighbors]) {
+      for (const o of roomWorkers(s, cell)) {
+        if (o.health <= 5 && !orcLocked(o, now)) {
+          o.room = null;
+          o.arrivesAt = null;
+          logEvent(s, `${o.name} huye herido del incidente.`);
+        }
       }
     }
     // Solo defiende quien ya ENTRÓ físicamente a la sala: un orco
     // caminando hacia ella no pega desde fuera ni recibe golpes.
-    const defenders = roomWorkers(s, inc.cell).filter(
-      (o) => o.health > 5 && (o.arrivesAt ?? 0) <= now,
-    );
+    // Contra un JEFE, los orcos de las salas vecinas también
+    // pueden golpearlo (su área los alcanza a ellos).
+    const defendersIn = (cell: number) =>
+      roomWorkers(s, cell).filter(
+        (o) => o.health > 5 && (o.arrivesAt ?? 0) <= now,
+      );
+    // Daño en el tiempo (veneno/quemadura) sobre defensores de la
+    // sala y vecinas; puede hacer huir igual que un golpe.
+    for (const cell of [inc.cell, ...neighbors]) {
+      for (const o of roomWorkers(s, cell)) {
+        if ((o.dotUntil ?? 0) > now && (o.dotDps ?? 0) > 0) {
+          o.health = Math.max(1, o.health - (o.dotDps ?? 0) * dt);
+          if (o.health <= 5 && !orcLocked(o, now)) {
+            o.room = null;
+            o.arrivesAt = null;
+            logEvent(s, `${o.name} huye herido del incidente.`);
+          }
+        }
+      }
+    }
+    const defenders = defendersIn(inc.cell);
+    const neighborDefenders = neighbors.flatMap((cell) => defendersIn(cell));
+    // Inmovilizado/aturdido (red, sísmico…): no golpea mientras dure.
+    const attackers = (isBoss ? [...defenders, ...neighborDefenders] : defenders)
+      .filter((o) => (o.stunUntil ?? 0) <= now);
     // Golpes por orco cada ~0,9 s: daño según el equipo equipado y
     // número flotante sobre el enemigo (combatFx lo lee el lienzo).
     // Sin defensores dentro no se acumula: al entrar, primer golpe
     // tras su cadencia normal, sin ráfaga instantánea.
-    inc.hitAcc = defenders.length
+    inc.hitAcc = attackers.length
       ? Math.min(2.7, (inc.hitAcc ?? 0) + dt)
       : 0;
-    while (inc.hitAcc >= 0.9 && inc.hp > 0 && defenders.length) {
+    while (inc.hitAcc >= 0.9 && inc.hp > 0 && attackers.length) {
       inc.hitAcc -= 0.9;
-      for (const o of defenders) {
+      for (const o of attackers) {
         if (inc.hp <= 0) break;
         const dmg = Math.max(
           1,
@@ -1802,101 +1975,235 @@ export function tick(s: GameState, dt: number, now: number) {
         ].slice(-24);
       }
     }
+    // Golpe del enemigo a un orco: daño flotante rojo y huida si
+    // queda a 5 de vida o menos (salvo bloqueado entrenando).
+    const hitOrc = (target: Orc, rawDmg: number) => {
+      const dmg = Math.max(1, Math.round(rawDmg));
+      target.health = Math.max(1, target.health - dmg);
+      s.enemyFx = [
+        ...(s.enemyFx ?? []),
+        {
+          id: now * 100 + target.id + Math.floor(Math.random() * 90),
+          orcId: target.id, dmg, at: now,
+        },
+      ].slice(-24);
+      if (target.health <= 5 && !orcLocked(target, now)) {
+        target.room = null;
+        target.arrivesAt = null;
+        logEvent(s, `${target.name} huye herido del incidente.`);
+      }
+    };
+    // Daño a una sala con tope por incidente y por celda: nivel
+    // 1/2 y vecinas del jefe 40% de su vida máxima; la sala
+    // objetivo de un JEFE 70% (puede arruinar una ya dañada si
+    // nadie defiende, nunca una sana de un solo incidente).
+    // Devuelve true si la sala quedó arruinada.
+    const damageRoom = (cell: number, rawDmg: number, capFrac: number): boolean => {
+      const target = s.cells[cell];
+      if (!target || target.ruined) return false;
+      inc.areaDamage ??= {};
+      const key = String(cell);
+      const dealt = inc.areaDamage[key] ?? (cell === inc.cell ? inc.roomDamage ?? 0 : 0);
+      const cap = roomMaxHp(target.level) * capFrac;
+      const dmg = Math.min(
+        Math.max(1, Math.round(rawDmg * ROOM_DAMAGE_MULT)),
+        Math.max(0, Math.ceil(cap - dealt)),
+      );
+      if (dmg <= 0) {
+        if (cell === inc.cell && !inc.roomDamageWarned) {
+          inc.roomDamageWarned = true;
+          logEvent(
+            s,
+            `${ROOMS[target.type].name} aguanta a duras penas: el enemigo ya no puede dañarla más en este ataque, pero robará si vence el plazo. ¡Manda defensores!`,
+          );
+        }
+        return false;
+      }
+      inc.areaDamage[key] = dealt + dmg;
+      if (cell === inc.cell) inc.roomDamage = dealt + dmg;
+      target.hp = Math.max(0, (target.hp ?? roomMaxHp(target.level)) - dmg);
+      s.roomFx = [
+        ...(s.roomFx ?? []),
+        {
+          id: now * 100 + cell + Math.floor(Math.random() * 90),
+          cell, dmg, at: now,
+        },
+      ].slice(-24);
+      if (target.hp > 0) return false;
+      target.ruined = true;
+      target.hp = 0;
+      // Quien quedara dentro (herido o bloqueado) sale; la
+      // sesión de entrenamiento interrumpida se reembolsa.
+      for (const o of roomWorkers(s, cell)) {
+        if (o.trainEndsAt != null && (o.trainPaid ?? 0) > 0) {
+          s.resources.oro += o.trainPaid ?? 0;
+        }
+        o.room = null;
+        o.arrivesAt = null;
+        o.trainEndsAt = null;
+        o.trainPaid = 0;
+        o.train = 0;
+      }
+      for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 8);
+      logEvent(
+        s,
+        `${ROOMS[target.type].name} quedó arruinada por el enemigo. Reconstrúyela por ${rebuildCost(target.level)} de oro desde su panel.`,
+      );
+      return true;
+    };
     // Golpes del enemigo: cada ~1,2 s golpea a UN defensor (rota
-    // entre ellos) con daño visible flotante sobre ese orco. Si la
-    // sala no tiene defensores dentro, cada golpe baja la VIDA DE
-    // LA SALA; a 0 queda arruinada y el enemigo se marcha.
+    // entre ellos). Sin defensores en la sala objetivo, el golpe
+    // baja la VIDA DE LA SALA. Un JEFE además reparte su área en
+    // cada golpe: la sala objetivo recibe daño aunque haya
+    // defensores (mitad del golpe) y cada vecina recibe la mitad
+    // del golpe — a un defensor de esa sala si lo hay, o a la
+    // sala misma si está vacía. Cada 4º golpe es el ATAQUE
+    // ESPECIAL de su tipo/nivel (ENEMY_ATTACKS): nombre en la
+    // banda, animación y sonido propios y efecto real.
     if (inc.hp > 0 && s.incident) {
       inc.enemyHitAcc = Math.min(3.6, (inc.enemyHitAcc ?? 0) + dt);
       while (inc.enemyHitAcc >= 1.2 && inc.hp > 0 && s.incident) {
         inc.enemyHitAcc -= 1.2;
+        inc.hitCount = (inc.hitCount ?? 0) + 1;
+        const special = inc.hitCount % ENEMY_SPECIAL_EVERY === 0;
+        if (special) inc.lastAttackAt = now;
         const baseDmg =
           (inc.attack ?? ENEMIES[enemy].attack) * 1.2 * (0.85 + Math.random() * 0.3);
-        if (defenders.length) {
+        // Multiplicador del área de jefe en este golpe (especiales
+        // de área lo suben: infierno x2, terremoto x2, enjambre x1,5).
+        let areaMult = 1;
+        let healed = 0;
+        const pickDefender = () => {
           const idx = (inc.enemyTargetIdx ?? 0) % defenders.length;
           inc.enemyTargetIdx = idx + 1;
-          const target = defenders[idx]!;
-          const dmg = Math.max(1, Math.round(baseDmg));
-          target.health = Math.max(1, target.health - dmg);
-          s.enemyFx = [
-            ...(s.enemyFx ?? []),
-            {
-              id: now * 100 + target.id + Math.floor(Math.random() * 90),
-              orcId: target.id, dmg, at: now,
-            },
-          ].slice(-24);
-          if (target.health <= 5 && !orcLocked(target, now)) {
-            target.room = null;
-            target.arrivesAt = null;
-            logEvent(s, `${target.name} huye herido del incidente.`);
+          return defenders[idx]!;
+        };
+        const applyDot = (o: Orc, frac: number, secs: number, kind: "veneno" | "quemadura") => {
+          o.dotDps = (baseDmg * frac) / secs;
+          o.dotUntil = now + secs * 1000;
+          o.dotKind = kind;
+        };
+        const applyStun = (o: Orc, secs: number, kind: "red" | "aturdido") => {
+          o.stunUntil = Math.max(o.stunUntil ?? 0, now + secs * 1000);
+          o.stunKind = kind;
+        };
+        if (defenders.length) {
+          if (!special) {
+            hitOrc(pickDefender(), baseDmg);
+          } else if (enemy === "incendio" && level === 1) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg);
+            applyDot(target, 0.3, 3, "quemadura");
+          } else if (enemy === "incendio" && level === 2) {
+            for (const o of defenders) hitOrc(o, baseDmg * 0.45);
+          } else if (enemy === "incendio" && level === 3) {
+            areaMult = 2;
+            for (const o of [...defenders, ...neighborDefenders]) hitOrc(o, baseDmg * 0.4);
+          } else if (enemy === "aranas" && level === 2) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg);
+            applyDot(target, 0.5, 4, "veneno");
+          } else if (enemy === "aranas" && level === 3) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg * 0.5);
+            applyStun(target, 4, "red");
+            logEvent(s, `¡Red! ${target.name} queda inmovilizado 4 s.`);
+          } else if (enemy === "rata" && level === 1) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg * 0.55);
+            hitOrc(target, baseDmg * 0.55);
+          } else if (enemy === "rata" && level === 2) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg * 1.8);
+            applyStun(target, 1.5, "aturdido");
+          } else if (enemy === "rata" && level === 3) {
+            for (const o of defenders) hitOrc(o, baseDmg * 0.35);
+          } else if (enemy === "goblin" && level === 1) {
+            hitOrc(pickDefender(), baseDmg * (Math.random() < 0.25 ? 2 : 1));
+          } else if (enemy === "goblin" && level === 2) {
+            hitOrc(pickDefender(), baseDmg);
+            const stolen = Math.min(
+              Math.round(s.resources.oro),
+              Math.min(15, Math.round(2 + (inc.attack ?? ENEMIES[enemy].attack) * 0.5)),
+            );
+            if (stolen > 0) {
+              s.resources.oro -= stolen;
+              inc.stolenGold = (inc.stolenGold ?? 0) + stolen;
+              logEvent(s, `El goblin roba ${stolen} de oro. Recupéralo derrotándolo.`);
+            }
+          } else if (enemy === "goblin" && level === 3) {
+            for (const o of defenders) hitOrc(o, baseDmg * 0.5);
+            damageRoom(inc.cell, baseDmg * lvl.areaFrac * 1.5, lvl.roomCapFrac);
+          } else if (enemy === "murcielago" && level === 1) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg);
+            applyStun(target, 0.9, "aturdido");
+          } else if (enemy === "murcielago" && level === 2) {
+            const target = pickDefender();
+            const before = target.health;
+            hitOrc(target, baseDmg);
+            healed += Math.max(0, before - target.health);
+          } else if (enemy === "murcielago" && level === 3) {
+            areaMult = 1.5;
+            hitOrc(pickDefender(), baseDmg);
+          } else if (enemy === "troll" && level === 1) {
+            hitOrc(pickDefender(), baseDmg * 1.3);
+          } else if (enemy === "troll" && level === 2) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg);
+            applyStun(target, 2, "aturdido");
+            damageRoom(inc.cell, baseDmg * 0.3, lvl.roomCapFrac);
+          } else if (enemy === "troll" && level === 3) {
+            areaMult = 2;
+            for (const o of defenders) hitOrc(o, baseDmg * 0.5);
+          } else {
+            hitOrc(pickDefender(), baseDmg);
+          }
+          if (isBoss && !(enemy === "goblin" && special)) {
+            damageRoom(inc.cell, baseDmg * lvl.areaFrac * areaMult, lvl.roomCapFrac);
           }
         } else if (room && !room.ruined) {
-          // Tope por incidente: un enemigo ignorado daña la sala
-          // hasta el 40% de su vida máxima y luego ya no puede
-          // con las paredes (robará al vencer el plazo). No la
-          // arruina en un solo incidente.
-          const cap = roomMaxHp(room.level) * ROOM_DAMAGE_CAP_FRAC;
-          const dealt = inc.roomDamage ?? 0;
-          const dmg = Math.min(
-            Math.max(1, Math.round(baseDmg * ROOM_DAMAGE_MULT)),
-            Math.max(0, Math.ceil(cap - dealt)),
-          );
-          if (dmg <= 0) {
-            if (!inc.roomDamageWarned) {
-              inc.roomDamageWarned = true;
-              logEvent(
-                s,
-                `${ROOMS[room.type].name} aguanta a duras penas: el enemigo ya no puede dañarla más en este ataque, pero robará si vence el plazo. ¡Manda defensores!`,
-              );
-            }
-          } else {
-          inc.roomDamage = dealt + dmg;
-          room.hp = Math.max(0, (room.hp ?? roomMaxHp(room.level)) - dmg);
-          s.roomFx = [
-            ...(s.roomFx ?? []),
-            {
-              id: now * 100 + inc.cell + Math.floor(Math.random() * 90),
-              cell: inc.cell, dmg, at: now,
-            },
-          ].slice(-24);
-          if (room.hp <= 0) {
-            room.ruined = true;
-            room.hp = 0;
-            // Quien quedara dentro (herido o bloqueado) sale; la
-            // sesión de entrenamiento interrumpida se reembolsa.
-            for (const o of roomWorkers(s, inc.cell)) {
-              if (o.trainEndsAt != null && (o.trainPaid ?? 0) > 0) {
-                s.resources.oro += o.trainPaid ?? 0;
-              }
-              o.room = null;
-              o.arrivesAt = null;
-              o.trainEndsAt = null;
-              o.trainPaid = 0;
-              o.train = 0;
-            }
-            for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 8);
-            logEvent(
-              s,
-              `${ROOMS[room.type].name} quedó arruinada por el enemigo. Reconstrúyela por ${rebuildCost(room.level)} de oro desde su panel.`,
-            );
+          if (damageRoom(inc.cell, baseDmg, lvl.roomCapFrac)) {
             s.incident = null;
             s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
-          }
+            break;
           }
         }
+        if (isBoss && s.incident) {
+          for (const cell of neighbors) {
+            const nRoom = s.cells[cell];
+            if (!nRoom || nRoom.ruined) continue;
+            const nDef = defendersIn(cell);
+            if (nDef.length) {
+              // Infierno ya hirió a los defensores vecinos: no repetir.
+              if (special && enemy === "incendio") continue;
+              const idx = (inc.enemyTargetIdx ?? 0) % nDef.length;
+              inc.enemyTargetIdx = (inc.enemyTargetIdx ?? 0) + 1;
+              const target = nDef[idx]!;
+              const before = target.health;
+              hitOrc(target, baseDmg * lvl.areaFrac * areaMult);
+              if (special && enemy === "murcielago") {
+                healed += Math.max(0, before - target.health) * 0.5;
+              }
+            } else {
+              damageRoom(cell, baseDmg * lvl.areaFrac * areaMult, lvl.neighborCapFrac);
+            }
+          }
+        }
+        if (healed > 0) inc.hp = Math.min(inc.maxHp, inc.hp + healed);
       }
     }
     if (s.incident && inc.hp <= 0) {
-      const luck = defenders.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
+      const luck = attackers.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
       const reward = Math.round(
         (inc.reward ?? ENEMIES[enemy].reward) + luck * 2 + Math.random() * 20,
-      );
+      ) + (inc.stolenGold ?? 0);
       s.resources.oro += reward;
       addGeneratedGold(s, reward);
       s.counters.incidentsWon++;
       logEvent(
         s,
-        `Enemigo derrotado: ${ENEMIES[enemy].name.replace(/[¡!]/g, "")}. Botín: +${reward} de oro.`,
+        `Enemigo derrotado: ${ENEMIES[enemy].name.replace(/[¡!]/g, "")}${level === 3 ? " NV3 JEFE" : level === 2 ? " NV2" : ""}. Botín: +${reward} de oro.`,
       );
       s.incident = null;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
