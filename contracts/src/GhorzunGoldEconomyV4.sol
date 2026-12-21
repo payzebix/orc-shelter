@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {GhorzunGold} from "./GhorzunGold.sol";
+
+/// @title GhorzunGoldEconomyV4 — economía del oro con pool oro/ETH
+/// @notice Prototipo en Base Sepolia (chainId 84532), SIN dinero
+/// real ni mainnet. Diseño del usuario 2026-12-21: «si el precio
+/// fluctúa mejor según compra de paquetes, ítems mejorar va a
+/// liquidez el 60% tesorería 30%, 10% para fundador y cada compra
+/// de paquete se hace mint y cada compra de ítems se quema oro y
+/// la fundidora hace mint y cada mejora quema oro», con el pool
+/// de liquidez oro/ETH (ETH de Base Sepolia).
+///
+/// Cómo funciona:
+/// - Pool virtual oro/ETH estilo AMM, transparente: reservas
+///   virtuales iniciales 100 ETH / 20.000 oro => precio inicial
+///   0,005 ETH por oro (el precio base actual del juego). Precio
+///   spot = reserveEth / reserveGold. Cotización exacta de un
+///   paquete de G oro (exact-out): coste = reserveEth * G /
+///   (reserveGold - G). La tienda muestra la cotización exacta
+///   antes de firmar (quotePackage) y el comprador fija un
+///   máximo (maxCostWei) para que un movimiento de precio entre
+///   la vista previa y la firma nunca le cobre de más.
+/// - Comprar un paquete MINTEA el oro (token GhorzunGold) al
+///   comprador y reparte el pago en la misma transacción:
+///   60% liquidez del pool oro/ETH, 30% tesorería, 10% fundador
+///   (reparto y wallets configurables por el dueño; fundador por
+///   defecto 0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924, tesorería
+///   0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77). La parte de
+///   liquidez se suma a reserveEth (y, si la wallet de liquidez
+///   es este contrato —el defecto—, el ETH queda dentro como
+///   reserva del pool; si el dueño pone otra wallet, se le envía
+///   y la reserva contable se sigue llevando aquí). El oro del
+///   paquete sale de la reserva virtual (reserveGold -= G), así
+///   que cada compra sube el precio.
+/// - Comprar ítems en la tienda del juego y construir/mejorar
+///   salas QUEMA el oro gastado (burnForItem / burnForUpgrade,
+///   con allowance del jugador): supply baja y reserveGold baja
+///   en la misma cantidad, el oro se vuelve más escaso y el
+///   precio sube.
+/// - La Fundición MINTEA el oro que produce (mintSmeltery, solo
+///   el operador del juego) con el tope diario por jugador de la
+///   sala (máximo duro 12/día, el tope de nivel 5) enforced en
+///   cadena por día UTC: más oferta, reserveGold sube y el
+///   precio baja un poco.
+/// - Paquetes configurables por el dueño (añadir/editar/
+///   desactivar; el precio ya no es fijo: lo da la curva).
+///   Sin límite diario de compra de paquetes, como desde v0.158.
+///   El reparto 60/30/10 suma 100%: ya no hay 5% de referidos en
+///   cadena en este prototipo (el 5% del oro generado en el juego
+///   sigue fuera de cadena, como hasta ahora).
+/// @dev SIN DESPLEGAR (v0.172): creado, compilado y probado;
+/// desplegarlo (token + economía + setMinter) requiere
+/// confirmación expresa del dueño. Hasta entonces el juego sigue
+/// cobrando con GhorzunGoldShopV3 y el saldo de oro del juego no
+/// cambia: al desplegar, el oro actual de cada jugador se le
+/// mintea 1:1 como saldo inicial (migración sin perder progreso)
+/// y desde ahí saldo del juego = saldo del token.
+contract GhorzunGoldEconomyV4 {
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+    uint256 public constant MAX_PACKAGES = 256;
+    /// Tope diario duro de la Fundición (nivel 5: 12 oro/día).
+    uint256 public constant SMELTERY_MAX_DAILY = 12 ether;
+    /// Reserva virtual mínima de oro: el pool nunca se vacía.
+    uint256 public constant MIN_RESERVE_GOLD = 1_000 ether;
+
+    GhorzunGold public immutable gold;
+    address public owner;
+    /// Operador del juego autorizado a mintear lo de la Fundición.
+    address public operator;
+
+    address public liquidityWallet;
+    address public treasuryWallet;
+    address public founderWallet;
+    uint256 public liquidityBps = 6_000;
+    uint256 public treasuryBps = 3_000;
+    uint256 public founderBps = 1_000;
+
+    /// Reservas virtuales del pool oro/ETH (ver cabecera).
+    uint256 public reserveEth;
+    uint256 public reserveGold;
+    /// Liquidez ETH acumulada por compras (histórico, 60%).
+    uint256 public liquidityAccumulatedEth;
+    uint256 public totalPackageGoldMinted;
+    uint256 public totalSmelteryGoldMinted;
+    uint256 public totalGoldBurned;
+    bool public paused;
+    bool private _entered;
+
+    struct Package {
+        uint256 gold;
+        bool active;
+    }
+
+    Package[] public packages;
+    /// Oro de Fundición minteado por jugador y día UTC.
+    mapping(address => mapping(uint256 => uint256)) public smelteryMintedOn;
+
+    event PackagePurchased(
+        address indexed buyer,
+        uint8 indexed packageId,
+        uint256 goldMinted,
+        uint256 costWei,
+        uint256 liquidityWei,
+        uint256 treasuryWei,
+        uint256 founderWei,
+        uint256 spotPriceWeiAfter
+    );
+    event GoldBurnedForItem(address indexed player, uint256 amount, uint256 spotPriceWeiAfter);
+    event GoldBurnedForUpgrade(address indexed player, uint256 amount, uint256 spotPriceWeiAfter);
+    event SmelteryGoldMinted(
+        address indexed player, uint256 amount, uint256 mintedToday, uint256 dailyCap
+    );
+    event PackageAdded(uint8 indexed packageId, uint256 gold);
+    event PackageUpdated(uint8 indexed packageId, uint256 gold, bool active);
+    event SplitUpdated(uint256 liquidityBps, uint256 treasuryBps, uint256 founderBps);
+    event WalletsUpdated(address liquidity, address treasury, address founder);
+    event OperatorUpdated(address indexed previous, address indexed current);
+    event ReservesSeeded(uint256 reserveEth, uint256 reserveGold);
+    event LiquidityWithdrawn(address indexed to, uint256 amountWei);
+    event PausedChanged(bool paused);
+    event OwnershipTransferred(address indexed previous, address indexed current);
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    modifier nonReentrant() {
+        require(!_entered, "reentrant");
+        _entered = true;
+        _;
+        _entered = false;
+    }
+
+    /// treasury_ y founder_ reciben su parte de cada compra;
+    /// la liquidez queda en este contrato (pool) por defecto.
+    constructor(address gold_, address treasury_, address founder_) {
+        require(gold_ != address(0), "zero gold");
+        require(treasury_ != address(0), "zero treasury");
+        require(founder_ != address(0), "zero founder");
+        gold = GhorzunGold(gold_);
+        owner = msg.sender;
+        operator = msg.sender;
+        liquidityWallet = address(this);
+        treasuryWallet = treasury_;
+        founderWallet = founder_;
+        // Pool virtual inicial: 100 ETH / 20.000 oro = 0,005 ETH/oro.
+        reserveEth = 100 ether;
+        reserveGold = 20_000 ether;
+        packages.push(Package({gold: 20 ether, active: true}));
+        packages.push(Package({gold: 110 ether, active: true}));
+        packages.push(Package({gold: 240 ether, active: true}));
+        emit OwnershipTransferred(address(0), msg.sender);
+        emit ReservesSeeded(reserveEth, reserveGold);
+    }
+
+    // ------------------------------------------------------------ vistas
+    /// Precio spot en wei por 1 oro (1e18 unidades del token).
+    function spotPriceWei() public view returns (uint256) {
+        return (reserveEth * 1 ether) / reserveGold;
+    }
+
+    function packageCount() public view returns (uint256) {
+        return packages.length;
+    }
+
+    /// Cotización exacta de un paquete AHORA: coste en wei, el
+    /// reparto 60/30/10 de ese coste y el precio spot resultante.
+    function quotePackage(uint8 packageId)
+        public
+        view
+        returns (
+            uint256 goldAmount,
+            uint256 costWei,
+            uint256 liquidityWei,
+            uint256 treasuryWei,
+            uint256 founderWei,
+            uint256 spotPriceWeiAfter
+        )
+    {
+        Package storage pkg = _package(packageId);
+        require(pkg.active, "package inactive");
+        goldAmount = pkg.gold;
+        costWei = quoteGold(goldAmount);
+        (liquidityWei, treasuryWei, founderWei) = _split(costWei);
+        spotPriceWeiAfter =
+            ((reserveEth + liquidityWei) * 1 ether) / (reserveGold - goldAmount);
+    }
+
+    /// Coste exacto (exact-out AMM) de comprar `goldAmount` de oro.
+    function quoteGold(uint256 goldAmount) public view returns (uint256) {
+        require(goldAmount > 0, "zero gold");
+        require(reserveGold - goldAmount >= MIN_RESERVE_GOLD, "pool too shallow");
+        // Redondeo hacia arriba: la cotización es el coste exacto.
+        uint256 numerator = reserveEth * goldAmount;
+        uint256 denominator = reserveGold - goldAmount;
+        return (numerator + denominator - 1) / denominator;
+    }
+
+    function _split(uint256 costWei)
+        internal
+        view
+        returns (uint256 liquidityWei, uint256 treasuryWei, uint256 founderWei)
+    {
+        liquidityWei = (costWei * liquidityBps) / BPS_DENOMINATOR;
+        founderWei = (costWei * founderBps) / BPS_DENOMINATOR;
+        // Tesorería se lleva el resto: el reparto suma exacto.
+        treasuryWei = costWei - liquidityWei - founderWei;
+    }
+
+    function _package(uint8 packageId) internal view returns (Package storage) {
+        require(packageId < packages.length, "bad package");
+        return packages[packageId];
+    }
+
+    // ------------------------------------------------------------ compra
+    /// Compra un paquete: mintea el oro al comprador y reparte el
+    /// pago 60% liquidez / 30% tesorería / 10% fundador.
+    /// `maxCostWei` es el tope que el comprador vio en la vista
+    /// previa: si el precio se movió por encima, revierte y no
+    /// se cobra nada. El exceso sobre el coste se devuelve.
+    function buyPackage(uint8 packageId, uint256 maxCostWei)
+        external
+        payable
+        nonReentrant
+    {
+        require(!paused, "paused");
+        (, uint256 costWei, uint256 liquidityWei, uint256 treasuryWei, uint256 founderWei,) =
+            quotePackage(packageId);
+        require(costWei <= maxCostWei, "price moved");
+        require(msg.value >= costWei, "underpaid");
+        uint256 goldAmount = packages[packageId].gold;
+
+        reserveEth += liquidityWei;
+        reserveGold -= goldAmount;
+        liquidityAccumulatedEth += liquidityWei;
+        totalPackageGoldMinted += goldAmount;
+
+        gold.mint(msg.sender, goldAmount, 0);
+        if (liquidityWallet != address(this) && liquidityWei > 0) {
+            _send(liquidityWallet, liquidityWei);
+        }
+        if (treasuryWei > 0) _send(treasuryWallet, treasuryWei);
+        if (founderWei > 0) _send(founderWallet, founderWei);
+        if (msg.value > costWei) _send(msg.sender, msg.value - costWei);
+
+        emit PackagePurchased(
+            msg.sender, packageId, goldAmount, costWei,
+            liquidityWei, treasuryWei, founderWei, spotPriceWei()
+        );
+    }
+
+    // ------------------------------------------------------------ quema
+    /// Comprar un ítem en la tienda del juego quema el oro.
+    function burnForItem(uint256 amount) external nonReentrant {
+        _burn(msg.sender, amount, 0);
+        emit GoldBurnedForItem(msg.sender, amount, spotPriceWei());
+    }
+
+    /// Construir/mejorar una sala (incluida la Fundición) quema oro.
+    function burnForUpgrade(uint256 amount) external nonReentrant {
+        _burn(msg.sender, amount, 1);
+        emit GoldBurnedForUpgrade(msg.sender, amount, spotPriceWei());
+    }
+
+    function _burn(address player, uint256 amount, uint8 reason) internal {
+        require(!paused, "paused");
+        require(amount > 0, "zero amount");
+        gold.burnFrom(player, amount, reason);
+        totalGoldBurned += amount;
+        // Escasez: la reserva virtual baja y el precio sube,
+        // sin bajar nunca del mínimo del pool.
+        uint256 cut = amount;
+        if (reserveGold - cut < MIN_RESERVE_GOLD) {
+            cut = reserveGold > MIN_RESERVE_GOLD
+                ? reserveGold - MIN_RESERVE_GOLD
+                : 0;
+        }
+        reserveGold -= cut;
+    }
+
+    // ------------------------------------------------------------ fundición
+    /// La Fundición mintea el oro producido, con el tope diario
+    /// del nivel de la sala enforced en cadena (día UTC, máximo
+    /// duro 12). Solo el operador del juego.
+    function mintSmeltery(address player, uint256 amount, uint256 dailyCap)
+        external
+        nonReentrant
+    {
+        require(msg.sender == operator, "not operator");
+        require(!paused, "paused");
+        require(player != address(0), "zero player");
+        require(amount > 0, "zero amount");
+        require(dailyCap > 0 && dailyCap <= SMELTERY_MAX_DAILY, "bad cap");
+        uint256 day = block.timestamp / 1 days;
+        uint256 mintedToday = smelteryMintedOn[player][day] + amount;
+        require(mintedToday <= dailyCap, "daily cap");
+        smelteryMintedOn[player][day] = mintedToday;
+        totalSmelteryGoldMinted += amount;
+        reserveGold += amount;
+        gold.mint(player, amount, 1);
+        emit SmelteryGoldMinted(player, amount, mintedToday, dailyCap);
+    }
+
+    // ------------------------------------------------------------ dueño
+    function addPackage(uint256 goldAmount) external onlyOwner {
+        require(packages.length < MAX_PACKAGES, "too many packages");
+        require(goldAmount > 0, "zero gold");
+        packages.push(Package({gold: goldAmount, active: true}));
+        emit PackageAdded(uint8(packages.length - 1), goldAmount);
+    }
+
+    function setPackage(uint8 packageId, uint256 goldAmount, bool active)
+        external
+        onlyOwner
+    {
+        require(goldAmount > 0, "zero gold");
+        Package storage pkg = _package(packageId);
+        pkg.gold = goldAmount;
+        pkg.active = active;
+        emit PackageUpdated(packageId, goldAmount, active);
+    }
+
+    /// Reparto configurable; debe sumar 100% (10000 bps).
+    function setSplit(uint256 liquidityBps_, uint256 treasuryBps_, uint256 founderBps_)
+        external
+        onlyOwner
+    {
+        require(
+            liquidityBps_ + treasuryBps_ + founderBps_ == BPS_DENOMINATOR,
+            "split must sum 100%"
+        );
+        liquidityBps = liquidityBps_;
+        treasuryBps = treasuryBps_;
+        founderBps = founderBps_;
+        emit SplitUpdated(liquidityBps_, treasuryBps_, founderBps_);
+    }
+
+    function setWallets(address liquidity_, address treasury_, address founder_)
+        external
+        onlyOwner
+    {
+        require(liquidity_ != address(0), "zero liquidity");
+        require(treasury_ != address(0), "zero treasury");
+        require(founder_ != address(0), "zero founder");
+        liquidityWallet = liquidity_;
+        treasuryWallet = treasury_;
+        founderWallet = founder_;
+        emit WalletsUpdated(liquidity_, treasury_, founder_);
+    }
+
+    function setOperator(address operator_) external onlyOwner {
+        require(operator_ != address(0), "zero operator");
+        emit OperatorUpdated(operator, operator_);
+        operator = operator_;
+    }
+
+    /// Re-sembrar las reservas virtuales solo antes de la primera
+    /// compra/minteo/quema: después el precio ya es del mercado.
+    function seedReserves(uint256 reserveEth_, uint256 reserveGold_)
+        external
+        onlyOwner
+    {
+        require(
+            totalPackageGoldMinted == 0 && totalSmelteryGoldMinted == 0
+                && totalGoldBurned == 0,
+            "already live"
+        );
+        require(reserveEth_ > 0, "zero eth reserve");
+        require(reserveGold_ > MIN_RESERVE_GOLD, "gold reserve too small");
+        reserveEth = reserveEth_;
+        reserveGold = reserveGold_;
+        emit ReservesSeeded(reserveEth, reserveGold);
+    }
+
+    /// Retirar ETH de liquidez acumulado en el contrato (solo si
+    /// la liquidez se quedó aquí); baja reserveEth en lo mismo.
+    function withdrawLiquidity(uint256 amountWei) external onlyOwner nonReentrant {
+        require(amountWei > 0, "zero amount");
+        require(amountWei <= address(this).balance, "insufficient liquidity");
+        require(amountWei < reserveEth, "would drain pool");
+        reserveEth -= amountWei;
+        _send(owner, amountWei);
+        emit LiquidityWithdrawn(owner, amountWei);
+    }
+
+    function setPaused(bool paused_) external onlyOwner {
+        paused = paused_;
+        emit PausedChanged(paused_);
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        require(newOwner != address(0), "zero owner");
+        emit OwnershipTransferred(owner, newOwner);
+        owner = newOwner;
+    }
+
+    function _send(address to, uint256 amountWei) internal {
+        (bool ok,) = payable(to).call{value: amountWei}("");
+        require(ok, "send failed");
+    }
+
+    receive() external payable {}
+}

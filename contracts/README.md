@@ -156,3 +156,60 @@ verificar, a los precios viejos).
   del V3 contra el paquete en cadena. Una compra anterior
   aún sin verificar (transferencia directa de la v0.161 o V2
   a precios viejos) también se acredita.
+
+## GhorzunGold + GhorzunGoldEconomyV4 — prototipo de economía del oro (v0.172, SIN DESPLEGAR)
+
+Diseño del usuario 2026-12-21: precio flotante según compra de
+paquetes, pool de liquidez **oro/ETH**, reparto **60% liquidez /
+30% tesorería / 10% fundador**, mint en cada compra de paquete,
+burn en ítems y mejoras, mint de la Fundición con su tope
+diario. Prototipo en Base Sepolia testnet, sin dinero real ni
+mainnet. **Sin desplegar**: desplegar es una firma y requiere
+confirmación expresa del dueño; hasta entonces el juego sigue
+cobrando con el V3 de arriba.
+
+- `src/GhorzunGold.sol`: token ERC-20 (Ghorzun Gold, GGOLD, 18
+  decimales, 1 token = 1 moneda de oro). Mint/burn solo desde el
+  contrato de economía autorizado (`minter`); `totalSupply`,
+  `totalMinted` y `totalBurned` públicos con eventos
+  `GoldMinted`/`GoldBurned`. Bytecode desplegado 3.296 bytes.
+- `src/GhorzunGoldEconomyV4.sol`: pool virtual oro/ETH estilo
+  AMM sembrado en 100 ETH / 20.000 oro (precio inicial
+  0,005 ETH/oro). Cotización exacta `reserveEth * G /
+  (reserveGold - G)` visible antes de firmar (`quotePackage`,
+  con desglose 60/30/10 y precio resultante) y `maxCostWei` del
+  comprador contra movimientos de precio. `buyPackage` mintea
+  el oro y reparte el pago: 60% liquidez (queda en el contrato
+  como reserva del pool por defecto), 30% tesorería
+  `0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77`, 10% fundador
+  `0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924`; reparto y
+  wallets configurables por el dueño (`setSplit` suma 100%,
+  `setWallets`), paquetes 20/110/240 añadibles/editables/
+  desactivables, sin límite diario de compra. Sin parte de
+  referidos en cadena (el reparto suma 100%).
+  `burnForItem`/`burnForUpgrade` queman el oro de ítems y
+  mejoras (supply baja, precio sube). `mintSmeltery` mintea lo
+  producido por la Fundición con tope diario por jugador/día
+  UTC enforced en cadena (máximo duro 12/día), solo operador.
+  Bytecode desplegado 7.913 bytes.
+- Cotizaciones iniciales exactas: 20 oro = 0,100100 ETH
+  (0,060060 liquidez / 0,030030 tesorería / 0,010010 fundador,
+  precio después 0,005008); 110 oro = 0,553042 ETH (0,331825 /
+  0,165913 / 0,055304, precio 0,005044); 240 oro = 1,214575 ETH
+  (0,728745 / 0,364372 / 0,121457, precio 0,005098).
+- Probado: `forge test` **12/12** en
+  `test/GhorzunGoldEconomyV4.t.sol` (precio inicial y
+  cotización exacta, mint en compra con reparto 60/30/10
+  exacto, precio se mueve con cada compra, exceso devuelto y
+  precio movido revierte, burn en ítems/mejoras con allowance,
+  mint de Fundición con tope diario y máximo duro, solo-minter,
+  solo-owner en toda la configuración, semilla solo antes de
+  vivir, ERC-20 transfer/allowance, pausa); suite total
+  **51/51** con V1, V2 y V3.
+- Despliegue (cuando el dueño confirme): `script/DeployV4.s.sol`
+  despliega token + economía y hace `setMinter`; después se
+  mintea a cada jugador su oro actual 1:1 como saldo inicial
+  (sin perder progreso) y la tienda pasa a cotizar/comprar por
+  la curva. Vista previa para el dueño antes de firmar: dos
+  contratos nuevos en Base Sepolia, solo gas de testnet, sin
+  tocar el V3 ni los saldos actuales.

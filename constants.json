@@ -2299,7 +2299,7 @@
   "medio_9_goblin_nv2": "roba como máximo 3 de oro en todo el incidente (antes hasta 15 por golpe especial repetido), recuperable entero al vencerlo",
   "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
  },
- "anuncio_24h_vigente": "v0.162 — Contrato configurable activo / Comprar oro pasa por el contrato V3: precios y paquetes se leen de la cadena y se pueden ajustar sin crear contratos nuevos.",
+ "anuncio_24h_vigente": "v0.172 — Prototipo de economía del oro / El oro se prepara como token en testnet: comprar mintea y reparte 60/30/10, gastar quema y la Fundición mintea con tope diario",
  "fundicion_0_157": {
   "descripcion": "Sala tardía que genera oro (v0.157, actualización grande). Última en el orden de excavación; solo una construida a la vez (si se demuele puede volver a comprarse).",
   "requisito_jugador": "nivel 15 o más para comprarla/construirla",
@@ -2429,5 +2429,81 @@
   "contrato_v3_desplegado": "GhorzunGoldShopV3 desplegado en Base Sepolia en 0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d, tx 0xa78d8307834668ec01a695091f8bd29ee2b4b7718ae2105c8095083e5ec2b3eb, bloque 74829256, gas usado 1520657, código desplegado 5411 bytes; treasury y owner verificados en cadena = 0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77; paquetes en cadena verificados 20 = 0,1 ETH, 110 = 0,5 y 240 = 1,0, los tres activos",
   "compra_actual": "contractAddressV3 configurada en client/src/game/gold-config.ts y en GOLD_CONFIG de api/gold.js: la tienda lee paquetes y precios del contrato V3 (getPackages), compra con buyGold sin límite diario con reparto 95/5 en la misma transacción y el servidor acredita verificando el evento GoldPurchased del V3 contra el paquete en cadena, idempotente por hash; precios/paquetes/reparto/tesorería ajustables por el dueño sin redesplegar ni actualizar el juego",
   "compras_anteriores": "una compra anterior aún sin verificar (transferencia directa de la v0.161 a la tesorería o V2 a precios viejos 0,55/1,2) sigue acreditándose; el V2 y el V1 quedan solo como referencia histórica"
+ },
+ "actualizacion_0_172": {
+  "version": "0.172 (GRANDE +0,01 desde 0.162, diseño del usuario 2026-12-21 17:30-17:33: precio flotante según compra de paquetes, pool oro/ETH, 60% liquidez / 30% tesorería / 10% fundador, mint en compra de paquete, burn en ítems y mejoras, mint de la Fundición con tope diario)",
+  "estado": "PROTOTIPO testnet SIN DESPLEGAR: contratos creados, compilados y probados (forge test 12/12, suite total 51/51); desplegar requiere confirmación expresa del dueño y hasta entonces la compra sigue por GhorzunGoldShopV3 (0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d) y el saldo de oro del juego no cambia",
+  "token": {
+   "contrato": "contracts/src/GhorzunGold.sol",
+   "nombre": "Ghorzun Gold",
+   "simbolo": "GGOLD",
+   "decimales": 18,
+   "equivalencia": "1 token = 1 moneda de oro del juego",
+   "mint_burn": "solo el contrato de economía autorizado (minter = GhorzunGoldEconomyV4); ninguna wallet suelta puede mintear ni quemar",
+   "visibilidad": "totalSupply, totalMinted y totalBurned públicos; eventos Transfer, GoldMinted (reason 0=paquete, 1=fundición) y GoldBurned (reason 0=ítem, 1=mejora)",
+   "bytecode_desplegado_bytes": 3296
+  },
+  "contrato_economia": {
+   "contrato": "contracts/src/GhorzunGoldEconomyV4.sol",
+   "script_despliegue": "contracts/script/DeployV4.s.sol (NO ejecutar sin confirmación expresa)",
+   "bytecode_desplegado_bytes": 7913,
+   "red": "Base Sepolia testnet (chainId 84532), sin dinero real ni mainnet",
+   "pool": "oro/ETH (GGOLD/ETH), virtual estilo AMM: reservas iniciales 100 ETH / 20000 oro, precio inicial 0,005 ETH/oro; spot = reserveEth/reserveGold; cotización exacta paquete G oro = reserveEth*G/(reserveGold-G), visible antes de firmar con desglose 60/30/10 y precio resultante; el comprador fija maxCostWei y si el precio se movió por encima revierte sin cobrar; exceso devuelto",
+   "reserva_oro_minima": 1000,
+   "reparto_compra": {
+    "liquidez_pool_oro_eth_pct": 60,
+    "tesoreria_pct": 30,
+    "fundador_pct": 10,
+    "nota": "configurable por el dueño (setSplit, debe sumar 10000 bps); la tesorería se lleva el resto para que el reparto sume exacto; sin parte de referidos en cadena en el prototipo (suma 100%), el 5% del oro generado sigue fuera de cadena"
+   },
+   "wallets": {
+    "liquidez": "el propio contrato (pool) por defecto, configurable con setWallets",
+    "tesoreria": "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
+    "fundador": "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924 (dada por el usuario 2026-12-21, configurable por el dueño)"
+   },
+   "paquetes_oro": [
+    20,
+    110,
+    240
+   ],
+   "paquetes_configurables": "añadir/editar/desactivar por el dueño (máx. 256); el precio lo da la curva, ya no es fijo; sin límite diario de compra",
+   "cotizaciones_iniciales": [
+    {
+     "oro": 20,
+     "coste_eth_exacto": 0.1001,
+     "liquidez_60_eth": 0.06006,
+     "tesoreria_30_eth": 0.03003,
+     "fundador_10_eth": 0.01001,
+     "precio_despues_eth_por_oro": 0.005008
+    },
+    {
+     "oro": 110,
+     "coste_eth_exacto": 0.553042,
+     "liquidez_60_eth": 0.331825,
+     "tesoreria_30_eth": 0.165913,
+     "fundador_10_eth": 0.055304,
+     "precio_despues_eth_por_oro": 0.005044
+    },
+    {
+     "oro": 240,
+     "coste_eth_exacto": 1.214575,
+     "liquidez_60_eth": 0.728745,
+     "tesoreria_30_eth": 0.364372,
+     "fundador_10_eth": 0.121457,
+     "precio_despues_eth_por_oro": 0.005098
+    }
+   ],
+   "mint_paquete": "buyPackage mintea el oro al comprador, suma el 60% a reserveEth y resta el oro de reserveGold: cada compra sube el precio",
+   "burn_items_mejoras": "burnForItem / burnForUpgrade queman con allowance del jugador: supply baja, reserveGold baja y el precio sube (escasez)",
+   "mint_fundicion": "mintSmeltery solo operador del juego, tope diario por jugador y día UTC enforced en cadena (3/5/7/9/12 según nivel de sala, máximo duro 12/día): reserveGold sube y el precio baja un poco",
+   "solo_owner": "setSplit, setWallets, addPackage, setPackage, setOperator, seedReserves (solo antes de la primera compra/mint/burn), withdrawLiquidity, setPaused, transferOwnership; todo con evento"
+  },
+  "juego": {
+   "panel_economia": "en la tienda de oro: precio, supply, quemado, liquidez acumulada y reparto 60/30/10 del escenario, cotización exacta del paquete de 110 y simulador (comprar pack 110 / quemar 18 en un ítem / Fundición +3 / reiniciar) con la misma matemática del contrato (client/src/game/economy.ts)",
+   "contadores_jugador": "goldBurnedTotal (ítems, servicios premium y construir/mejorar salas queman desde v0.172) y goldSmelteryMintedTotal (mint de la Fundición con su tope diario) en la partida; upkeep nv5 y robo no queman; saldo y progreso intactos",
+   "migracion_al_desplegar": "el oro actual de cada jugador se le mintea 1:1 como saldo inicial, sin perder progreso; desde ahí saldo del juego = saldo del token",
+   "ejemplo_simulador": "inicio 0,005 ETH/oro; comprar pack 110: supply 110, liquidez +0,3318 ETH aprox., precio ~0,005044; quemar 18: supply 92, precio sube; Fundición +3: supply 95, precio baja un poco"
+  },
+  "anuncio_24h": "v0.172 — Prototipo de economía del oro / El oro se prepara como token en testnet: comprar mintea y reparte 60/30/10, gastar quema y la Fundición mintea con tope diario"
  }
 }

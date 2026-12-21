@@ -437,6 +437,9 @@ export function fundicionToday(s: GameState, now: number = Date.now()): Fundicio
 /** Anota oro producido por la Fundición en el contador diario. */
 export function recordFundicionGold(s: GameState, amount: number, now: number) {
   if (!(amount > 0)) return;
+  // La Fundición mintea el oro que produce (v0.172): contador
+  // histórico del mint, con el tope diario ya aplicado antes.
+  s.goldSmelteryMintedTotal = (s.goldSmelteryMintedTotal ?? 0) + amount;
   const day = utcDayKey(now);
   if (s.fundicionDay?.day === day) {
     s.fundicionDay.produced += amount;
@@ -1100,6 +1103,15 @@ export interface GameState {
   /** Oro generado por la Fundición en el día UTC guardado
    *  (tope diario). Ausente en partidas anteriores = 0 hoy. */
   fundicionDay?: { day: string; produced: number };
+  /** Economía del oro (v0.172, prototipo testnet sin desplegar):
+   *  oro quemado en total por este jugador (ítems de tienda,
+   *  servicios premium y construir/mejorar salas) y oro minteado
+   *  en total por su Fundición. Son los contadores que el panel
+   *  de economía muestra y los que, al desplegar el token, se
+   *  corresponden con burn/mint en cadena. Ausentes en partidas
+   *  anteriores = 0; el saldo y el progreso no cambian. */
+  goldBurnedTotal?: number;
+  goldSmelteryMintedTotal?: number;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -1134,6 +1146,16 @@ export function spendGold(s: GameState, amount: number) {
   if (!(amount > 0)) return;
   s.resources.oro = Math.max(0, s.resources.oro - amount);
   s.goldPendingSpent = (s.goldPendingSpent ?? 0) + amount;
+}
+/** Quema oro (v0.172): comprar ítems, servicios premium y
+ *  construir/mejorar salas quema el oro gastado — sale de
+ *  circulación para siempre, igual que burnForItem /
+ *  burnForUpgrade del contrato prototipo. El upkeep de salas
+ *  nv5 y el robo en incidentes NO queman (siguen spendGold). */
+export function burnGold(s: GameState, amount: number) {
+  if (!(amount > 0)) return;
+  spendGold(s, amount);
+  s.goldBurnedTotal = (s.goldBurnedTotal ?? 0) + amount;
 }
 
 /** Devuelve oro pagado (demoler la Fundición): primero cancela
@@ -3960,7 +3982,7 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
-  if (goldCost > 0) spendGold(s, goldCost);
+  if (goldCost > 0) burnGold(s, goldCost); // construir la Fundición quema oro
   s.cells[cell] = {
     type, level: 1, invested: cost, hp: roomMaxHp(1),
     ...(goldCost > 0 ? { investedGold: goldCost } : {}),
@@ -3988,7 +4010,7 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) {
-    spendGold(s, goldCost);
+    burnGold(s, goldCost); // mejorar la sala quema oro
     room.investedGold = roomInvestedGold(room) + goldCost;
   }
   room.invested = roomInvested(room) + cost;
@@ -4326,7 +4348,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
     if (owned >= (item.maxStacks ?? 1)) {
       return { ok: false, msg: `${item.name}: ya tienes el máximo (${item.maxStacks}).` };
     }
-    spendGold(s, price);
+    burnGold(s, price);
     s.upgrades = { ...(s.upgrades ?? {}), [item.id]: owned + 1 };
     logEvent(s, `Mejora instalada: ${item.name} (${owned + 1}/${item.maxStacks}).`);
     return { ok: true, msg: `${item.name} instalada (${owned + 1}/${item.maxStacks}).` };
@@ -4336,7 +4358,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
     if (s.resources[r] >= d.storage[r]) {
       return { ok: false, msg: `Almacén de ${RESOURCE_NAMES[r].toLowerCase()} lleno.` };
     }
-    spendGold(s, price);
+    burnGold(s, price);
     const before = s.resources[r];
     s.resources[r] = clamp(before + item.amount, 0, d.storage[r]);
     const gained = Math.floor(s.resources[r] - before);
@@ -4348,7 +4370,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
       msg: `+${gained} de ${RESOURCE_NAMES[r].toLowerCase()}${back > 0 ? ` (excedente convertido en +${back} de hierro)` : ""}.`,
     };
   }
-  spendGold(s, price);
+  burnGold(s, price);
   if (item.kind === "sorpresa") {
     if (item.id === "caja_recursos") {
       const gains: string[] = [];
@@ -4618,7 +4640,7 @@ export function reviveWithGold(
   if (s.resources.oro < REVIVE_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REVIVE_GOLD_COST - Math.floor(s.resources.oro)} de oro para revivir a ${orc.name}.` };
   }
-  spendGold(s, REVIVE_GOLD_COST);
+  burnGold(s, REVIVE_GOLD_COST);
   orc.down = false;
   orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_GOLD_FRAC));
   s.counters.healed = (s.counters.healed ?? 0) + orc.health;
@@ -4652,7 +4674,7 @@ export function finishTrainingWithGold(
   }
   const room = orc.room !== null ? s.cells[orc.room] : null;
   const roomType = room && isTrainingRoom(room.type) ? room.type : "entrenamiento";
-  spendGold(s, FINISH_TRAIN_GOLD_COST);
+  burnGold(s, FINISH_TRAIN_GOLD_COST);
   const result = resolveTrainingHour(
     s, orc, roomType, orc.trainLevel ?? room?.level ?? 1,
     orc.trainPaid ?? 0, now,
@@ -4686,7 +4708,7 @@ export function rerollCandidates(
   if (s.resources.oro < REROLL_CANDIDATES_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REROLL_CANDIDATES_GOLD_COST - Math.floor(s.resources.oro)} de oro para re-tirar candidatos.` };
   }
-  spendGold(s, REROLL_CANDIDATES_GOLD_COST);
+  burnGold(s, REROLL_CANDIDATES_GOLD_COST);
   const used = new Set(s.orcs.map((o) => o.name));
   const fresh: Candidate[] = [];
   for (let i = 0; i < count; i++) {
@@ -4717,7 +4739,7 @@ export function rerollMissions(
   if (s.resources.oro < cost) {
     return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro para re-tirar las misiones.` };
   }
-  spendGold(s, cost);
+  burnGold(s, cost);
   const claimedTypes = new Set(
     m[period].filter((e) => e.claimed)
       .map(entryType).filter((t): t is MissionType => t !== null),

@@ -83,6 +83,18 @@
 // con eventos— y la tienda leerá paquetes y precios del
 // contrato cuando esté desplegado)
 // también es normal: +0,001 => 0.161.
+// La ronda del prototipo de economía del oro (2026-12-21,
+// diseño del usuario: precio flotante según compra de paquetes,
+// pool de liquidez oro/ETH, reparto 60% liquidez / 30%
+// tesorería / 10% fundador 0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924,
+// mint en cada compra de paquete, burn en ítems y mejoras, mint
+// de la Fundición con su tope diario; token ERC-20 GhorzunGold +
+// GhorzunGoldEconomyV4 creados, compilados y probados 12/12 SIN
+// DESPLEGAR —desplegar requiere confirmación expresa y hasta
+// entonces la compra sigue por el V3—; panel de economía con
+// simulador en la tienda de oro, contadores de quemado/minteado
+// por jugador sin perder progreso, /docs EN/ES y constants.json
+// con el diseño completo) es GRANDE: +0,01 => 0.172.
 // La ronda de conectar GhorzunGoldShopV3 ya desplegado en Base
 // Sepolia (2026-12-21, confirmación expresa «Sí, despliega el
 // contrato V3»: 0xD80756982942C3Ceb1AeF2695Fb561d8e8f1254d,
@@ -108,7 +120,7 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.162";
+export const GAME_VERSION = "0.172";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

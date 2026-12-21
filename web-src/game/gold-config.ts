@@ -92,6 +92,19 @@ export const GOLD_PURCHASE_CONFIG = {
   /** Precio base: 1 moneda de oro = 0,005 ETH Sepolia. Los
    *  paquetes grandes salen más baratos por oro (bonus). */
   pricePerGoldEth: 0.005,
+  /** Prototipo de economía del oro (v0.172, SIN DESPLEGAR):
+   *  token ERC-20 GhorzunGold + GhorzunGoldEconomyV4 con pool
+   *  oro/ETH, precio flotante, reparto 60% liquidez / 30%
+   *  tesorería / 10% fundador, mint en compra y Fundición,
+   *  burn en ítems/mejoras. Detalle y matemática en
+   *  game/economy.ts; hasta desplegar (confirmación expresa
+   *  del dueño) la compra sigue por el V3 de arriba. */
+  prototypeEconomyDeployed: false,
+  prototypeTokenAddress: "" as string,
+  prototypeEconomyAddress: "" as string,
+  /** Wallet del fundador (10% de cada paquete en el prototipo,
+   *  configurable por el dueño en el contrato). */
+  founderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924",
   /** Faucet de ETH Base Sepolia: sin saldo para el paquete o
    *  para el gas no se cobra nada y se enlaza aquí. */
   ethFaucetUrl: "https://www.alchemy.com/faucets/base-sepolia",

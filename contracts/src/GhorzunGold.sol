@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+/// @title GhorzunGold — token de oro ERC-20 de Ghorzun (prototipo testnet)
+/// @notice Prototipo en Base Sepolia (chainId 84532), SIN dinero real.
+/// Diseño del usuario 2026-12-21: el oro es un token con pool de
+/// liquidez oro/ETH y precio flotante. Cada compra de paquete hace
+/// MINT del oro al comprador, comprar ítems y mejorar salas QUEMA
+/// oro, y la Fundición hace MINT del oro que produce (con su tope
+/// diario). Este contrato es solo el token: mint y burn solo los
+/// puede llamar el contrato de economía autorizado (minter =
+/// GhorzunGoldEconomyV4, tienda + fundición), nunca una wallet
+/// suelta. Supply, mint y burn quedan visibles en eventos
+/// (Transfer desde/hacia la dirección cero, GoldMinted, GoldBurned)
+/// y en totalSupply / totalMinted / totalBurned.
+/// 1 token = 1 moneda de oro del juego (18 decimales estándar).
+/// @dev SIN DESPLEGAR (v0.172): creado, compilado y probado;
+/// desplegarlo requiere confirmación expresa del dueño. Hasta
+/// entonces el juego sigue cobrando con GhorzunGoldShopV3.
+/// Sin proxy, sin pausas ocultas, sin impuestos de transferencia.
+contract GhorzunGold {
+    string public constant name = "Ghorzun Gold";
+    string public constant symbol = "GGOLD";
+    uint8 public constant decimals = 18;
+
+    uint256 public totalSupply;
+    /// Oro creado en total (paquetes + Fundición), histórico.
+    uint256 public totalMinted;
+    /// Oro quemado en total (ítems + mejoras), histórico.
+    uint256 public totalBurned;
+
+    address public owner;
+    /// Único autorizado a mintear/quemar: el contrato de economía.
+    address public minter;
+
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+    event Approval(
+        address indexed owner_, address indexed spender, uint256 value
+    );
+    /// reason: 0 = paquete, 1 = fundición (ver GhorzunGoldEconomyV4).
+    event GoldMinted(
+        address indexed to, uint256 amount, uint8 reason, uint256 totalSupplyAfter
+    );
+    /// reason: 0 = ítem de tienda, 1 = mejora/construcción de sala.
+    event GoldBurned(
+        address indexed from, uint256 amount, uint8 reason, uint256 totalSupplyAfter
+    );
+    event MinterUpdated(address indexed previous, address indexed current);
+    event OwnershipTransferred(address indexed previous, address indexed current);
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    modifier onlyMinter() {
+        require(msg.sender == minter, "not minter");
+        _;
+    }
+
+    constructor() {
+        owner = msg.sender;
+        emit OwnershipTransferred(address(0), msg.sender);
+    }
+
+    /// El dueño autoriza el contrato de economía (tienda/fundición).
+    function setMinter(address minter_) external onlyOwner {
+        require(minter_ != address(0), "zero minter");
+        emit MinterUpdated(minter, minter_);
+        minter = minter_;
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        require(newOwner != address(0), "zero owner");
+        emit OwnershipTransferred(owner, newOwner);
+        owner = newOwner;
+    }
+
+    function transfer(address to, uint256 value) external returns (bool) {
+        _transfer(msg.sender, to, value);
+        return true;
+    }
+
+    function approve(address spender, uint256 value) external returns (bool) {
+        allowance[msg.sender][spender] = value;
+        emit Approval(msg.sender, spender, value);
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 value)
+        external
+        returns (bool)
+    {
+        uint256 allowed = allowance[from][msg.sender];
+        require(allowed >= value, "allowance");
+        if (allowed != type(uint256).max) {
+            allowance[from][msg.sender] = allowed - value;
+        }
+        _transfer(from, to, value);
+        return true;
+    }
+
+    function _transfer(address from, address to, uint256 value) internal {
+        require(to != address(0), "zero to");
+        require(balanceOf[from] >= value, "balance");
+        balanceOf[from] -= value;
+        balanceOf[to] += value;
+        emit Transfer(from, to, value);
+    }
+
+    /// Mint solo desde el contrato de economía autorizado
+    /// (compra de paquete o producción de la Fundición).
+    function mint(address to, uint256 amount, uint8 reason) external onlyMinter {
+        require(to != address(0), "zero to");
+        require(amount > 0, "zero amount");
+        totalSupply += amount;
+        totalMinted += amount;
+        balanceOf[to] += amount;
+        emit Transfer(address(0), to, amount);
+        emit GoldMinted(to, amount, reason, totalSupply);
+    }
+
+    /// Burn solo desde el contrato de economía autorizado, con el
+    /// allowance del jugador (comprar ítems / mejorar salas quema
+    /// el oro gastado: sale de circulación para siempre).
+    function burnFrom(address from, uint256 amount, uint8 reason)
+        external
+        onlyMinter
+    {
+        require(amount > 0, "zero amount");
+        uint256 allowed = allowance[from][msg.sender];
+        require(allowed >= amount, "allowance");
+        if (allowed != type(uint256).max) {
+            allowance[from][msg.sender] = allowed - amount;
+        }
+        require(balanceOf[from] >= amount, "balance");
+        balanceOf[from] -= amount;
+        totalSupply -= amount;
+        totalBurned += amount;
+        emit Transfer(from, address(0), amount);
+        emit GoldBurned(from, amount, reason, totalSupply);
+    }
+}

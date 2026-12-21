@@ -60,6 +60,11 @@ import {
 // @ts-expect-error ruta absoluta al cliente del Space
 import { GOLD_PURCHASE_CONFIG } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/gold-config.ts";
 // @ts-expect-error ruta absoluta al cliente del Space
+import {
+  GOLD_ECONOMY_PROTOTYPE, initialPoolState, quotePackage, simulateBurn,
+  simulateBuyPackage, simulateSmelteryMint, spotPriceEth,
+} from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/economy.ts";
+// @ts-expect-error ruta absoluta al cliente del Space
 import { GAME_VERSION } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/version.ts";
 
 const HOME = "/home/hatch";
@@ -113,7 +118,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "roomImages.ts", "version.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
@@ -463,6 +468,7 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
   { id: "training", en: "Training & library", es: "Entrenamiento y biblioteca" },
   { id: "items", en: "Shop & market", es: "Tienda y mercado" },
   { id: "buy-gold", en: "Buy gold (ETH Sepolia)", es: "Comprar oro (ETH Sepolia)" },
+  { id: "gold-economy", en: "Gold economy prototype (v0.172)", es: "Prototipo de economía del oro (v0.172)" },
   { id: "enemies", en: "Enemies", es: "Enemigos" },
   { id: "missions", en: "Quests", es: "Misiones" },
   { id: "offline", en: "Offline", es: "Sin conexión" },
@@ -1200,6 +1206,46 @@ function docsBody(lang: Lang): string {
       ]),
   ].join(""));
 
+  // Prototipo de economía del oro (v0.172): números desde
+  // game/economy.ts, la misma matemática del contrato.
+  const eco = GOLD_ECONOMY_PROTOTYPE;
+  const ecoPool0 = initialPoolState();
+  const ecoQuotes = eco.packagesGold.map((g) => quotePackage(ecoPool0, g));
+  const ecoAfterBuy = simulateBuyPackage(ecoPool0, 110);
+  const ecoAfterBurn = simulateBurn(ecoAfterBuy, 18);
+  const ecoAfterMint = simulateSmelteryMint(ecoAfterBurn, 3);
+  const economySec = sec("gold-economy", T(lang,
+    "Gold economy prototype: token + gold/ETH pool (v0.172, testnet, not deployed)",
+    "Prototipo de economía del oro: token + pool oro/ETH (v0.172, testnet, sin desplegar)"), [
+    p(T(lang,
+      `Design (2026-12-21): gold becomes an <b>ERC-20 token (Ghorzun Gold, GGOLD, 18 decimals, 1 token = 1 gold coin)</b> with a <b>gold/ETH liquidity pool</b> on <b>Base Sepolia testnet</b> (chainId ${eco.chainId}; no real money, no mainnet) and a <b>floating price</b> that moves with package purchases. Contracts <b>GhorzunGold</b> + <b>GhorzunGoldEconomyV4</b> are created, compiled and tested (<b>forge test 12/12</b>) but <b>not deployed yet</b>: deploying needs the owner's explicit confirmation, and until then buying still goes through the <b>V3 contract</b> above and your gold balance does not change. When it deploys, your current gold is <b>minted to you 1:1 as your starting balance</b> (no progress lost) and from then on game balance = token balance. The gold shop already shows an <b>economy panel with a simulator</b> (price, supply, burned, liquidity, 60/30/10 split) using this same math.`,
+      `Diseño (2026-12-21): el oro pasa a ser un <b>token ERC-20 (Ghorzun Gold, GGOLD, 18 decimales, 1 token = 1 moneda de oro)</b> con <b>pool de liquidez oro/ETH</b> en <b>Base Sepolia testnet</b> (chainId ${eco.chainId}; sin dinero real ni mainnet) y <b>precio flotante</b> que se mueve según las compras de paquetes. Los contratos <b>GhorzunGold</b> + <b>GhorzunGoldEconomyV4</b> están creados, compilados y probados (<b>forge test 12/12</b>) pero <b>aún sin desplegar</b>: desplegar requiere confirmación expresa del dueño y hasta entonces la compra sigue por el <b>contrato V3</b> de arriba y tu saldo de oro no cambia. Al desplegar, tu oro actual se te <b>mintea 1:1 como saldo inicial</b> (sin perder progreso) y desde ahí saldo del juego = saldo del token. La tienda de oro ya muestra un <b>panel de economía con simulador</b> (precio, supply, quemado, liquidez, reparto 60/30/10) con esta misma matemática.`)),
+    ul([
+      T(lang, `<b>Buy a package = mint + 60/30/10 split.</b> The gold is <b>minted</b> to the buyer and the ETH payment is split in the same transaction: <b>60% to the gold/ETH pool liquidity</b> (stays in the contract as pool reserve by default), <b>30% treasury</b> (${eco.treasuryWallet}) and <b>10% founder</b> (${eco.founderWallet}). Split and wallets are <b>owner-configurable</b> in the contract (the split must sum 100%); packages can be added, edited or deactivated, and there is <b>no daily purchase limit</b>. Because the split sums 100%, the prototype has no on-chain referral share (the 5% of gold generated in-game stays off-chain as today).`,
+        `<b>Comprar un paquete = mint + reparto 60/30/10.</b> El oro se <b>mintea</b> al comprador y el pago en ETH se reparte en la misma transacción: <b>60% a la liquidez del pool oro/ETH</b> (queda en el contrato como reserva del pool por defecto), <b>30% tesorería</b> (${eco.treasuryWallet}) y <b>10% fundador</b> (${eco.founderWallet}). Reparto y wallets son <b>configurables por el dueño</b> en el contrato (el reparto debe sumar 100%); los paquetes se pueden añadir, editar o desactivar, y <b>no hay límite diario de compra</b>. Como el reparto suma 100%, el prototipo no lleva parte de referidos en cadena (el 5% del oro generado en el juego sigue fuera de cadena, como hoy).`),
+      T(lang, `<b>Floating price, transparent curve.</b> Virtual AMM pool seeded at <b>${fmt(lang, eco.virtualReserveEth, 0)} ETH / ${fmt(lang, eco.virtualReserveGold, 0)} gold</b>, so the starting price is <b>${fmt(lang, eco.initialPriceEthPerGold, 3)} ETH per gold</b> (today's base price). Spot price = reserveEth / reserveGold; the exact quote for a package of G gold is <b>reserveEth × G / (reserveGold − G)</b>, shown in the shop <b>before signing</b> with the 60/30/10 breakdown and the resulting price, and the buyer sets a maximum cost so a price move between preview and signature can never overcharge. Each purchase adds its 60% liquidity to the ETH reserve and takes the gold out of the virtual reserve: <b>every purchase pushes the price up</b>.`,
+        `<b>Precio flotante, curva transparente.</b> Pool virtual estilo AMM sembrado en <b>${fmt(lang, eco.virtualReserveEth, 0)} ETH / ${fmt(lang, eco.virtualReserveGold, 0)} de oro</b>, así el precio inicial es <b>${fmt(lang, eco.initialPriceEthPerGold, 3)} ETH por oro</b> (el precio base actual). Precio spot = reserveEth / reserveGold; la cotización exacta de un paquete de G de oro es <b>reserveEth × G / (reserveGold − G)</b>, visible en la tienda <b>antes de firmar</b> con el desglose 60/30/10 y el precio resultante, y el comprador fija un coste máximo para que un movimiento de precio entre la vista previa y la firma nunca le cobre de más. Cada compra suma su 60% de liquidez a la reserva ETH y saca el oro de la reserva virtual: <b>cada compra sube el precio</b>.`),
+      T(lang, `<b>Items and upgrades burn gold.</b> Buying items in the game shop, premium services and building/upgrading rooms (including the Smeltery: ${FUNDICION_GOLD_BUILD_COST} gold to build, ${[1, 2, 3, 4].map((l) => fundicionSimulation()[l - 1]?.goldUpgradeCost ?? 0).join("/")} to upgrade) <b>burns</b> the gold spent: supply drops, gold gets scarcer and the price rises. Room lv5 upkeep and incident theft do not burn. Your burned total is tracked in-game and shown in the economy panel.`,
+        `<b>Ítems y mejoras queman oro.</b> Comprar ítems en la tienda del juego, los servicios premium y construir/mejorar salas (incluida la Fundición: ${FUNDICION_GOLD_BUILD_COST} de oro construirla, ${[1, 2, 3, 4].map((l) => fundicionSimulation()[l - 1]?.goldUpgradeCost ?? 0).join("/")} mejorarla) <b>quema</b> el oro gastado: el supply baja, el oro se vuelve más escaso y el precio sube. El mantenimiento de salas nv5 y el robo en incidentes no queman. Tu quemado total se lleva en el juego y se ve en el panel de economía.`),
+      T(lang, `<b>The Smeltery mints.</b> The gold it produces is <b>minted</b> with its <b>daily cap enforced on-chain</b> per player and UTC day (${fundicionSimulation().map((r) => r.dailyCap).join("/")} gold/day by room level, hard max ${eco.smelteryMaxDailyGold}/day): more supply, price eases down a little. Only the authorized economy contract can mint or burn; supply, total minted and total burned are public on-chain with events for every mint, burn, purchase and configuration change.`,
+        `<b>La Fundición mintea.</b> El oro que produce se <b>mintea</b> con su <b>tope diario enforced en cadena</b> por jugador y día UTC (${fundicionSimulation().map((r) => r.dailyCap).join("/")} de oro/día según nivel de sala, máximo duro ${eco.smelteryMaxDailyGold}/día): más oferta, el precio baja un poco. Solo el contrato de economía autorizado puede mintear o quemar; supply, total minteado y total quemado son públicos en cadena, con eventos de cada mint, quema, compra y cambio de configuración.`),
+    ]),
+    `<h3>${T(lang, "Exact quotes at the starting price (pool freshly seeded)", "Cotizaciones exactas al precio inicial (pool recién sembrado)")}</h3>`,
+    table(
+      [T(lang, "Package", "Paquete"), T(lang, "Exact cost", "Coste exacto"), T(lang, "60% liquidity", "60% liquidez"), T(lang, "30% treasury", "30% tesorería"), T(lang, "10% founder", "10% fundador"), T(lang, "Price after", "Precio después")],
+      ecoQuotes.map((q) => [
+        `<b>${fmt(lang, q.gold, 0)} ${T(lang, "gold", "oro")}</b>`,
+        `${fmt(lang, q.costEth, 4)} ETH`,
+        `${fmt(lang, q.liquidityEth, 4)} ETH`,
+        `${fmt(lang, q.treasuryEth, 4)} ETH`,
+        `${fmt(lang, q.founderEth, 4)} ETH`,
+        `${fmt(lang, q.priceAfterEth, 5)} ETH/${T(lang, "gold", "oro")}`,
+      ])),
+    p(T(lang,
+      `Worked example with the simulator: starting at ${fmt(lang, spotPriceEth(ecoPool0), 5)} ETH/gold, buying the 110 package mints 110 gold (supply ${fmt(lang, ecoAfterBuy.supply, 0)}), adds ${fmt(lang, ecoAfterBuy.liquidityEth, 4)} ETH of liquidity and lifts the price to ${fmt(lang, spotPriceEth(ecoAfterBuy), 5)} ETH/gold; then burning 18 gold on an item (supply ${fmt(lang, ecoAfterBurn.supply, 0)}, burned ${fmt(lang, ecoAfterBurn.totalBurned, 0)}) lifts it to ${fmt(lang, spotPriceEth(ecoAfterBurn), 5)}; then the Smeltery minting 3 gold (supply ${fmt(lang, ecoAfterMint.supply, 0)}) eases it to ${fmt(lang, spotPriceEth(ecoAfterMint), 5)}. Try it live in the gold shop's economy panel.`,
+      `Ejemplo con el simulador: partiendo de ${fmt(lang, spotPriceEth(ecoPool0), 5)} ETH/oro, comprar el paquete de 110 mintea 110 de oro (supply ${fmt(lang, ecoAfterBuy.supply, 0)}), añade ${fmt(lang, ecoAfterBuy.liquidityEth, 4)} ETH de liquidez y sube el precio a ${fmt(lang, spotPriceEth(ecoAfterBuy), 5)} ETH/oro; luego quemar 18 de oro en un ítem (supply ${fmt(lang, ecoAfterBurn.supply, 0)}, quemado ${fmt(lang, ecoAfterBurn.totalBurned, 0)}) lo sube a ${fmt(lang, spotPriceEth(ecoAfterBurn), 5)}; y la Fundición minteando 3 de oro (supply ${fmt(lang, ecoAfterMint.supply, 0)}) lo baja a ${fmt(lang, spotPriceEth(ecoAfterMint), 5)}. Pruébalo en vivo en el panel de economía de la tienda de oro.`)),
+  ].join(""));
+
   const faqSec = sec("faq", T(lang, "Frequently asked questions", "Preguntas frecuentes"),
     faqItems.map(([q, a]) =>
       `<details><summary>${esc(q)}</summary><p>${a}</p></details>`).join(""));
@@ -1212,7 +1258,7 @@ function docsBody(lang: Lang): string {
     <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
       "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
   </div>`;
-  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${walletSec}${referralsSec}${buyGoldSec}${faqSec}
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${walletSec}${referralsSec}${buyGoldSec}${economySec}${faqSec}
   <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
   <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
     "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;

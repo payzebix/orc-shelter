@@ -108,6 +108,11 @@ import {
 import {
   GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
 } from "./game/gold-config";
+import {
+  GOLD_ECONOMY_PROTOTYPE, initialPoolState, quotePackage, simulateBurn,
+  simulateBuyPackage, simulateSmelteryMint, spotPriceEth,
+  type EconomyPoolState,
+} from "./game/economy";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -4345,6 +4350,110 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
+// Panel de economía del prototipo (v0.172): pool oro/ETH con
+// precio flotante, reparto 60% liquidez / 30% tesorería / 10%
+// fundador, mint en compra de paquete y Fundición, burn en
+// ítems/mejoras. Contratos probados SIN DESPLEGAR: el panel
+// muestra el estado inicial del pool y un simulador con la
+// misma matemática del contrato (game/economy.ts); la compra
+// real sigue por el V3 hasta que el dueño confirme desplegar.
+function EconomyPrototypePanel({ game, lang }: { game: GameState; lang: Lang }) {
+  const [pool, setPool] = useState<EconomyPoolState>(() => initialPoolState());
+  const proto = GOLD_ECONOMY_PROTOTYPE;
+  const price = spotPriceEth(pool);
+  const quote = quotePackage(pool, 110);
+  const stat = (label: string, value: string, color: string) => (
+    <div className="border-2 border-black bg-[#100c26] px-2 py-1.5 text-center">
+      <p className="font-pixel text-[7px] leading-3 text-[#cdbcf5]">
+        {pxText(label.toUpperCase())}
+      </p>
+      <p className="font-pixel mt-0.5 text-[10px] leading-4" style={{ color }}>
+        {value}
+      </p>
+    </div>
+  );
+  const simBtn =
+    "px-btn font-pixel flex-1 px-2 py-2.5 text-[8px] leading-4 text-[#100c26]";
+  return (
+    <section
+      className="px-frame mt-4 bg-[#1c1445] px-3 py-3"
+      style={{ ["--frame" as string]: "#5ce1ff" }}
+      aria-label={t(lang, "econTitle")}
+    >
+      <h4 className="font-pixel flex flex-wrap items-center gap-2 text-[10px] leading-5 text-[#5ce1ff]">
+        <PxIcon name="oro" size={20} />
+        {pxText(t(lang, "econTitle"))}
+        <span className="ml-auto text-[8px] text-[#ffcd75]">
+          {proto.poolPair} · {proto.networkName.toUpperCase()}
+        </span>
+      </h4>
+      <p className="mt-1.5 text-lg leading-5 text-[#e6defc]">
+        {t(lang, "econIntro")}
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        {stat(t(lang, "econPrice"), `${fmtEthAmount(price, lang)} ETH`, "#ffcd75")}
+        {stat(t(lang, "econSupply"), fmt(pool.supply, lang), "#a7f070")}
+        {stat(t(lang, "econBurned"), fmt(pool.totalBurned, lang), "#ff8fa3")}
+        {stat(t(lang, "econLiquidity"), `${fmtEthAmount(pool.liquidityEth, lang)} ETH`, "#5ce1ff")}
+        {stat(t(lang, "econSplit"), "60/30/10", "#cdbcf5")}
+      </div>
+      <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+        {t(lang, "econQuote", {
+          gold: quote.gold,
+          eth: fmtEthAmount(quote.costEth, lang),
+          liq: fmtEthAmount(quote.liquidityEth, lang),
+          tre: fmtEthAmount(quote.treasuryEth, lang),
+          fou: fmtEthAmount(quote.founderEth, lang),
+          price: fmtEthAmount(quote.priceAfterEth, lang),
+        })}
+      </p>
+      <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+        {t(lang, "econYourBurned", {
+          n: fmt(game.goldBurnedTotal ?? 0, lang),
+          m: fmt(game.goldSmelteryMintedTotal ?? 0, lang),
+        })}
+      </p>
+      <p className="font-pixel mt-3 text-[8px] leading-4 text-[#ffcd75]">
+        {pxText(t(lang, "econSimTitle"))}
+      </p>
+      <div className="mt-1.5 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={`${simBtn} bg-[#38b764]`}
+          aria-label={t(lang, "econSimBuy", { n: 110 })}
+          onClick={() => setPool((p) => simulateBuyPackage(p, 110))}
+        >
+          {pxText(t(lang, "econSimBuy", { n: 110 }))}
+        </button>
+        <button
+          type="button"
+          className={`${simBtn} bg-[#e04a5a]`}
+          aria-label={t(lang, "econSimBurn", { n: 18 })}
+          onClick={() => setPool((p) => simulateBurn(p, 18))}
+        >
+          {pxText(t(lang, "econSimBurn", { n: 18 }))}
+        </button>
+        <button
+          type="button"
+          className={`${simBtn} bg-[#f2b83b]`}
+          aria-label={t(lang, "econSimMint", { n: 3 })}
+          onClick={() => setPool((p) => simulateSmelteryMint(p, 3))}
+        >
+          {pxText(t(lang, "econSimMint", { n: 3 }))}
+        </button>
+        <button
+          type="button"
+          className={`${simBtn} bg-[#4a5fc9] text-white`}
+          aria-label={t(lang, "econSimReset")}
+          onClick={() => setPool(initialPoolState())}
+        >
+          {pxText(t(lang, "econSimReset"))}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function GoldShopSheet({
   game, lang, walletAddress, chainId, referrerAddress,
   onConnectWallet, onSwitchChain,
@@ -4764,6 +4873,8 @@ function GoldShopSheet({
           </div>
         </div>
       )}
+
+      <EconomyPrototypePanel game={game} lang={lang} />
 
       <h4 className="font-pixel mt-4 text-[9px] leading-4 text-[#cdbcf5]">
         {pxText(t(lang, "buyGoldHistoryTitle"))}
@@ -5284,6 +5395,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "17:33",
+    title: { es: "v0.172 — Prototipo de economía del oro", en: "v0.172 — Gold economy prototype" },
+    body: {
+      es: "El oro se prepara como token en testnet: comprar mintea y reparte 60/30/10, gastar quema y la Fundición mintea con tope diario",
+      en: "Gold is being prepared as a testnet token: buying mints and splits 60/30/10, spending burns and the Smeltery mints with a daily cap",
+    },
+  },
   {
     date: "2026-12-21", time: "17:15",
     title: { es: "v0.162 — Contrato configurable activo", en: "v0.162 — Configurable contract live" },
