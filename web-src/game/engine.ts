@@ -179,15 +179,16 @@ export interface ShopItem {
  * 195 -> 160 (SUE solo suma +2 de oro por punto y enemigo).
  */
 // Revisión de precios v0.122 (contra ingreso ~0,78 oro/día nv1,
-// ~5,69 nv10, ~7,06 nv26 y 1 oro = 0,05 USDC): equipo +2 de 12
-// a 8 de oro (0,40 USDC; un usuario nuevo con 10 de oro ya puede
-// comprar una pieza), +3 de 25 a 18 (0,90 USDC), poción de salud
+// ~5,69 nv10, ~7,06 nv26 y 1 oro = 0,05 ETH Sepolia desde
+// v0.123): equipo +2 de 12 a 8 de oro (0,40 ETH; un usuario
+// nuevo con 10 de oro ya puede comprar una pieza), +3 de 25
+// a 18 (0,90 ETH), poción de salud
 // 3->2, poción mayor 6->4, caja de provisiones 10->8 (valía
 // menos que las cajas sueltas), caja sorpresa 20->15 y cofre de
 // guerra 35->28 (su contenido en oro bajó con el equipo). El
 // resto (recursos de emergencia, mejoras permanentes y
 // sumideros tardíos) se mantiene: son compras ocasionales o
-// permanentes, no gasto diario. Tabla final oro/USDC en /docs.
+// permanentes, no gasto diario. Tabla final oro/ETH en /docs.
 export const SHOP: ShopItem[] = [
   // Equipo +2 (clásico) y variantes con efectos distintos
   { id: "hacha_hierro", name: "Hacha de hierro", price: 8, desc: "+2 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", rare: true },
@@ -338,8 +339,8 @@ export function goldUpkeepPerMin(room: Room): number {
  *  al 15%, peor compra que llevar una poción de salud (ahora 2
  *  de oro, revive al 15%) o una mayor (4 de oro, revive al
  *  30%): el premium paga la conveniencia de no tener poción,
- *  no un castigo. En USDC (1 oro = 0,05): poción 0,10, premium
- *  0,15, mayor 0,20. */
+ *  no un castigo. En ETH Sepolia (1 oro = 0,05): poción 0,10,
+ *  premium 0,15, mayor 0,20. */
 export const REVIVE_GOLD_COST = 3;
 export const REVIVE_GOLD_FRAC = 0.25;
 export const FINISH_TRAIN_GOLD_COST = 3;
@@ -899,7 +900,7 @@ export interface GameState {
    *  reclamo aplicado pero sin confirmar bloqueaba el saldo
    *  nuevo, arreglo 2026-12-21). */
   referralClaimIds?: string[];
-  /** Hashes de compras de oro por USDC ya aplicadas a esta
+  /** Hashes de compras de oro (ETH Sepolia; antes USDC) ya aplicadas a esta
    *  partida (v0.122, idempotencia: el servidor verifica el
    *  pago y guarda la compra por hash; aquí se anota al sumar
    *  el oro para que el mismo hash nunca acredite dos veces,
@@ -1128,6 +1129,22 @@ export function ensureState(s: GameState): GameState {
   s.counters.elitesWon ??= 0;
   s.counters.bossesWon ??= 0;
   s.candidates ??= [];
+  // Sin radio no hay candidatos (corrección 2026-12-21): si no
+  // queda ninguna radio construida, cualquier candidato en
+  // espera desaparece, incluido el heredado de una partida
+  // guardada anterior (p. ej. radio demolida o perdida en una
+  // migración de rejilla). ensureState corre al cargar y en
+  // cada tick, así que el invariante se mantiene siempre; la
+  // demolición de la última radio ya los limpiaba, pero el
+  // caso heredado seguía mostrando «1 candidato» sin radio.
+  if (!s.cells.some((r) => r?.type === "radio")) {
+    if (s.candidates.length > 0) {
+      logEvent(s, s.candidates.length === 1 ? "Sin radio, el candidato en espera se marchó." : `Sin radio, los ${s.candidates.length} candidatos en espera se marcharon.`);
+    }
+    s.candidates = [];
+    s.radioProgress = 0;
+    s.radioReadyWarned = false;
+  }
   s.upgrades ??= {};
   s.combatFx ??= [];
   s.enemyFx ??= [];

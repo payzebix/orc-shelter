@@ -1961,21 +1961,9 @@ const CellOverlay = memo(function CellOverlay({
           {t(lang, "noOrcsBadge")}
         </span>
       )}
-      {block === "bajo_ataque" && (
-        <span className="iron-badge pointer-events-none absolute left-1 top-7 flex items-center gap-1 px-1.5 py-0.5">
-          <img
-            src={iconSprite("espadas")}
-            alt=""
-            width={16}
-            height={16}
-            className="pixelated px-blink"
-            draggable={false}
-          />
-          <span className="font-pixel cell-badge text-[#ff8fa3]">
-            {t(lang, "underAttackBadge")}
-          </span>
-        </span>
-      )}
+      {/* Sin etiqueta «BAJO ATAQUE» en la sala (orden 2026-12-21):
+          la pelea y el marco rojo ya lo dicen, y la banda superior
+          de invasión se mantiene. */}
       {/* Orco caído: solo la etiqueta CAIDO encima del orco
           (canvas); sin cartel de sala que lo repita. */}
       {block && block !== "arruinada" && block !== "bajo_ataque" && workers > 0 && (

@@ -3,7 +3,7 @@
 // Login OBLIGATORIO solo con correo antes de jugar + wallet
 // embebida + sesión persistente (la partida local existente se
 // vincula a la cuenta, no se pierde). Sin minteo; desde v0.122
-// la wallet firma UNA transacción posible: el pago USDC de
+// la wallet firma UNA transacción posible: el pago en ETH de
 // testnet al comprar oro (ver gold.ts; el servidor verifica el
 // pago antes de acreditar). El token de acceso identifica al
 // jugador ante los backends de referidos y compras.
@@ -650,7 +650,7 @@ export function shortAddress(address: string): string {
 // proveedor desde cero.
 
 type SendTransactionFn = (
-  input: { to: string; data: string; chainId: number; value?: number },
+  input: { to: string; data: string; chainId: number; value?: bigint },
   options?: { address?: string },
 ) => Promise<{ hash: string }>;
 
@@ -772,7 +772,7 @@ async function mountPrivySdk(): Promise<void> {
         } catch {
           createWallet = null;
         }
-        // Firmar el pago USDC al comprar oro (v0.122). Guardado
+        // Firmar el pago ETH al comprar oro (v0.123). Guardado
         // igual que createWallet: un bundle viejo sin este hook
         // deja sendTransaction en null y la compra avisa con el
         // detalle real en vez de tumbar el proveedor.
@@ -942,7 +942,7 @@ export function ensureWallet(): Promise<PrivySession> {
 }
 
 /** Firma y envía una transacción con la wallet embebida (pago
- *  USDC de testnet al comprar oro, v0.122). Privy muestra su
+ *  nativo en ETH Sepolia al comprar oro, v0.123). Privy muestra su
  *  modal de confirmación; el juego ya mostró la vista previa y
  *  pidió confirmación explícita antes de llegar aquí. Devuelve
  *  el hash; acreditar el oro es trabajo del servidor tras
@@ -950,6 +950,8 @@ export function ensureWallet(): Promise<PrivySession> {
 export async function sendEmbeddedTransaction(input: {
   to: string;
   data: string;
+  /** Valor nativo en wei (pago ETH de la tienda de oro). */
+  value?: bigint;
   chainId: number;
   address: string;
 }): Promise<string> {
@@ -974,7 +976,7 @@ export async function sendEmbeddedTransaction(input: {
       "send_transaction_unavailable (el bundle de Privy cargado no expone useSendTransaction; actualiza el juego)",
     );
   const result = await sdkBridge.sendTransaction(
-    { to: input.to, data: input.data, chainId: input.chainId, value: 0 },
+    { to: input.to, data: input.data, chainId: input.chainId, value: input.value ?? 0n },
     { address },
   );
   const hash = typeof result?.hash === "string" ? result.hash : "";

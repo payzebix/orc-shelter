@@ -2,7 +2,7 @@
 //
 // Sin minteo: login con correo, wallet embebida creada al
 // iniciar sesión y sesión persistente. Desde v0.122 la wallet
-// también firma el pago USDC de TESTNET al comprar oro (ver
+// también firma el pago ETH de TESTNET al comprar oro (ver
 // gold-config.ts; sin dinero real y con verificación en
 // servidor antes de acreditar). Google NO es obligatorio: el
 // único método de login es el correo (código de un solo uso).
@@ -67,7 +67,7 @@ export const PRIVY_CHAIN_ID = 84532;
 export const PRIVY_SDK_VERSION = "3.54.0";
 // Revisión del bundle propio: sube cuando cambia su contenido
 // sin cambiar la versión del SDK (r2 = añade useSendTransaction
-// para firmar el pago USDC de la compra de oro, v0.122). El
+// para firmar el pago ETH de la compra de oro, v0.123). El
 // archivo se sirve con caché inmutable, así que un contenido
 // nuevo necesita nombre nuevo o los teléfonos seguirían con el
 // bundle viejo sin el hook de firma.

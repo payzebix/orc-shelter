@@ -101,7 +101,7 @@ import {
   waitForReceipt, type GoldPurchase,
 } from "./game/gold";
 import {
-  GOLD_PURCHASE_CONFIG, usdcAmountUnits, type GoldPackage,
+  GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
 } from "./game/gold-config";
 
 type Sheet =
@@ -110,6 +110,7 @@ type Sheet =
   | { kind: "orc"; id: number }
   | { kind: "orcos" }
   | { kind: "tienda" }
+  | { kind: "oro" }
   | { kind: "mercado" }
   | { kind: "objetivos" }
   | { kind: "anuncios" }
@@ -291,7 +292,7 @@ export function App() {
   const authenticated =
     authState.authenticated && !!authState.session?.userId;
   // Referidos: estado del backend compartido + caja de bienvenida.
-  // Compra de oro por USDC (v0.122, testnet): historial verificado
+  // Tienda de oro en ETH Sepolia (v0.123, testnet): historial verificado
   // por el servidor (/api/gold) y su error/carga para la tienda.
   const [goldPurchases, setGoldPurchases] = useState<GoldPurchase[] | null>(null);
   const [goldHistoryError, setGoldHistoryError] = useState<string | null>(null);
@@ -948,10 +949,10 @@ export function App() {
     void refreshGoldHistory();
   }, [authenticated, game, authState.session, refreshGoldHistory]);
 
-  // Al abrir la tienda se refresca el historial (y cualquier
-  // pago pendiente de verificar).
+  // Al abrir la tienda de oro se refresca el historial (y
+  // cualquier pago pendiente de verificar).
   useEffect(() => {
-    if (sheet?.kind === "tienda" && authenticated)
+    if (sheet?.kind === "oro" && authenticated)
       void refreshGoldHistory();
   }, [sheet, authenticated, refreshGoldHistory]);
 
@@ -1497,7 +1498,7 @@ export function App() {
              sutil, más el ojo como icono. El tablero gana el alto. */
           <div className="mx-auto flex max-w-[1600px] items-center justify-end px-2 py-0.5">
             <HudChip compact icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} rateAlways valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
-            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} onDetail={() => openRateDetail("oro")} />
+            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
             <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
             <button
               type="button"
@@ -1536,7 +1537,7 @@ export function App() {
               poco (<0,25/min neto); oro en rojo solo si las salas
               nv5 consumen y no queda oro. */}
           <HudChip grow={0.85} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
-          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : undefined} onDetail={() => openRateDetail("oro")} />
+          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
           <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
@@ -2040,14 +2041,20 @@ export function App() {
               lang={lang}
               onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })}
               onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })}
+            />
+          )}
+          {sheet.kind === "oro" && (
+            <GoldShopSheet
+              game={game}
+              lang={lang}
               walletAddress={authState.session?.address || privySession?.address || game.walletAddress || ""}
               walletPending={authState.walletPending}
               onCreateWallet={onRetryWallet}
-              goldPurchases={goldPurchases}
-              goldHistoryError={goldHistoryError}
-              goldHistoryBusy={goldHistoryBusy}
-              onGoldPurchases={applyGoldPurchases}
-              onRefreshGoldHistory={() => void refreshGoldHistory()}
+              purchases={goldPurchases}
+              historyError={goldHistoryError}
+              historyBusy={goldHistoryBusy}
+              onPurchases={applyGoldPurchases}
+              onRefreshHistory={() => void refreshGoldHistory()}
             />
           )}
           {sheet.kind === "mercado" && (
@@ -2158,6 +2165,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     }
     case "orcos": return t(lang, "tribe");
     case "tienda": return t(lang, "shop");
+    case "oro": return t(lang, "buyGoldTitle");
     case "mercado": return t(lang, "market");
     case "objetivos": return t(lang, "questsTitle");
     case "anuncios": return t(lang, "newsTitle");
@@ -2757,9 +2765,6 @@ function RoomSheet({
           {underAttack && !room.ruined && (
             <p className="flex items-center gap-1.5 text-xl leading-6" role="alert">
               <PxIcon name="espadas" size={18} />
-              <span className="font-pixel px-blink text-[9px] leading-4 text-[#ff6b7a]">
-                {pxText(t(lang, "underAttackBadge"))}
-              </span>
               <span className="text-[#ff8fa3]">{t(lang, "underAttackNoProd")}</span>
             </p>
           )}
@@ -3948,20 +3953,23 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 ];
 
 
-// ------------------------------------------------------- comprar oro
-// Panel COMPRAR ORO en la tienda (v0.122): paquetes en USDC de
-// testnet (Base Sepolia) pagados con la wallet embebida Privy.
-// Vista previa + confirmación explícita antes de firmar; el oro
-// se acredita SOLO tras la verificación del servidor (/api/gold),
-// idempotente por hash. Sin USDC o sin ETH para gas no se cobra
-// nada y se enlaza a los faucets de testnet.
+// -------------------------------------------------- tienda de oro
+// TIENDA DE ORO aparte (v0.123, orden del usuario): solo oro,
+// se abre tocando el icono de oro de la barra superior (también
+// en modo ocultar); la tienda normal queda para ítems. Paquetes
+// en ETH de Base Sepolia testnet (1 oro = 0,05 ETH) pagados con
+// la wallet embebida Privy. Vista previa + confirmación
+// explícita antes de firmar; el oro se acredita SOLO tras la
+// verificación del servidor (/api/gold), idempotente por hash.
+// Sin ETH suficiente (paquete + gas) no se cobra nada y se
+// enlaza al faucet de ETH Base Sepolia.
 type GoldBuyPhase =
   | "idle" | "preview" | "signing" | "confirming" | "verifying" | "done" | "error";
 
-function fmtUsdcUnits(units: bigint): string {
-  const whole = units / 1_000_000n;
-  const frac = (units % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
-  return frac ? `${whole}.${frac}` : `${whole}`;
+/** ETH con decimal según idioma: 5.5 en EN, 5,5 en ES. */
+function fmtEthAmount(eth: number, lang: Lang): string {
+  const text = Number.isInteger(eth) ? String(eth) : eth.toFixed(2).replace(/0$/, "");
+  return lang === "es" ? text.replace(".", ",") : text;
 }
 
 function fmtEthWei(wei: bigint): string {
@@ -3969,10 +3977,11 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
-function BuyGoldPanel({
-  lang, walletAddress, walletPending, onCreateWallet,
+function GoldShopSheet({
+  game, lang, walletAddress, walletPending, onCreateWallet,
   purchases, historyError, historyBusy, onPurchases, onRefreshHistory,
 }: {
+  game: GameState;
   lang: Lang;
   walletAddress: string;
   walletPending: boolean;
@@ -3986,9 +3995,7 @@ function BuyGoldPanel({
   const cfg = GOLD_PURCHASE_CONFIG;
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
-  const [balances, setBalances] = useState<
-    { ethWei: bigint; usdcUnits: bigint } | null
-  >(null);
+  const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
   const [balancesError, setBalancesError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorHash, setErrorHash] = useState<string | null>(null);
@@ -4034,8 +4041,8 @@ function BuyGoldPanel({
     const pkg = selected;
     setError(null);
     setErrorHash(null);
-    // Sin USDC o sin ETH para gas: mensaje claro con faucet y
-    // sin cobrar nada (ni siquiera se abre la firma).
+    // Sin ETH para el paquete + gas: mensaje claro con faucet
+    // y sin cobrar nada (ni siquiera se abre la firma).
     let current = balances;
     try {
       current = await fetchWalletBalances(walletAddress);
@@ -4044,17 +4051,13 @@ function BuyGoldPanel({
       fail(e instanceof Error ? e.message : String(e));
       return;
     }
-    const needUsdc = usdcAmountUnits(pkg);
-    if (current.usdcUnits < needUsdc) {
-      fail(t(lang, "buyGoldNoUsdc", {
-        have: fmtUsdcUnits(current.usdcUnits),
-        need: fmtUsdcUnits(needUsdc),
-      }));
-      return;
-    }
+    const needWei = ethAmountWei(pkg);
     const gasWei = await estimateTransferGasWei(walletAddress, pkg);
-    if (current.ethWei === 0n || (gasWei !== null && current.ethWei < gasWei)) {
-      fail(t(lang, "buyGoldNoEth"));
+    if (current.ethWei < needWei + (gasWei ?? 0n)) {
+      fail(t(lang, "buyGoldNoEth", {
+        have: fmtEthWei(current.ethWei),
+        need: fmtEthAmount(pkg.eth, lang),
+      }));
       return;
     }
     let txHash = "";
@@ -4087,7 +4090,7 @@ function BuyGoldPanel({
   };
 
   const perGold = (pkg: GoldPackage) =>
-    (pkg.usdc / pkg.gold).toFixed(pkg.usdc / pkg.gold < 0.05 ? 4 : 2);
+    fmtEthAmount(pkg.eth / pkg.gold, lang);
 
   return (
     <section
@@ -4105,13 +4108,16 @@ function BuyGoldPanel({
       <p className="mt-1.5 text-lg leading-5 text-[#e6defc]">
         {t(lang, "buyGoldIntro", { network: cfg.networkName })}
       </p>
+      <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
+        {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
+        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
+      </p>
       {walletAddress ? (
         <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
           {" · "}
           {balances
             ? t(lang, "buyGoldBalances", {
-                usdc: fmtUsdcUnits(balances.usdcUnits),
                 eth: fmtEthWei(balances.ethWei),
               })
             : balancesError
@@ -4148,7 +4154,7 @@ function BuyGoldPanel({
               }}
               aria-label={t(lang, "buyGoldPackageAria", {
                 gold: pkg.gold,
-                usdc: pkg.usdc,
+                eth: fmtEthAmount(pkg.eth, lang),
               })}
               aria-pressed={selected?.id === pkg.id}
               className="px-btn flex w-full flex-col items-center gap-1 bg-[#3b2d7a] px-2 py-3 text-white"
@@ -4163,7 +4169,7 @@ function BuyGoldPanel({
                   {pkg.gold}
                 </span>
               </span>
-              <span className="font-pixel text-[10px]">{pkg.usdc} USDC</span>
+              <span className="font-pixel text-[10px]">{fmtEthAmount(pkg.eth, lang)} ETH</span>
               <span className="text-base leading-4 text-[#cdbcf5]">
                 {pkg.bonusPct > 0
                   ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
@@ -4188,7 +4194,7 @@ function BuyGoldPanel({
           <p className="mt-1 text-xl leading-6 text-[#e6defc]">
             {t(lang, "buyGoldPreviewBody", {
               gold: selected.gold,
-              usdc: selected.usdc,
+              eth: fmtEthAmount(selected.eth, lang),
               network: cfg.networkName,
               from: shortAddress(walletAddress),
               treasury: shortAddress(cfg.treasury),
@@ -4211,7 +4217,7 @@ function BuyGoldPanel({
                 onClick={() => void onConfirm()}
                 aria-label={t(lang, "buyGoldConfirmAria", {
                   gold: selected.gold,
-                  usdc: selected.usdc,
+                  eth: fmtEthAmount(selected.eth, lang),
                   network: cfg.networkName,
                 })}
                 className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
@@ -4269,14 +4275,6 @@ function BuyGoldPanel({
               </button>
             )}
             <a
-              href={cfg.usdcFaucetUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="px-btn font-pixel bg-[#2b7fd4] px-3 py-2.5 text-[9px] text-white"
-            >
-              {pxText(t(lang, "buyGoldUsdcFaucet"))}
-            </a>
-            <a
               href={cfg.ethFaucetUrl}
               target="_blank"
               rel="noreferrer"
@@ -4318,10 +4316,15 @@ function BuyGoldPanel({
               </span>
               <span className="flex items-center gap-1.5">
                 <PxIcon name="oro" size={16} />
-                {t(lang, "buyGoldHistoryLine", {
-                  gold: purchase.gold,
-                  usdc: purchase.usdc,
-                })}
+                {purchase.eth > 0
+                  ? t(lang, "buyGoldHistoryLine", {
+                      gold: purchase.gold,
+                      eth: fmtEthAmount(purchase.eth, lang),
+                    })
+                  : t(lang, "buyGoldHistoryLineUsdc", {
+                      gold: purchase.gold,
+                      usdc: purchase.usdc,
+                    })}
               </span>
               {!purchase.applied && (
                 <span className="text-[#ffcd75]">
@@ -4348,22 +4351,12 @@ function BuyGoldPanel({
 }
 
 function TiendaSheet({
-  game, lang, onBuy, onUse, walletAddress, walletPending, onCreateWallet,
-  goldPurchases, goldHistoryError, goldHistoryBusy, onGoldPurchases,
-  onRefreshGoldHistory,
+  game, lang, onBuy, onUse,
 }: {
   game: GameState;
   lang: Lang;
   onBuy: (id: string) => void;
   onUse: (id: string) => void;
-  walletAddress: string;
-  walletPending: boolean;
-  onCreateWallet: () => void;
-  goldPurchases: GoldPurchase[] | null;
-  goldHistoryError: string | null;
-  goldHistoryBusy: boolean;
-  onGoldPurchases: (purchases: GoldPurchase[]) => GoldPurchase[];
-  onRefreshGoldHistory: () => void;
 }) {
   const [category, setCategory] = useState<ShopCategory | "todo">("todo");
   const [query, setQuery] = useState("");
@@ -4383,17 +4376,6 @@ function TiendaSheet({
         {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
         <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
       </p>
-      <BuyGoldPanel
-        lang={lang}
-        walletAddress={walletAddress}
-        walletPending={walletPending}
-        onCreateWallet={onCreateWallet}
-        purchases={goldPurchases}
-        historyError={goldHistoryError}
-        historyBusy={goldHistoryBusy}
-        onPurchases={onGoldPurchases}
-        onRefreshHistory={onRefreshGoldHistory}
-      />
       <input
         type="search"
         value={query}
@@ -4823,6 +4805,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "12:46",
+    title: { es: "v0.123 — Tienda de oro aparte", en: "v0.123 — Separate gold shop" },
+    body: {
+      es: "Toca el icono de oro para abrir su tienda, ahora en ETH de Base Sepolia: cada oro vale 0,05 ETH. Tu perfil ya permite copiar la wallet. Sin radio ya no aparecen candidatos.",
+      en: "Tap the gold icon to open its shop, now in Base Sepolia ETH: each gold coin is worth 0.05 ETH. Your profile now lets you copy your wallet. With no radio, candidates no longer appear.",
+    },
+  },
   {
     date: "2026-12-21", time: "12:27",
     title: { es: "v0.122 — Comprar oro con USDC", en: "v0.122 — Buy gold with USDC" },
@@ -5462,6 +5452,36 @@ function PrivyPanel({
   compact?: boolean;
 }) {
   const configured = isPrivyConfigured();
+  // Copiar la wallet completa con un toque (perfil, orden
+  // 2026-12-21): confirmación visual COPIADA unos segundos.
+  const [walletCopied, setWalletCopied] = useState(false);
+  const [walletCopyFail, setWalletCopyFail] = useState(false);
+  const copyWallet = async (address: string) => {
+    try {
+      await navigator.clipboard.writeText(address);
+    } catch {
+      // Portapapeles bloqueado (iframe): vía clásica de respaldo.
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = address;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (!ok) throw new Error("copy_failed");
+      } catch {
+        setWalletCopyFail(true);
+        window.setTimeout(() => setWalletCopyFail(false), 3000);
+        return;
+      }
+    }
+    setWalletCopyFail(false);
+    setWalletCopied(true);
+    gameAudio.play("objective");
+    window.setTimeout(() => setWalletCopied(false), 2500);
+  };
   const inputClass =
     "w-full border-[3px] border-black bg-[#0b0820] px-3 py-2.5 text-xl text-white outline-none focus:border-[#ffcd75] disabled:opacity-60";
   return (
@@ -5484,9 +5504,25 @@ function PrivyPanel({
                 : t(lang, "privySessionPending")}
             </p>
             {session.address ? (
-              <p className="font-pixel mt-2 break-all text-[11px] leading-5 text-white" title={session.address}>
-                {shortAddress(session.address)}
-              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p className="font-pixel break-all text-[11px] leading-5 text-white" title={session.address}>
+                  {shortAddress(session.address)}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void copyWallet(session.address)}
+                  aria-label={t(lang, "copyWalletAria")}
+                  aria-live="polite"
+                  className={`px-btn font-pixel px-2.5 py-2 text-[8px] leading-4 ${walletCopied ? "bg-[#38b764] text-[#100c26]" : "bg-[#2b7fd4] text-white"}`}
+                >
+                  {pxText(t(lang, walletCopied ? "walletCopied" : "copyWallet"))}
+                </button>
+                {walletCopyFail && (
+                  <span className="text-lg leading-5 text-[#ff8fa3]" role="alert">
+                    {t(lang, "copyWalletFail")}
+                  </span>
+                )}
+              </div>
             ) : (
               <>
                 <p className="font-pixel px-blink mt-2 text-[10px] leading-5 text-[#ffcd75]">
