@@ -160,11 +160,23 @@ export function clearPendingGoldPurchase(txHash?: string) {
 
 // ------------------------------------------------------------ RPC
 
-async function rpc<T>(method: string, params: unknown[]): Promise<T> {
+// RPC con fallback y reintento (v0.185): la tienda se pausaba
+// en el teléfono porque el único RPC (sepolia.base.org)
+// devolvía 403 por límite aunque el contrato V5 respondía
+// bien por otros RPC públicos. Cada lectura prueba los RPC
+// en orden (recordando el último que funcionó) y repite la
+// ronda una vez con espera corta antes de rendirse: un fallo
+// transitorio ya no desactiva los paquetes.
+let rpcPreferred = 0;
+async function rpcOnce<T>(
+  url: string,
+  method: string,
+  params: unknown[],
+): Promise<T> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 20_000);
+  const timer = window.setTimeout(() => controller.abort(), 12_000);
   try {
-    const res = await fetch(GOLD_PURCHASE_CONFIG.rpcUrl, {
+    const res = await fetch(url, {
       method: "POST",
       signal: controller.signal,
       headers: { "content-type": "application/json" },
@@ -180,6 +192,32 @@ async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+async function rpc<T>(method: string, params: unknown[]): Promise<T> {
+  const urls = GOLD_PURCHASE_CONFIG.rpcUrls;
+  let lastError: Error | null = null;
+  for (let round = 0; round < 2; round++) {
+    for (let i = 0; i < urls.length; i++) {
+      const index = (rpcPreferred + i) % urls.length;
+      const url = urls[index];
+      if (!url) continue;
+      try {
+        const result = await rpcOnce<T>(url, method, params);
+        rpcPreferred = index;
+        return result;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        // Error de ejecución del contrato (revert): otro RPC
+        // daría lo mismo, no insistir.
+        if (/execution reverted|invalid opcode/i.test(lastError.message))
+          throw lastError;
+      }
+    }
+    if (round === 0)
+      await new Promise((r) => window.setTimeout(r, 900));
+  }
+  throw lastError ?? new Error("rpc_unavailable");
 }
 
 export interface WalletBalances {

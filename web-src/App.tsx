@@ -112,9 +112,7 @@ import {
 } from "./game/gold-config";
 import {
   GOLD_ECONOMY_PROTOTYPE, GOLD_ECONOMY_V5, initialPoolState,
-  quotePackage, simulateBurn,
-  simulateBuyPackage, simulateSmelteryMint, spotPriceEth,
-  type EconomyPoolState,
+  quotePackage,
 } from "./game/economy";
 
 type Sheet =
@@ -4485,8 +4483,8 @@ function fmtEthWei(wei: bigint): string {
 // liquidez, reservas de precio, cobertura real, GGOLD del
 // jugador), quema forzada pendiente firmable, venta/redención
 // al pool, reclamo de migración registrada en cadena, cola de
-// mint de Fundición y migración 1:1; debajo, el simulador con
-// la misma matemática del contrato (game/economy.ts).
+// mint de Fundición y migración 1:1. Sin simulador desde
+// la v0.185 (orden del usuario): solo datos reales de cadena.
 function EconomyPrototypePanel({
   game, lang, walletAddress, economy, onBurned, onSold,
 }: {
@@ -4504,7 +4502,6 @@ function EconomyPrototypePanel({
     economy: GoldEconomyServerState | null,
   ) => void;
 }) {
-  const [pool, setPool] = useState<EconomyPoolState>(() => initialPoolState());
   const [chain, setChain] = useState<EconomyChainState | null>(null);
   const [chainError, setChainError] = useState<string | null>(null);
   const [burnBusy, setBurnBusy] = useState<"item" | "upgrade" | null>(null);
@@ -4526,17 +4523,17 @@ function EconomyPrototypePanel({
   useEffect(() => {
     void loadChain();
   }, [loadChain]);
-  const price = chain?.spotEthPerGold ?? spotPriceEth(pool);
-  // Cotización con las reservas REALES de la cadena cuando se
-  // leyeron; el pool local solo es respaldo del simulador.
+  const price = chain?.spotEthPerGold ?? GOLD_PURCHASE_CONFIG.pricePerGoldEth;
+  // Cotización con las reservas REALES de la cadena; antes de
+  // leerlas, las reservas iniciales del contrato (500/100.000).
   const quote = quotePackage(
     chain
       ? {
-          ...pool,
+          ...initialPoolState(),
           reserveEth: chain.reserveEth,
           reserveGold: chain.reserveGold,
         }
-      : pool,
+      : initialPoolState(),
     110,
   );
   // La cola local ya incluye la del servidor tras sincronizar
@@ -4709,9 +4706,9 @@ function EconomyPrototypePanel({
       )}
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
         {stat(t(lang, "econPrice"), `${fmtEthAmount(price, lang)} ETH`, "#ffcd75")}
-        {stat(t(lang, "econSupply"), fmtGold(chain?.supply ?? pool.supply), "#a7f070")}
-        {stat(t(lang, "econBurned"), fmtGold(chain?.totalBurned ?? pool.totalBurned), "#ff8fa3")}
-        {stat(t(lang, "econLiquidity"), `${fmtEthAmount(chain?.liquidityEth ?? pool.liquidityEth, lang)} ETH`, "#5ce1ff")}
+        {stat(t(lang, "econSupply"), fmtGold(chain?.supply ?? 0), "#a7f070")}
+        {stat(t(lang, "econBurned"), fmtGold(chain?.totalBurned ?? 0), "#ff8fa3")}
+        {stat(t(lang, "econLiquidity"), `${fmtEthAmount(chain?.liquidityEth ?? 0, lang)} ETH`, "#5ce1ff")}
         {stat(
           t(lang, "econSplit"),
           chain
@@ -4915,43 +4912,6 @@ function EconomyPrototypePanel({
           {pxText(t(lang, "econRefresh"))}
         </button>
       </div>
-      <p className="font-pixel mt-3 text-[8px] leading-4 text-[#ffcd75]">
-        {pxText(t(lang, "econSimTitle"))}
-      </p>
-      <div className="mt-1.5 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={`${simBtn} bg-[#38b764]`}
-          aria-label={t(lang, "econSimBuy", { n: 110 })}
-          onClick={() => setPool((p) => simulateBuyPackage(p, 110))}
-        >
-          {pxText(t(lang, "econSimBuy", { n: 110 }))}
-        </button>
-        <button
-          type="button"
-          className={`${simBtn} bg-[#e04a5a]`}
-          aria-label={t(lang, "econSimBurn", { n: 18 })}
-          onClick={() => setPool((p) => simulateBurn(p, 18))}
-        >
-          {pxText(t(lang, "econSimBurn", { n: 18 }))}
-        </button>
-        <button
-          type="button"
-          className={`${simBtn} bg-[#f2b83b]`}
-          aria-label={t(lang, "econSimMint", { n: 3 })}
-          onClick={() => setPool((p) => simulateSmelteryMint(p, 3))}
-        >
-          {pxText(t(lang, "econSimMint", { n: 3 }))}
-        </button>
-        <button
-          type="button"
-          className={`${simBtn} bg-[#4a5fc9] text-white`}
-          aria-label={t(lang, "econSimReset")}
-          onClick={() => setPool(initialPoolState())}
-        >
-          {pxText(t(lang, "econSimReset"))}
-        </button>
-      </div>
     </section>
   );
 }
@@ -4996,14 +4956,20 @@ function GoldShopSheet({
   const packagesLoading = Boolean(cfg.v5EconomyAddress) &&
     chainPackages === null && !packagesError;
   const packages = chainPackages ?? cfg.packages;
-  useEffect(() => {
+  const loadPackages = useCallback(async () => {
     if (!cfg.v5EconomyAddress) return;
-    let alive = true;
-    fetchContractPackages()
-      .then((loaded) => { if (alive && loaded) setChainPackages(loaded); })
-      .catch(() => { if (alive) setPackagesError(true); });
-    return () => { alive = false; };
+    setPackagesError(false);
+    try {
+      const loaded = await fetchContractPackages();
+      if (loaded && loaded.length > 0) setChainPackages(loaded);
+      else setPackagesError(true);
+    } catch {
+      setPackagesError(true);
+    }
   }, [cfg.v5EconomyAddress]);
+  useEffect(() => {
+    void loadPackages();
+  }, [loadPackages]);
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
   const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
@@ -5239,9 +5205,19 @@ function GoldShopSheet({
         </p>
       )}
       {packagesError && (
-        <p className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5 text-lg leading-5 text-[#ffcd75]" role="alert">
-          {t(lang, "buyGoldPackagesError")}
-        </p>
+        <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="alert">
+          <p className="text-lg leading-5 text-[#ffcd75]">
+            {t(lang, "buyGoldPackagesError")}
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadPackages()}
+            aria-label={t(lang, "buyGoldPackagesRetry")}
+            className="px-btn font-pixel mt-2 bg-[#ffc21f] px-3 py-2.5 text-[9px] text-[#100c26]"
+          >
+            {pxText(t(lang, "buyGoldPackagesRetry"))}
+          </button>
+        </div>
       )}
       <ul className="mt-2 grid grid-cols-3 gap-2">
         {packages.map((pkg) => {
@@ -5942,6 +5918,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "18:28",
+    title: { es: "v0.185 — Compra de oro con el contrato V5", en: "v0.185 — Gold buying on the V5 contract" },
+    body: {
+      es: "Fuera el simulador: los paquetes se leen del contrato V5 con reintento de RPC y la compra mintea tu oro con reparto 60/30/10.",
+      en: "Simulator removed: packages are read from the V5 contract with RPC retry and buying mints your gold with the 60/30/10 split.",
+    },
+  },
   {
     date: "2026-12-21", time: "18:06",
     title: { es: "v0.184 — Contrato V5 activo", en: "v0.184 — V5 contract live" },

@@ -152,7 +152,16 @@
 // de Fundición/migración acotado al derecho registrado, panel
 // con cobertura real y V4 legacy solo para honrar compras
 // anteriores sin doble derecho) es normal: +0,001 => 0.184.
-export const GAME_VERSION = "0.184";
+// La ronda de quitar el simulador y dejar la compra de oro
+// con los contratos nuevos (2026-12-21, orden del usuario con
+// capturas: la tienda decía «No se pudieron leer los paquetes
+// del contrato» y los paquetes salían desactivados porque el
+// único RPC devolvía 403 por límite; lectura de paquetes/
+// cotización del V5 con fallback y reintento entre RPC
+// públicos, botón REINTENTAR, simulador fuera de la tienda y
+// texto REPARTO 60/30/10 sin duplicar) es normal:
+// +0,001 => 0.185.
+export const GAME_VERSION = "0.185";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

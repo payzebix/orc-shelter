@@ -76,7 +76,16 @@ export const GOLD_PURCHASE_CONFIG = {
   networkName: "Base Sepolia",
   chainId: 84532,
   testnet: true,
-  rpcUrl: "https://sepolia.base.org",
+  rpcUrl: "https://base-sepolia-rpc.publicnode.com",
+  /** RPC públicos de Base Sepolia con reintento/fallback
+   *  (v0.185): un solo RPC devolvía 403/429 por límite y la
+   *  tienda pausaba la compra aunque el contrato respondía.
+   *  Se prueban en orden y se recuerda el que funciona. */
+  rpcUrls: [
+    "https://base-sepolia-rpc.publicnode.com",
+    "https://base-sepolia.drpc.org",
+    "https://sepolia.base.org",
+  ] as readonly string[],
   explorerUrl: "https://sepolia.basescan.org",
   /** Wallet tesorería del dueño que recibe los pagos. */
   treasury: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
