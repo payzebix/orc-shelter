@@ -46,6 +46,11 @@ roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
 type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
+import {
+  connectPassport, disconnectPassport, isPassportConfigured, preloadPassport,
+  restorePassport, shortAddress, storedPassportSession, type PassportSession,
+} from "./game/passport";
+import { PASSPORT_NETWORK_NAME } from "./game/passport-config";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -114,6 +119,13 @@ export function App() {
     { id: number; text: string; color: string; icon: string; offset: number }[]
   >([]);
   const [perf, setPerf] = useState<PerfInfo | null>(null);
+  // Immutable Passport (testnet, prueba): sesión de wallet. Sin
+  // configurar no se carga el SDK y el juego funciona igual.
+  const [passportSession, setPassportSession] = useState<PassportSession | null>(
+    () => storedPassportSession(),
+  );
+  const [passportBusy, setPassportBusy] = useState(false);
+  const [passportError, setPassportError] = useState(false);
   const initialSettingsRef = useRef<{ settings: Settings; stored: boolean } | null>(null);
   if (!initialSettingsRef.current) initialSettingsRef.current = loadSettings();
   const [settings, setSettingsState] = useState<Settings>(initialSettingsRef.current.settings);
@@ -141,6 +153,48 @@ export function App() {
     setSettingsState((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  // Vincula la wallet a la partida guardada (solo identidad: la
+  // economía no se toca). Al desconectar se desvincula.
+  const linkWallet = useCallback((address: string) => {
+    const g = gameRef.current;
+    if (!g || (g.walletAddress ?? "") === address) return;
+    g.walletAddress = address;
+    dirtyRef.current = true;
+    setGame({ ...g });
+  }, []);
+
+  const onConnectPassport = useCallback(async () => {
+    setPassportBusy(true);
+    setPassportError(false);
+    try {
+      const session = await connectPassport();
+      setPassportSession(session);
+      linkWallet(session.address);
+      gameAudio.play("objective");
+      showToastRef.current(t(settingsRef.current.lang, "passportConnectedToast"));
+    } catch {
+      setPassportError(true);
+      gameAudio.play("error");
+    } finally {
+      setPassportBusy(false);
+    }
+  }, [linkWallet]);
+
+  const onDisconnectPassport = useCallback(async () => {
+    setPassportBusy(true);
+    try {
+      await disconnectPassport();
+    } catch {
+      // Aunque el logout falle en red, la sesión local se limpia.
+    } finally {
+      setPassportSession(null);
+      linkWallet("");
+      setPassportBusy(false);
+      showToastRef.current(t(settingsRef.current.lang, "passportDisconnectedToast"));
+    }
+  }, [linkWallet]);
+
+  const showToastRef = useRef<(msg: string) => void>(() => undefined);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setToastFading(false);
@@ -150,6 +204,8 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToastFading(true), 4400);
     toastHideTimer.current = window.setTimeout(() => setToast(""), 5000);
   }, []);
+
+  showToastRef.current = showToast;
 
   const spawnFloaters = useCallback(
     (before: GameState["resources"], after: GameState["resources"]) => {
@@ -250,6 +306,26 @@ export function App() {
     setGame(state);
     dirtyRef.current = true;
   }, [showToast]);
+
+  // Sesión Passport persistente: se restaura sin popup al abrir.
+  useEffect(() => {
+    if (!isPassportConfigured()) return;
+    let alive = true;
+    void restorePassport().then((session) => {
+      if (!alive) return;
+      setPassportSession(session);
+      if (session) linkWallet(session.address);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [linkWallet]);
+
+  // Precarga del SDK al abrir perfil/configuración: así el popup de
+  // login de Passport sale directamente del clic en CONECTAR.
+  useEffect(() => {
+    if (sheet?.kind === "perfil" || sheet?.kind === "ajustes") preloadPassport();
+  }, [sheet]);
 
   // Tick de simulación (1s, con dt real acotado). La animación del
   // refugio va en el lienzo; aquí solo se animan los paneles abiertos.
@@ -557,6 +633,7 @@ export function App() {
     const fresh = newGame(Date.now());
     fresh.settings = settingsRef.current;
     fresh.playerName = gameRef.current?.playerName ?? "";
+    fresh.walletAddress = gameRef.current?.walletAddress ?? "";
     prevRoomsRef.current = null;
     setWalkers([]);
     setBursts([]);
@@ -1001,6 +1078,11 @@ export function App() {
                 });
               }}
               onTribe={() => setSheet({ kind: "orcos" })}
+              passportSession={passportSession}
+              passportBusy={passportBusy}
+              passportError={passportError}
+              onConnectPassport={onConnectPassport}
+              onDisconnectPassport={onDisconnectPassport}
             />
           )}
           {sheet.kind === "ajustes" && (
@@ -1015,6 +1097,11 @@ export function App() {
               confirmReset={confirmReset}
               setConfirmReset={setConfirmReset}
               onReset={doReset}
+              passportSession={passportSession}
+              passportBusy={passportBusy}
+              passportError={passportError}
+              onConnectPassport={onConnectPassport}
+              onDisconnectPassport={onDisconnectPassport}
             />
           )}
         </SheetShell>
@@ -2409,6 +2496,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-20", time: "20:24",
+    title: { es: "Immutable Passport en testnet (prueba)", en: "Immutable Passport on testnet (trial)" },
+    body: {
+      es: "Nueva prueba de Immutable Passport en testnet (sandbox): botón CONECTAR PASSPORT (TESTNET) en tu perfil y en Configuración para iniciar sesión con correo o red social y obtener tu wallet de Immutable zkEVM Testnet, con la partida y tu nombre de usuario vinculados a la wallet y sesión persistente. Sin minteo, sin transacciones y sin tocar la economía del juego. De momento se muestra como «pendiente de configurar» hasta activar el proyecto en Immutable Hub; el juego funciona igual sin conectar.",
+      en: "New Immutable Passport trial on testnet (sandbox): a CONNECT PASSPORT (TESTNET) button in your profile and in Settings to sign in with email or social login and get your Immutable zkEVM Testnet wallet, with your save and username linked to the wallet and a persistent session. No minting, no transactions, and the game economy is untouched. For now it shows as pending setup until the Immutable Hub project is switched on; the game plays the same without connecting.",
+    },
+  },
+  {
     date: "2026-12-20", time: "19:40",
     title: { es: "Balance y salas con vida", en: "Balance and rooms with health" },
     body: {
@@ -2551,10 +2646,102 @@ function DocsLink({ lang }: { lang: Lang }) {
   );
 }
 
+
+// Immutable Passport (testnet, prueba): conectar/desconectar la
+// wallet desde el perfil y desde Configuración. Sin configurar se
+// muestra deshabilitado con el aviso; conectado muestra la wallet
+// abreviada, la red y el botón de desconectar. Sin transacciones.
+function PassportPanel({
+  lang, session, busy, error, onConnect, onDisconnect,
+}: {
+  lang: Lang;
+  session: PassportSession | null;
+  busy: boolean;
+  error: boolean;
+  onConnect: () => void;
+  onDisconnect: () => void;
+}) {
+  const configured = isPassportConfigured();
+  return (
+    <div className="mt-6">
+      <h3 className="font-pixel mb-2 text-[9px] text-[#5ce1ff]">
+        {t(lang, "passportTitle")}
+      </h3>
+      <div
+        className="border-[3px] border-black bg-[#100c26] px-3 py-3"
+        style={{ boxShadow: "inset 0 0 0 2px rgba(92,225,255,0.35), inset 0 2px 0 rgba(255,255,255,0.12)" }}
+      >
+        {session ? (
+          <>
+            <p className="flex items-center gap-2 text-xl leading-6 text-[#a7f070]">
+              <PxIcon name="pergamino" size={20} />
+              {t(lang, "passportConnected")}
+            </p>
+            <p className="font-pixel mt-2 break-all text-[11px] leading-5 text-white" title={session.address}>
+              {shortAddress(session.address)}
+            </p>
+            {session.email && (
+              <p className="mt-1 break-all text-lg leading-5 text-[#cdbcf5]">{session.email}</p>
+            )}
+            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, "passportNetwork")}: {PASSPORT_NETWORK_NAME}
+            </p>
+            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">{t(lang, "passportLinked")}</p>
+            <button
+              type="button"
+              onClick={onDisconnect}
+              disabled={busy}
+              aria-label={t(lang, "passportDisconnect")}
+              className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#b13e53] py-3 text-[10px] text-white"
+            >
+              {busy ? t(lang, "passportConnecting") : t(lang, "passportDisconnect")}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onConnect}
+              disabled={!configured || busy}
+              aria-label={t(lang, "passportConnect")}
+              className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#2b7fd4] py-3 text-[10px] text-white"
+            >
+              <PxIcon name="pergamino" size={20} />
+              {busy ? t(lang, "passportConnecting") : t(lang, "passportConnect")}
+            </button>
+            {!configured && (
+              <p className="font-pixel mt-2.5 text-center text-[8px] leading-4 text-[#ffcd75]">
+                {pxText(t(lang, "passportNotConfigured").toUpperCase())}
+              </p>
+            )}
+            <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, configured ? "passportHint" : "passportNotConfiguredHint")}
+            </p>
+            {error && (
+              <p className="mt-2 text-lg leading-5 text-[#ef7d57]" role="alert">
+                {t(lang, "passportError")}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type PassportPanelProps = {
+  passportSession: PassportSession | null;
+  passportBusy: boolean;
+  passportError: boolean;
+  onConnectPassport: () => void;
+  onDisconnectPassport: () => void;
+};
+
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento,
 // registro y reinicio). Las misiones viven solo en el botón MISIONES.
 function AjustesSheet({
   game, lang, settings, onSettings, perf, paused, onTogglePause, confirmReset, setConfirmReset, onReset,
+  passportSession, passportBusy, passportError, onConnectPassport, onDisconnectPassport,
 }: {
   game: GameState;
   lang: Lang;
@@ -2566,7 +2753,7 @@ function AjustesSheet({
   confirmReset: boolean;
   setConfirmReset: (v: boolean) => void;
   onReset: () => void;
-}) {
+} & PassportPanelProps) {
   const sliders: { key: "music" | "sfx" | "ambience"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
     { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
@@ -2652,6 +2839,15 @@ function AjustesSheet({
         ))}
       </div>
 
+      <PassportPanel
+        lang={lang}
+        session={passportSession}
+        busy={passportBusy}
+        error={passportError}
+        onConnect={onConnectPassport}
+        onDisconnect={onDisconnectPassport}
+      />
+
       <DocsLink lang={lang} />
 
       {perf && (
@@ -2712,13 +2908,14 @@ function AjustesSheet({
 // editable y guardado, nivel del refugio y datos de la partida.
 function PerfilSheet({
   game, lang, frame, onSaveName, onTribe,
+  passportSession, passportBusy, passportError, onConnectPassport, onDisconnectPassport,
 }: {
   game: GameState;
   lang: Lang;
   frame: number;
   onSaveName: (name: string) => void;
   onTribe: () => void;
-}) {
+} & PassportPanelProps) {
   const [name, setName] = useState(game.playerName ?? "");
   const d = derived(game);
   const chief = [...game.orcs].sort((a, b) => b.level - a.level)[0];
@@ -2799,6 +2996,15 @@ function PerfilSheet({
           {t(lang, "saveName")}
         </button>
       </div>
+
+      <PassportPanel
+        lang={lang}
+        session={passportSession}
+        busy={passportBusy}
+        error={passportError}
+        onConnect={onConnectPassport}
+        onDisconnect={onDisconnectPassport}
+      />
 
       <div className="mt-5 grid grid-cols-2 gap-1.5 min-[640px]:grid-cols-3">
         {stats.map((stat) => (

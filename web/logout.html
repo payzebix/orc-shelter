@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#100c26" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20fill%3D%22%23100c26%22%2F%3E%3Crect%20x%3D%223%22%20y%3D%224%22%20width%3D%2210%22%20height%3D%229%22%20fill%3D%22%2338b764%22%2F%3E%3Crect%20x%3D%222%22%20y%3D%225%22%20width%3D%221%22%20height%3D%223%22%20fill%3D%22%2338b764%22%2F%3E%3Crect%20x%3D%2213%22%20y%3D%225%22%20width%3D%221%22%20height%3D%223%22%20fill%3D%22%2338b764%22%2F%3E%3Crect%20x%3D%225%22%20y%3D%227%22%20width%3D%222%22%20height%3D%222%22%20fill%3D%22%230b0820%22%2F%3E%3Crect%20x%3D%229%22%20y%3D%227%22%20width%3D%222%22%20height%3D%222%22%20fill%3D%22%230b0820%22%2F%3E%3Crect%20x%3D%225%22%20y%3D%2211%22%20width%3D%221%22%20height%3D%222%22%20fill%3D%22%23f4f4f4%22%2F%3E%3Crect%20x%3D%2210%22%20y%3D%2211%22%20width%3D%221%22%20height%3D%222%22%20fill%3D%22%23f4f4f4%22%2F%3E%3C%2Fsvg%3E" />
+    <title>Passport · Orc Shelter</title>
+    <style>
+      body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+        background: radial-gradient(120% 60% at 50% 0%, #2a1e5e 0%, #171233 45%, #0b0820 100%);
+        color: #f4f4f4; font-family: "VT323", "Courier New", monospace; padding: 24px; box-sizing: border-box; }
+      .card { max-width: 420px; width: 100%; text-align: center; background: #1e1845;
+        border: 3px solid #0b0820; box-shadow: inset 0 0 0 2px #4a5fc9, 5px 5px 0 rgba(0,0,0,.6); padding: 28px 22px; }
+      h1 { font-family: "Press Start 2P", monospace; font-size: 13px; line-height: 1.7; color: #5ce1ff; margin: 0 0 16px; }
+      p { font-size: 22px; line-height: 1.25; color: #e6defc; margin: 0 0 20px; }
+      a { display: inline-block; font-family: "Press Start 2P", monospace; font-size: 10px; color: #fff;
+        background: #2b7fd4; border: 3px solid #0b0820; padding: 14px 18px; text-decoration: none;
+        box-shadow: inset 0 4px 0 rgba(255,255,255,.4), inset 0 -5px 0 rgba(0,0,0,.4), 4px 4px 0 rgba(0,0,0,.65); }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>IMMUTABLE PASSPORT<br />TESTNET</h1>
+      <p id="msg">…</p>
+      <a id="back" href="/" hidden>BACK TO ORC SHELTER</a>
+    </main>
+    <script type="module">
+    const CFG = {"clientId":"","publishableKey":"","redirectUri":"https://orc-shelter.vercel.app/redirect","logoutRedirectUri":"https://orc-shelter.vercel.app/logout","sdkVersion":"2.26.0","configured":false};
+    const lang = (() => { try {
+      const s = JSON.parse(localStorage.getItem("orc-shelter-settings-v1") || "{}");
+      return s.lang === "es" ? "es" : "en";
+    } catch { return "en"; } })();
+    const T = {
+      en: {
+        connecting: "Connecting your Passport wallet (testnet)…",
+        done: "Connected. You can close this window and return to the game.",
+        pending: "Passport testnet: pending setup. The game plays the same without it.",
+        error: "Passport could not finish connecting. Close this window and try again from the game.",
+        loggedOut: "Passport session closed. See you in the shelter, chief.",
+        back: "BACK TO ORC SHELTER",
+      },
+      es: {
+        connecting: "Conectando tu wallet Passport (testnet)…",
+        done: "Conectado. Puedes cerrar esta ventana y volver al juego.",
+        pending: "Passport testnet: pendiente de configurar. El juego funciona igual sin ella.",
+        error: "Passport no pudo terminar de conectar. Cierra esta ventana e inténtalo de nuevo desde el juego.",
+        loggedOut: "Sesión de Passport cerrada. Nos vemos en el refugio, jefe.",
+        back: "VOLVER A ORC SHELTER",
+      },
+    }[lang];
+    const msg = document.getElementById("msg");
+    const back = document.getElementById("back");
+    back.textContent = T.back;
+    
+    try { localStorage.removeItem("orc-shelter-passport-v1"); } catch {}
+    msg.textContent = T.loggedOut;
+    back.hidden = false;
+    
+  </script>
+  </body>
+</html>

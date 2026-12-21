@@ -368,6 +368,9 @@ export interface GameState {
   trainFx?: TrainFx[];
   /** Nombre de usuario del jugador (editable en su perfil). */
   playerName?: string;
+  /** Wallet Immutable Passport (testnet) vinculada a la partida.
+   *  Solo identidad/prueba: no afecta a la economía. */
+  walletAddress?: string;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -523,6 +526,7 @@ export function ensureState(s: GameState): GameState {
   }
   s.trainFx ??= [];
   s.playerName ??= "";
+  s.walletAddress ??= "";
   // Sesiones de entrenamiento legadas: el orco ya llevaba tiempo
   // acumulando sin pagar; termina esa hora bloqueado sin coste y
   // después rige el pago por adelantado.
