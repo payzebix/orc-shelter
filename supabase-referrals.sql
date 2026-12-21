@@ -13,6 +13,15 @@
 --                    así dos peticiones a la vez no se pisan y no
 --                    hay blob_conflict.
 --
+-- Corrección 2026-12-21 (auditoría): la caja de bienvenida es
+-- solo para cuentas recién creadas (gracia de 1 h desde el alta;
+-- cuenta vieja con código válido = ref_existing_account, sin
+-- caja), el email ya no se acepta del body ni se devuelve (el
+-- panel muestra nombre o identificador enmascarado) y la
+-- identidad es solo el sub del JWT verificado en el servidor.
+-- Re-pegar este archivo es OPCIONAL: api/referrals.js ya impone
+-- todo esto también contra la función antigua desplegada.
+--
 -- Seguridad: RLS activado en las tres tablas y SIN políticas
 -- públicas: nadie puede leer ni escribir con la clave anon. Solo
 -- el servidor (función /api/referrals de Vercel) accede, con la
@@ -95,8 +104,8 @@ begin
     'welcomeClaimed', coalesce(w.claimed, false),
     'referrals', coalesce((
       select jsonb_agg(jsonb_build_object(
-        'name', r.name,
-        'email', r.email,
+        'name', case when r.name <> '' then r.name
+          else 'orco·' || right(replace(r.user_id, 'did:privy:', ''), 6) end,
         'registeredAt', extract(epoch from r.created_at) * 1000,
         'generated', round(r.generated_credited, 2),
         'earned', round(r.earned_for_referrer, 2)
@@ -154,13 +163,12 @@ begin
       return public.ghorzun_referral_state(p_user_id);
     end if;
     insert into public.ghorzun_users (
-      user_id, code, email, name, created_at, referred_by, pending,
+      user_id, code, name, created_at, referred_by, pending,
       total_earned, total_claimed, gold_reported, gold_reported_at,
       generated_credited, earned_for_referrer)
     values (
       p_user_id,
       p_body->>'code',
-      coalesce(p_body->>'email', ''),
       coalesce(p_body->>'name', ''),
       coalesce(to_timestamp((p_body->>'createdAt')::bigint / 1000.0), now()),
       p_body->>'referredBy',
@@ -192,7 +200,8 @@ begin
   end if;
 
   -- Alta de la cuenta si es nueva (con código único), o refresco
-  -- de nombre/correo. La fila queda bloqueada para esta acción.
+  -- del nombre visible. El email no se acepta del body. La fila
+  -- queda bloqueada para esta acción.
   select * into u from public.ghorzun_users
     where user_id = p_user_id for update;
   if not found then
@@ -204,16 +213,14 @@ begin
       exit when not exists (
         select 1 from public.ghorzun_users where code = new_code);
     end loop;
-    insert into public.ghorzun_users (user_id, code, email, name)
-    values (p_user_id, new_code,
-      coalesce(p_body->>'email', ''), coalesce(p_body->>'name', ''))
+    insert into public.ghorzun_users (user_id, code, name)
+    values (p_user_id, new_code, coalesce(p_body->>'name', ''))
     on conflict (user_id) do nothing;
     select * into u from public.ghorzun_users
       where user_id = p_user_id for update;
   else
     update public.ghorzun_users set
-      email = case when coalesce(p_body->>'email', '') <> ''
-        then p_body->>'email' else email end,
+      email = '',
       name = case when coalesce(p_body->>'name', '') <> ''
         then p_body->>'name' else name end
     where user_id = p_user_id;
@@ -230,6 +237,10 @@ begin
         ref_error := 'ref_not_found';
       elsif referrer_id = p_user_id then
         ref_error := 'ref_self';
+      elsif u.created_at < now() - interval '1 hour' then
+        -- Cuenta vieja: la caja es solo para cuentas recién
+        -- creadas que fijan el código al registrarse.
+        ref_error := 'ref_existing_account';
       else
         update public.ghorzun_users set referred_by = referrer_id
           where user_id = p_user_id;

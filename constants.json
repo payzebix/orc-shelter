@@ -48,7 +48,7 @@
       "water_use_per_worker_min": {
         "level_1_2": 0,
         "level_3": 0.5,
-        "level_4": 1.0,
+        "level_4": 1,
         "level_5": 1.5
       },
       "no_water_production_factor": 0.5
@@ -63,7 +63,7 @@
     "generador": {
       "stat": "FUE",
       "prod": "energia",
-      "base": 1.0,
+      "base": 1,
       "cost": 120,
       "energy": 0
     },
@@ -85,14 +85,14 @@
         "1": 0.4,
         "2": 0.6,
         "3": 0.8,
-        "4": 1.0,
+        "4": 1,
         "5": 1.2
       }
     },
     "taller": {
       "stat": "INT",
       "prod": "oro",
-      "base": 0.7,
+      "base": 0.85,
       "cost": 150,
       "energy": 2
     },
@@ -143,7 +143,7 @@
     "mina": {
       "stat": "FUE",
       "prod": "minerales",
-      "base": 1.0,
+      "base": 1,
       "cost": 250,
       "energy": 2
     }
@@ -161,53 +161,242 @@
   "orc_max_level": 50,
   "xp_curve": "round(60 * level^1.6)",
   "shop": {
-    "caja_comida": {
-      "precio": 59,
-      "da": {
-        "comida": 50
-      }
-    },
-    "caja_agua": {
-      "precio": 59,
-      "da": {
-        "agua": 50
-      }
-    },
-    "pocion_salud": {
-      "precio": 78,
-      "da": {
-        "salud": 50
-      }
-    },
     "hacha_hierro": {
       "precio": 195,
-      "da": {
-        "FUE": 2
-      }
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+2 FUE al orco que la lleve",
+      "stat": "FUE",
+      "bono": 2,
+      "raro_caja_bienvenida": true
     },
     "amuleto_chaman": {
       "precio": 195,
-      "da": {
-        "INT": 2
-      }
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+2 INT al orco que lo lleve",
+      "stat": "INT",
+      "bono": 2,
+      "raro_caja_bienvenida": true
     },
     "botas_rapidas": {
       "precio": 195,
-      "da": {
-        "AGI": 2
-      }
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+2 AGI al orco que las lleve",
+      "stat": "AGI",
+      "bono": 2,
+      "raro_caja_bienvenida": true
     },
     "collar_jefe": {
       "precio": 195,
-      "da": {
-        "CAR": 2
-      }
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+2 CAR al orco que lo lleve",
+      "stat": "CAR",
+      "bono": 2,
+      "raro_caja_bienvenida": true
+    },
+    "colmillo_suerte": {
+      "precio": 195,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)",
+      "stat": "SUE",
+      "bono": 2
+    },
+    "guantes_obrero": {
+      "precio": 260,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)",
+      "stat": "EFI",
+      "bono": 2
+    },
+    "escudo_hueso": {
+      "precio": 260,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+1 FUE y +40 de vida máxima mientras lo lleve puesto",
+      "stat": "FUE",
+      "bono": 1
+    },
+    "tambor_guerra": {
+      "precio": 240,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+1 CAR y +10 de felicidad al orco que lo lleve",
+      "stat": "CAR",
+      "bono": 1
+    },
+    "hacha_guerra": {
+      "precio": 390,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+3 FUE al orco que la lleve",
+      "stat": "FUE",
+      "bono": 3
+    },
+    "cetro_arcano": {
+      "precio": 390,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+3 INT al orco que lo lleve",
+      "stat": "INT",
+      "bono": 3
+    },
+    "botas_viento": {
+      "precio": 390,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+3 AGI al orco que las lleve",
+      "stat": "AGI",
+      "bono": 3
+    },
+    "manto_jefe": {
+      "precio": 390,
+      "categoria": "equipo",
+      "tipo": "equipo",
+      "efecto": "+3 CAR al orco que lo lleve",
+      "stat": "CAR",
+      "bono": 3
+    },
+    "pocion_salud": {
+      "precio": 78,
+      "categoria": "consumibles",
+      "tipo": "pocion",
+      "efecto": "+50 de salud a un orco (desde su ficha)"
+    },
+    "pocion_mayor": {
+      "precio": 150,
+      "categoria": "consumibles",
+      "tipo": "consumible",
+      "efecto": "+120 de salud y +20 de felicidad a un orco (desde su ficha)"
+    },
+    "festin_tribu": {
+      "precio": 220,
+      "categoria": "consumibles",
+      "tipo": "consumible",
+      "efecto": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda)"
+    },
+    "kit_reparacion": {
+      "precio": 170,
+      "categoria": "consumibles",
+      "tipo": "consumible",
+      "efecto": "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)"
+    },
+    "antena_imant": {
+      "precio": 260,
+      "categoria": "consumibles",
+      "tipo": "consumible",
+      "efecto": "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)"
+    },
+    "caja_comida": {
+      "precio": 59,
+      "categoria": "recursos",
+      "tipo": "recurso",
+      "efecto": "+50 de comida al instante"
+    },
+    "caja_agua": {
+      "precio": 59,
+      "categoria": "recursos",
+      "tipo": "recurso",
+      "efecto": "+50 de agua al instante"
+    },
+    "caja_energia": {
+      "precio": 65,
+      "categoria": "recursos",
+      "tipo": "recurso",
+      "efecto": "+50 de energía al instante"
+    },
+    "caja_minerales": {
+      "precio": 78,
+      "categoria": "recursos",
+      "tipo": "recurso",
+      "efecto": "+25 minerales al instante (para la forja)"
+    },
+    "banquete": {
+      "precio": 130,
+      "categoria": "recursos",
+      "tipo": "recurso",
+      "efecto": "+120 de comida al instante"
+    },
+    "barril_agua": {
+      "precio": 130,
+      "categoria": "recursos",
+      "tipo": "recurso",
+      "efecto": "+120 de agua al instante"
+    },
+    "caja_recursos": {
+      "precio": 200,
+      "categoria": "cajas",
+      "tipo": "sorpresa",
+      "efecto": "+80 de comida, +80 de agua y +40 de energía al instante"
     },
     "caja_sorpresa": {
       "precio": 390,
-      "da": {
-        "aleatorio": 1
-      }
+      "categoria": "cajas",
+      "tipo": "sorpresa",
+      "efecto": "30% equipo +3 · 25% 300-600 oro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes (valor esperado ~380)"
+    },
+    "cofre_guerra": {
+      "precio": 590,
+      "categoria": "cajas",
+      "tipo": "sorpresa",
+      "efecto": "Un equipo +3 al azar, una poción mayor y 100–300 de oro"
+    },
+    "antorchas_eternas": {
+      "precio": 300,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)",
+      "max_compras": 3
+    },
+    "estandarte_clan": {
+      "precio": 450,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: +5% de producción de oro (forja y taller) (máx. 2)",
+      "max_compras": 2
+    },
+    "cristales_luz": {
+      "precio": 350,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: −10% de consumo de energía de las salas (máx. 2)",
+      "max_compras": 2
+    },
+    "decoracion_cueva": {
+      "precio": 800,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: +3 de felicidad objetivo para toda la tribu (máx. 8, precio creciente)",
+      "max_compras": 8,
+      "precio_creciente_x_por_compra": 1.45
+    },
+    "almacen_reforzado": {
+      "precio": 1200,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: +100 de almacenamiento de cada recurso (máx. 5, precio creciente)",
+      "max_compras": 5,
+      "precio_creciente_x_por_compra": 1.7
+    },
+    "sala_trofeos": {
+      "precio": 1500,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: +2% de producción de oro (forja y taller) (máx. 5, precio creciente)",
+      "max_compras": 5,
+      "precio_creciente_x_por_compra": 1.8
+    },
+    "corazon_montana": {
+      "precio": 4000,
+      "categoria": "mejoras",
+      "tipo": "mejora",
+      "efecto": "Permanente: +10% de producción de todas las salas (máx. 3, precio creciente)",
+      "max_compras": 3,
+      "precio_creciente_x_por_compra": 2.2
     }
   },
   "market_sell": {
@@ -225,53 +414,59 @@
   "enemies": {
     "incendio": {
       "hp": 63,
-      "attack_dps": 0.36,
-      "reward": 45,
-      "deadline_sec": 60,
-      "min_rooms": 0,
-      "min_pop": 4
+      "ataque_dps": 0.54,
+      "botin_base": 45,
+      "plazo_s": 60,
+      "min_salas": 0,
+      "min_orcos": 4,
+      "peso": 3
     },
     "aranas": {
       "hp": 81,
-      "attack_dps": 0.54,
-      "reward": 65,
-      "deadline_sec": 75,
-      "min_rooms": 0,
-      "min_pop": 4
+      "ataque_dps": 0.81,
+      "botin_base": 65,
+      "plazo_s": 75,
+      "min_salas": 0,
+      "min_orcos": 4,
+      "peso": 3
     },
     "rata": {
       "hp": 58,
-      "attack_dps": 0.42,
-      "reward": 55,
-      "deadline_sec": 75,
-      "min_rooms": 0,
-      "min_pop": 4
+      "ataque_dps": 0.63,
+      "botin_base": 55,
+      "plazo_s": 75,
+      "min_salas": 0,
+      "min_orcos": 4,
+      "peso": 4
     },
     "goblin": {
       "hp": 127,
-      "attack_dps": 0.78,
-      "reward": 120,
-      "deadline_sec": 90,
-      "min_rooms": 6,
-      "min_pop": 8
+      "ataque_dps": 1.17,
+      "botin_base": 120,
+      "plazo_s": 90,
+      "min_salas": 6,
+      "min_orcos": 8,
+      "peso": 3
     },
     "murcielago": {
       "hp": 98,
-      "attack_dps": 0.66,
-      "reward": 110,
-      "deadline_sec": 80,
-      "min_rooms": 8,
-      "min_pop": 8
+      "ataque_dps": 0.99,
+      "botin_base": 110,
+      "plazo_s": 80,
+      "min_salas": 8,
+      "min_orcos": 8,
+      "peso": 2
     },
     "troll": {
       "hp": 299,
-      "attack_dps": 1.38,
-      "reward": 320,
-      "deadline_sec": 120,
-      "min_rooms": 10,
-      "min_pop": 12
+      "ataque_dps": 2.07,
+      "botin_base": 320,
+      "plazo_s": 120,
+      "min_salas": 10,
+      "min_orcos": 12,
+      "peso": 1
     },
-    "scale": "hp x(1 + 0.07*salas + 0.04*orcos + 0.03*nivel_max); recompensa x(0.8+0.35*escala); ataque x(0.8+0.25*escala)",
+    "scale": "1 + 0.10*salas + 0.06*orcos + 0.05*nivel_orco_max; hp=base*scale; ataque=base*(1.2+0.45*scale); botin=base*(0.85+0.3*scale)+2*SUE_defensores+0..20",
     "orc_damage_per_hit": {
       "hacha": "4 + 1.3*FUE",
       "magia": "3 + 1.2*INT",
@@ -282,221 +477,262 @@
     },
     "arrival": "entra caminando y baja/sube por las escaleras hasta la sala; el combate y el plazo empiezan al llegar",
     "hits": "golpea a un defensor cada ~1.2s (rota), dano flotante sobre el orco y barra de vida de cada defensor; dano total/s = attack",
-    "balance_note": "+15% vida y +20% dano (2026-12-20)"
+    "balance_note": "2026-12-21: ataque base +50% y escala mas dura (con defensores 8-16s e hiere); dano a sala sin defensores x0.8 con tope 40% vida max por incidente (un incidente ignorado no arruina)"
   },
   "missions": {
     "daily": {
-      "count": 4,
-      "reset": "00:00 UTC",
-      "reward_range": [
-        50,
-        100
-      ]
+      "elegidas_por_dia": 4,
+      "reinicio": "00:00 UTC",
+      "repertorio": {
+        "d_comida": {
+          "texto": "Produce 60 de comida hoy",
+          "meta": 60,
+          "recompensa": 36
+        },
+        "d_agua": {
+          "texto": "Produce 60 de agua hoy",
+          "meta": 60,
+          "recompensa": 36
+        },
+        "d_vender": {
+          "texto": "Vende 20 unidades en el mercado hoy",
+          "meta": 20,
+          "recompensa": 30
+        },
+        "d_incidente": {
+          "texto": "Derrota 1 enemigo hoy",
+          "meta": 1,
+          "recompensa": 60
+        },
+        "d_construir": {
+          "texto": "Construye 1 sala hoy",
+          "meta": 1,
+          "recompensa": 48
+        },
+        "d_mejorar": {
+          "texto": "Mejora 1 sala hoy",
+          "meta": 1,
+          "recompensa": 48
+        },
+        "d_minerales": {
+          "texto": "Extrae 30 minerales hoy",
+          "meta": 30,
+          "recompensa": 54
+        },
+        "d_oro": {
+          "texto": "Produce 40 de oro (forja/taller) hoy",
+          "meta": 40,
+          "recompensa": 42
+        },
+        "d_equipar": {
+          "texto": "Equipa 1 ítem hoy",
+          "meta": 1,
+          "recompensa": 36
+        },
+        "d_reclutar": {
+          "texto": "Acepta 1 candidato de la radio hoy",
+          "meta": 1,
+          "recompensa": 60
+        }
+      }
     },
     "weekly": {
-      "count": 3,
-      "reset": "lunes 00:00 UTC",
-      "reward_range": [
-        300,
-        500
-      ]
+      "elegidas_por_semana": 3,
+      "reinicio": "lunes 00:00 UTC",
+      "repertorio": {
+        "w_comida": {
+          "texto": "Produce 600 de comida esta semana",
+          "meta": 600,
+          "recompensa": 245
+        },
+        "w_agua": {
+          "texto": "Produce 600 de agua esta semana",
+          "meta": 600,
+          "recompensa": 245
+        },
+        "w_vender": {
+          "texto": "Vende 200 unidades en el mercado esta semana",
+          "meta": 200,
+          "recompensa": 210
+        },
+        "w_incidentes": {
+          "texto": "Derrota 5 enemigos esta semana",
+          "meta": 5,
+          "recompensa": 350
+        },
+        "w_construir": {
+          "texto": "Construye 3 salas esta semana",
+          "meta": 3,
+          "recompensa": 280
+        },
+        "w_mejorar": {
+          "texto": "Mejora 3 salas esta semana",
+          "meta": 3,
+          "recompensa": 280
+        },
+        "w_minerales": {
+          "texto": "Extrae 300 minerales esta semana",
+          "meta": 300,
+          "recompensa": 315
+        },
+        "w_oro": {
+          "texto": "Produce 400 de oro (forja/taller) esta semana",
+          "meta": 400,
+          "recompensa": 280
+        },
+        "w_equipar": {
+          "texto": "Equipa 3 ítems esta semana",
+          "meta": 3,
+          "recompensa": 210
+        },
+        "w_reclutar": {
+          "texto": "Acepta 2 candidatos de la radio esta semana",
+          "meta": 2,
+          "recompensa": 350
+        }
+      }
     },
-    "unique": "objetivos de progreso, sin reinicio"
+    "unique": {
+      "granja": {
+        "texto": "Construye una granja de hongos",
+        "recompensa": 80
+      },
+      "pop8": {
+        "texto": "Llega a 8 orcos",
+        "recompensa": 100
+      },
+      "comida300": {
+        "texto": "Produce 300 de comida en total",
+        "recompensa": 100
+      },
+      "forja": {
+        "texto": "Construye una forja",
+        "recompensa": 150
+      },
+      "mina": {
+        "texto": "Construye una mina",
+        "recompensa": 200
+      },
+      "minerales100": {
+        "texto": "Extrae 100 minerales en total",
+        "recompensa": 150
+      },
+      "sala3": {
+        "texto": "Mejora una sala a nivel 3",
+        "recompensa": 150
+      },
+      "vender100": {
+        "texto": "Vende 100 unidades en el mercado",
+        "recompensa": 120
+      },
+      "incidente1": {
+        "texto": "Gana 1 incidente",
+        "recompensa": 150
+      },
+      "equipar1": {
+        "texto": "Equipa un ítem a un orco",
+        "recompensa": 100
+      },
+      "pop14": {
+        "texto": "Llega a 14 orcos",
+        "recompensa": 200
+      },
+      "agua1000": {
+        "texto": "Produce 1.000 de agua en total",
+        "recompensa": 200
+      },
+      "radio": {
+        "texto": "Construye la radio",
+        "recompensa": 200
+      },
+      "pop20": {
+        "texto": "Llega a 20 orcos",
+        "recompensa": 300
+      },
+      "sala5": {
+        "texto": "Mejora una sala a nivel 5",
+        "recompensa": 400
+      },
+      "incidente5": {
+        "texto": "Gana 5 incidentes",
+        "recompensa": 400
+      },
+      "orco10": {
+        "texto": "Sube un orco a nivel 10",
+        "recompensa": 300
+      }
+    },
+    "expected_value_gold_per_day": 298.5
   },
   "empty_room_lights_off": true,
   "training": {
-    "hour_seconds": 3600,
     "stat_cap": 20,
-    "gold_cost_per_orc_hour_by_room_level": {
-      "1": 13,
-      "2": 26,
-      "3": 46,
-      "4": 72,
-      "5": 104
+    "coste": "segun valor de la habilidad: base 8+6h+0.55h^2, media ponderada por probabilidades renormalizadas entre elegibles; descuento por nivel de sala x(1-0.09*(nivel-1))",
+    "tiempo_min_por_nivel_sala": {
+      "1": 60,
+      "2": 50,
+      "3": 42,
+      "4": 35,
+      "5": 30
     },
-    "no_gold_no_upgrade": true,
-    "efficiency_stat": "EFI: +2% production per point in any room (starts at 0)",
-    "entrenamiento": {
-      "1": [
-        {
-          "stat": "FUE",
-          "min": 1,
-          "max": 1,
-          "chance": 100
-        }
-      ],
-      "2": [
-        {
-          "stat": "FUE",
-          "min": 1,
-          "max": 1,
-          "chance": 80
-        },
-        {
-          "stat": "AGI",
-          "min": 1,
-          "max": 1,
-          "chance": 20
-        }
-      ],
-      "3": [
-        {
-          "stat": "FUE",
-          "min": 1,
-          "max": 1,
-          "chance": 70
-        },
-        {
-          "stat": "AGI",
-          "min": 1,
-          "max": 1,
-          "chance": 20
-        },
-        {
-          "stat": "EFI",
-          "min": 1,
-          "max": 1,
-          "chance": 10
-        }
-      ],
-      "4": [
-        {
-          "stat": "FUE",
-          "min": 1,
-          "max": 1,
-          "chance": 60
-        },
-        {
-          "stat": "AGI",
-          "min": 1,
-          "max": 1,
-          "chance": 25
-        },
-        {
-          "stat": "EFI",
-          "min": 1,
-          "max": 1,
-          "chance": 15
-        }
-      ],
-      "5": [
-        {
-          "stat": "FUE",
-          "min": 1,
-          "max": 1,
-          "chance": 50
-        },
-        {
-          "stat": "AGI",
-          "min": 1,
-          "max": 1,
-          "chance": 30
-        },
-        {
-          "stat": "EFI",
-          "min": 1,
-          "max": 1,
-          "chance": 20
-        }
-      ]
+    "tabla_coste_oro": {
+      "h1_a_2": {
+        "nv1": 15,
+        "nv2": 13,
+        "nv3": 12,
+        "nv4": 11,
+        "nv5": 9
+      },
+      "h5_a_6": {
+        "nv1": 52,
+        "nv2": 47,
+        "nv3": 42,
+        "nv4": 38,
+        "nv5": 33
+      },
+      "h10_a_11": {
+        "nv1": 123,
+        "nv2": 112,
+        "nv3": 101,
+        "nv4": 90,
+        "nv5": 79
+      },
+      "h15_a_16": {
+        "nv1": 222,
+        "nv2": 202,
+        "nv3": 182,
+        "nv4": 162,
+        "nv5": 142
+      },
+      "h19_a_20": {
+        "nv1": 321,
+        "nv2": 292,
+        "nv3": 263,
+        "nv4": 234,
+        "nv5": 205
+      }
     },
-    "biblioteca": {
-      "1": [
-        {
-          "stat": "INT",
-          "min": 1,
-          "max": 1,
-          "chance": 100
-        }
-      ],
-      "2": [
-        {
-          "stat": "INT",
-          "min": 1,
-          "max": 1,
-          "chance": 80
-        },
-        {
-          "stat": "CAR",
-          "min": 1,
-          "max": 1,
-          "chance": 20
-        }
-      ],
-      "3": [
-        {
-          "stat": "INT",
-          "min": 1,
-          "max": 1,
-          "chance": 70
-        },
-        {
-          "stat": "CAR",
-          "min": 1,
-          "max": 1,
-          "chance": 20
-        },
-        {
-          "stat": "SUE",
-          "min": 1,
-          "max": 1,
-          "chance": 10
-        }
-      ],
-      "4": [
-        {
-          "stat": "INT",
-          "min": 1,
-          "max": 1,
-          "chance": 60
-        },
-        {
-          "stat": "CAR",
-          "min": 1,
-          "max": 1,
-          "chance": 25
-        },
-        {
-          "stat": "SUE",
-          "min": 1,
-          "max": 1,
-          "chance": 15
-        }
-      ],
-      "5": [
-        {
-          "stat": "INT",
-          "min": 1,
-          "max": 1,
-          "chance": 50
-        },
-        {
-          "stat": "CAR",
-          "min": 1,
-          "max": 1,
-          "chance": 30
-        },
-        {
-          "stat": "SUE",
-          "min": 1,
-          "max": 1,
-          "chance": 20
-        }
-      ]
+    "gain": "exactamente +1 en una habilidad al azar (nunca +2/+3)",
+    "probabilidades": {
+      "entrenamiento": {
+        "nv1": "FUE 100",
+        "nv2": "FUE 80/AGI 20",
+        "nv3": "FUE 70/AGI 20/EFI 10",
+        "nv4": "FUE 60/AGI 25/EFI 15",
+        "nv5": "FUE 50/AGI 30/EFI 20"
+      },
+      "biblioteca": {
+        "nv1": "INT 100",
+        "nv2": "INT 80/CAR 20",
+        "nv3": "INT 70/CAR 20/SUE 10",
+        "nv4": "INT 60/CAR 25/SUE 15",
+        "nv5": "INT 50/CAR 30/SUE 20"
+      }
     },
+    "level_gate": "nivel del orco > habilidad actual (requerido = habilidad+1); nivel 1 no entrena; sin elegible no se cobra",
     "prepaid_up_front": true,
-    "orc_locked_during_hour": true,
-    "another_hour_requires_resend_and_repay": true,
-    "capped_stat_refunds_prepaid": true,
-    "offline": "la sesion pagada corre en tiempo real; si la hora se cumple offline, la tirada se aplica al volver",
-    "level_gate": {
-      "rule": "cada +1 de habilidad entrenando exige nivel del orco > valor actual de la habilidad (nivel requerido = habilidad + 1); la habilidad nunca supera el nivel del orco entrenando",
-      "level_1_orc": "no puede entrenar ninguna habilidad; primero sube de nivel trabajando",
-      "blocked_roll": "si la tirada cae en habilidad bloqueada por nivel, se devuelve el oro pagado y el registro avisa el nivel requerido",
-      "no_trainable_skill": "no se puede mandar al orco y no se cobra nada",
-      "since": "2026-12-21"
-    },
-    "gain": "exactamente +1 en una habilidad al azar por sesion completada (nunca +2/+3); solo entran en la tirada las habilidades elegibles por la puerta de nivel, probabilidades renormalizadas"
+    "orc_locked_during_session": true,
+    "nota": "antes coste solo por nivel de sala 13/26/46/72/104 y 1h fija (mejorar castigaba); corregido 2026-12-21"
   },
   "grid": {
     "cols": 7,
@@ -527,13 +763,15 @@
     "almacen"
   ],
   "banish_orc": "desde la ficha, con confirmacion; libera cupo, equipo vuelve al inventario; no si esta bloqueado entrenando ni si es el ultimo orco",
-  "production_mult": 0.8,
+  "production_mult": 0.9,
   "price_mult": 1.3,
   "price_mult_applies_to": "construir, mejorar, tienda, entrenamiento/biblioteca (venta en mercado sin cambio)",
   "radio": {
+    "threshold_points": 900,
     "max_candidates_waiting": 5,
     "candidate_ttl_hours": 6,
-    "full_list": "con 5 esperando la radio no genera mas hasta aceptar/rechazar/expirar"
+    "tiempo_por_candidato": "CAR5 ~20 min (lista de 5 en ~100 min), CAR9 ~15.8 min; antes umbral 240 (~5.3 min)",
+    "full_list": "con la lista llena la radio no atrae mas hasta aceptar/rechazar/expirar"
   },
   "dig_required_user_level": "max(1, salas_tras_excavar - 5): hasta 6 salas nivel 1, 7a nivel 2, 8a nivel 3, 9a nivel 4...",
   "room_health": {
@@ -552,18 +790,19 @@
       "5": 400
     },
     "enemy_hits_room_when_no_defenders_inside": true,
-    "room_damage_mult_vs_orc_hit": 4,
+    "room_damage_mult_vs_orc_hit": 0.8,
     "ruined": "hp 0: no produce ni funciona (sin cupo/almacenamiento/energia), orcos fuera, reconstruir desde su panel conserva tipo y nivel",
     "repair": "sala danada sin arruinar: reparar a vida completa por ceil(reconstruccion * dano), minimo 5",
-    "defense": "un orco solo pega/recibe cuando entro fisicamente a la sala (arrivesAt segun distancia caminando), nunca desde fuera"
+    "defense": "un orco solo pega/recibe cuando entro fisicamente a la sala (arrivesAt segun distancia caminando), nunca desde fuera",
+    "room_damage_cap_frac_per_incident": 0.4
   },
-  "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7 para que el inicio siga neto positivo con produccion -20% (comida/agua +0.07/min, energia +0.54/min)",
+  "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7; inicio neto comida/agua +0.31/min, energia +0.70/min (balance temprano 2026-12-21: produccion x0.9, taller base 0.85, misiones diarias x0.6 y semanales x0.7; EV misiones ~299 oro/dia en vez de ~469)",
   "login": {
     "provider": "privy",
     "mandatory_before_play": true,
     "method": "email one-time 6-digit code (headless, game UI; Google not required)",
     "embedded_wallet_chain": "Base Sepolia (84532)",
-    "existing_save": "linked to the account, not lost",
+    "existing_save": "partida por cuenta Privy; la anterior se vincula a la primera cuenta que entra",
     "logout": "Settings/profile LOG OUT returns to the sign-in screen"
   },
   "referrals": {
@@ -595,7 +834,7 @@
       "referral claims"
     ],
     "claim": "manual button, idempotent unique claim id, balance to zero",
-    "backend": "Vercel serverless /api/referrals + private Vercel Blob store ghorzun-referrals (one JSON doc, ETag optimistic concurrency); identity = Privy access token verified vs public JWKS",
+    "backend": "Supabase (tablas ghorzun_users/welcome/claims + RPC atomica ghorzun_referral_action, RLS sin politicas publicas, SUPABASE_SERVICE_ROLE_KEY solo en servidor) con Vercel Blob privado de respaldo e importacion unica Blob->Supabase",
     "anti_abuse": [
       "one code per account",
       "no self-referral",
@@ -604,7 +843,9 @@
       "idempotent claims",
       "first report sets baseline only",
       "credited generation capped by elapsed time (3000 + 3000/hour)"
-    ]
+    ],
+    "welcome_only_new_accounts": "caja solo para cuentas recien creadas con codigo fijado al registrarse (gracia 1h desde el alta); cuenta vieja = ref_existing_account sin caja",
+    "email": "nunca: no se acepta del body, no se guarda ni se devuelve; panel muestra nombre de usuario o identificador enmascarado; identidad solo del JWT verificado (sub)"
   },
   "player_level": {
     "points": {
@@ -626,16 +867,16 @@
       "20": 620,
       "25": 900
     },
-    "level_never_drops": "levelFloor keeps a level earned under the old curve",
+    "level_never_drops": "maximo alcanzado persistido (levelFloor); demoler salas no baja el nivel (2026-12-21)",
     "dig_required_level": "rooms 1-6: 1; 7-9: 2; 10-12: 3; 13-15: 4; 16-18: 5; 19-21: 6",
     "simulated_active_hours": {
       "assumptions": "incident won/5min, room built/25min, upgrade/20min, recruit/30min, objective/35min",
       "before": {
         "5": 1.4,
-        "10": 3.0,
+        "10": 3,
         "15": 4.6,
         "20": 6.3,
-        "25": 8.0
+        "25": 8
       },
       "after": {
         "5": 2.3,
@@ -650,5 +891,58 @@
     "per_min_working_powered_room": 5,
     "unassigned_or_unpowered_or_dormitory": 0,
     "since": "2026-12-21"
+  },
+  "caja_sorpresa": {
+    "precio": 390,
+    "valor_esperado": 381,
+    "tabla": [
+      {
+        "probabilidad_pct": 30,
+        "premio": "equipo_mas3",
+        "valor_tienda": 390
+      },
+      {
+        "probabilidad_pct": 25,
+        "premio": "oro_300_600",
+        "valor_tienda": 450
+      },
+      {
+        "probabilidad_pct": 20,
+        "premio": "equipo_mas2",
+        "valor_tienda": 206
+      },
+      {
+        "probabilidad_pct": 15,
+        "premio": "pociones_mayores",
+        "valor_tienda": 450
+      },
+      {
+        "probabilidad_pct": 10,
+        "premio": "recursos_grandes",
+        "valor_tienda": 423
+      }
+    ],
+    "nota": "antes EV ~166; tabla visible en tienda y /docs (2026-12-21)"
+  },
+  "tonico_xp": "retirado 2026-12-21 (rompia XP solo trabajando); inventario convertido a 180 oro/unidad en ensureState",
+  "overflow_storage": {
+    "conversion_oro_pct_precio_base_mercado": 25,
+    "aviso_registro_max_cada_min": 10,
+    "nota": "el excedente sobre el almacen ya no se pierde en silencio (2026-12-21)"
+  },
+  "gold_low_red_threshold_per_min": 0.25,
+  "offline": {
+    "cap_hours": 3,
+    "rate": 0.5,
+    "limitado_por_insumos": "simulado por tramos: forja para sin minerales, cocina mitad sin agua, energia apaga salas (2026-12-21; antes 0.02 minerales daban +100 oro en 3h)",
+    "xp_trabajando": "50% dentro del tope (2.5 XP/min); sin sala/dormitorio/apagada 0",
+    "necesidades": "hambre/sed/salud/felicidad simuladas como en linea",
+    "resumen": "ganancias, XP, subidas de nivel, excedente convertido y notas de parada"
+  },
+  "save_per_account": {
+    "formato": "{v:2, saves:{userId: partida, __legacy__: partida anterior}}",
+    "legacy": "la partida anterior sin dueno se vincula a la primera cuenta que entra, sin perder nada",
+    "otra_cuenta": "carga/crea su propia partida; nunca hereda la de otra ni cobra su caja encima",
+    "servidor_space": "acciones verifican el JWT de Privy (JWKS) y solo devuelven/aceptan la partida de esa cuenta; legacy solo para el dueno del Space"
   }
 }

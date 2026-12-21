@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-// Versión estática: la partida se guarda en localStorage del navegador.
+// Versión estática: el libro de partidas se guarda en
+// localStorage del navegador (una partida por cuenta Privy,
+// {v:2, saves:{userId: partida}}; el formato anterior de una
+// sola partida se migra a __legacy__ y se vincula a la primera
+// cuenta que entra, sin perder nada).
 const SAVE_KEY = "orc-shelter-partida-v1";
-// Respaldo de la partida tal como estaba al abrir el juego: si la
-// principal se corrompe o desaparece, se restaura esta en vez de
-// empezar de cero y pisar lo que hubiera. La partida local previa
-// se vincula a la primera cuenta Privy que entre: nunca se borra
-// al iniciar sesión.
+// Respaldo del libro tal como estaba al abrir el juego: si el
+// principal se corrompe o desaparece, se restaura este en vez de
+// empezar de cero y pisar lo que hubiera. Nunca se borra al
+// iniciar o cerrar sesión.
 const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
 function validSave(raw: string | null): raw is string {
   if (!raw) return false;
   try {
-    const parsed = JSON.parse(raw) as { version?: unknown; cells?: unknown };
+    const parsed = JSON.parse(raw) as {
+      v?: unknown; saves?: unknown; version?: unknown; cells?: unknown;
+    };
+    if (parsed.v === 2 && parsed.saves && typeof parsed.saves === "object") {
+      return Object.values(parsed.saves as Record<string, unknown>)
+        .every((v) => typeof v === "string");
+    }
     return parsed.version === 1 && Array.isArray(parsed.cells) &&
       (parsed.cells.length === 21 || parsed.cells.length === 24);
   } catch {
@@ -42,14 +51,15 @@ function persistGame(state: string) {
   }
 }
 import {
-BUILD_ORDER, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, ROOMS, STORAGE_PER_LEVEL, TRAIN_HOUR_SEC,
+BUILD_ORDER, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, ROOMS, STORAGE_PER_LEVEL,
 SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
 demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
-newGame, roomStatus, roomWorkers, sellResource, tick, trainCost, trainingGate, trainingOutcomes, upgradeCost,
+newGame, roomStatus, roomWorkers, sellResource, shopPrice, tick, trainCostFor, trainCostFactor,
+trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
 upgradeRoom, useItem, usePotion, xpForLevel,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
 type ShopCategory,
@@ -68,7 +78,7 @@ type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
 import {
-  disconnectPrivy, ensureWallet, isPrivyConfigured, sendPrivyCode,
+  disconnectPrivy, ensureWallet, getPrivyAccessToken, isPrivyConfigured, sendPrivyCode,
   shortAddress, startPrivy, storedPrivySession, subscribePrivyAuth,
   verifyPrivyCode, type PrivyAuthState, type PrivySession,
 } from "./game/privy";
@@ -106,9 +116,12 @@ const fmtCountdown = (seconds: number) => {
 };
 const fmtRate = (n: number) =>
   `${n >= 0 ? "+" : "−"}${Math.abs(n) >= 10 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(2)}/min`;
-// Umbral de «oro generando poco»: neto por debajo de 1/min se
-// muestra en rojo en la barra superior (completa y oculta).
-const GOLD_LOW_PER_MIN = 1;
+// Umbral de «oro generando poco» (corrección 2026-12-21: antes
+// 1/min y el oro estaba en rojo casi toda la partida temprana,
+// porque un taller inicial da ~0,5-1,0/min). Rojo solo si el neto
+// es menor de 0,25/min (menos de 15/hora: prácticamente parado);
+// con un taller trabajando ya va en verde.
+const GOLD_LOW_PER_MIN = 0.25;
 
 /** Qué chip del HUD muestra su tarjeta de detalle (long-press). */
 type RateDetailKind = Resource | "poblacion" | "felicidad" | "vida";
@@ -142,6 +155,7 @@ function PxIcon({ name, size = 20, alt = "", className = "" }: { name: string; s
 }
 
 export function App() {
+
   const [game, setGame] = useState<GameState | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
   // Anuncios: instante en que se abrió ANUNCIOS por última vez
@@ -229,11 +243,31 @@ export function App() {
   const lang = settings.lang;
   const [portraitPhone, setPortraitPhone] = useState(false);
   const pausedRef = useRef(false);
-  pausedRef.current = paused || portraitPhone || !authenticated;
+  const boundUserRef = useRef<string>("");
+  const currentUserId = authState.session?.userId ?? "";
+  pausedRef.current =
+    paused || portraitPhone || !authenticated ||
+    boundUserRef.current !== currentUserId;
 
   const gameRef = useRef<GameState | null>(null);
   const dirtyRef = useRef(false);
-  const initRef = useRef(false);
+  // Libro de partidas por cuenta Privy (2026-12-21): cada cuenta
+  // tiene SU partida (clave = userId). Antes había una sola
+  // partida compartida: otra cuenta en el mismo navegador la
+  // heredaba y podía cobrar su caja de bienvenida encima
+  // (farmeable con cuentas alternas). La partida anterior sin
+  // dueño (__legacy__) se vincula a la primera cuenta que entra
+  // —la del jugador, con su sesión ya guardada— sin perder nada.
+  const saveBookRef = useRef<Record<string, string>>({});
+  const [bookLoaded, setBookLoaded] = useState(false);
+  // Cuenta para la que ya cargó el libro: al cambiar de cuenta no
+  // se vincula (ni se crea partida nueva) hasta que loadGame de
+  // ESA cuenta termina, o se sobrescribiría su partida guardada.
+  // "__local__" = libro local completo (versión web).
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  // Persistencia en servidor con identidad verificada: cada
+  // llamada lleva el token de Privy y el servidor solo devuelve /
+  // acepta la partida de ESA cuenta (nunca el libro entero).
   const toastTimer = useRef<number | undefined>(undefined);
   const toastHideTimer = useRef<number | undefined>(undefined);
   const prevRoomsRef = useRef<Map<number, number | null> | null>(null);
@@ -252,7 +286,10 @@ export function App() {
   // economía no se toca). Al desconectar se desvincula.
   const linkWallet = useCallback((address: string) => {
     const g = gameRef.current;
-    if (!g || (g.walletAddress ?? "") === address) return;
+    // Solo se vincula la wallet a la partida de SU cuenta y nunca
+    // se borra al cerrar sesión (la partida guardada la conserva).
+    if (!g || !address || (g.walletAddress ?? "") === address) return;
+    if (!g.ownerUserId || g.ownerUserId !== boundUserRef.current) return;
     g.walletAddress = address;
     dirtyRef.current = true;
     setGame({ ...g });
@@ -319,7 +356,6 @@ export function App() {
       setPrivySession(null);
       setReferrals(null);
       referralsInitForRef.current = "";
-      linkWallet("");
       setPrivyStep("email");
       setPrivyCode("");
       setPrivyBusy(false);
@@ -406,27 +442,75 @@ export function App() {
     [showToast, spawnFloaters],
   );
 
-  // Carga inicial + ganancias offline
+  // Carga del libro de partidas (una por cuenta Privy). El
+  // formato anterior (una sola partida JSON) se migra a
+  // __legacy__ y se vincula a la primera cuenta que entre.
+  const initSaveBook = useCallback((raw: string | null, forUserId?: string) => {
+    const saves: Record<string, string> = {};
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as {
+          v?: unknown; saves?: unknown; version?: unknown; cells?: unknown;
+        };
+        if (parsed.v === 2 && parsed.saves && typeof parsed.saves === "object") {
+          for (const [k, v] of Object.entries(parsed.saves as Record<string, unknown>)) {
+            if (typeof v === "string") saves[k] = v;
+          }
+        } else if (
+          parsed.version === 1 && Array.isArray(parsed.cells) &&
+          (parsed.cells.length === 21 || parsed.cells.length === 24)
+        ) {
+          saves["__legacy__"] = raw;
+        }
+      } catch {
+        // Libro corrupto: se empieza vacío, sin pisar nada más.
+      }
+    }
+    saveBookRef.current = { ...saveBookRef.current, ...saves };
+    setBookLoaded(true);
+    setLoadedFor(forUserId ?? "__local__");
+  }, []);
+
   useEffect(() => {
-    if (initRef.current) return;
-    initRef.current = true;
+    initSaveBook(loadSavedGame());
+  }, [initSaveBook]);
+
+  // Vincula la partida de la cuenta que entró: la suya si existe;
+  // si no, la partida anterior sin dueño (la del jugador) pasa a
+  // ser suya sin perder nada; si tampoco, partida nueva. Al
+  // cambiar de cuenta se guarda la anterior en su clave y se
+  // carga la de la nueva: nunca se mezclan.
+  useEffect(() => {
+    if (!bookLoaded || !authenticated || !currentUserId) return;
+    if (loadedFor !== currentUserId && loadedFor !== "__local__") return;
+    if (boundUserRef.current === currentUserId && gameRef.current) return;
+    const saves = saveBookRef.current;
+    const prevGame = gameRef.current;
+    if (prevGame && boundUserRef.current && boundUserRef.current !== currentUserId) {
+      saves[boundUserRef.current] = JSON.stringify(prevGame);
+    }
+    let raw = saves[currentUserId] ?? null;
+    let claimedLegacy = false;
+    if (!raw && saves["__legacy__"]) {
+      raw = saves["__legacy__"];
+      claimedLegacy = true;
+      delete saves["__legacy__"];
+    }
     const now = Date.now();
     let state: GameState | null = null;
-    const saved = loadSavedGame();
-    if (saved) {
+    if (raw) {
       try {
-        const parsed = JSON.parse(saved) as GameState;
-        if (parsed.version === 1 && Array.isArray(parsed.cells) && (parsed.cells.length === 21 || parsed.cells.length === 24)) {
-          state = ensureState(parsed); // partidas viejas: minerales = 0
+        const parsed = JSON.parse(raw) as GameState;
+        if (
+          parsed.version === 1 && Array.isArray(parsed.cells) &&
+          (parsed.cells.length === 21 || parsed.cells.length === 24) &&
+          (!parsed.ownerUserId || parsed.ownerUserId === currentUserId || claimedLegacy)
+        ) {
+          state = ensureState(parsed);
         }
       } catch {
         state = null;
       }
-    }
-    if (!initialSettingsRef.current?.stored && state?.settings) {
-      const merged: Settings = { hudHidden: false, ...state.settings };
-      setSettingsState(merged);
-      settingsRef.current = merged;
     }
     if (!state) {
       state = newGame(now);
@@ -435,11 +519,23 @@ export function App() {
       const summary = applyOffline(state, now);
       if (summary && summary.minutes >= 5) setOffline(summary);
     }
+    state.ownerUserId = currentUserId;
+    if (authState.session?.address) state.walletAddress = authState.session.address;
+    if (!initialSettingsRef.current?.stored && state.settings) {
+      const merged: Settings = { hudHidden: false, ...state.settings };
+      setSettingsState(merged);
+      settingsRef.current = merged;
+    }
     ensureMissions(state, now);
     state.settings = settingsRef.current;
+    boundUserRef.current = currentUserId;
+    saves[currentUserId] = JSON.stringify(state);
+    gameRef.current = state;
     setGame(state);
+    setSheet(null);
+    setAssigning(null);
     dirtyRef.current = true;
-  }, [showToast]);
+  }, [bookLoaded, loadedFor, authenticated, currentUserId, authState.session, showToast]);
 
   // Puerta de login: el formulario de correo se muestra AL
   // INSTANTE y la sesión guardada se comprueba en segundo plano
@@ -455,7 +551,6 @@ export function App() {
         if (state.session.address) linkWallet(state.session.address);
       } else if (state.ready && !state.authenticated) {
         setPrivySession(null);
-        linkWallet("");
       }
       setGateError(state.mountError);
     });
@@ -483,14 +578,12 @@ export function App() {
       .catch((error: unknown) => privyFail(error));
   }, [linkWallet, privyFail]);
 
-  // Referidos: perfil que se manda al backend (nombre visible para
-  // quien refirió + correo de la sesión).
+  // Referidos: al backend solo va el nombre de usuario visible.
+  // La identidad la toma el servidor del JWT verificado de Privy
+  // (nunca del body) y el correo ya no viaja ni se expone.
   const referralProfile = useCallback(
-    () => ({
-      email: authState.session?.email ?? privySession?.email ?? "",
-      name: gameRef.current?.playerName ?? "",
-    }),
-    [authState.session, privySession],
+    () => ({ name: gameRef.current?.playerName ?? "" }),
+    [],
   );
 
   // Aplica a la partida lo que el backend tenga pendiente (caja de
@@ -503,7 +596,9 @@ export function App() {
   const applyReferralPending = useCallback(
     (state: ReferralState): string[] => {
       const g = gameRef.current;
-      if (!g) return [];
+      // La caja/reclamos solo se aplican a la partida DE ESTA
+      // cuenta: nunca encima de la partida de otra.
+      if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current) return [];
       if (state.welcome) {
         const welcome = state.welcome;
         if (g.referralWelcomeId !== welcome.id) {
@@ -585,6 +680,8 @@ export function App() {
           showToast(t(settingsRef.current.lang, "refBadCode"));
         } else if (state.refError === "ref_self") {
           showToast(t(settingsRef.current.lang, "refSelfCode"));
+        } else if (state.refError === "ref_existing_account") {
+          showToast(t(settingsRef.current.lang, "refExistingAccount"));
         }
         pendingRefRef.current = "";
         clearPendingRef();
@@ -900,8 +997,12 @@ export function App() {
     const doSave = () => {
       const s = gameRef.current;
       if (!s || !dirtyRef.current) return;
+      // Solo se guarda la partida vinculada a su cuenta, en su
+      // clave del libro; las demás cuentas quedan intactas.
+      if (!boundUserRef.current || s.ownerUserId !== boundUserRef.current) return;
       dirtyRef.current = false;
-      persistGame(JSON.stringify(s));
+      saveBookRef.current[boundUserRef.current] = JSON.stringify(s);
+      persistGame(JSON.stringify({ v: 2, saves: saveBookRef.current }));
     };
     const schedule = () => {
       window.clearTimeout(saveTimerRef.current);
@@ -950,7 +1051,7 @@ export function App() {
     setSheet({ kind: "orc", id: orc.id });
   }, []);
 
-  if (!game) {
+  if (!bookLoaded) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
         <p className="font-pixel px-blink text-xs text-[#a7f070]">{t(lang, "loading")}</p>
@@ -959,8 +1060,9 @@ export function App() {
   }
 
   // Puerta de login obligatorio con Privy: sin sesión confirmada
-  // no se entra a jugar. La partida ya cargó detrás y se vincula
-  // a la cuenta al entrar (no se pierde).
+  // no se entra a jugar. Al entrar se carga la partida DE ESA
+  // cuenta (la anterior sin dueño se vincula a la primera cuenta
+  // que entra, sin perderse).
   if (!authenticated) {
     return (
       <LoginGate
@@ -985,6 +1087,14 @@ export function App() {
           setPrivyError(null);
         }}
       />
+    );
+  }
+
+  if (!game) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
+        <p className="font-pixel px-blink text-xs text-[#a7f070]">{t(lang, "loading")}</p>
+      </div>
     );
   }
 
@@ -1316,6 +1426,22 @@ export function App() {
                 </li>
               ))}
             </ul>
+            {offline.xpGained > 0 && (
+              <p className="mt-2 text-center text-lg leading-5 text-[#cdbcf5]">
+                {t(lang, "offlineXp", { xp: fmt(offline.xpGained, lang) })}
+                {offline.levelUps.length > 0 &&
+                  ` · ${offline.levelUps.map((u) => `${u.name} → ${t(lang, "levelShort")} ${u.level}`).join(", ")}`}
+              </p>
+            )}
+            {offline.notes.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {offline.notes.map((note, i) => (
+                  <li key={i} className="border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1.5 text-lg leading-5 text-[#ffcd75]">
+                    {engineText(lang, note)}
+                  </li>
+                ))}
+              </ul>
+            )}
             {offline.trained.length > 0 && (
               <div className="mt-3 border-t-2 border-[#4a5fc9] pt-2">
                 <p className="text-center text-lg leading-5 text-[#cdbcf5]">
@@ -2214,16 +2340,16 @@ function RoomSheet({
           </ul>
           <p className="mt-1.5 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
             <PxIcon name="oro" size={16} />
-            {t(lang, "trainCostLine2", { cost: trainCost(room.level) })}
+            {t(lang, "trainCostLine3", {
+              min: trainDurationMin(room.level),
+              c1: Math.round(trainCostForSkill(1) * trainCostFactor(room.level)),
+              c10: Math.round(trainCostForSkill(10) * trainCostFactor(room.level)),
+              c19: Math.round(trainCostForSkill(19) * trainCostFactor(room.level)),
+            })}
           </p>
           <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
             {t(lang, "trainReqLine")}
           </p>
-          {game.resources.oro < trainCost(room.level) && (
-            <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
-              {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCost(room.level) }).toUpperCase())}
-            </p>
-          )}
           {workers.length > 0 && (
             <ul className="mt-2 space-y-1.5">
               {workers.map((orc) => {
@@ -2240,8 +2366,8 @@ function RoomSheet({
                       </span>
                     </p>
                     <Bar
-                      value={locked ? TRAIN_HOUR_SEC - remain : 0}
-                      max={TRAIN_HOUR_SEC}
+                      value={locked ? trainDurationMin(orc.trainLevel ?? room.level) * 60 - remain : 0}
+                      max={trainDurationMin(orc.trainLevel ?? room.level) * 60}
                       color={locked ? "#e879f9" : "#ffcd75"}
                     />
                     {!locked && isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level) && (
@@ -2394,14 +2520,14 @@ function RoomSheet({
                         {isTrainingRoom(room.type) && (
                           <button
                             type="button"
-                            disabled={game.resources.oro < trainCost(room.level) || !canTrain(orc, room.type, room.level)}
+                            disabled={game.resources.oro < trainCostFor(orc, room.type, room.level) || !canTrain(orc, room.type, room.level)}
                             onClick={() => onAssign(orc.id)}
-                            aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCost(room.level) })}
+                            aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCostFor(orc, room.type, room.level) })}
                             className="px-btn font-pixel bg-[#8b2fc9] px-2 py-2 text-[8px] text-white"
                           >
                             {t(lang, room.type === "biblioteca" ? "studyStart" : "trainStart")}
                             <span className="mt-0.5 flex justify-center">
-                              <GoldCost amount={trainCost(room.level)} game={game} lang={lang} />
+                              <GoldCost amount={trainCostFor(orc, room.type, room.level)} game={game} lang={lang} />
                             </span>
                           </button>
                         )}
@@ -2426,7 +2552,7 @@ function RoomSheet({
               {isTrainingRoom(room.type) && (
                 <p className="mb-2 flex items-center gap-1.5 text-lg leading-5 text-[#ffcd75]">
                   <PxIcon name="oro" size={16} />
-                  {t(lang, "assignTrainHint", { cost: trainCost(room.level) })}
+                  {t(lang, "assignTrainHint2", { min: trainDurationMin(room.level) })}
                 </p>
               )}
               <ul className="space-y-2">
@@ -2663,14 +2789,19 @@ function OrcSheet({
           </p>
           <Bar
             value={orcLocked(orc, Date.now())
-              ? TRAIN_HOUR_SEC - ((orc.trainEndsAt ?? 0) - Date.now()) / 1000
+              ? trainDurationMin(orc.trainLevel ?? room.level) * 60 - ((orc.trainEndsAt ?? 0) - Date.now()) / 1000
               : 0}
-            max={TRAIN_HOUR_SEC}
+            max={trainDurationMin(orc.trainLevel ?? room.level) * 60}
             color="#e879f9"
           />
           <p className="mt-1 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
             <PxIcon name="oro" size={16} />
-            {t(lang, "trainCostLine2", { cost: trainCost(room.level) })}
+            {t(lang, "trainCostLine3", {
+              min: trainDurationMin(room.level),
+              c1: Math.round(trainCostForSkill(1) * trainCostFactor(room.level)),
+              c10: Math.round(trainCostForSkill(10) * trainCostFactor(room.level)),
+              c19: Math.round(trainCostForSkill(19) * trainCostFactor(room.level)),
+            })}
           </p>
           <ul className="mt-1 space-y-0.5">
             {trainingGate(orc, room.type, room.level).map((gate) => (
@@ -2698,9 +2829,9 @@ function OrcSheet({
               })()}
             </p>
           )}
-          {!orcLocked(orc, Date.now()) && game.resources.oro < trainCost(room.level) && (
+          {!orcLocked(orc, Date.now()) && canTrain(orc, room.type, room.level) && game.resources.oro < trainCostFor(orc, room.type, room.level) && (
             <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
-              {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCost(room.level) }).toUpperCase())}
+              {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCostFor(orc, room.type, room.level) }).toUpperCase())}
             </p>
           )}
         </div>
@@ -2937,6 +3068,7 @@ function TiendaSheet({
       shopDesc(lang, item.id).toLowerCase().includes(q)),
   );
   const confirmItem = confirmId ? SHOP.find((i) => i.id === confirmId) : undefined;
+  const confirmPrice = confirmItem ? shopPrice(game, confirmItem) : 0;
   return (
     <div>
       <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
@@ -2986,9 +3118,9 @@ function TiendaSheet({
           <p className="mt-1 flex items-center justify-center gap-2 text-xl leading-6 text-[#ffcd75]">
             <PxIcon name="oro" size={18} />
             {t(lang, "shopConfirmBody", {
-              price: fmt(confirmItem.price, lang),
+              price: fmt(confirmPrice, lang),
               gold: fmt(gold, lang),
-              after: fmt(gold - confirmItem.price, lang),
+              after: fmt(gold - confirmPrice, lang),
             })}
           </p>
           <div className="mt-3 flex gap-2">
@@ -2998,7 +3130,7 @@ function TiendaSheet({
                 onBuy(confirmItem.id);
                 setConfirmId(null);
               }}
-              aria-label={t(lang, "buyAria", { item: shopName(lang, confirmItem.id), price: confirmItem.price })}
+              aria-label={t(lang, "buyAria", { item: shopName(lang, confirmItem.id), price: confirmPrice })}
               className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
             >
               {pxText(t(lang, "shopConfirmYes"))}
@@ -3018,7 +3150,8 @@ function TiendaSheet({
       ) : (
       <ul className="grid gap-2 min-[640px]:grid-cols-2">
         {items.map((item) => {
-          const afford = gold >= item.price;
+          const price = shopPrice(game, item);
+          const afford = gold >= price;
           const owned = item.kind === "mejora"
             ? (game.upgrades?.[item.id] ?? 0)
             : (game.inventory[item.id] ?? 0);
@@ -3039,9 +3172,14 @@ function TiendaSheet({
                   )}
                 </p>
                 <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
+                {item.id === "caja_sorpresa" && (
+                  <p className="text-base leading-4 text-[#8fa3c9]">
+                    {t(lang, "cajaTable")}
+                  </p>
+                )}
                 {!afford && !maxed && (
                   <p className="text-base leading-4 text-[#ff6b7a]">
-                    {t(lang, "shopAffordNo", { n: fmt(item.price - gold, lang) })}
+                    {t(lang, "shopAffordNo", { n: fmt(price - gold, lang) })}
                   </p>
                 )}
               </div>
@@ -3050,12 +3188,12 @@ function TiendaSheet({
                   type="button"
                   disabled={!afford || maxed}
                   onClick={() => setConfirmId(item.id)}
-                  aria-label={t(lang, "buyAria", { item: shopName(lang, item.id), price: item.price })}
+                  aria-label={t(lang, "buyAria", { item: shopName(lang, item.id), price })}
                   className="px-btn font-pixel bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
                 >
                   {t(lang, "buy")}
                   <span className="mt-1 flex justify-center">
-                    <GoldCost amount={item.price} game={game} lang={lang} />
+                    <GoldCost amount={price} game={game} lang={lang} />
                   </span>
                 </button>
                 {usableHere && (
@@ -3302,6 +3440,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "09:05",
+    title: { es: "Auditoría corregida: partida por cuenta, offline sin trampas, entrenamiento justo, caja que vale lo que cuesta y más", en: "Audit fixed: save per account, honest offline gains, fair training, a crate worth its price and more" },
+    body: {
+      es: "Correcciones de la auditoría completa. 1) PARTIDA POR CUENTA: tu partida queda vinculada a tu cuenta Privy (la actual se conserva entera y se vincula sola al entrar); otra cuenta en el mismo navegador ya no hereda tu partida ni puede cobrar la caja de bienvenida encima: la caja es solo para cuentas recién creadas que entran con un código. Los saldos de referidos no cambian. 2) OFFLINE HONESTO: la producción sin conexión (máx. 3 h al 50%) se limita por los insumos: la forja para al quedarse sin minerales, la cocina produce a la mitad sin agua y sin energía las salas se apagan; el resumen te dice qué se paró y cuándo. Los orcos que trabajan también ganan XP offline al 50% y hambre, sed, salud y felicidad se simulan igual que en línea. 3) TÓNICO DE XP RETIRADO: rompía «XP solo trabajando»; si tenías alguno en el inventario se convierte en 180 de oro por unidad, sin perder valor. 4) ENTRENAMIENTO JUSTO: el coste depende del valor de la habilidad (subir 1→2 cuesta ~15 de oro en sala nivel 1; 19→20 cuesta ~321) y mejorar la sala ahora abarata y acorta la sesión (60/50/42/35/30 min según nivel) en vez de encarecerla. Sigue siendo +1 exacto al azar con las mismas probabilidades y la puerta de nivel. La tabla completa está en /docs. 5) REFERIDOS SIN EMAIL: el panel ya no muestra correos de tus referidos, solo nombre de usuario o identificador enmascarado, y la identidad se toma solo del token verificado. 6) ORO EN ROJO SOLO SI GENERA CASI NADA: el umbral baja de 1/min a 0,25/min, así no está rojo casi toda la partida temprana. 7) BALANCE TEMPRANO: producción un poco más alta y recompensas de misiones más bajas, para que producir importe desde el inicio (un taller con 2 orcos pasa de ~0,73 a ~0,99 oro/min; las misiones bajan de ~469 a ~299 oro/día de valor esperado). 8) PARTIDA AVANZADA: mejoras caras con precio creciente (Decoración de la cueva, Almacén reforzado, Sala de trofeos y Corazón de la montaña) como sumideros de oro tardíos, y el excedente sobre el almacén ya no se pierde en silencio: se convierte en oro al 25% del precio base de mercado, con aviso. 9) CAJA SORPRESA JUSTA: cuesta 390 y su valor esperado pasa de ~166 a ~380; la tabla de premios se ve en la tienda y en /docs (30% equipo +3, 25% 300–600 oro, 20% equipo +2, 15% 3 pociones mayores, 10% recursos grandes). 10) RADIO MÁS LENTA: un orco CAR 5 atrae un candidato cada ~20 min (antes cada ~5), así la lista de 5 tarda ~100 min en llenarse. 11) ENEMIGOS DE VERDAD: pegan más fuerte y escalan más, el combate con defensores dura más y hiere, el botín sube, pero un solo incidente ignorado ya no arruina una sala: el daño a la sala tiene tope del 40% de su vida por ataque y te avisa que mandes defensores antes de que roben. 12) TU NIVEL NUNCA BAJA: demoler salas ya no te quita el nivel alcanzado. 13) FONDOS DE SALA NÍTIDOS: la escena completa ya no se recorta ni se suaviza (pixel art nítido, sin recorte de laterales en pantallas anchas), sobre un telón oscurecido de la misma imagen.",
+      en: "Fixes from the full audit. 1) SAVE PER ACCOUNT: your game is now linked to your Privy account (your current save is kept whole and links itself when you sign in); another account in the same browser no longer inherits your game or collects the welcome box on top of it: the box is only for brand-new accounts joining with a code. Referral balances are unchanged. 2) HONEST OFFLINE: offline production (max 3 h at 50%) is limited by supplies: the forge stops when minerals run out, the kitchen produces at half rate without water, and rooms shut down without energy; the summary tells you what stopped and when. Working orcs also gain XP offline at 50%, and hunger, thirst, health and happiness are simulated as online. 3) XP TONIC REMOVED: it broke “XP only from work”; any you held in inventory converts into 180 gold each, losing no value. 4) FAIR TRAINING: cost depends on the skill's value (raising 1→2 costs ~15 gold in a level 1 room; 19→20 costs ~321) and upgrading the room now makes the session cheaper and shorter (60/50/42/35/30 min by level) instead of dearer. Still exactly +1 at random with the same chances and the level gate. Full table in /docs. 5) REFERRALS WITHOUT EMAIL: the panel no longer shows your referrals' emails, only a username or masked id, and identity comes only from the verified token. 6) RED GOLD ONLY WHEN IT BARELY GENERATES: the threshold drops from 1/min to 0.25/min, so it is not red for most of the early game. 7) EARLY BALANCE: slightly higher production and lower mission rewards, so producing matters from the start (a workshop with 2 orcs goes from ~0.73 to ~0.99 gold/min; missions drop from ~469 to ~299 gold/day expected). 8) LATE GAME: expensive upgrades with rising prices (Cave Decoration, Reinforced Storage, Trophy Room and Heart of the Mountain) as late gold sinks, and excess over storage is no longer lost silently: it converts to gold at 25% of the base market price, with a notice. 9) FAIR MYSTERY CRATE: it costs 390 and its expected value goes from ~166 to ~380; the prize table is visible in the shop and /docs (30% +3 gear, 25% 300–600 gold, 20% +2 gear, 15% 3 greater potions, 10% big resources). 10) SLOWER RADIO: one CHA 5 orc attracts a candidate every ~20 min (was ~5), so the list of 5 takes ~100 min to fill. 11) REAL ENEMIES: they hit harder and scale more, fights with defenders last longer and wound, loot is higher, but one ignored incident no longer ruins a room: room damage is capped at 40% of its health per attack and you are warned to send defenders before they steal. 12) YOUR LEVEL NEVER DROPS: demolishing rooms no longer takes away the level you reached. 13) SHARP ROOM BACKGROUNDS: the full scene is no longer cropped or smoothed (sharp pixel art, no side cropping on wide screens), over a darkened backdrop of the same image.",
+    },
+  },
   {
     date: "2026-12-21", time: "08:52",
     title: { es: "Salas con fondos completos, ocultar compacto, sin reinicio, detalle al mantener presionado y tienda nueva con más ítems", en: "Full room backgrounds, compact hide mode, no reset, long-press rates and a new shop with more items" },
@@ -3804,19 +3950,14 @@ function ReferidosSheet({
         <ol className="space-y-2">
           {state.referrals.map((ref, i) => (
             <li
-              key={`${ref.email}-${ref.registeredAt}-${i}`}
+              key={`${ref.name}-${ref.registeredAt}-${i}`}
               className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-3 py-2.5"
             >
               <PxIcon name="orco" size={28} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xl leading-6 text-white">
-                  {ref.name || ref.email || "—"}
+                  {ref.name || "—"}
                 </p>
-                {ref.name && ref.email && (
-                  <p className="truncate text-lg leading-5 text-[#8fa3c9]">
-                    {ref.email}
-                  </p>
-                )}
                 <p className="text-lg leading-5 text-[#cdbcf5]">
                   {t(lang, "refRegistered", { date: fmtDate(ref.registeredAt) })}
                   {" · "}

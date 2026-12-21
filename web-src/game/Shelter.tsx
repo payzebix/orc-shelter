@@ -202,20 +202,49 @@ export function Shelter({
           // mientras carga, la escena procedural de respaldo.
           const bg = roomBgImage(room ? ROOM_BG_URL[room.type] : ROCK_BG_URL);
           if (bg) {
-            // Cover anclado abajo: el suelo del fondo queda siempre
-            // bajo los pies de los orcos; se recorta el techo o los
-            // laterales según el aspecto de la celda.
-            const scale = Math.max(cellW / bg.naturalWidth, cellH / bg.naturalHeight);
-            const sw = cellW / scale;
-            const sh = cellH / scale;
+            // Fondo de sala SIN recorte ni borrón (corrección
+            // 2026-12-21, probado con capturas ampliadas en celda
+            // de teléfono 260x200 y de escritorio 274x273):
+            // antes era cover con suavizado alto: en escritorio
+            // (celda casi cuadrada) recortaba el 25-39% de los
+            // laterales y el suavizado lo dejaba borroso.
+            // Ahora: la escena completa en contain anclada abajo
+            // (el suelo queda bajo los pies de los orcos) con
+            // suavizado DESACTIVADO (pixel art nítido), sobre un
+            // telón cover oscurecido y difuminado de la misma
+            // imagen que rellena el hueco como cueva en sombra.
+            const coverScale = Math.max(cellW / bg.naturalWidth, cellH / bg.naturalHeight);
+            const csw = cellW / coverScale;
+            const csh = cellH / coverScale;
+            c.save();
+            c.beginPath();
+            c.rect(x, y, cellW, cellH);
+            c.clip();
             c.imageSmoothingEnabled = true;
             c.imageSmoothingQuality = "high";
+            try {
+              c.filter = "blur(6px) brightness(0.45)";
+            } catch {
+              // Sin filtro: el velo oscuro de abajo hace el papel.
+            }
             c.drawImage(
               bg,
-              (bg.naturalWidth - sw) / 2, bg.naturalHeight - sh, sw, sh,
-              x, y, cellW, cellH,
+              (bg.naturalWidth - csw) / 2, bg.naturalHeight - csh, csw, csh,
+              x - 8, y - 8, cellW + 16, cellH + 16,
             );
+            try {
+              c.filter = "none";
+            } catch {
+              // idem
+            }
+            c.fillStyle = "rgba(11,8,32,0.45)";
+            c.fillRect(x, y, cellW, cellH);
+            const fit = Math.min(cellW / bg.naturalWidth, cellH / bg.naturalHeight);
+            const dw = bg.naturalWidth * fit;
+            const dh = bg.naturalHeight * fit;
             c.imageSmoothingEnabled = false;
+            c.drawImage(bg, x + (cellW - dw) / 2, y + cellH - dh, dw, dh);
+            c.restore();
             // Nivel alto: filo dorado interior tenue (además de los
             // puntos de la placa) para leer la mejora de un vistazo.
             if (room && room.level >= 4) {

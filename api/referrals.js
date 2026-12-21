@@ -33,6 +33,17 @@
 //   tiempo transcurrido). Se acumula como saldo reclamable.
 // - Reclamos idempotentes: cada reclamo crea un id único; el
 //   cliente lo aplica una vez a su partida y confirma.
+// - CORRECCIÓN 2026-12-21 (auditoría, altos 1 y 5): la caja de
+//   bienvenida es SOLO para cuentas recién creadas que fijan el
+//   código al registrarse (ventana de gracia de 1 h desde el alta
+//   de la cuenta de referidos; una cuenta vieja sin referido que
+//   pegue un código recibe ref_existing_account y no cobra caja:
+//   no farmeable con cuentas alternas sobre la misma partida, que
+//   además ahora va ligada a la cuenta en el cliente). El email
+//   ya no se acepta del body ni se guarda ni se devuelve: la
+//   identidad es solo el sub del JWT verificado y el panel
+//   muestra nombre de usuario o identificador enmascarado. Los
+//   saldos y la idempotencia de reclamos no cambian.
 // - ARREGLO 2026-12-21 (saldo bloqueado: ganado 95, reclamado 46,
 //   por reclamar 49 y el botón no completaba): si quedaba un
 //   reclamo anterior sin confirmar (confirmación perdida o
@@ -69,6 +80,9 @@ const CODE_LENGTH = 6;
 // genera esto por hora; el excedente no se acredita ni se pierde
 // la base: la base avanza igual).
 const MAX_GENERATED_PER_HOUR = 3000;
+// Ventana para fijar el código de referido tras crear la cuenta:
+// pasado esto, la caja de bienvenida ya no se concede.
+const WELCOME_GRACE_MS = 60 * 60_000;
 const MAX_GENERATED_ALLOWANCE = 3000;
 
 // ------------------------------------------------------------------
@@ -262,13 +276,10 @@ async function supabaseRpc(cfg, userId, action, body) {
   return data;
 }
 
-/** true si Supabase responde y la cuenta ya existe allí. Lanza
- *  con err.missing si las tablas aún no existen. */
-async function supabaseUserExists(cfg, userId) {
-  const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id`,
-    { headers: { apikey: cfg.key, authorization: `Bearer ${cfg.key}` } },
-  );
+async function supabaseGet(cfg, path) {
+  const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+    headers: { apikey: cfg.key, authorization: `Bearer ${cfg.key}` },
+  });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const code = data && data.code ? String(data.code) : `http_${res.status}`;
@@ -277,7 +288,18 @@ async function supabaseUserExists(cfg, userId) {
       res.status === 404 || code === "PGRST205" || code === "42P01";
     throw err;
   }
-  return Array.isArray(data) && data.length > 0;
+  return Array.isArray(data) ? data : [];
+}
+
+/** Fila de la cuenta en Supabase (created_at, referred_by) o
+ *  null si aún no existe. Lanza con err.missing si las tablas
+ *  aún no existen. */
+async function supabaseUserRow(cfg, userId) {
+  const rows = await supabaseGet(
+    cfg,
+    `ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id,created_at,referred_by`,
+  );
+  return rows[0] || null;
 }
 
 /** Acción vía Supabase, importando antes el registro del Blob si
@@ -289,18 +311,63 @@ async function supabaseAction(userId, action, body) {
   const now = Date.now();
   if (supabaseProbe.ready === false && now - supabaseProbe.at < 15_000)
     return null;
+  // El email ya no se acepta del body (identidad = JWT): se quita
+  // antes de cualquier RPC para que ni la función SQL antigua lo
+  // guarde. El nombre visible sí puede venir del cliente porque
+  // es el nombre de usuario de la propia cuenta autenticada.
+  const cleanBody = { ...body };
+  delete cleanBody.email;
+  body = cleanBody;
+  let refErrorOverride = null;
   try {
-    const exists = await supabaseUserExists(cfg, userId);
+    let row = await supabaseUserRow(cfg, userId);
     supabaseProbe = { ready: true, at: now };
-    if (!exists) {
+    if (!row) {
       // Migración única desde Blob (si había registro): conserva
-      // código, referido, saldos, caja y reclamo pendiente.
+      // código, referido, saldos, caja y reclamo pendiente. El
+      // email legado no se importa.
       try {
         const { db } = await blobRead();
         const legacy = db.users[userId];
-        if (legacy) await supabaseRpc(cfg, userId, "import", legacy);
+        if (legacy) {
+          const { email: _email, ...legacyClean } = legacy;
+          await supabaseRpc(cfg, userId, "import", legacyClean);
+          row = await supabaseUserRow(cfg, userId);
+        }
       } catch {
         // Sin Blob legible: la cuenta nace limpia en Supabase.
+      }
+    }
+    if (
+      action === "me" &&
+      typeof body.refCode === "string" &&
+      body.refCode.trim() &&
+      row &&
+      !row.referred_by &&
+      Date.now() - Date.parse(row.created_at) > WELCOME_GRACE_MS
+    ) {
+      // Cuenta vieja sin referido: la caja de bienvenida es solo
+      // para cuentas recién creadas. Si el código es válido y no
+      // es el propio, se retira antes del RPC (la función SQL
+      // antigua concedería la caja igual) y se avisa al cliente.
+      // Código inexistente o propio: lo resuelve el RPC como
+      // siempre (ref_not_found / ref_self). Si ya tenía caja, el
+      // RPC no concede otra y no hay aviso que dar.
+      const code = body.refCode.trim().toUpperCase();
+      const owners = await supabaseGet(
+        cfg,
+        `ghorzun_users?code=eq.${encodeURIComponent(code)}&select=user_id`,
+      );
+      const ownerId = owners[0] && owners[0].user_id;
+      if (ownerId && ownerId !== userId) {
+        const welcome = await supabaseGet(
+          cfg,
+          `ghorzun_welcome?user_id=eq.${encodeURIComponent(userId)}&select=user_id`,
+        );
+        if (!welcome.length) {
+          delete body.refCode;
+          refErrorOverride = "ref_existing_account";
+        }
       }
     }
     if (action === "claim") {
@@ -326,7 +393,12 @@ async function supabaseAction(userId, action, body) {
         });
       }
     }
-    return normalizeState(await supabaseRpc(cfg, userId, action, body));
+    const state = normalizeState(
+      await supabaseRpc(cfg, userId, action, body),
+    );
+    if (refErrorOverride && state && !state.error)
+      state.refError = refErrorOverride;
+    return state;
   } catch (error) {
     if (error && error.missing) {
       supabaseProbe = { ready: false, at: now };
@@ -352,7 +424,23 @@ function normalizeState(state) {
     amount: round2(Number(c.amount) || 0),
   }));
   state.lastClaim = state.claims[0] || null;
+  // La función SQL antigua devuelve email en cada referido: se
+  // elimina aquí para que nunca salga del servidor.
+  if (Array.isArray(state.referrals)) {
+    state.referrals = state.referrals.map((r) => ({
+      name: typeof r.name === "string" ? r.name : "",
+      registeredAt: r.registeredAt,
+      generated: round2(Number(r.generated) || 0),
+      earned: round2(Number(r.earned) || 0),
+    }));
+  }
   return state;
+}
+
+/** Identificador enmascarado para referidos sin nombre visible. */
+function maskedId(userId) {
+  const tail = String(userId).replace(/^did:privy:/, "").slice(-6);
+  return `orco·${tail}`;
 }
 
 // ------------------------------------------------------------------
@@ -388,7 +476,6 @@ function ensureUser(db, userId, profile, now) {
     const code = newCode(db);
     user = {
       code,
-      email: profile.email || "",
       name: profile.name || "",
       createdAt: now,
       referredBy: null, // userId de quien lo refirió
@@ -406,8 +493,10 @@ function ensureUser(db, userId, profile, now) {
     db.users[userId] = user;
     db.codes[code] = userId;
   } else {
-    if (profile.email) user.email = profile.email;
     if (profile.name) user.name = profile.name;
+    // Scrub: registros viejos guardaban el email del body; se
+    // borra en la primera escritura que toque la cuenta.
+    if ("email" in user) delete user.email;
   }
   return user;
 }
@@ -416,9 +505,8 @@ function publicState(db, userId) {
   const user = db.users[userId];
   const referrals = Object.entries(db.users)
     .filter(([, u]) => u.referredBy === userId)
-    .map(([, u]) => ({
-      name: u.name || "",
-      email: u.email || "",
+    .map(([id, u]) => ({
+      name: u.name || maskedId(id),
       registeredAt: u.createdAt,
       generated: round2(u.generatedCredited || 0),
       earned: round2(u.earnedForReferrer || 0),
@@ -466,11 +554,11 @@ function round2(n) {
 }
 
 function cleanProfile(body) {
-  const email =
-    typeof body.email === "string" ? body.email.trim().slice(0, 254) : "";
+  // Solo el nombre de usuario visible de la propia cuenta. El
+  // email no se acepta del body: la identidad es el sub del JWT.
   const name =
     typeof body.name === "string" ? body.name.trim().slice(0, 24) : "";
-  return { email, name };
+  return { name };
 }
 
 // ------------------------------------------------------------------
@@ -491,7 +579,11 @@ const actions = {
       const referrerId = db.codes[refCode];
       if (!referrerId) refError = "ref_not_found";
       else if (referrerId === userId) refError = "ref_self";
-      else {
+      else if (now - (user.createdAt || 0) > WELCOME_GRACE_MS) {
+        // Cuenta vieja: la caja es solo para cuentas recién
+        // creadas que fijan el código al registrarse.
+        refError = "ref_existing_account";
+      } else {
         user.referredBy = referrerId;
         const gold =
           WELCOME_GOLD_MIN +
@@ -658,5 +750,5 @@ module.exports = async (req, res) => {
 // Para pruebas locales (no se usa en producción).
 module.exports._test = {
   actions, emptyDb, verifyPrivyToken, publicState, mutateDb, normalizeState,
-  supabaseAction, etagVariants,
+  supabaseAction, etagVariants, maskedId, WELCOME_GRACE_MS,
 };
