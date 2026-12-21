@@ -155,8 +155,19 @@ export interface ShopItem {
  * 130/120 = 1,08): no hay arbitraje tienda -> mercado. El equipo
  * y los consumibles no se pueden vender, y ninguna caja devuelve
  * en oro directo más de su precio en valor esperado (la sorpresa:
- * EV ~380 en valor de tienda por 390, oro directo esperado 112,5;
- * el cofre da 100-300 por 590, además de ítems no vendibles).
+ * EV ~377 en valor de tienda por 390, oro directo esperado 112,5).
+ *
+ * Revisión de precios 2026-12-21 (orden del usuario, simulación
+ * en /docs y constants.json): el Cofre de guerra valía ~740 en
+ * valor de tienda por 590 (dominaba comprar equipo +3 y poción
+ * por separado) y sube a 700; las Provisiones valían ~241 por
+ * 200 y suben a 225; la Antena imán (candidato al instante)
+ * sube 260 -> 350; el Festín pasa a precio según tribu
+ * (100 + 5/orco: con 64 orcos costaba lo mismo que con 6). A la
+ * baja, equipo flojo frente al +2 clásico (195, ~+13% de
+ * producción en su sala): Guantes 260 -> 170 (+4% en cualquier
+ * sala), Escudo 260 -> 220, Tambor 240 -> 190 y Colmillo
+ * 195 -> 160 (SUE solo suma +2 de oro por punto y enemigo).
  */
 export const SHOP: ShopItem[] = [
   // Equipo +2 (clásico) y variantes con efectos distintos
@@ -164,10 +175,10 @@ export const SHOP: ShopItem[] = [
   { id: "amuleto_chaman", name: "Amuleto de chamán", price: 195, desc: "+2 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", rare: true },
   { id: "botas_rapidas", name: "Botas rápidas", price: 195, desc: "+2 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", rare: true },
   { id: "collar_jefe", name: "Collar de jefe", price: 195, desc: "+2 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", rare: true },
-  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 195, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" },
-  { id: "guantes_obrero", name: "Guantes de obrero", price: 260, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" },
-  { id: "escudo_hueso", name: "Escudo de hueso", price: 260, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 },
-  { id: "tambor_guerra", name: "Tambor de guerra", price: 240, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 },
+  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 160, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" },
+  { id: "guantes_obrero", name: "Guantes de obrero", price: 170, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" },
+  { id: "escudo_hueso", name: "Escudo de hueso", price: 220, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 },
+  { id: "tambor_guerra", name: "Tambor de guerra", price: 190, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 },
   // Equipo superior +3
   { id: "hacha_guerra", name: "Hacha de guerra", price: 390, desc: "+3 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 3 },
   { id: "cetro_arcano", name: "Cetro arcano", price: 390, desc: "+3 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 3 },
@@ -179,9 +190,9 @@ export const SHOP: ShopItem[] = [
   // Tónico de XP retirado 2026-12-21: rompía la regla del jugador
   // «XP solo trabajando». Los que queden en inventarios se
   // convierten en 180 de oro en ensureState, sin perder valor.
-  { id: "festin_tribu", name: "Festín de la tribu", price: 220, desc: "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "comida" },
+  { id: "festin_tribu", name: "Festín de la tribu", price: 220, desc: "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio según el tamaño de la tribu: 100 + 5 por orco", kind: "consumible", category: "consumibles", icon: "comida" },
   { id: "kit_reparacion", name: "Kit de reparación", price: 170, desc: "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "martillo" },
-  { id: "antena_imant", name: "Antena imán", price: 260, desc: "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "antena" },
+  { id: "antena_imant", name: "Antena imán", price: 350, desc: "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "antena" },
   // Recursos instantáneos
   { id: "caja_comida", name: "Caja de comida", price: 59, desc: "+50 de comida al instante", kind: "recurso", category: "recursos", icon: "comida", resource: "comida", amount: 50 },
   { id: "caja_agua", name: "Caja de agua", price: 59, desc: "+50 de agua al instante", kind: "recurso", category: "recursos", icon: "agua", resource: "agua", amount: 50 },
@@ -190,9 +201,9 @@ export const SHOP: ShopItem[] = [
   { id: "banquete", name: "Banquete de hongos", price: 130, desc: "+120 de comida al instante", kind: "recurso", category: "recursos", icon: "comida", resource: "comida", amount: 120 },
   { id: "barril_agua", name: "Barril de agua", price: 130, desc: "+120 de agua al instante", kind: "recurso", category: "recursos", icon: "agua", resource: "agua", amount: 120 },
   // Cajas
-  { id: "caja_recursos", name: "Caja de provisiones", price: 200, desc: "+80 de comida, +80 de agua y +40 de energía al instante", kind: "sorpresa", category: "cajas", icon: "cofre" },
-  { id: "caja_sorpresa", name: "Caja sorpresa", price: 390, desc: "30% equipo +3 · 25% 300-600 oro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes (valor esperado ~380)", kind: "sorpresa", category: "cajas", icon: "sorpresa" },
-  { id: "cofre_guerra", name: "Cofre de guerra", price: 590, desc: "Un equipo +3 al azar, una poción mayor y 100–300 de oro", kind: "sorpresa", category: "cajas", icon: "cofre" },
+  { id: "caja_recursos", name: "Caja de provisiones", price: 225, desc: "+80 de comida, +80 de agua y +40 de energía al instante", kind: "sorpresa", category: "cajas", icon: "cofre" },
+  { id: "caja_sorpresa", name: "Caja sorpresa", price: 390, desc: "30% equipo +3 · 25% 300-600 oro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes (valor esperado ~377)", kind: "sorpresa", category: "cajas", icon: "sorpresa" },
+  { id: "cofre_guerra", name: "Cofre de guerra", price: 700, desc: "Un equipo +3 al azar, una poción mayor y 100–300 de oro", kind: "sorpresa", category: "cajas", icon: "cofre" },
   // Mejoras permanentes del refugio (con tope de compras)
   { id: "antorchas_eternas", name: "Antorchas eternas", price: 300, desc: "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)", kind: "mejora", category: "mejoras", icon: "llama", maxStacks: 3 },
   { id: "estandarte_clan", name: "Estandarte del clan", price: 450, desc: "Permanente: +5% de producción de oro (forja y taller) (máx. 2)", kind: "mejora", category: "mejoras", icon: "estandarte", maxStacks: 2 },
@@ -206,8 +217,12 @@ export const SHOP: ShopItem[] = [
 ];
 
 /** Precio real de un ítem para esta partida: las mejoras con
- *  precio creciente encarecen cada compra (sumidero tardío). */
+ *  precio creciente encarecen cada compra (sumidero tardío) y el
+ *  Festín cuesta según el tamaño de la tribu (100 + 5 por orco:
+ *  6 orcos = 130, 24 = 220, 64 = 420; antes 220 fijos y con una
+ *  tribu grande era casi gratis para lo que da). */
 export function shopPrice(s: GameState, item: ShopItem): number {
+  if (item.id === "festin_tribu") return 100 + 5 * s.orcs.length;
   if (item.kind !== "mejora" || !item.priceGrowth) return item.price;
   const owned = s.upgrades?.[item.id] ?? 0;
   return Math.round(item.price * Math.pow(item.priceGrowth, owned));
@@ -215,7 +230,7 @@ export function shopPrice(s: GameState, item: ShopItem): number {
 
 /**
  * Tabla de la caja sorpresa (390 de oro), visible en tienda y
- * /docs. Valor esperado en valor de tienda ~380 (antes ~166: se
+ * /docs. Valor esperado en valor de tienda ~378 (antes ~166: se
  * sentía como estafa). Sin arbitraje: el oro directo esperado es
  * 112,5 y lo vendible en mercado de la mejor tirada de recursos
  * vale como mucho ~293 al precio máximo del mercado.
@@ -223,7 +238,7 @@ export function shopPrice(s: GameState, item: ShopItem): number {
 export const CAJA_SORPRESA_TABLE = [
   { chance: 30, prize: "equipo_mas3", value: 390 },
   { chance: 25, prize: "oro_300_600", value: 450 },
-  { chance: 20, prize: "equipo_mas2", value: 206 },
+  { chance: 20, prize: "equipo_mas2", value: 190 },
   { chance: 15, prize: "pociones_mayores", value: 450 },
   { chance: 10, prize: "recursos_grandes", value: 423 },
 ] as const;
@@ -310,6 +325,28 @@ export interface Orc {
   /** Sala a la que vuelve al recuperarse (la que defendía o
    *  donde cayó). Null si ya no existe o está llena al volver. */
   returnRoom?: number | null;
+  /** Cansancio 0-100 (2026-12-21): sube trabajando y baja
+   *  descansando. Un orco cansado y con poca vida trabaja menos
+   *  y más lento (ver workSpeedFactor). Ausente en partidas
+   *  anteriores = 0 (descansado). */
+  fatigue?: number;
+  /** De break: dejó de producir para recuperar cansancio y
+   *  felicidad. Se lo toma solo al llegar a su umbral de
+   *  cansancio; el jugador puede tocarlo para mandarlo a
+   *  trabajar otra vez, pero eso le baja la felicidad. */
+  onBreak?: boolean;
+  /** Fin previsto del break (al llegar, vuelve a trabajar). */
+  breakUntil?: number | null;
+  /** Tras mandarlo a trabajar a la fuerza no se toma otro break
+   *  hasta este instante (trabaja cansado, a su velocidad). */
+  breakCooldownUntil?: number | null;
+  /** Progreso 0-1 de su ciclo de trabajo actual (la barra que
+   *  se ve en la sala y en su ficha). Avanza según su velocidad:
+   *  habilidad, vida y cansancio. */
+  workProgress?: number;
+  /** Última charla con otro orco: sube la felicidad objetivo
+   *  un rato (ver CHAT_HAPPINESS_BONUS). */
+  lastChatAt?: number | null;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -645,6 +682,16 @@ export interface TrainFx {
   at: number;
 }
 
+/** Burbuja de charla entre orcos (2026-12-21): frase corta del
+ *  repertorio i18n (CHAT_PHRASES) sobre el orco que habla. La
+ *  respuesta del compañero va con `at` ~1,4 s después. */
+export interface ChatFx {
+  id: number;
+  orcId: number;
+  phrase: number;
+  at: number;
+}
+
 export interface GameState {
   version: 1;
   resources: Record<Resource, number>;
@@ -689,6 +736,10 @@ export interface GameState {
   enemyFx?: EnemyFx[];
   roomFx?: RoomFx[];
   trainFx?: TrainFx[];
+  chatFx?: ChatFx[];
+  /** Próxima charla entre orcos (instante). Se programa cada
+   *  20-45 s si hay una sala con 2+ orcos presentes. */
+  nextChatAt?: number;
   /** Nombre de usuario del jugador (editable en su perfil). */
   playerName?: string;
   /** Wallet Privy (Base Sepolia testnet) vinculada a la partida.
@@ -926,6 +977,8 @@ export function ensureState(s: GameState): GameState {
   s.combatFx ??= [];
   s.enemyFx ??= [];
   s.roomFx ??= [];
+  s.chatFx ??= [];
+  s.nextChatAt ??= 0;
   // Vida de sala (nuevo): partidas anteriores empiezan a vida completa.
   for (const room of s.cells) {
     if (!room) continue;
@@ -973,6 +1026,18 @@ export function ensureState(s: GameState): GameState {
     orc.down ??= false;
     orc.medical ??= null;
     orc.returnRoom ??= null;
+    // Cansancio/break/progreso (2026-12-21): partidas anteriores
+    // arrancan descansadas y sin break.
+    orc.fatigue = Math.max(0, Math.min(100, orc.fatigue ?? 0));
+    orc.onBreak ??= false;
+    orc.breakUntil ??= null;
+    orc.breakCooldownUntil ??= null;
+    orc.workProgress = Math.max(0, Math.min(1, orc.workProgress ?? 0));
+    orc.lastChatAt ??= null;
+    if (orc.down || orc.medical || orc.room === null) {
+      orc.onBreak = false;
+      orc.breakUntil = null;
+    }
     if (orc.health <= 0) orc.down = true;
     if (orc.down) {
       orc.health = 0;
@@ -1140,6 +1205,120 @@ export function efficiencyFactor(orc: Orc): number {
   return 1 + 0.02 * effectiveStat(orc, "EFI");
 }
 
+// ------------------------------------------------ velocidad, cansancio,
+// breaks y charlas (orden del usuario 2026-12-21)
+//
+// Cada orco trabaja a su velocidad según su habilidad de la sala,
+// su nivel de vida y su cansancio: un orco cansado y con poca
+// vida trabaja menos (produce menos) y más lento (su ciclo de
+// trabajo tarda más). Números exactos:
+//   factor habilidad = 0,5 + 0,05 x habilidad efectiva (como
+//     siempre: habilidad 5 = 0,75, habilidad 9 = 0,95)
+//   factor vida = 0,55 + 0,45 x (vida/vida máxima)
+//     (100% = 1,00 · 70% = 0,87 · 50% = 0,78 · 20% = 0,64)
+//   factor cansancio = 1 - 0,35 x (cansancio/100)
+//     (0 = 1,00 · 50 = 0,83 · 100 = 0,65)
+//   producción del orco = base x 1,4^(nivel-1) x habilidad x
+//     Eficiencia x vida x cansancio. Fresco y sano = como antes.
+// El cansancio (0-100) sube trabajando (+0,22/min: a las 3 h va
+// por ~40, a las 6 h por ~79) y baja descansando: dormitorio
+// -2,0/min, break -2,5/min, sin sala -0,6/min, paciente
+// -1,0/min. Al llegar a su umbral (80-94 según el orco, -15 si
+// está muy infeliz) el orco se toma un BREAK solo: deja de
+// producir, recupera cansancio hasta ~25 y felicidad
+// (+0,6/min y objetivo +10) durante 8-25 min. El jugador puede
+// tocarlo para mandarlo a trabajar otra vez, pero eso le baja
+// la felicidad 8 puntos y no se tomará otro break en 30 min
+// (seguirá trabajando cansado, a su velocidad reducida).
+// Las charlas: cada 20-45 s, si hay una sala con 2+ orcos
+// presentes, dos conversan (burbujas cortas): +3 de felicidad
+// a cada uno y +5 de felicidad objetivo durante 10 min.
+/** Cansancio que suma por minuto trabajando (sala de producción
+ *  o servicio, presente y con energía). */
+export const FATIGUE_GAIN_PER_MIN = 0.22;
+/** Cansancio por minuto entrenando (esfuerzo físico) y
+ *  estudiando (esfuerzo mental, menor). */
+export const FATIGUE_TRAIN_PER_MIN = 0.35;
+export const FATIGUE_STUDY_PER_MIN = 0.15;
+/** Recuperación de cansancio por minuto según dónde descanse. */
+export const FATIGUE_RECOVER = {
+  dormitorio: 2.0,
+  break: 2.5,
+  sinSala: 0.6,
+  paciente: 1.0,
+} as const;
+/** Felicidad que pierde un orco si lo mandas a trabajar en
+ *  mitad de su break, y minutos sin poder tomarse otro. */
+export const WAKE_HAPPINESS_PENALTY = 8;
+export const WAKE_COOLDOWN_MIN = 30;
+/** Charlas: intervalo entre conversaciones, felicidad directa
+ *  y bono de objetivo temporal. */
+export const CHAT_INTERVAL_MIN_SEC = 20;
+export const CHAT_INTERVAL_MAX_SEC = 45;
+export const CHAT_HAPPINESS = 3;
+export const CHAT_TARGET_BONUS = 5;
+export const CHAT_TARGET_MIN = 10;
+/** Número de frases del repertorio (i18n CHAT_PHRASES). */
+export const CHAT_PHRASE_COUNT = 16;
+
+/** Factor de vida: 0,55 + 0,45 x fracción de vida. */
+export function healthFactor(orc: Orc): number {
+  const frac = orc.maxHealth > 0
+    ? Math.max(0, Math.min(1, orc.health / orc.maxHealth))
+    : 1;
+  return 0.55 + 0.45 * frac;
+}
+
+/** Factor de cansancio: 1 - 0,35 x (cansancio/100). */
+export function fatigueFactor(orc: Orc): number {
+  const fatigue = Math.max(0, Math.min(100, orc.fatigue ?? 0));
+  return 1 - 0.35 * (fatigue / 100);
+}
+
+/**
+ * Velocidad de trabajo del orco en una sala, relativa a un orco
+ * de habilidad 5 fresco y sano (= 1,00). Habilidad 9 fresco:
+ * x1,27. Habilidad 5 al 50% de vida y cansancio 50: x0,64.
+ * Habilidad 2 al 20% de vida y cansancio 100: x0,33 (su ciclo
+ * tarda el triple). Es el factor que multiplica su producción
+ * y divide la duración de su ciclo de trabajo.
+ */
+export function workSpeedFactor(orc: Orc, stat: Stat): number {
+  const skill = 0.5 + 0.05 * effectiveStat(orc, stat);
+  return (skill / 0.75) * efficiencyFactor(orc) *
+    healthFactor(orc) * fatigueFactor(orc);
+}
+
+/** Duración base (segundos) del ciclo de trabajo de cada sala
+ *  para un orco a velocidad x1,00. La barra de progreso del
+ *  orco avanza 1 ciclo en base/velocidad segundos. */
+export const WORK_CYCLE_SEC: Record<RoomType, number> = {
+  cocina: 60, destileria: 60, generador: 45, granja: 75,
+  forja: 90, taller: 90, mina: 60, radio: 120,
+  enfermeria: 60, dormitorio: 120, entrenamiento: 60,
+  biblioteca: 60, almacen: 60,
+};
+
+/** Segundos que tarda este orco en completar un ciclo en esta
+ *  sala con su velocidad actual (habilidad/vida/cansancio). */
+export function workCycleSec(orc: Orc, roomType: RoomType): number {
+  const stat = ROOMS[roomType].stat ?? "AGI";
+  const speed = Math.max(0.05, workSpeedFactor(orc, stat));
+  return WORK_CYCLE_SEC[roomType] / speed;
+}
+
+/** Umbral de cansancio al que este orco se toma un break solo
+ *  (80-94 según el orco; -15 si su felicidad es muy baja). */
+export function breakThreshold(orc: Orc): number {
+  const base = 80 + ((orc.id * 7) % 15);
+  return orc.happiness < 35 ? base - 15 : base;
+}
+
+/** ¿Está el orco de break ahora mismo? */
+export function orcOnBreak(orc: Orc): boolean {
+  return orc.onBreak === true && !orc.down && !orc.medical;
+}
+
 export function xpForLevel(level: number): number {
   return Math.round(60 * Math.pow(level, 1.6));
 }
@@ -1212,11 +1391,51 @@ export function infirmaryHealPerMin(
   const room = s.cells[cell];
   if (!room || room.type !== "enfermeria" || room.ruined) return 0;
   if (roomUnderAttack(s, cell)) return 0;
-  const medics = roomWorkers(s, cell).filter((o) => orcArrived(o, now));
+  const medics = roomWorkers(s, cell).filter(
+    (o) => orcArrived(o, now) && !orcOnBreak(o),
+  );
   return infirmaryHealBase(room.level) + medics.reduce(
-    (acc, o) => acc + (0.5 + 0.05 * effectiveStat(o, "CAR")) * efficiencyFactor(o) * 2,
+    (acc, o) => acc + (0.5 + 0.05 * effectiveStat(o, "CAR")) *
+      efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o) * 2,
     0,
   );
+}
+
+/** Vida/min que se cura a sí mismo un médico presente en la
+ *  enfermería (más despacio que un paciente en camilla). */
+export function medicSelfHealPerMin(orc: Orc): number {
+  return 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) *
+    efficiencyFactor(orc) * healthFactor(orc) * fatigueFactor(orc);
+}
+
+/**
+ * Segundos estimados para que un orco en la enfermería llegue
+ * a la fracción de vida pedida (1 = 100%) a la tasa de curación
+ * REAL de ahora: paciente en camilla = tasa de la sala (base
+ * por nivel + médicos presentes); médico = su autocuración.
+ * 0 si ya está ahí; Infinity si ahora no se cura (sin energía,
+ * bajo ataque, de break o caminando hacia la enfermería).
+ */
+export function healEtaSec(
+  s: GameState, orc: Orc, targetFrac: number, now: number = Date.now(),
+): number {
+  const target = orc.maxHealth * Math.max(0, Math.min(1, targetFrac));
+  if (orc.health >= target) return 0;
+  if (orc.down || orc.room === null || !orcArrived(orc, now)) return Infinity;
+  const room = s.cells[orc.room];
+  if (!room || room.type !== "enfermeria" || room.ruined) return Infinity;
+  if (roomUnderAttack(s, orc.room)) return Infinity;
+  const d = derived(s, now);
+  if (d.starved || !d.powered.has(orc.room)) return Infinity;
+  const rate = orc.medical === "recovering"
+    ? infirmaryHealPerMin(s, orc.room, now)
+    : orc.medical
+      ? 0
+      : orcOnBreak(orc)
+        ? 0
+        : medicSelfHealPerMin(orc);
+  if (rate <= 0) return Infinity;
+  return ((target - orc.health) / rate) * 60;
 }
 
 /** Producción/min de una sala si tuviera energía (0 si no
@@ -1232,10 +1451,13 @@ export function roomProduction(
   const def = ROOMS[room.type];
   if (!def.prod || !def.stat) return 0;
   if (roomUnderAttack(s, cell)) return 0;
-  const workers = roomWorkers(s, cell).filter((o) => orcArrived(o, now));
+  const workers = roomWorkers(s, cell).filter(
+    (o) => orcArrived(o, now) && !orcOnBreak(o),
+  );
   const sum = workers.reduce(
     (acc, o) =>
-      acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)) * efficiencyFactor(o),
+      acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)) *
+        efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o),
     0,
   );
   // Corazón de la montaña (mejora tardía): +10% por compra.
@@ -1279,7 +1501,9 @@ export function roomStatus(
   // Solo los presentes consumen insumos: el que camina hacia la
   // sala aún no trabaja ni gasta agua/minerales.
   const workers = room
-    ? roomWorkers(s, cell).filter((o) => orcArrived(o, now)).length
+    ? roomWorkers(s, cell).filter(
+        (o) => orcArrived(o, now) && !orcOnBreak(o),
+      ).length
     : 0;
   if (room?.ruined) {
     return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, block: "arruinada" };
@@ -1338,7 +1562,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // pacientes): son los únicos que producen y encienden la sala.
   const workersByCell = new Map<number, Orc[]>();
   for (const o of s.orcs) {
-    if (o.room === null || o.down || o.medical || !orcArrived(o, now)) continue;
+    if (o.room === null || o.down || o.medical || orcOnBreak(o) || !orcArrived(o, now)) continue;
     const list = workersByCell.get(o.room) ?? [];
     list.push(o);
     workersByCell.set(o.room, list);
@@ -1485,6 +1709,16 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
         "Es tu única mina: la forja dejará de producir oro sin ella.",
       );
     }
+  }
+  if (
+    room.type === "radio" &&
+    s.cells.filter((r) => r?.type === "radio").length <= 1 &&
+    (s.candidates?.length ?? 0) > 0
+  ) {
+    const n = s.candidates?.length ?? 0;
+    warnings.push(
+      `Es tu única radio: al demolerla, ${n === 1 ? "el candidato en espera se marchará" : `los ${n} candidatos en espera se marcharán`}.`,
+    );
   }
   if (room.type === "dormitorio" && !room.ruined) {
     const d = derived(s);
@@ -1865,6 +2099,8 @@ export function startTraining(
     };
   }
   s.resources.oro -= cost;
+  orc.onBreak = false;
+  orc.breakUntil = null;
   orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
   orc.room = cell;
   orc.train = 0;
@@ -1893,8 +2129,15 @@ export function startTraining(
  *  CAR 9 ~16 min (5 en ~79 min), dos orcos CAR 5+7 ~9 min. */
 export const RADIO_THRESHOLD = 900;
 // XP de orco por minuto trabajando en una sala con energía
-// (sin sala, sin energía o en dormitorio: 0). Para /docs.
+// (sin sala, sin energía, en dormitorio o de break: 0). Para /docs.
 export const ORC_XP_PER_MIN = 5;
+// XP por minuto entrenando/estudiando (orden del usuario
+// 2026-12-21: entrenar no debe subir mucho XP). Antes el gym y
+// la biblioteca daban los mismos 5/min que trabajar: una sesión
+// de 30-60 min daba 150-300 XP. Ahora 0,5/min (10 veces menos
+// que trabajar): una sesión completa da 15-30 XP y el nivel se
+// sube trabajando, como manda la puerta de nivel.
+export const TRAIN_XP_PER_MIN = 0.5;
 
 /** Puntos de señal por segundo que suma la radio AHORA: solo los
  *  trabajadores que ya llegaron a la radio, con energía y sin
@@ -1912,8 +2155,9 @@ export function radioRatePerSec(
     if (attacked.has(cell)) return;
     if (powered && !powered.has(cell)) return;
     for (const o of roomWorkers(s, cell)) {
-      if (!orcArrived(o, now)) continue;
-      rate += (0.5 + 0.05 * effectiveStat(o, "CAR")) * efficiencyFactor(o);
+      if (!orcArrived(o, now) || orcOnBreak(o)) continue;
+      rate += (0.5 + 0.05 * effectiveStat(o, "CAR")) *
+        efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o);
     }
   });
   return rate;
@@ -1977,6 +2221,8 @@ export function sendToInfirmary(
     orc.dotDps = 0;
     orc.dotUntil = 0;
     orc.stunUntil = 0;
+    orc.onBreak = false;
+    orc.breakUntil = null;
     logEvent(s, `${orc.name}, muy herido, se tumba en una camilla de la enfermería.`);
     return true;
   }
@@ -1990,6 +2236,8 @@ export function sendToInfirmary(
   orc.dotUntil = 0;
   orc.stunUntil = 0;
   orc.train = 0;
+  orc.onBreak = false;
+  orc.breakUntil = null;
   logEvent(s, `${orc.name}, muy herido, corre a la enfermería a curarse.`);
   return true;
 }
@@ -2013,6 +2261,8 @@ export function knockDownOrc(s: GameState, orc: Orc, cell: number | null) {
   orc.dotDps = 0;
   orc.dotUntil = 0;
   orc.stunUntil = 0;
+  orc.onBreak = false;
+  orc.breakUntil = null;
   for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 5);
   const room = cell !== null ? s.cells[cell] : null;
   logEvent(
@@ -2063,6 +2313,9 @@ export function tick(s: GameState, dt: number, now: number) {
   s.enemyFx = (s.enemyFx ?? []).filter((fx) => now - fx.at < 2500);
   s.roomFx = (s.roomFx ?? []).filter((fx) => now - fx.at < 2500);
   s.trainFx = (s.trainFx ?? []).filter((fx) => now - fx.at < 2500);
+  s.chatFx = (s.chatFx ?? []).filter(
+    (fx) => fx.at <= now + 2000 && now - fx.at < 4200,
+  );
   const d = derived(s, now);
   const min = dt / 60;
 
@@ -2114,14 +2367,20 @@ export function tick(s: GameState, dt: number, now: number) {
     }
 
     // XP solo trabajando de verdad: presente en su sala de trabajo
-    // con energía, 5 XP/min. Sin sala, en sala apagada, descansando
-    // en el dormitorio, caminando hacia la sala, luchando contra un
-    // enemigo, caído o paciente: 0 XP.
+    // con energía, 5 XP/min. Entrenando/estudiando solo
+    // TRAIN_XP_PER_MIN (0,5/min, 10 veces menos: la sesión da
+    // 15-30 XP, no 150-300). Sin sala, en sala apagada,
+    // descansando en el dormitorio, de break, caminando hacia la
+    // sala, luchando contra un enemigo, caído o paciente: 0 XP.
     if (
       room && powered && arrived && !underAttack &&
-      !orc.down && !orc.medical && room.type !== "dormitorio"
+      !orc.down && !orc.medical && !orcOnBreak(orc) &&
+      room.type !== "dormitorio"
     ) {
-      gainXp(s, orc, min * ORC_XP_PER_MIN);
+      gainXp(
+        s, orc,
+        min * (isTrainingRoom(room.type) ? TRAIN_XP_PER_MIN : ORC_XP_PER_MIN),
+      );
     }
 
     // Entrenamiento / biblioteca: sesión pagada por adelantado con
@@ -2169,13 +2428,13 @@ export function tick(s: GameState, dt: number, now: number) {
             logEvent(s, `${orc.name} se recuperó y queda sin sala: mándalo a trabajar.`);
           }
         }
-      } else if (powered && !orc.medical) {
-        healOrc(s, orc, min * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc));
+      } else if (powered && !orc.medical && !orcOnBreak(orc)) {
+        healOrc(s, orc, min * medicSelfHealPerMin(orc));
       }
     }
     // Descanso en el dormitorio: solo presente y sin ataque (bajo
     // ataque nadie duerme: se levantan a luchar).
-    if (!orc.down && !orc.medical && arrived && !underAttack && room?.type === "dormitorio") {
+    if (!orc.down && !orc.medical && !orcOnBreak(orc) && arrived && !underAttack && room?.type === "dormitorio") {
       healOrc(s, orc, min * 0.8);
     }
 
@@ -2199,6 +2458,13 @@ export function tick(s: GameState, dt: number, now: number) {
     if (orc.down) target -= 40;
     else if (orc.medical) target -= 10;
     else if (underAttack) target -= 15;
+    if (orcOnBreak(orc)) target += 10;
+    if (
+      orc.lastChatAt != null &&
+      now - orc.lastChatAt < CHAT_TARGET_MIN * 60_000
+    ) {
+      target += CHAT_TARGET_BONUS;
+    }
     if (!room) target -= 15;
     else if (def?.stat && effectiveStat(orc, def.stat) >= 7) target += 15;
     else if (def?.stat && effectiveStat(orc, def.stat) <= 3) target -= 10;
@@ -2209,6 +2475,115 @@ export function tick(s: GameState, dt: number, now: number) {
     const step = 2 * min;
     orc.happiness += clamp(target - orc.happiness, -step, step);
     orc.happiness = clamp(orc.happiness, 0, 100);
+
+    // Cansancio, progreso de ciclo y break (2026-12-21). El
+    // cansancio sube trabajando y baja descansando; al llegar a
+    // su umbral el orco se toma un break solo. Bajo ataque el
+    // break se interrumpe: se levanta a luchar, sin penalización.
+    if (orcOnBreak(orc) && underAttack) {
+      orc.onBreak = false;
+      orc.breakUntil = null;
+      orc.breakCooldownUntil = now + 10 * 60_000;
+    }
+    let fatigueDelta = 0;
+    if (orc.down) fatigueDelta = 0;
+    else if (orc.medical === "recovering") {
+      fatigueDelta = -FATIGUE_RECOVER.paciente * min;
+    } else if (orc.medical) fatigueDelta = 0;
+    else if (orcOnBreak(orc)) {
+      fatigueDelta = -FATIGUE_RECOVER.break * min;
+      orc.happiness = clamp(orc.happiness + 0.6 * min, 0, 100);
+    } else if (!room) fatigueDelta = -FATIGUE_RECOVER.sinSala * min;
+    else if (room.type === "dormitorio" && arrived && !underAttack) {
+      fatigueDelta = -FATIGUE_RECOVER.dormitorio * min;
+    } else if (arrived && powered && !underAttack) {
+      fatigueDelta = min * (room.type === "entrenamiento"
+        ? FATIGUE_TRAIN_PER_MIN
+        : room.type === "biblioteca"
+          ? FATIGUE_STUDY_PER_MIN
+          : FATIGUE_GAIN_PER_MIN);
+    } else if (arrived && !underAttack) {
+      fatigueDelta = -0.3 * min;
+    }
+    orc.fatigue = clamp((orc.fatigue ?? 0) + fatigueDelta, 0, 100);
+
+    // Fin del break: por tiempo o porque ya recuperó fuerzas.
+    if (
+      orcOnBreak(orc) &&
+      ((orc.breakUntil != null && now >= orc.breakUntil) ||
+        (orc.fatigue ?? 0) <= 20)
+    ) {
+      orc.onBreak = false;
+      orc.breakUntil = null;
+    }
+    // Break automático al llegar al umbral de cansancio.
+    if (
+      !orcOnBreak(orc) && room && arrived && powered && !underAttack &&
+      !orc.down && !orc.medical && !orcLocked(orc, now) &&
+      room.type !== "dormitorio" &&
+      (orc.fatigue ?? 0) >= breakThreshold(orc) &&
+      now >= (orc.breakCooldownUntil ?? 0)
+    ) {
+      startBreak(s, orc, now);
+    }
+
+    // Progreso del ciclo de trabajo: avanza según su velocidad
+    // (habilidad, vida y cansancio). De break, caído, paciente o
+    // luchando no avanza; el paciente muestra su fracción de vida.
+    if (orc.medical === "recovering") {
+      orc.workProgress = orc.maxHealth > 0
+        ? clamp(orc.health / orc.maxHealth, 0, 1)
+        : 0;
+    } else if (
+      room && arrived && powered && !underAttack &&
+      !orc.down && !orc.medical && !orcOnBreak(orc)
+    ) {
+      const cycle = workCycleSec(orc, room.type);
+      orc.workProgress = ((orc.workProgress ?? 0) + dt / cycle) % 1;
+    }
+  }
+
+  // Charlas entre orcos (2026-12-21): cada 20-45 s, si hay una
+  // sala con 2+ orcos presentes (de break también vale), dos
+  // conversan con burbujas cortas: +3 de felicidad a cada uno y
+  // +5 de objetivo durante 10 min. Sin charlas bajo ataque.
+  if (now >= (s.nextChatAt ?? 0)) {
+    const byCell = new Map<number, Orc[]>();
+    for (const o of s.orcs) {
+      if (o.room === null || o.down || o.medical || !orcArrived(o, now)) continue;
+      const room = s.cells[o.room];
+      if (!room || room.ruined || room.type === "dormitorio") continue;
+      if (roomUnderAttack(s, o.room)) continue;
+      const list = byCell.get(o.room) ?? [];
+      list.push(o);
+      byCell.set(o.room, list);
+    }
+    const eligible = [...byCell.values()].filter((list) => list.length >= 2);
+    if (eligible.length > 0) {
+      const list = eligible[Math.floor(Math.random() * eligible.length)]!;
+      const a = list[Math.floor(Math.random() * list.length)]!;
+      let b = list[Math.floor(Math.random() * list.length)]!;
+      if (b.id === a.id) b = list.find((o) => o.id !== a.id) ?? a;
+      if (b.id !== a.id) {
+        const phraseA = Math.floor(Math.random() * CHAT_PHRASE_COUNT);
+        let phraseB = Math.floor(Math.random() * CHAT_PHRASE_COUNT);
+        if (phraseB === phraseA) phraseB = (phraseB + 1) % CHAT_PHRASE_COUNT;
+        s.chatFx = [
+          ...(s.chatFx ?? []),
+          { id: now * 100 + a.id, orcId: a.id, phrase: phraseA, at: now },
+          { id: now * 100 + b.id + 50, orcId: b.id, phrase: phraseB, at: now + 1400 },
+        ];
+        for (const o of [a, b]) {
+          o.happiness = clamp(o.happiness + CHAT_HAPPINESS, 0, 100);
+          o.lastChatAt = now;
+        }
+      }
+      s.nextChatAt = now +
+        (CHAT_INTERVAL_MIN_SEC +
+          Math.random() * (CHAT_INTERVAL_MAX_SEC - CHAT_INTERVAL_MIN_SEC)) * 1000;
+    } else {
+      s.nextChatAt = now + 15_000;
+    }
   }
 
   // Radio: genera candidatos que esperan en lista (6 h para aceptar).
@@ -2771,9 +3146,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       }
       if (
         room && powered && arrived && !orc.down && !orc.medical &&
-        room.type !== "dormitorio"
+        !orcOnBreak(orc) && room.type !== "dormitorio"
       ) {
-        const xp = step * ORC_XP_PER_MIN * OFFLINE_RATE;
+        const xp = step *
+          (isTrainingRoom(room.type) ? TRAIN_XP_PER_MIN : ORC_XP_PER_MIN) *
+          OFFLINE_RATE;
         xpGained += xp;
         gainXp(s, orc, xp);
       }
@@ -2804,11 +3181,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
               orc.arrivesAt = null;
             }
           }
-        } else if (powered && !orc.medical) {
-          healOrc(s, orc, step * 3 * (0.5 + 0.05 * effectiveStat(orc, "CAR")) * efficiencyFactor(orc));
+        } else if (powered && !orc.medical && !orcOnBreak(orc)) {
+          healOrc(s, orc, step * medicSelfHealPerMin(orc));
         }
       }
-      if (!orc.down && !orc.medical && arrived && room?.type === "dormitorio") {
+      if (!orc.down && !orc.medical && !orcOnBreak(orc) && arrived && room?.type === "dormitorio") {
         healOrc(s, orc, step * 0.8);
       }
       if (!orc.down && !orc.medical) {
@@ -2826,6 +3203,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       if (!room) target -= 15;
       else if (def?.stat && effectiveStat(orc, def.stat) >= 7) target += 15;
       else if (def?.stat && effectiveStat(orc, def.stat) <= 3) target -= 10;
+      if (orcOnBreak(orc)) target += 10;
       if (hungry) target -= 35;
       if (thirsty) target -= 35;
       if (!powered && room && def && def.energy > 0) target -= 10;
@@ -2833,6 +3211,54 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       const happStep = 2 * step;
       orc.happiness += clamp(target - orc.happiness, -happStep, happStep);
       orc.happiness = clamp(orc.happiness, 0, 100);
+
+      // Cansancio y break offline, igual que en línea (sin
+      // charlas: nadie mira las burbujas). La producción del
+      // tramo ya salió de derived(), que excluye a los de break
+      // y aplica vida/cansancio a cada orco.
+      let fatigueDelta = 0;
+      if (orc.down) fatigueDelta = 0;
+      else if (orc.medical === "recovering") {
+        fatigueDelta = -FATIGUE_RECOVER.paciente * step;
+      } else if (orc.medical) fatigueDelta = 0;
+      else if (orcOnBreak(orc)) {
+        fatigueDelta = -FATIGUE_RECOVER.break * step;
+        orc.happiness = clamp(orc.happiness + 0.6 * step, 0, 100);
+      } else if (!room) fatigueDelta = -FATIGUE_RECOVER.sinSala * step;
+      else if (room.type === "dormitorio" && arrived) {
+        fatigueDelta = -FATIGUE_RECOVER.dormitorio * step;
+      } else if (arrived && powered) {
+        fatigueDelta = step * (room.type === "entrenamiento"
+          ? FATIGUE_TRAIN_PER_MIN
+          : room.type === "biblioteca"
+            ? FATIGUE_STUDY_PER_MIN
+            : FATIGUE_GAIN_PER_MIN);
+      } else if (arrived) fatigueDelta = -0.3 * step;
+      orc.fatigue = clamp((orc.fatigue ?? 0) + fatigueDelta, 0, 100);
+      if (
+        orcOnBreak(orc) &&
+        ((orc.breakUntil != null && simNow >= orc.breakUntil) ||
+          (orc.fatigue ?? 0) <= 20)
+      ) {
+        orc.onBreak = false;
+        orc.breakUntil = null;
+      }
+      if (
+        !orcOnBreak(orc) && room && arrived && powered &&
+        !orc.down && !orc.medical && !orcLocked(orc, simNow) &&
+        room.type !== "dormitorio" &&
+        (orc.fatigue ?? 0) >= breakThreshold(orc) &&
+        simNow >= (orc.breakCooldownUntil ?? 0)
+      ) {
+        startBreak(s, orc, simNow);
+      }
+      if (
+        room && arrived && powered && !orc.down && !orc.medical &&
+        !orcOnBreak(orc)
+      ) {
+        orc.workProgress =
+          ((orc.workProgress ?? 0) + (step * 60) / workCycleSec(orc, room.type)) % 1;
+      }
     }
 
     elapsed += step;
@@ -2889,6 +3315,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       orc.train = 0;
       orc.trainEndsAt = null;
       orc.trainPaid = 0;
+      // Durmieron de verdad: descansados y sin break pendiente.
+      orc.fatigue = 0;
+      orc.onBreak = false;
+      orc.breakUntil = null;
+      orc.workProgress = 0;
     }
     logEvent(s, "Pasaron más de 3 horas: los orcos se fueron a dormir y dejaron de producir. Mándalos a trabajar de nuevo.");
   }
@@ -2899,6 +3330,8 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   s.enemyFx = [];
   s.roomFx = [];
   s.trainFx = [];
+  s.chatFx = [];
+  s.nextChatAt = now + 20_000;
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
   if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
   if (s.incident) s.incident = null;
@@ -3013,6 +3446,8 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
       orc.arrivesAt = null;
       orc.medical = null;
       orc.train = 0;
+      orc.onBreak = false;
+      orc.breakUntil = null;
       freed++;
     }
   }
@@ -3022,11 +3457,33 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   }
   s.cells[cell] = null;
   s.resources.oro += refund;
+  // Sin radio no hay señal: si era la última radio construida,
+  // los candidatos en espera se marchan también (orden del
+  // usuario 2026-12-21). Si queda otra radio (aunque esté
+  // arruinada y haya que reconstruirla), se quedan esperando.
+  let candidatesLeft = 0;
+  if (room.type === "radio" && !s.cells.some((r) => r?.type === "radio")) {
+    candidatesLeft = s.candidates?.length ?? 0;
+    s.candidates = [];
+    s.radioProgress = 0;
+    s.radioReadyWarned = false;
+  }
   logEvent(
     s,
     `${name} demolida: +${refund} de oro (75% de lo invertido)${freed ? `, ${freed} orco${freed > 1 ? "s" : ""} sin sala` : ""}.`,
   );
-  return { ok: true, msg: `${name} demolida. +${refund} de oro.` };
+  if (candidatesLeft > 0) {
+    logEvent(
+      s,
+      `Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`,
+    );
+  }
+  return {
+    ok: true,
+    msg: candidatesLeft > 0
+      ? `${name} demolida. +${refund} de oro. Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`
+      : `${name} demolida. +${refund} de oro.`,
+  };
 }
 
 export function assignOrc(
@@ -3047,6 +3504,8 @@ export function assignOrc(
     orc.room = null;
     orc.arrivesAt = null;
     orc.train = 0;
+    orc.onBreak = false;
+    orc.breakUntil = null;
     return { ok: true, msg: `${orc.name} queda sin asignar.` };
   }
   const room = s.cells[cell];
@@ -3065,7 +3524,78 @@ export function assignOrc(
   orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
   orc.room = cell;
   orc.train = 0;
+  orc.onBreak = false;
+  orc.breakUntil = null;
+  orc.workProgress = 0;
   return { ok: true, msg: `${orc.name} trabaja en ${ROOMS[room.type].name}.` };
+}
+
+/**
+ * El orco se toma un break en su sala: deja de producir y
+ * recupera cansancio (-2,5/min) y felicidad hasta que el
+ * cansancio baja a ~25 (8-25 min según lo cansado que esté).
+ * Automático al llegar a su umbral de cansancio, o manual desde
+ * su ficha. No en dormitorio (ya descansa), ni entrenando
+ * bloqueado, ni paciente/caído, ni bajo ataque.
+ */
+export function startBreak(
+  s: GameState, orc: Orc, now: number, manual = false,
+): ActionResult {
+  if (orc.down) return { ok: false, msg: `${orc.name} está caído.` };
+  if (orc.medical) return { ok: false, msg: `${orc.name} está en la enfermería curándose.` };
+  if (orcLocked(orc, now)) {
+    return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la sesión.` };
+  }
+  if (orc.room === null) return { ok: false, msg: `${orc.name} no tiene sala: ya está descansando.` };
+  const room = s.cells[orc.room];
+  if (!room || room.ruined) return { ok: false, msg: `${orc.name} no puede tomarse un break aquí.` };
+  if (room.type === "dormitorio") {
+    return { ok: false, msg: `${orc.name} ya descansa en el dormitorio.` };
+  }
+  if (roomUnderAttack(s, orc.room)) {
+    return { ok: false, msg: `¡${ROOMS[room.type].name} está bajo ataque! Nadie se toma un break ahora.` };
+  }
+  if (orcOnBreak(orc)) return { ok: false, msg: `${orc.name} ya está de break.` };
+  const fatigue = orc.fatigue ?? 0;
+  const minutes = Math.max(
+    8,
+    Math.min(25, Math.ceil(Math.max(0, fatigue - 25) / FATIGUE_RECOVER.break)),
+  );
+  orc.onBreak = true;
+  orc.breakUntil = now + minutes * 60_000;
+  logEvent(
+    s,
+    manual
+      ? `${orc.name} se toma un break de ${minutes} min para recuperar fuerzas.`
+      : `${orc.name} está agotado y se toma un break de ${minutes} min. Tócalo si quieres mandarlo a trabajar otra vez.`,
+  );
+  return { ok: true, msg: `${orc.name} de break ${minutes} min.` };
+}
+
+/**
+ * Manda a trabajar otra vez a un orco de break (tocándolo en el
+ * tablero o desde su ficha): vuelve a producir al instante,
+ * pero su felicidad baja WAKE_HAPPINESS_PENALTY puntos y no se
+ * tomará otro break en WAKE_COOLDOWN_MIN minutos.
+ */
+export function wakeOrc(
+  s: GameState, orcId: number, now: number = Date.now(),
+): ActionResult {
+  const orc = s.orcs.find((o) => o.id === orcId);
+  if (!orc) return { ok: false, msg: "Orco no encontrado." };
+  if (!orcOnBreak(orc)) return { ok: false, msg: `${orc.name} no está de break.` };
+  orc.onBreak = false;
+  orc.breakUntil = null;
+  orc.breakCooldownUntil = now + WAKE_COOLDOWN_MIN * 60_000;
+  orc.happiness = Math.max(0, orc.happiness - WAKE_HAPPINESS_PENALTY);
+  logEvent(
+    s,
+    `${orc.name} vuelve a trabajar antes de terminar su break (-${WAKE_HAPPINESS_PENALTY} de felicidad).`,
+  );
+  return {
+    ok: true,
+    msg: `${orc.name} vuelve a trabajar (-${WAKE_HAPPINESS_PENALTY} de felicidad).`,
+  };
 }
 
 /**
@@ -3206,7 +3736,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
       return { ok: true, msg: `¡El cofre traía ${got.name}, una poción mayor y ${gold} de oro!` };
     }
     // Caja sorpresa: tabla visible en tienda y /docs
-    // (CAJA_SORPRESA_TABLE), EV ~380 sobre precio 390.
+    // (CAJA_SORPRESA_TABLE), EV ~377 sobre precio 390.
     const roll = Math.random();
     if (roll < 0.3) {
       const gear = SHOP.filter((i) => i.kind === "equipo" && (i.bonus ?? 2) >= 3);

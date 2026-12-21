@@ -11,13 +11,13 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, enemyLevelOf, enemyOf, neighborCells, orcArrived, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
+MAX_WORKERS, ROOMS, enemyLevelOf, enemyOf, neighborCells, orcArrived, orcOnBreak, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
+import { CHAT_PHRASES, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
 
 export interface Walker {
@@ -765,11 +765,12 @@ export function Shelter({
         // levantan y luchan como en cualquier sala (sin Zzz).
         const incidentHere = roomUnderAttack(g, orc.room) &&
           orcArrived(orc) && !orc.down && !orc.medical;
+        const onBreak = orcOnBreak(orc);
         // Interacción con la sala: cada orco trabaja en su puesto,
         // luego camina a un segundo punto (mueble/estantería/barril),
         // trabaja ahí mirando al otro lado y vuelve. Ciclo de 16 s
         // desfasado por orco; dormitorio y gym no se desplazan.
-        const canRoam = !incidentHere && !reducedMotion && !orc.down && !orc.medical &&
+        const canRoam = !incidentHere && !reducedMotion && !orc.down && !orc.medical && !onBreak &&
           room.type !== "dormitorio" && room.type !== "entrenamiento";
         const roamDir = post.x < 0.5 ? 1 : -1; // hacia el centro/mueble
         const cycle = canRoam ? ((t / 16000 + orc.id * 0.37) % 1 + 1) % 1 : 0;
@@ -851,6 +852,7 @@ export function Shelter({
             bob = Math.abs(Math.sin(ph * 2.8)) * 1.8;
         }
         if (room.type === "entrenamiento") { sway = 0; bob = 0; }
+        if (onBreak) { sway = Math.sin(ph * 0.6) * 0.8; bob = Math.sin(ph * 0.6) * 0.5; }
         if (walkingInRoom) { sway = 0; bob = Math.abs(Math.sin(t * 0.018 + orc.id)) * 2.2; }
         const depthScale = post.scale + easeK * (roamDir > 0 ? -0.05 : 0.05);
         const cx = cellX + (post.x + easeK * roamDir * 0.105) * cellW + sway;
@@ -862,7 +864,9 @@ export function Shelter({
         };
         // Entrenamiento: ciclo de 8 (sentadillas + flexión con pesa),
         // alternando el ejercicio inicial entre orcos vecinos.
-        const frame = incidentHere
+        const frame = onBreak
+          ? Math.floor(t / 700 + orc.id) % 4
+          : incidentHere
           ? Math.floor(t / 150 + orc.id) % 4
           : walkingInRoom
             ? Math.floor(t / 130 + orc.id) % 4
@@ -1066,6 +1070,72 @@ export function Shelter({
               feetY - orcH * 0.92 - cyc * cellH * 0.22,
             );
           }
+          ctx.globalAlpha = 1;
+        }
+        // Break: cartel sobre el orco (tocarlo lo manda a
+        // trabajar otra vez, con bajada de felicidad).
+        if (onBreak && !lying) {
+          ctx.font = `${Math.max(7, Math.round(cellW * 0.042))}px "Press Start 2P", monospace`;
+          ctx.textAlign = "center";
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "#0b0820";
+          const label = tr(drawLang, "onBreakBadge");
+          const ly = feetY - orcH - 8 + Math.sin(t * 0.004 + orc.id) * 2;
+          ctx.strokeText(label, cx, ly);
+          ctx.fillStyle = "#5ce1ff";
+          ctx.fillText(label, cx, ly);
+          ctx.textAlign = "left";
+        }
+        // Barra fina de progreso del ciclo de trabajo a los pies:
+        // avanza según la velocidad del orco (habilidad, vida y
+        // cansancio). De break muestra el cansancio que le queda.
+        if (!lying && !incidentHere && orcArrived(orc) && room.type !== "almacen") {
+          const bw = cellW * 0.18;
+          const bx = cx - bw / 2;
+          const by = feetY + 4;
+          const frac = onBreak
+            ? Math.max(0, Math.min(1, (orc.fatigue ?? 0) / 100))
+            : Math.max(0, Math.min(1, orc.workProgress ?? 0));
+          ctx.fillStyle = "rgba(0,0,0,0.75)";
+          ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+          ctx.fillStyle = "#14213d";
+          ctx.fillRect(bx, by, bw, 3);
+          ctx.fillStyle = onBreak ? "#f2760a" : "#41a6f6";
+          ctx.fillRect(bx, by, bw * frac, 3);
+        }
+        // Burbuja de charla con otro orco (frase corta, ~2,8 s).
+        for (const fx of g.chatFx ?? []) {
+          if (fx.orcId !== orc.id) continue;
+          const age = Date.now() - fx.at;
+          if (age < 0 || age > 2800) continue;
+          const phrases = CHAT_PHRASES[drawLang];
+          const text = phrases[fx.phrase % phrases.length] ?? "";
+          if (!text) continue;
+          const fontPx = Math.max(11, Math.round(cellW * 0.078));
+          ctx.font = `${fontPx}px "VT323", monospace`;
+          const tw = ctx.measureText(text).width;
+          const bw = tw + 12;
+          const bh = fontPx + 8;
+          const bx = Math.max(cellX + 2, Math.min(cellX + cellW - bw - 2, cx - bw / 2));
+          const by = Math.max(cellY + 2, feetY - orcH - bh - 10);
+          ctx.globalAlpha = age < 150 ? age / 150 : age > 2400 ? 1 - (age - 2400) / 400 : 1;
+          ctx.fillStyle = "#f4f4f4";
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeStyle = "#0b0820";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(bx, by, bw, bh);
+          ctx.beginPath();
+          ctx.moveTo(cx - 4, by + bh);
+          ctx.lineTo(cx + 4, by + bh);
+          ctx.lineTo(cx, by + bh + 6);
+          ctx.closePath();
+          ctx.fillStyle = "#f4f4f4";
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#171233";
+          ctx.textAlign = "center";
+          ctx.fillText(text, bx + bw / 2, by + bh - 6);
+          ctx.textAlign = "left";
           ctx.globalAlpha = 1;
         }
         // Estados de ataques especiales: red blanca que inmoviliza,
@@ -1771,7 +1841,7 @@ export function Shelter({
               key={orc.id}
               type="button"
               onClick={() => onOrcTap(orc)}
-              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") }) + (orc.down ? `, ${t(lang, "downBadge")}` : orc.medical ? `, ${t(lang, "patientBadge")}` : "")}
+              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") }) + (orc.down ? `, ${t(lang, "downBadge")}` : orc.medical ? `, ${t(lang, "patientBadge")}` : orcOnBreak(orc) ? `, ${t(lang, "onBreakBadge")}` : "")}
               className="absolute z-20"
               style={{
                 left: `${((col + post.x - 0.1025 * post.scale) / cols) * 100}%`,

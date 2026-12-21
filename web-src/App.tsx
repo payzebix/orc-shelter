@@ -59,10 +59,12 @@ demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
-newGame, orcArrived, radioEtaSec, roomOrcs, roomStatus, roomUnderAttack,
-roomWorkers, sellResource, shopPrice, tick, trainCostFor, trainCostFactor,
+newGame, orcArrived, orcOnBreak, radioEtaSec, roomOrcs, roomStatus, roomUnderAttack,
+roomWorkers, sellResource, shopPrice, startBreak, tick, trainCostFor, trainCostFactor,
 trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
-upgradeRoom, useItem, usePotion, xpForLevel,
+upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
+WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
+medicSelfHealPerMin,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
 type ShopCategory,
 } from "./game/engine";
@@ -154,6 +156,54 @@ function PxIcon({ name, size = 20, alt = "", className = "" }: { name: string; s
       className={`pixelated shrink-0 ${className}`}
       draggable={false}
     />
+  );
+}
+
+/** Banner «Actualización disponible»: se muestra también sobre
+ *  la puerta de login y las pantallas de carga (antes solo dentro
+ *  del juego, y quien se quedaba en el login nunca lo veía). */
+function UpdateBanner({
+  lang, updateVersion, onUpdate, onDismiss,
+}: {
+  lang: Lang;
+  updateVersion: string;
+  onUpdate: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="px-frame px-rise fixed left-1/2 top-16 z-[60] w-[min(92vw,480px)] -translate-x-1/2 bg-[#1e1845] px-3 py-2.5"
+      style={{ ["--frame" as string]: "#ffcd75" }}
+    >
+      <div className="flex items-start gap-2.5">
+        <PxIcon name="megafono" size={26} />
+        <div className="min-w-0 flex-1">
+          <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
+            {pxText(t(lang, "updateAvailable").toUpperCase())}
+          </p>
+          <p className="mt-0.5 text-lg leading-5 text-[#e6defc]">
+            {t(lang, "updateBody", { new: updateVersion, current: GAME_VERSION })}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label={t(lang, "updateDismissAria")}
+          className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1.5 text-[9px] text-white"
+        >
+          X
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={onUpdate}
+        aria-label={t(lang, "updateBtn")}
+        className="px-btn font-pixel px-blink mt-2 w-full bg-[#38b764] py-2.5 text-[10px] text-[#100c26]"
+      >
+        {t(lang, "updateBtn")} · {updateVersion}
+      </button>
+    </div>
   );
 }
 
@@ -1075,8 +1125,11 @@ export function App() {
   }, []);
 
   // Comprobación de actualización: consulta /version.json del
-  // mismo dominio sin caché al abrir, cada 5 min y al volver a
-  // primer plano. Solo avisa si la versión desplegada es mayor
+  // mismo dominio sin caché al abrir (con reintentos cortos),
+  // cada 5 min, al volver a primer plano, al restaurarse desde
+  // bfcache (pageshow) y al recuperar red (online). El banner se
+  // renderiza también sobre login/carga, no solo en el juego.
+  // Solo avisa si la versión desplegada es mayor
   // que la embebida (sin falsos positivos si coinciden) y no se
   // cerró ya en esta sesión. Si el archivo no existe (p. ej. en
   // el Space) no pasa nada.
@@ -1104,18 +1157,33 @@ export function App() {
       }
     };
     void check();
+    // Reintentos cortos al abrir: si la red aún no está lista en
+    // el primer chequeo, el banner no debe esperar 5 minutos.
+    const retries = [2_000, 8_000, 30_000].map((ms) =>
+      window.setTimeout(() => void check(), ms),
+    );
     const timer = window.setInterval(() => void check(), 5 * 60_000);
     const onVis = () => {
       if (document.visibilityState === "visible") void check();
     };
     const onFocus = () => void check();
+    // pageshow: restauración desde bfcache en el teléfono (la
+    // página vuelve sin recargar y sin disparar focus/visibility
+    // en algunos navegadores). online: al recuperar la red.
+    const onPageShow = () => void check();
+    const onOnline = () => void check();
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("online", onOnline);
     return () => {
       cancelled = true;
+      retries.forEach((id) => window.clearTimeout(id));
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("online", onOnline);
     };
   }, []);
 
@@ -1173,8 +1241,14 @@ export function App() {
       setAssigning(orc.id);
       return;
     }
+    // Tocar a un orco de break lo manda a trabajar otra vez
+    // (orden del usuario 2026-12-21), con su bajada de felicidad.
+    if (orcOnBreak(orc)) {
+      update((s) => wakeOrc(s, orc.id, Date.now()), { sfx: "assign" });
+      return;
+    }
     setSheet({ kind: "orc", id: orc.id });
-  }, []);
+  }, [update]);
 
   if (!bookLoaded) {
     return (
@@ -1190,7 +1264,11 @@ export function App() {
   // que entra, sin perderse).
   if (!authenticated) {
     return (
-      <LoginGate
+      <>
+        {updateVersion && (
+          <UpdateBanner lang={lang} updateVersion={updateVersion} onUpdate={onUpdateGame} onDismiss={onDismissUpdate} />
+        )}
+        <LoginGate
         lang={lang}
         onLang={(code) => updateSettings({ lang: code })}
         checking={authState.checking}
@@ -1206,18 +1284,22 @@ export function App() {
         onCode={setPrivyCode}
         onSendCode={onSendPrivyCode}
         onVerifyCode={onVerifyPrivyCode}
-        onChangeEmail={() => {
-          setPrivyStep("email");
-          setPrivyCode("");
-          setPrivyError(null);
-        }}
-      />
+          onChangeEmail={() => {
+            setPrivyStep("email");
+            setPrivyCode("");
+            setPrivyError(null);
+          }}
+        />
+      </>
     );
   }
 
   if (!game) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
+        {updateVersion && (
+          <UpdateBanner lang={lang} updateVersion={updateVersion} onUpdate={onUpdateGame} onDismiss={onDismissUpdate} />
+        )}
         <p className="font-pixel px-blink text-xs text-[#a7f070]">{t(lang, "loading")}</p>
       </div>
     );
@@ -1264,7 +1346,7 @@ export function App() {
     ? game.orcs.reduce((a, o) => a + (o.maxHealth > 0 ? (o.health / o.maxHealth) * 100 : 100), 0) / game.orcs.length
     : 100;
   const hudHidden = settings.hudHidden === true;
-  // Anuncios vigentes (3 días) y sin leer para la insignia.
+  // Anuncios vigentes (24 horas) y sin leer para la insignia.
   const newsUnread = visibleNews(now).filter(
     (entry) => newsTimestamp(entry) > newsReadAt,
   ).length;
@@ -1408,39 +1490,7 @@ export function App() {
       </header>
 
       {updateVersion && (
-        <div
-          role="alert"
-          className="px-frame px-rise fixed left-1/2 top-16 z-50 w-[min(92vw,480px)] -translate-x-1/2 bg-[#1e1845] px-3 py-2.5"
-          style={{ ["--frame" as string]: "#ffcd75" }}
-        >
-          <div className="flex items-start gap-2.5">
-            <PxIcon name="megafono" size={26} />
-            <div className="min-w-0 flex-1">
-              <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
-                {pxText(t(lang, "updateAvailable").toUpperCase())}
-              </p>
-              <p className="mt-0.5 text-lg leading-5 text-[#e6defc]">
-                {t(lang, "updateBody", { new: updateVersion, current: GAME_VERSION })}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onDismissUpdate}
-              aria-label={t(lang, "updateDismissAria")}
-              className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1.5 text-[9px] text-white"
-            >
-              X
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={onUpdateGame}
-            aria-label={t(lang, "updateBtn")}
-            className="px-btn font-pixel px-blink mt-2 w-full bg-[#38b764] py-2.5 text-[10px] text-[#100c26]"
-          >
-            {t(lang, "updateBtn")} · {updateVersion}
-          </button>
-        </div>
+        <UpdateBanner lang={lang} updateVersion={updateVersion} onUpdate={onUpdateGame} onDismiss={onDismissUpdate} />
       )}
 
       {/* Refugio: corte lateral de la cueva, salas grandes decoradas */}
@@ -1784,6 +1834,13 @@ export function App() {
               onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
               onUseItem={(itemId) => update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" })}
+              onBreak={() => update((s) => {
+                const target = s.orcs.find((o) => o.id === sheet.id);
+                return target
+                  ? startBreak(s, target, Date.now(), true)
+                  : { ok: false, msg: "Orco no encontrado." };
+              }, { sfx: "assign" })}
+              onWake={() => update((s) => wakeOrc(s, sheet.id, Date.now()), { sfx: "assign" })}
               onBanish={() => {
                 update((s) => banishOrc(s, sheet.id, Date.now()), { sfx: "demolish" });
                 if (assigning === sheet.id) setAssigning(null);
@@ -2261,8 +2318,107 @@ function BuildSheet({
   );
 }
 
+const fmtEta = (seconds: number) => {
+  if (!Number.isFinite(seconds)) return "—";
+  const total = Math.max(0, Math.ceil(seconds));
+  if (total < 60) return `${total}s`;
+  const m = Math.ceil(total / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+};
+
+/** Detalle bajo la fila de un orco (2026-12-21): vida con barra,
+ *  equipo (tribu), velocidad/progreso/cansancio (sala) o tiempo
+ *  de curación hasta el 100% (enfermería). */
+function OrcDetail({
+  game, lang, orc, context,
+}: {
+  game: GameState;
+  lang: Lang;
+  orc: Orc;
+  context: "tribe" | "room" | "heal";
+}) {
+  const now = Date.now();
+  const room = orc.room !== null ? game.cells[orc.room] : null;
+  const healthPct = orc.maxHealth > 0
+    ? Math.round((orc.health / orc.maxHealth) * 100)
+    : 100;
+  const equipped = Object.values(orc.equip)
+    .filter((id): id is string => Boolean(id))
+    .map((id) => SHOP.find((i) => i.id === id))
+    .filter((i): i is NonNullable<typeof i> => Boolean(i));
+  const stat = room ? ROOMS[room.type].stat : null;
+  const speed = stat ? workSpeedFactor(orc, stat) : null;
+  const cycle = room ? workCycleSec(orc, room.type) : null;
+  const progressPct = Math.round((orc.workProgress ?? 0) * 100);
+  const eta70 = context === "heal" ? healEtaSec(game, orc, 0.7, now) : Infinity;
+  const eta100 = context === "heal" ? healEtaSec(game, orc, 1, now) : Infinity;
+  const healRate = orc.medical === "recovering" && orc.room !== null
+    ? infirmaryHealPerMin(game, orc.room, now)
+    : medicSelfHealPerMin(orc);
+  return (
+    <div className="mt-1.5 space-y-1">
+      <div className="flex items-center gap-2">
+        <PxIcon name="corazon" size={14} />
+        <div className="min-w-0 flex-1">
+          <Bar value={orc.health} max={orc.maxHealth} color={healthPct <= 25 ? "#e04a4a" : "#38b764"} />
+        </div>
+        <span className="shrink-0 text-base leading-4 text-[#cdbcf5]">
+          {healthPct}% · {Math.floor(orc.health)}/{orc.maxHealth}
+        </span>
+      </div>
+      {context === "tribe" && (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-base leading-4 text-[#cdbcf5]">
+          <span>{t(lang, "equipped")}</span>
+          {equipped.length === 0 ? (
+            <span className="text-[#8fa3c9]">{t(lang, "noGear")}</span>
+          ) : equipped.map((item) => (
+            <span key={item.id} className="flex items-center gap-1 text-[#ffcd75]">
+              <PxIcon name={item.icon} size={14} />
+              {shopName(lang, item.id)}
+            </span>
+          ))}
+        </p>
+      )}
+      {context === "room" && speed !== null && cycle !== null && !orc.down && !orc.medical && (
+        <>
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <Bar value={orc.workProgress ?? 0} max={1} color="#41a6f6" />
+            </div>
+            <span className="shrink-0 text-base leading-4 text-[#cdbcf5]">
+              {t(lang, "speedLine", {
+                speed: speed.toFixed(2), cycle: fmtEta(cycle), pct: progressPct,
+              })}
+            </span>
+          </div>
+          <p className="text-base leading-4 text-[#8fa3c9]">
+            {t(lang, "fatigue")} {Math.round(orc.fatigue ?? 0)}%
+            {orcOnBreak(orc) && orc.breakUntil != null && (
+              <> · {t(lang, "breakLeft", { time: fmtCountdown((orc.breakUntil - now) / 1000) })}</>
+            )}
+          </p>
+        </>
+      )}
+      {context === "heal" && !orc.down && (
+        <p className="text-base leading-4 text-[#7bf0a0]">
+          {healthPct >= 100
+            ? t(lang, "healEtaFull", { pct: healthPct, eta100: fmtEta(0) })
+            : !Number.isFinite(eta100)
+              ? t(lang, "healPaused", { pct: healthPct })
+              : orc.medical === "recovering" && healthPct < 70
+                ? t(lang, "healEta", {
+                    pct: healthPct, eta70: fmtEta(eta70), eta100: fmtEta(eta100),
+                  })
+                : t(lang, "healEtaFull", { pct: healthPct, eta100: fmtEta(eta100) })}
+          {" · "}{t(lang, "healRate", { rate: healRate.toFixed(1) })}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function OrcRow({
-  game, lang, orc, frame, onTap, action,
+  game, lang, orc, frame, onTap, action, detail,
 }: {
   game: GameState;
   lang: Lang;
@@ -2270,11 +2426,13 @@ function OrcRow({
   frame: number;
   onTap?: () => void;
   action?: React.ReactNode;
+  detail?: "tribe" | "room" | "heal";
 }) {
   const room = orc.room !== null ? game.cells[orc.room] : null;
   const shirt = room ? ROOMS[room.type].frame : "#4a5fc9";
   return (
-    <li className="flex items-center gap-2.5 border-[3px] border-black bg-[#100c26] px-2 py-1.5">
+    <li className="border-[3px] border-black bg-[#100c26] px-2 py-1.5">
+      <div className="flex items-center gap-2.5">
       <button
         type="button"
         onClick={onTap}
@@ -2309,10 +2467,17 @@ function OrcRow({
                 {t(lang, "trainLockedBadge", { time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000) })}
               </span>
             )}
+            {orcOnBreak(orc) && (
+              <span className="font-pixel ml-1.5 bg-[#2b7fd4] px-1 py-px text-[7px] text-white">
+                {t(lang, "onBreakBadge")}
+              </span>
+            )}
           </span>
         </span>
       </button>
       {action}
+      </div>
+      {detail && <OrcDetail game={game} lang={lang} orc={orc} context={detail} />}
     </li>
   );
 }
@@ -2341,7 +2506,7 @@ function RoomSheet({
   const def = ROOMS[room.type];
   const workers = roomWorkers(game, cell);
   const occupants = roomOrcs(game, cell);
-  const presentWorkers = workers.filter((o) => orcArrived(o));
+  const presentWorkers = workers.filter((o) => orcArrived(o) && !orcOnBreak(o));
   const onTheWay = occupants.filter((o) => !orcArrived(o) && !o.down).length;
   const underAttack = roomUnderAttack(game, cell);
   const status = roomStatus(game, cell);
@@ -2573,6 +2738,9 @@ function RoomSheet({
           <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
             {t(lang, "trainReqLine")}
           </p>
+          <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+            {t(lang, "trainXpNote")}
+          </p>
           {workers.length > 0 && (
             <ul className="mt-2 space-y-1.5">
               {workers.map((orc) => {
@@ -2714,114 +2882,159 @@ function RoomSheet({
         </div>
       )}
 
-      {!room.ruined && room.type !== "almacen" && (
-        <>
-          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-            {t(lang, "working", { n: presentWorkers.length, max: MAX_WORKERS })}
-          </h3>
-          {occupants.length === 0 ? (
-            <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyWorking")}</p>
-          ) : (
-            <ul className="space-y-2">
-              {occupants.map((orc) => (
-                <OrcRow
-                  key={orc.id}
-                  game={game}
-                  lang={lang}
-                  orc={orc}
-                  frame={frame}
-                  onTap={() => onOrc(orc.id)}
-                  action={
-                    orc.down ? (
-                      <span className="font-pixel px-blink shrink-0 bg-[#b13e53] px-2 py-2 text-[7px] leading-3 text-white">
-                        {t(lang, "downBadge")}
+      {!room.ruined && room.type !== "almacen" && (() => {
+        // Encabezado según la actividad de la sala (2026-12-21):
+        // enfermería separa CURÁNDOSE (pacientes) de MÉDICOS,
+        // entrenamiento dice ENTRENANDO, biblioteca ESTUDIANDO y
+        // dormitorio DESCANSANDO. Nada de «TRABAJANDO» genérico.
+        const patients = occupants.filter((o) => o.medical);
+        const staff = occupants.filter((o) => !o.medical);
+        const headingKey = room.type === "entrenamiento"
+          ? "trainingHead"
+          : room.type === "biblioteca"
+            ? "studyingHead"
+            : room.type === "dormitorio"
+              ? "restingHead"
+              : "working";
+        const renderOccupant = (orc: Orc, detail: "room" | "heal") => (
+          <OrcRow
+            key={orc.id}
+            game={game}
+            lang={lang}
+            orc={orc}
+            frame={frame}
+            detail={detail}
+            onTap={() => onOrc(orc.id)}
+            action={
+              orc.down ? (
+                <span className="font-pixel px-blink shrink-0 bg-[#b13e53] px-2 py-2 text-[7px] leading-3 text-white">
+                  {t(lang, "downBadge")}
+                </span>
+              ) : orc.medical ? (
+                <span className="font-pixel shrink-0 bg-[#1e8a7d] px-2 py-2 text-[7px] leading-3 text-white">
+                  {t(lang, "patientBadge")}
+                </span>
+              ) : !orcArrived(orc) ? (
+                <span className="font-pixel shrink-0 bg-[#8a6d1e] px-2 py-2 text-[7px] leading-3 text-white">
+                  {t(lang, "onTheWay")}
+                </span>
+              ) : orcLocked(orc, Date.now()) ? (
+                <span className="font-pixel shrink-0 bg-[#8b2fc9] px-2 py-2 text-[7px] leading-3 text-white">
+                  {t(lang, "trainLockedBadge", {
+                    time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000),
+                  })}
+                </span>
+              ) : (
+                <span className="flex shrink-0 gap-1.5">
+                  {isTrainingRoom(room.type) && (
+                    <button
+                      type="button"
+                      disabled={game.resources.oro < trainCostFor(orc, room.type, room.level) || !canTrain(orc, room.type, room.level)}
+                      onClick={() => onAssign(orc.id)}
+                      aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCostFor(orc, room.type, room.level) })}
+                      className="px-btn font-pixel bg-[#8b2fc9] px-2 py-2 text-[8px] text-white"
+                    >
+                      {t(lang, room.type === "biblioteca" ? "studyStart" : "trainStart")}
+                      <span className="mt-0.5 flex justify-center">
+                        <GoldCost amount={trainCostFor(orc, room.type, room.level)} game={game} lang={lang} />
                       </span>
-                    ) : orc.medical ? (
-                      <span className="font-pixel shrink-0 bg-[#1e8a7d] px-2 py-2 text-[7px] leading-3 text-white">
-                        {t(lang, "patientBadge")}
-                      </span>
-                    ) : !orcArrived(orc) ? (
-                      <span className="font-pixel shrink-0 bg-[#8a6d1e] px-2 py-2 text-[7px] leading-3 text-white">
-                        {t(lang, "onTheWay")}
-                      </span>
-                    ) : orcLocked(orc, Date.now()) ? (
-                      <span className="font-pixel shrink-0 bg-[#8b2fc9] px-2 py-2 text-[7px] leading-3 text-white">
-                        {t(lang, "trainLockedBadge", {
-                          time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000),
-                        })}
-                      </span>
-                    ) : (
-                      <span className="flex shrink-0 gap-1.5">
-                        {isTrainingRoom(room.type) && (
-                          <button
-                            type="button"
-                            disabled={game.resources.oro < trainCostFor(orc, room.type, room.level) || !canTrain(orc, room.type, room.level)}
-                            onClick={() => onAssign(orc.id)}
-                            aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCostFor(orc, room.type, room.level) })}
-                            className="px-btn font-pixel bg-[#8b2fc9] px-2 py-2 text-[8px] text-white"
-                          >
-                            {t(lang, room.type === "biblioteca" ? "studyStart" : "trainStart")}
-                            <span className="mt-0.5 flex justify-center">
-                              <GoldCost amount={trainCostFor(orc, room.type, room.level)} game={game} lang={lang} />
-                            </span>
-                          </button>
-                        )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onUnassign(orc.id)}
+                    aria-label={t(lang, "removeFromAria", { name: orc.name, room: roomName(lang, room.type) })}
+                    className="px-btn font-pixel bg-[#b13e53] px-2 py-2 text-[8px] text-white"
+                  >
+                    {t(lang, "remove")}
+                  </button>
+                </span>
+              )
+            }
+          />
+        );
+        return (
+          <>
+            {room.type === "enfermeria" ? (
+              <>
+                <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#7bf0a0]">
+                  {pxText(t(lang, "healing", { n: patients.length }))}
+                </h3>
+                {patients.length === 0 ? (
+                  <p className="text-xl leading-6 text-[#cdbcf5]">{t(lang, "nobodyHealing")}</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {patients.map((orc) => renderOccupant(orc, "heal"))}
+                  </ul>
+                )}
+                <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
+                  {pxText(t(lang, "medics", { n: staff.filter((o) => orcArrived(o)).length, max: MAX_WORKERS }))}
+                </h3>
+                {staff.length === 0 ? (
+                  <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyMedics")}</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {staff.map((orc) => renderOccupant(orc, orc.health < orc.maxHealth ? "heal" : "room"))}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <>
+                <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
+                  {pxText(t(lang, headingKey, { n: presentWorkers.length, max: MAX_WORKERS }))}
+                </h3>
+                {occupants.length === 0 ? (
+                  <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyWorking")}</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {occupants.map((orc) => renderOccupant(orc, "room"))}
+                  </ul>
+                )}
+              </>
+            )}
+            {occupants.length < MAX_WORKERS && idle.length > 0 && (
+              <>
+                <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
+                {isTrainingRoom(room.type) && (
+                  <p className="mb-2 flex items-center gap-1.5 text-lg leading-5 text-[#ffcd75]">
+                    <PxIcon name="oro" size={16} />
+                    {t(lang, "assignTrainHint2", { min: trainDurationMin(room.level) })}
+                  </p>
+                )}
+                <ul className="space-y-2">
+                  {idle.map((orc) => (
+                    <OrcRow
+                      key={orc.id}
+                      game={game}
+                      lang={lang}
+                      orc={orc}
+                      frame={frame}
+                      detail="room"
+                      onTap={() => onOrc(orc.id)}
+                      action={
                         <button
                           type="button"
-                          onClick={() => onUnassign(orc.id)}
-                          aria-label={t(lang, "removeFromAria", { name: orc.name, room: roomName(lang, room.type) })}
-                          className="px-btn font-pixel bg-[#b13e53] px-2 py-2 text-[8px] text-white"
+                          disabled={isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level)}
+                          onClick={() => onAssign(orc.id)}
+                          aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
+                          className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
                         >
-                          {t(lang, "remove")}
+                          {t(lang, "assign")}
                         </button>
-                      </span>
-                    )
-                  }
-                />
-              ))}
-            </ul>
-          )}
-          {occupants.length < MAX_WORKERS && idle.length > 0 && (
-            <>
-              <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
-              {isTrainingRoom(room.type) && (
-                <p className="mb-2 flex items-center gap-1.5 text-lg leading-5 text-[#ffcd75]">
-                  <PxIcon name="oro" size={16} />
-                  {t(lang, "assignTrainHint2", { min: trainDurationMin(room.level) })}
-                </p>
-              )}
-              <ul className="space-y-2">
-                {idle.map((orc) => (
-                  <OrcRow
-                    key={orc.id}
-                    game={game}
-                    lang={lang}
-                    orc={orc}
-                    frame={frame}
-                    onTap={() => onOrc(orc.id)}
-                    action={
-                      <button
-                        type="button"
-                        disabled={isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level)}
-                        onClick={() => onAssign(orc.id)}
-                        aria-label={t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
-                        className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
-                      >
-                        {t(lang, "assign")}
-                      </button>
-                    }
-                  />
-                ))}
-              </ul>
-            </>
-          )}
-          {occupants.length < MAX_WORKERS && idle.length === 0 && (
-            <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, "allAssigned")}
-            </p>
-          )}
-        </>
-      )}
+                      }
+                    />
+                  ))}
+                </ul>
+              </>
+            )}
+            {occupants.length < MAX_WORKERS && idle.length === 0 && (
+              <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
+                {t(lang, "allAssigned")}
+              </p>
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }
@@ -2918,7 +3131,7 @@ function CandidatesList({
 }
 
 function OrcSheet({
-  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion, onUseItem, onBanish,
+  game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion, onUseItem, onBanish, onBreak, onWake,
 }: {
   game: GameState;
   lang: Lang;
@@ -2931,6 +3144,8 @@ function OrcSheet({
   onPotion: () => void;
   onUseItem: (itemId: string) => void;
   onBanish: () => void;
+  onBreak: () => void;
+  onWake: () => void;
 }) {
   const [confirmBanish, setConfirmBanish] = useState(false);
   const [confirmRevive, setConfirmRevive] = useState<string | null>(null);
@@ -2983,6 +3198,35 @@ function OrcSheet({
             </p>
             <Bar value={orc.xp} max={xpForLevel(orc.level)} color="#41a6f6" />
           </div>
+          <div className="mt-1.5">
+            <p className="flex justify-between text-lg leading-5">
+              <span className="text-[#cdbcf5]">{t(lang, "fatigue")}</span>
+              <span>{Math.round(orc.fatigue ?? 0)}%</span>
+            </p>
+            <Bar value={orc.fatigue ?? 0} max={100} color={(orc.fatigue ?? 0) >= 80 ? "#e04a4a" : "#f2760a"} />
+          </div>
+          {room && ROOMS[room.type].stat && !orc.down && !orc.medical && (
+            <div className="mt-1.5">
+              <p className="flex justify-between text-lg leading-5">
+                <span className="text-[#cdbcf5]">{t(lang, "workProgress")}</span>
+                <span>
+                  {t(lang, "speedLine", {
+                    speed: workSpeedFactor(orc, ROOMS[room.type].stat!).toFixed(2),
+                    cycle: fmtEta(workCycleSec(orc, room.type)),
+                    pct: Math.round((orc.workProgress ?? 0) * 100),
+                  })}
+                </span>
+              </p>
+              <Bar value={orc.workProgress ?? 0} max={1} color="#41a6f6" />
+              <p className="mt-0.5 text-base leading-4 text-[#8fa3c9]">
+                {t(lang, "speedDetail", {
+                  skill: (((0.5 + 0.05 * effectiveStat(orc, ROOMS[room.type].stat!)) / 0.75) * efficiencyFactor(orc)).toFixed(2),
+                  health: healthFactor(orc).toFixed(2),
+                  fatigue: fatigueFactor(orc).toFixed(2),
+                })}
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -3086,8 +3330,36 @@ function OrcSheet({
               pct: Math.round(RECOVER_HEALTH_FRAC * 100),
             })}
           </p>
+          <OrcDetail game={game} lang={lang} orc={orc} context="heal" />
         </div>
       )}
+
+      {orcOnBreak(orc) ? (
+        <div className="mt-4">
+          <p className="text-center text-xl leading-6 text-[#5ce1ff]">
+            {orc.breakUntil != null
+              ? t(lang, "breakLeft", { time: fmtCountdown((orc.breakUntil - Date.now()) / 1000) })
+              : t(lang, "onBreakBadge")}
+          </p>
+          <button
+            type="button"
+            onClick={onWake}
+            aria-label={t(lang, "wakeBtnAria", { name: orc.name, n: WAKE_HAPPINESS_PENALTY })}
+            className="px-btn font-pixel mt-2 w-full bg-[#f2760a] py-3 text-[10px] text-[#100c26]"
+          >
+            {pxText(t(lang, "wakeBtn", { n: WAKE_HAPPINESS_PENALTY }))}
+          </button>
+        </div>
+      ) : room && !room.ruined && room.type !== "dormitorio" && !orc.down && !orc.medical && !orcLocked(orc, Date.now()) ? (
+        <button
+          type="button"
+          onClick={onBreak}
+          aria-label={t(lang, "breakBtnAria", { name: orc.name })}
+          className="px-btn font-pixel mt-4 w-full bg-[#2b7fd4] py-3 text-[10px] text-white"
+        >
+          {t(lang, "breakBtn")}
+        </button>
+      ) : null}
 
       {room && isTrainingRoom(room.type) && !orc.down && !orc.medical && (
         <div className="mt-3">
@@ -3358,15 +3630,21 @@ function OrcosSheet({
   onOrc: (id: number) => void;
 }) {
   const d = derived(game);
-  const sorted = [...game.orcs].sort((a, b) => {
-    if ((a.room === null) !== (b.room === null)) return a.room === null ? -1 : 1;
-    return b.level - a.level;
-  });
+  // Ordenados por nivel de orco, de mayor a menor (2026-12-21);
+  // desempate: XP, luego % de vida, luego nombre.
+  const sorted = [...game.orcs].sort((a, b) =>
+    b.level - a.level ||
+    b.xp - a.xp ||
+    (b.maxHealth > 0 ? b.health / b.maxHealth : 0) -
+      (a.maxHealth > 0 ? a.health / a.maxHealth : 0) ||
+    a.name.localeCompare(b.name),
+  );
   return (
     <div>
-      <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
+      <p className="mb-1 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "tribeSummary", { n: game.orcs.length, cap: d.cap, happiness: Math.round(d.happinessAvg) })}
       </p>
+      <p className="mb-3 text-lg leading-5 text-[#8fa3c9]">{t(lang, "tribeSortHint")}</p>
       <ul className="space-y-2">
         {sorted.map((orc) => (
           <OrcRow
@@ -3375,6 +3653,7 @@ function OrcosSheet({
             lang={lang}
             orc={orc}
             frame={frame}
+            detail="tribe"
             onTap={() => onOrc(orc.id)}
             action={
               orc.room === null ? (
@@ -3826,131 +4105,139 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-21", time: "10:49",
+    title: { es: "v0.102 — Enfermería, tribu y orcos con vida propia", en: "v0.102 — Infirmary, tribe and orcs with a life of their own" },
+    body: {
+      es: "La enfermería ahora dice CURÁNDOSE con barra y tiempo hasta el 100%. Los orcos hablan entre sí, toman breaks y trabajan según su vida y cansancio. La tribu muestra vida y equipo, ordenada por nivel.",
+      en: "The infirmary now says HEALING, with a bar and time to 100%. Orcs chat with each other, take breaks and work according to their health and tiredness. The tribe shows health and gear, sorted by level.",
+    },
+  },
+  {
     date: "2026-12-21", time: "10:17",
     title: { es: "Versión 0.101: aviso de actualización disponible", en: "Version 0.101: update-available notice" },
     body: {
-      es: "El juego ahora tiene número de versión (esta actualización es la 0.101; cada actualización normal sube +0,001 y cada una grande +0,01). Lo ves al final de Configuración: «Versión del juego: 0.101». Si tu teléfono tiene cargada una versión antigua y ya salió una nueva, aparece un banner emergente «¡Actualización disponible!» con la versión nueva y la tuya: toca ACTUALIZAR y el juego guarda tu partida y se recarga ya actualizado, sin perder nada; también puedes cerrar el banner por esa sesión con la X. El aviso se comprueba al abrir, cada 5 minutos y al volver al juego, y no sale si ya estás en la última versión.",
-      en: "The game now has a version number (this update is 0.101; every normal update adds +0.001 and every big one +0.01). You can see it at the end of Settings: \u201cGame version: 0.101\u201d. If your phone is running an old version and a new one is out, a pop-up banner \u201cUpdate available!\u201d appears with the new version and yours: tap UPDATE and the game saves your progress and reloads already updated, losing nothing; you can also dismiss the banner for that session with the X. It checks on open, every 5 minutes and when you return to the game, and never shows if you are already on the latest version.",
+      es: "Versión 0.101: tu versión se ve al final de Configuración. Si sale una nueva, aparece el banner «¡Actualización disponible!» y ACTUALIZAR guarda tu partida y recarga.",
+      en: "Version 0.101: your version shows at the end of Settings. When a new one is out, the “Update available!” banner appears and UPDATE saves your game and reloads.",
     },
   },
   {
     date: "2026-12-21", time: "10:13",
     title: { es: "Misiones de verdad: 5 diarias y 7 semanales, más difíciles según tu nivel · v0.101", en: "Real quests: 5 daily and 7 weekly, harder as your level grows · v0.101" },
     body: {
-      es: "De tu orden: ya no se completan «en cada momento y rápido». 1) MÁS MISIONES: 5 diarias (antes 4) y 7 semanales (antes 3), con reinicio diario 00:00 UTC y semanal el lunes 00:00 UTC, cuenta atrás visible en el panel MISIONES y progreso exacto (actual/meta). Las de una sola vez quedan como estaban. 2) DIFICULTAD SEGÚN TU FORTALEZA: al empezar cada periodo, las metas y recompensas se fijan según tu nivel de jugador, tus orcos y tus salas, y quedan fijas todo el periodo (el panel te dice con qué nivel/orcos/salas se calcularon). Una misión diaria de producción tarda ~30 min en nivel 1 y ~3 horas de producción normal en nivel 26 con 61 orcos (ejemplo: producir 4.950 de comida en el día o 24.800 en la semana, derrotar 15 enemigos hoy y 75 en la semana, 2 jefes NV3 hoy y 8 en la semana). El set diario completo en nivel 26 es ~3 horas equivalentes y el semanal ~14,8 horas repartidas en varios días; en nivel 10, ~2,9 y ~14,5 horas; en nivel 1, ~1 hora y ~2,8 horas para no frustrar al empezar. La tabla completa por tipo y nivel está en /docs. 3) VARIEDAD: 16 tipos (producir comida/agua/energía/minerales/oro, ganar oro con producción+mercado+botín, vender, derrotar enemigos, élites NV2, jefes NV3, entrenar/estudiar, reclutar, construir, mejorar, equipar y curar vida) y nunca se repite el mismo tipo dentro del mismo set. Solo salen tipos completables en tu partida: sin radio no hay reclutar, sin jefes posibles no hay misión de jefe, sin roca libre no hay construir. 4) RECOMPENSA ACORDE: escala con la dificultad sin dominar la economía: valor esperado si completas todo ~279 oro/día en nivel 1 (referencia de la auditoría ~298), ~1.015 en nivel 10 y ~1.650 en nivel 26, una fracción pequeña de lo que ya generan tu botín y tu producción. Reclamar ahora pide confirmación. 5) MIGRACIÓN SIN PÉRDIDAS: tus misiones en curso conservan su meta, recompensa y progreso exactos, lo ya reclamado sigue reclamado, y el set se completa hasta 5/7 con misiones nuevas sin progreso retroactivo ni recompensas duplicadas.",
-      en: "From your order: no more finishing them \u201cevery moment, fast\u201d. 1) MORE QUESTS: 5 daily (was 4) and 7 weekly (was 3), resetting daily at 00:00 UTC and weekly on Monday 00:00 UTC, with a visible countdown in the QUESTS panel and exact progress (current/target). One-time quests stay as they were. 2) DIFFICULTY BY YOUR STRENGTH: when each period starts, targets and rewards are set from your player level, orcs and rooms, and stay fixed all period (the panel shows the level/orcs/rooms they were calculated with). A daily production quest takes ~30 min at level 1 and ~3 hours of normal production at level 26 with 61 orcs (for example: produce 4,950 food today or 24,800 this week, defeat 15 foes today and 75 this week, 2 LV3 bosses today and 8 this week). The full daily set at level 26 is ~3 equivalent hours and the weekly ~14.8 hours spread over several days; at level 10, ~2.9 and ~14.5 hours; at level 1, ~1 hour and ~2.8 hours so starting out is not frustrating. The full table by type and level is in /docs. 3) VARIETY: 16 types (produce food/water/energy/minerals/gold, earn gold from production+market+loot, sell, defeat foes, LV2 elites, LV3 bosses, train/study, recruit, build, upgrade, equip and heal health) and the same type never repeats inside one set. Only completable types appear: no radio means no recruit quest, no possible bosses means no boss quest, no free rock means no build quest. 4) MATCHING REWARDS: they scale with difficulty without dominating the economy: expected value if you clear everything ~279 gold/day at level 1 (audit reference ~298), ~1,015 at level 10 and ~1,650 at level 26, a small fraction of what your loot and production already generate. Claiming now asks for confirmation. 5) LOSSLESS MIGRATION: your quests in progress keep their exact target, reward and progress, claimed stays claimed, and the set is topped up to 5/7 with new quests, with no retroactive progress and no duplicated rewards.",
+      es: "Ahora son 5 misiones diarias y 7 semanales, con metas y recompensas según tu nivel y fortaleza. Ya no se completan en minutos.",
+      en: "Now 5 daily and 7 weekly quests, with targets and rewards scaled to your level and strength. No more finishing them in minutes.",
     },
   },
   {
     date: "2026-12-21", time: "09:55",
     title: { es: "Combate de verdad: nadie duerme ni produce bajo ataque, heridos a la enfermería y golpes que se oyen", en: "Real combat: nobody sleeps or produces under attack, wounded run to the infirmary and hits you can hear" },
     body: {
-      es: "Tus 7 correcciones. 1) DORMITORIO BAJO ATAQUE: los orcos ya no aparecen durmiendo con Zzz mientras les pegan; se levantan y pelean como en cualquier sala, también en las vecinas de un jefe NV3. 2) SALA BAJO ATAQUE NO PRODUCE: mientras el enemigo golpea, la sala (y las vecinas del jefe) deja de producir y de consumir insumos porque los orcos están luchando; los flotantes, la tasa del panel y el detalle al dejar presionado lo muestran, con cartel BAJO ATAQUE en la sala. Al terminar el incidente reanuda. 3) PRODUCCIÓN SOLO AL LLEGAR: un orco no produce hasta que llega físicamente a su puesto; mientras camina por escaleras y pasillos aporta 0 (cartel EN CAMINO en su ficha y en la sala), y al cambiar de sala deja de producir en la anterior al salir. 4) BARRA DE SEÑAL: la barra de la radio ahora es el avance real hasta el próximo candidato (umbral de 900 puntos) con porcentaje y tiempo estimado según el personal presente; si cambias el personal no salta, solo cambia la velocidad, y si se pausa lo dice (lista llena, bajo ataque o sin personal). 5) HERIDOS Y CAÍDOS: si un orco baja al 20% de vida por golpes de enemigo, deja de pelear y corre a la enfermería (si hay una construida, con cupo y energía), se tumba en camilla y vuelve a su sala al llegar al 70% de vida. La enfermería cura según su nivel (6/8/10/12/14 por minuto) más el bono de cada médico presente. Si no hay enfermería disponible, sigue peleando hasta caer: queda tirado en el piso de su sala con cartel CAIDO, sin producir ni contar como trabajador y sin curarse solo, hasta que uses una poción de vida en ese orco desde su ficha o tocándolo, con confirmación: revive con el 15% de vida (30% con la poción mayor) y corre a la enfermería si para entonces existe; si no, queda con poca vida y vulnerable. En un incidente normal no cae la tribu; un jefe NV3 sí puede tumbar orcos. 6) MÚSICA NUEVA: chiptune de cueva rehecho, 8 compases con melodía y armonía coherentes y eco de caverna, sin disonancias ni bucle evidente; la invasión suena tensa pero musical, y el ambiente (viento, goteo, fuego) baja para equilibrarse. Los sliders de música/efectos/ambiente y el silencio general quedan igual. 7) GOLPES AUDIBLES: cada golpe de orco suena según su equipo (hacha, magia, patada, grito o puño) sincronizado con la animación y el daño flotante, con volumen que se ajusta si pelean varios para no saturar; los golpes del enemigo a tus orcos también se oyen, más graves. Umbrales y números en /docs.",
-      en: "Your 7 fixes. 1) DORMITORY UNDER ATTACK: orcs no longer show sleeping with Zzz while being hit; they get up and fight like in any room, including a LV3 boss's neighboring rooms. 2) A ROOM UNDER ATTACK DOES NOT PRODUCE: while the enemy is hitting, the room (and the boss's neighbors) stops producing and consuming inputs because the orcs are fighting; floaters, the panel rate and the long-press detail reflect the stop, with an UNDER ATTACK badge on the room. Production resumes when the incident ends. 3) PRODUCTION ONLY ON ARRIVAL: an orc produces nothing until it physically reaches its post; while walking stairs and corridors it contributes 0 (ON THE WAY badge on its card and in the room), and when switching rooms it stops producing in the old one as it leaves. 4) SIGNAL BAR: the radio bar is now the real progress toward the next candidate (900-point threshold) with a percentage and an estimated time based on the crew present; changing staff never makes it jump, only its speed changes, and if it pauses it says why (list full, under attack, or no crew). 5) WOUNDED AND DOWNED: if enemy hits drop an orc to 20% health, it stops fighting and runs to the infirmary (if one is built, has space and power), lies on a bed and returns to its room at 70% health. The infirmary heals by level (6/8/10/12/14 per minute) plus each present medic's bonus. With no infirmary available it keeps fighting until it falls: it lies on the floor of its room with a DOWN badge, producing nothing, not counting as a worker and not healing on its own, until you use a health potion on that orc from its card or by tapping it, with confirmation: it revives at 15% health (30% with the greater potion) and runs to the infirmary if one exists by then; if not, it stays at low health and vulnerable. A normal incident will not down the tribe; a LV3 boss can. 6) NEW MUSIC: the cave chiptune is redone, 8 bars with a coherent melody and harmony and cavern echo, no dissonance or obvious loop; invasions sound tense but musical, and ambience (wind, drips, fire) is lowered to balance. The music/effects/ambience sliders and master mute stay as they are. 7) AUDIBLE HITS: every orc hit sounds by weapon (axe, magic, kick, shout or fist), synced with the animation and floating damage, with volume that adjusts when several fight so it never saturates; enemy hits on your orcs are audible too, deeper. Thresholds and numbers in /docs.",
+      es: "Bajo ataque nadie duerme ni produce, y solo se produce al llegar al puesto. El herido grave corre a la enfermería; sin enfermería cae y revive con poción. Música nueva y golpes audibles.",
+      en: "Under attack nobody sleeps or produces, and production starts only on arrival. The badly wounded run to the infirmary; with none, they fall and revive with a potion. New music and audible hits.",
     },
   },
   {
     date: "2026-12-21", time: "09:27",
     title: { es: "Cada enemigo se ve y ataca distinto según su nivel", en: "Every enemy looks and attacks differently by level" },
     body: {
-      es: "Aspecto y ataques propios por tipo y nivel. ASPECTO: el NV2 es más grande y oscuro con rasgos extra (incendio con llamas laterales y punta azul, arañas con más enjambre y veneno verde, rata con púas rojas y cicatriz, goblin con parche y pañuelo rojo, murciélago con membranas rojizas y colmillos largos, troll con pinchos y pintura de guerra); el NV3 JEFE es mucho más grande con corona/cuernos, paleta especial, anillo de entrada y piezas de su tipo (núcleo blanco-azul, saco de huevos, jauría detrás, bomba con mecha, mini murciélagos, runas brillantes). ATAQUES: cada 4º golpe es el especial con nombre de su tipo/nivel, con animación, sonido y efecto real, y la banda lo muestra al caer: Incendio Quemadura/Llamarada/Infierno, Arañas Mordida/Veneno/Red que inmoviliza 4 s, Rata Mordida rápida/Embestida/Jauría, Goblin Puñalada/Robo de oro recuperable/Bomba, Murciélago Chillido/Drenaje que se cura/Enjambre, Troll Garrotazo/Golpe sísmico/Terremoto. Los estados se ven en los orcos: red blanca, estrellas de aturdido, tinte verde de veneno y naranja de quemadura. Cada ataque con sus números está en /docs.",
-      en: "Distinct look and attacks per type and level. LOOK: LV2 is bigger and darker with extra traits (fire with side flames and a blue tip, spiders with more swarm and green venom, rat with red spikes and a scar, goblin with eye patch and red bandana, bat with reddish membranes and long fangs, troll with spikes and war paint); the LV3 BOSS is much bigger with crown/horns, a special palette, entrance ring and type-specific pieces (blue-white core, egg sac, pack behind it, lit bomb, mini bats, glowing runes). ATTACKS: every 4th hit is the named special for its type/level, with its own animation, sound and real effect, shown in the banner as it lands: Fire Burn/Flare-up/Inferno, Spiders Bite/Venom/Web that immobilizes for 4 s, Rat Quick bite/Charge/Pack, Goblin Stab/gold Steal you can win back/Bomb, Bat Screech/Drain that heals it/Swarm, Troll Club smash/Seismic slam/Earthquake. Statuses show on orcs: white web, stun stars, green venom tint and orange burn tint. Every attack with its numbers is in /docs.",
+      es: "Cada enemigo tiene aspecto y ataque especial propios en NV1, NV2 y NV3 JEFE. El nombre del ataque sale en la banda de invasión.",
+      en: "Every enemy has its own look and special attack at LV1, LV2 and LV3 BOSS. The attack name shows on the invasion banner.",
     },
   },
   {
     date: "2026-12-21", time: "09:26",
     title: { es: "Enemigos con nivel de dificultad: NV2 élite y NV3 JEFE que daña varias salas", en: "Enemies with difficulty levels: LV2 elite and LV3 BOSS that damages several rooms" },
     body: {
-      es: "Cada enemigo (incendio, arañas, rata, goblin, murciélago y troll) ahora tiene nivel de dificultad según el avance de tu partida. Al principio todo es nivel 1; con 7+ salas u 10+ orcos empieza a salir el NV2 (élite: x2 vida, x1,6 daño, x2 botín, más grande y oscuro con marca roja, hasta ~45% en partida avanzada); y con 12+ salas y 16+ orcos puede salir el NV3 JEFE de cada tipo (hasta ~18%): x4 vida, x2,5 daño, x4 botín, más plazo para matarlo, sprite mucho más grande con corona dorada, aura y ojos brillantes, y sonido propio de rugido y tambores. La banda de invasión y la barra del enemigo muestran el nivel (TROLL NV3 JEFE). El JEFE además ataca en área: cada golpe daña la sala objetivo aunque tenga defensores y también las salas vecinas (izquierda, derecha, arriba y abajo, marcadas en rojo): a los defensores de las vecinas si los hay —que también pueden golpearlo, así que tener las vecinas con orcos es la forma de tumbarlo— o a esas salas si están vacías. Topes por incidente: nivel 1/2 y salas vecinas 40% de la vida de la sala; la sala objetivo de un jefe 70%, así un jefe ignorado puede arruinar una sala ya dañada pero no tumba una sana de un solo incidente. La tabla completa con tiempos de muerte y daño por tipo y nivel está en /docs.",
-      en: "Every enemy (fire, spiders, rat, goblin, bat and troll) now has a difficulty level based on your game's progress. Early on everything is level 1; from 7+ rooms or 10+ orcs the LV2 starts appearing (elite: x2 health, x1.6 damage, x2 loot, bigger and darker with a red mark, up to ~45% in a late game); and from 12+ rooms and 16+ orcs the LV3 BOSS of each type can appear (up to ~18%): x4 health, x2.5 damage, x4 loot, a longer deadline to kill it, a much bigger sprite with a golden crown, aura and glowing eyes, and its own roar-and-drums sound. The invasion banner and the enemy's health bar show the level (TROLL LV3 BOSS). The BOSS also attacks in an area: every hit damages the target room even if it has defenders, plus the neighboring rooms (left, right, up and down, marked in red): their defenders if any — who can also hit it back, so keeping neighbors staffed is how you bring it down — or those rooms themselves if empty. Per-incident caps: level 1/2 and neighboring rooms 40% of the room's health; a boss's target room 70%, so an ignored boss can ruin an already damaged room but cannot take down a healthy one in a single incident. The full table with kill times and damage by type and level is in /docs.",
+      es: "Enemigos NV1, NV2 élite (doble vida y botín) y NV3 JEFE: 4 veces la vida, daño en la sala y las vecinas, y botín x4.",
+      en: "LV1 enemies, LV2 elites (double health and loot) and LV3 BOSSES: 4x health, damage to the room and its neighbors, and 4x loot.",
     },
   },
   {
     date: "2026-12-21", time: "09:24",
     title: { es: "Barra superior sin rectángulos: estadísticas con divisiones sutiles", en: "Top bar without rectangles: stats with subtle dividers" },
     body: {
-      es: "De tu captura: las estadísticas superiores ya no van cada una en su rectángulo grande de color. Ahora es una sola franja integrada al marco del juego: tu retrato y nivel a la izquierda, cada recurso como icono y cantidad en orden (oro, comida, agua, energía, minerales, orcos y vida) separados por divisiones sutiles, y el ojo y el engranaje a la derecha como iconos sin caja. La barrita de capacidad queda como una línea fina bajo cada número. Todo lo demás sigue igual: en pantallas pequeñas solo icono y cantidad, al dejar presionado un recurso se muestra cuánto genera y consume por minuto y por hora y se cierra a los 10 segundos o al tocar otra cosa, el oro sigue en rojo si genera menos de 0,25/min, y el modo ocultar deja solo oro y vida con el mismo estilo limpio.",
-      en: "From your screenshot: the top stats no longer sit each in its own big colored rectangle. It is now a single strip integrated into the game frame: your portrait and level on the left, each resource as icon and amount in order (gold, food, water, energy, minerals, orcs and health) separated by subtle dividers, and the eye and gear on the right as icons without boxes. The capacity bar stays as a thin line under each number. Everything else is unchanged: on small screens only icon and amount, long-pressing a resource shows how much it generates and consumes per minute and per hour and closes after 10 seconds or when you tap anything else, gold still turns red under 0.25/min, and hide mode keeps only gold and health in the same clean style.",
+      es: "La barra superior ya no tiene rectángulos: una franja integrada con divisiones sutiles. El detalle sigue saliendo al dejar presionado.",
+      en: "The top bar has no rectangles now: one integrated strip with subtle dividers. Long-press still shows the detail.",
     },
   },
   {
     date: "2026-12-21", time: "09:05",
     title: { es: "Auditoría corregida: partida por cuenta, offline sin trampas, entrenamiento justo, caja que vale lo que cuesta y más", en: "Audit fixed: save per account, honest offline gains, fair training, a crate worth its price and more" },
     body: {
-      es: "Correcciones de la auditoría completa. 1) PARTIDA POR CUENTA: tu partida queda vinculada a tu cuenta Privy (la actual se conserva entera y se vincula sola al entrar); otra cuenta en el mismo navegador ya no hereda tu partida ni puede cobrar la caja de bienvenida encima: la caja es solo para cuentas recién creadas que entran con un código. Los saldos de referidos no cambian. 2) OFFLINE HONESTO: la producción sin conexión (máx. 3 h al 50%) se limita por los insumos: la forja para al quedarse sin minerales, la cocina produce a la mitad sin agua y sin energía las salas se apagan; el resumen te dice qué se paró y cuándo. Los orcos que trabajan también ganan XP offline al 50% y hambre, sed, salud y felicidad se simulan igual que en línea. 3) TÓNICO DE XP RETIRADO: rompía «XP solo trabajando»; si tenías alguno en el inventario se convierte en 180 de oro por unidad, sin perder valor. 4) ENTRENAMIENTO JUSTO: el coste depende del valor de la habilidad (subir 1→2 cuesta ~15 de oro en sala nivel 1; 19→20 cuesta ~321) y mejorar la sala ahora abarata y acorta la sesión (60/50/42/35/30 min según nivel) en vez de encarecerla. Sigue siendo +1 exacto al azar con las mismas probabilidades y la puerta de nivel. La tabla completa está en /docs. 5) REFERIDOS SIN EMAIL: el panel ya no muestra correos de tus referidos, solo nombre de usuario o identificador enmascarado, y la identidad se toma solo del token verificado. 6) ORO EN ROJO SOLO SI GENERA CASI NADA: el umbral baja de 1/min a 0,25/min, así no está rojo casi toda la partida temprana. 7) BALANCE TEMPRANO: producción un poco más alta y recompensas de misiones más bajas, para que producir importe desde el inicio (un taller con 2 orcos pasa de ~0,73 a ~0,99 oro/min; las misiones bajan de ~469 a ~299 oro/día de valor esperado). 8) PARTIDA AVANZADA: mejoras caras con precio creciente (Decoración de la cueva, Almacén reforzado, Sala de trofeos y Corazón de la montaña) como sumideros de oro tardíos, y el excedente sobre el almacén ya no se pierde en silencio: se convierte en oro al 25% del precio base de mercado, con aviso. 9) CAJA SORPRESA JUSTA: cuesta 390 y su valor esperado pasa de ~166 a ~380; la tabla de premios se ve en la tienda y en /docs (30% equipo +3, 25% 300–600 oro, 20% equipo +2, 15% 3 pociones mayores, 10% recursos grandes). 10) RADIO MÁS LENTA: un orco CAR 5 atrae un candidato cada ~20 min (antes cada ~5), así la lista de 5 tarda ~100 min en llenarse. 11) ENEMIGOS DE VERDAD: pegan más fuerte y escalan más, el combate con defensores dura más y hiere, el botín sube, pero un solo incidente ignorado ya no arruina una sala: el daño a la sala tiene tope del 40% de su vida por ataque y te avisa que mandes defensores antes de que roben. 12) TU NIVEL NUNCA BAJA: demoler salas ya no te quita el nivel alcanzado. 13) FONDOS DE SALA NÍTIDOS: la escena completa ya no se recorta ni se suaviza (pixel art nítido, sin recorte de laterales en pantallas anchas), sobre un telón oscurecido de la misma imagen.",
-      en: "Fixes from the full audit. 1) SAVE PER ACCOUNT: your game is now linked to your Privy account (your current save is kept whole and links itself when you sign in); another account in the same browser no longer inherits your game or collects the welcome box on top of it: the box is only for brand-new accounts joining with a code. Referral balances are unchanged. 2) HONEST OFFLINE: offline production (max 3 h at 50%) is limited by supplies: the forge stops when minerals run out, the kitchen produces at half rate without water, and rooms shut down without energy; the summary tells you what stopped and when. Working orcs also gain XP offline at 50%, and hunger, thirst, health and happiness are simulated as online. 3) XP TONIC REMOVED: it broke “XP only from work”; any you held in inventory converts into 180 gold each, losing no value. 4) FAIR TRAINING: cost depends on the skill's value (raising 1→2 costs ~15 gold in a level 1 room; 19→20 costs ~321) and upgrading the room now makes the session cheaper and shorter (60/50/42/35/30 min by level) instead of dearer. Still exactly +1 at random with the same chances and the level gate. Full table in /docs. 5) REFERRALS WITHOUT EMAIL: the panel no longer shows your referrals' emails, only a username or masked id, and identity comes only from the verified token. 6) RED GOLD ONLY WHEN IT BARELY GENERATES: the threshold drops from 1/min to 0.25/min, so it is not red for most of the early game. 7) EARLY BALANCE: slightly higher production and lower mission rewards, so producing matters from the start (a workshop with 2 orcs goes from ~0.73 to ~0.99 gold/min; missions drop from ~469 to ~299 gold/day expected). 8) LATE GAME: expensive upgrades with rising prices (Cave Decoration, Reinforced Storage, Trophy Room and Heart of the Mountain) as late gold sinks, and excess over storage is no longer lost silently: it converts to gold at 25% of the base market price, with a notice. 9) FAIR MYSTERY CRATE: it costs 390 and its expected value goes from ~166 to ~380; the prize table is visible in the shop and /docs (30% +3 gear, 25% 300–600 gold, 20% +2 gear, 15% 3 greater potions, 10% big resources). 10) SLOWER RADIO: one CHA 5 orc attracts a candidate every ~20 min (was ~5), so the list of 5 takes ~100 min to fill. 11) REAL ENEMIES: they hit harder and scale more, fights with defenders last longer and wound, loot is higher, but one ignored incident no longer ruins a room: room damage is capped at 40% of its health per attack and you are warned to send defenders before they steal. 12) YOUR LEVEL NEVER DROPS: demolishing rooms no longer takes away the level you reached. 13) SHARP ROOM BACKGROUNDS: the full scene is no longer cropped or smoothed (sharp pixel art, no side cropping on wide screens), over a darkened backdrop of the same image.",
+      es: "Partida ligada a tu cuenta, offline limitado por insumos, fuera el tónico de XP, entrenamiento con coste por habilidad y referidos sin email. Caja sorpresa justa y radio más lenta.",
+      en: "Save tied to your account, offline limited by inputs, XP tonic removed, training priced by skill and referrals without email. Fair mystery crate and slower radio.",
     },
   },
   {
     date: "2026-12-21", time: "08:52",
     title: { es: "Salas con fondos completos, ocultar compacto, sin reinicio, detalle al mantener presionado y tienda nueva con más ítems", en: "Full room backgrounds, compact hide mode, no reset, long-press rates and a new shop with more items" },
     body: {
-      es: "De tu reporte con capturas. 1) SALAS REHECHAS: cada sala tiene ahora un fondo completo en pixel art detallado estilo neo-retro 16-bit (13 fondos, uno por tipo, sin texto ni personajes): Cocina con fogón y ollas, Alquimia con alambiques y matraces brillantes, Generador con bobinas y chispas, Dormitorio con literas, Mina con túnel y vagoneta de cristales, Forja incandescente con yunque, Taller con banco de herramientas, Radio con consola y antena, Granja de hongos luminosos, Entrenamiento con pesas y saco, Biblioteca con estanterías, Enfermería con camas y Almacén con cajas y barriles; la roca sin excavar también es nueva. Los orcos animados trabajan encima sobre el suelo libre del fondo, la etiqueta y el nivel se leen igual, la sala vacía se apaga sobre el mismo fondo y la arruinada muestra escombros y grietas. Cada fondo pesa unos 38 KB y solo se descarga el de las salas que tienes. 2) OCULTAR ARREGLADO: ya no hay dos barras enormes casi vacías; quedan solo dos chips compactos en una esquina (oro con su +/min en rojo si genera menos de 1/min y en verde si genera bien, y vida %) más el botón de ojo, y el tablero gana casi todo el alto. 3) SIN REINICIO: fuera el botón REINICIAR PARTIDA de Configuración; la partida no se puede borrar desde la interfaz. 4) ESTADÍSTICAS AL MANTENER PRESIONADO: en pantallas pequeñas cada recurso muestra solo el icono y la cantidad que posees; si dejas presionado un recurso se muestra una tarjeta con cuánto se genera por minuto y por hora, cuánto se consume y el neto, y desaparece a los 10 segundos o al tocar cualquier otra cosa de la pantalla. En pantallas grandes la tasa sigue visible y el mantener presionado funciona igual. 5) TIENDA REORGANIZADA Y CON MÁS ÍTEMS: categorías (Equipo, Consumibles, Recursos, Cajas y Mejoras), buscador, y tarjetas con icono, nombre, efecto exacto, precio y cantidad que ya tienes; comprar pide confirmación mostrando tu saldo resultante. Ítems nuevos con efectos reales: equipo +2 de Suerte y Eficiencia, Escudo de hueso (+1 FUE y +40 de vida máxima), Tambor de guerra (+1 CAR y +10 de felicidad), equipo superior +3 (Hacha de guerra, Cetro arcano, Botas del viento, Manto de jefe), Poción mayor, Tónico de experiencia (+150 XP), Festín de la tribu, Kit de reparación de salas, Antena imán de candidatos, batería de energía, saco de minerales, banquete y barril grandes, Caja de provisiones, Cofre de guerra y mejoras permanentes del refugio (Antorchas eternas, Estandarte del clan y Cristales de luz). Precios auditados contra el mercado: nada comprable en la tienda se puede vender en el mercado por más. La guía /docs trae el catálogo completo con precios en inglés y español.",
-      en: "From your report with screenshots. 1) ROOMS REDONE: every room now has a complete detailed neo-retro 16-bit pixel art background (13 backgrounds, one per type, no text and no characters): Kitchen with stove and pots, Distillery with glowing stills and flasks, Generator with coils and sparks, Dormitory with bunk beds, Mine with tunnel and crystal cart, glowing Forge with anvil, Workshop with tool bench, Radio with console and antenna, glowing Mushroom Farm, Training with weights and punching bag, Library with bookshelves, Infirmary with beds and Storage with crates and barrels; unexcavated rock is new too. The animated orcs work on top over the background's open floor, the label and level read as before, an empty room goes dark over the same background and a ruined one shows rubble and cracks. Each background weighs about 38 KB and only the ones for rooms you own are downloaded. 2) HIDE MODE FIXED: no more two huge nearly-empty bars; only two compact chips in a corner (gold with its +/min in red under 1/min and green when generating well, and health %) plus the eye button, and the board gains almost all the height. 3) NO RESET: the RESET GAME button is gone from Settings; the save cannot be deleted from the interface. 4) LONG-PRESS STATS: on small screens each resource shows only its icon and the amount you own; long-press a resource to see a card with how much is generated per minute and per hour, how much is consumed and the net, and it disappears after 10 seconds or when you tap anything else on screen. On large screens the rate stays visible and long-press works the same. 5) SHOP REORGANIZED WITH MORE ITEMS: categories (Gear, Consumables, Resources, Crates and Upgrades), search, and cards with icon, name, exact effect, price and how many you own; buying asks for confirmation showing your resulting balance. New items with real effects: +2 Luck and Efficiency gear, Bone Shield (+1 STR and +40 max health), War Drum (+1 CHA and +10 happiness), superior +3 gear (War Axe, Arcane Scepter, Wind Boots, Chief's Mantle), Greater Potion, Experience Tonic (+150 XP), Tribe Feast, room Repair Kit, candidate Magnet Antenna, energy battery, mineral sack, large banquet and barrel, Supply Crate, War Chest and permanent shelter upgrades (Eternal Torches, Clan Banner and Light Crystals). Prices audited against the market: nothing buyable in the shop can be sold at the market for more. The /docs guide has the full catalog with prices in English and Spanish.",
+      es: "Salas con fondos pixel completos, ocultar compacto, sin botón de reiniciar y tienda reorganizada con más ítems.",
+      en: "Rooms with full pixel backgrounds, compact hide mode, no reset button and a reorganized shop with more items.",
     },
   },
   {
     date: "2026-12-21", time: "08:18",
     title: { es: "Pantalla completa de verdad, barra ocultable, oro en rojo, anuncios que caducan, XP solo trabajando, entrenamiento por nivel y salas con profundidad", en: "True full-screen board, hideable top bar, red gold, expiring news, XP only from work, level-gated training and rooms with depth" },
     body: {
-      es: "De tu reporte con capturas. 1) PANTALLA: la cuadrícula 7×3 ahora ocupa todo el ancho y alto disponibles en cualquier pantalla, sin márgenes muertos a los lados ni encogerse; las etiquetas de sala (GENERADOR, DORMITORIO, ALQUIMIA…) escalan con el ancho real de cada celda y ya no se cortan a mitad de palabra; y la banda roja de incendio/invasión (y el aviso de asignar orco) va superpuesta sobre el tablero: ya no desplaza ni comprime la cuadrícula cuando aparece. 2) BARRA SUPERIOR OCULTABLE: nuevo botón de ojo arriba a la derecha; al tocarlo se oculta toda la información y quedan solo ORO y VIDA (salud %), el tablero gana ese espacio, y al tocarlo de nuevo vuelve la barra completa. La preferencia se guarda. 3) ORO EN ROJO: si tu generación neta de oro es baja (menos de 1/min), el oro y su tasa se muestran en rojo; en verde cuando genera 1/min o más. Vale en la barra completa y en el modo oculto, y la tasa del oro ahora se ve siempre. 4) ANUNCIOS: el botón ANUNCIOS muestra una insignia con la cantidad de anuncios nuevos sin leer; al abrirlo se marcan leídos y la insignia desaparece. Cada anuncio dura 3 días desde su fecha y hora y luego desaparece solo. 5) XP SOLO TRABAJANDO: un orco solo gana XP (5/min) trabajando en una sala con energía; sin sala asignada, en sala apagada o descansando en el dormitorio gana 0 XP y no sube de nivel. 6) ENTRENAMIENTO POR NIVEL: cada +1 de habilidad exige que el nivel del orco sea mayor que esa habilidad (requerido = habilidad + 1), así no quedan entrenando siempre: un orco nivel 2 solo puede subir una habilidad que esté en 1 (y tras subirla a 2 necesita nivel 3 para seguir), y un orco nivel 1 no entrena nada hasta subir de nivel trabajando. Las habilidades iniciales altas no se reducen, pero no se entrenan hasta que el nivel las supere. Si ninguna habilidad de la sala puede subir, no se manda ni se cobra; si la tirada cae en una bloqueada, se devuelve el oro y se avisa qué nivel hace falta. El panel muestra «requiere nivel X». Y sigue siendo AL AZAR, con probabilidades reajustadas y exactamente +1 por sesión (nunca +2/+3): Entrenamiento nv1 FUE 100%; nv2 FUE 80/AGI 20; nv3 70/20/Eficiencia 10; nv4 60/25/15; nv5 50/30/20. Biblioteca espejo con INT/CAR/SUE. Solo entran en la tirada las habilidades elegibles por nivel, con probabilidades renormalizadas entre ellas. 7) SALAS CON PROFUNDIDAD: cada sala tiene plano lejano en sombra, plano de trabajo con muchos más detalles propios (fogón y cuchillos en Cocina, alambique con burbujas, medidores en Generador, espantapájaros y surcos en Granja, fuelle y lingotes en Forja, velas y pergaminos en Biblioteca, cortina en Enfermería, etiquetas en Almacén…), primer plano con barriles, sacos, cristales, libros o pesas según la sala tapando la base, y luz propia cálida o fría por sala.",
-      en: "From your report with screenshots. 1) SCREEN: the 7×3 grid now fills all the available width and height on every screen, with no dead side margins and no shrinking; room labels (GENERATOR, DORMITORY, DISTILL.…) scale with each cell's real width and are never cut mid-word; and the red fire/invasion banner (and the assign-orc prompt) now overlays the board instead of pushing and squeezing the grid when it appears. 2) HIDEABLE TOP BAR: new eye button at the top right; tap it to hide all the information and keep only GOLD and HEALTH (%), giving the board that space back, and tap it again to bring the full bar back. The preference is saved. 3) RED GOLD: when your net gold generation is low (under 1/min), the gold and its rate show in red; green when it generates 1/min or more. It applies to the full bar and the hidden mode, and the gold rate is now always visible. 4) NEWS: the NEWS button shows a badge with how many new announcements are unread; opening it marks them read and the badge disappears. Each announcement lasts 3 days from its date and time, then disappears on its own. 5) XP ONLY FROM WORK: an orc only gains XP (5/min) while working in a powered room; with no room assigned, in an unpowered room, or resting in the dormitory it gains 0 XP and does not level up. 6) LEVEL-GATED TRAINING: each +1 to a skill requires the orc's level to be above that skill (required = skill + 1), so they cannot train forever: a level 2 orc can only raise a skill sitting at 1 (and after raising it to 2 needs level 3 to continue), and a level 1 orc trains nothing until it levels up working. High starting skills are not reduced, but cannot be trained until the level passes them. If no skill in the room can go up, the orc is not sent and nothing is charged; if the roll lands on a blocked skill, the gold is refunded and the needed level is shown. The panel shows “requires level X”. And it stays RANDOM, with rebalanced chances and exactly +1 per session (never +2/+3): Training lv1 STR 100%; lv2 STR 80/AGI 20; lv3 70/20/Efficiency 10; lv4 60/25/15; lv5 50/30/20. Library mirrors it with INT/CHA/LCK. Only level-eligible skills enter the roll, with chances renormalized among them. 7) ROOMS WITH DEPTH: every room now has a shadowed far plane, a work plane with many more room-specific details (stove and knives in the Kitchen, bubbling still, gauges in the Generator, scarecrow and furrows in the Farm, bellows and ingots in the Forge, candles and scrolls in the Library, curtain in the Infirmary, labels in Storage…), a foreground of barrels, sacks, crystals, books or weights per room overlapping the base, and its own warm or cool light.",
+      es: "Tablero a pantalla completa, barra ocultable, oro en rojo si genera poco, anuncios que caducan y XP solo trabajando.",
+      en: "Full-screen board, hideable top bar, red gold when generation is low, expiring news and XP only from work.",
     },
   },
   {
     date: "2026-12-21", time: "07:27",
     title: { es: "Wallet creada, reclamo de referidos desbloqueado y barra inferior limpia", en: "Wallet creation fixed, referral claim unblocked and a cleaner bottom bar" },
     body: {
-      es: "Tres arreglos de tu reporte. 1) WALLET: la sesión por correo se guardaba en el formato equivocado para el SDK de Privy (token crudo donde él espera JSON), así que su proveedor moría al inicializar y nunca creaba la wallet (privy_sdk_not_ready) ni con el archivo del mismo dominio. Ahora la sesión se espeja en el formato exacto del SDK y se repara sola al abrir el juego, sin volver a iniciar sesión: tu wallet embebida de Base Sepolia se crea en segundo plano y aparece abreviada en tu perfil; mientras tanto el perfil dice la verdad («Sesión activa · wallet pendiente») en vez de «Wallet conectada». 2) RECLAMO DE REFERIDOS: un reclamo anterior sin confirmar bloqueaba el saldo nuevo y el botón no completaba (por reclamar quedaba fijo). Ahora reclamar siempre mueve todo el saldo a tu partida y lo deja en cero, re-confirmando reclamos viejos ya aplicados, sin perder totales: ganado, reclamado y por reclamar se conservan. 3) BARRA INFERIOR: fuera la tira de misión/objetivo del centro; los botones (CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO, INVITAR, ANUNCIOS) quedan con más espacio en todas las pantallas y las misiones siguen en su botón MISIONES.",
-      en: "Three fixes from your report. 1) WALLET: the email session was stored in the wrong format for the Privy SDK (a raw token where it expects JSON), so its provider died while initializing and never created the wallet (privy_sdk_not_ready), even with the same-domain bundle. The session is now mirrored in the SDK's exact format and repairs itself when you open the game, with no need to sign in again: your Base Sepolia embedded wallet is created in the background and shows shortened in your profile; until then the profile tells the truth (“Session active · wallet pending”) instead of “Wallet connected”. 2) REFERRAL CLAIM: an earlier unconfirmed claim was blocking the new balance and the button never completed (the claimable amount stayed stuck). Claiming now always moves the whole balance into your game and leaves it at zero, re-confirming old claims already applied, without losing totals: earned, claimed and claimable are preserved. 3) BOTTOM BAR: the mission/objective strip in the middle is gone; the buttons (BUILD, ORCS, QUESTS, SHOP, MARKET, INVITE, NEWS) get more room on every screen and quests stay under their QUESTS button.",
+      es: "La wallet ya se crea, el reclamo de oro de referidos quedó desbloqueado y la barra inferior va limpia.",
+      en: "Wallet creation works, referral gold claiming is unblocked and the bottom bar is clean.",
     },
   },
   {
     date: "2026-12-20", time: "22:41",
     title: { es: "Wallet sin CDN, pantalla que se adapta, referidos y niveles más lentos", en: "Wallet without CDN, adaptive screen, referrals and slower levels" },
     body: {
-      es: "Cuatro arreglos de esta noche. 1) WALLET: crear tu wallet embebida ya no depende del CDN de jsDelivr (124 módulos en cadena que en el teléfono no llegaban a estar listos ni en 90 s, error privy_sdk_not_ready): el SDK de Privy va ahora en un archivo propio servido desde el dominio del juego, precargado mientras tu código viaja al correo, y tu wallet se muestra abreviada en tu perfil; si algo falla, detalle real y REINTENTAR que remonta de verdad. 2) PANTALLA: el juego se optimiza automáticamente para cada tamaño de pantalla: la barra inferior (CONSTRUIR, ORCOS, MISIONES, TIENDA, MERCADO, INVITAR, ANUNCIOS) y el HUD superior escalan con el ancho disponible, sin etiquetas solapadas ni cortadas en horizontal, vertical, tablet o escritorio, y la tira de objetivo ya no aplasta los botones. 3) INVITAR: el panel ya no puede fallar con blob_conflict al abrirlo (las escrituras del backend reintentan solas) y el almacenamiento de referidos se está migrando a Supabase. 4) NIVELES: subir de nivel de refugio ahora es bastante más lento y progresivo — cada nivel pide más puntos que el anterior (nivel 5: 80 puntos acumulados en vez de 52; nivel 10: 210 en vez de 102; nivel 15: 390 en vez de 152) y excavar pide nivel cada 3 salas (7ª–9ª nivel 2, 10ª–12ª nivel 3, hasta la 19ª–21ª nivel 6). Tu nivel actual se conserva tal cual; solo el siguiente nivel pide los puntos nuevos. Tu partida guardada se vincula a tu cuenta y no se pierde, con copia de respaldo automática.",
-      en: "Four fixes tonight. 1) WALLET: creating your embedded wallet no longer depends on the jsDelivr CDN (124 chained modules that on a phone never became ready within 90 s, privy_sdk_not_ready): the Privy SDK now ships as our own file served from the game's domain, preloaded while your code travels to your inbox, and your wallet shows shortened in your profile; if anything fails, real detail and a RETRY that truly remounts. 2) SCREEN: the game now adapts automatically to every screen size: the bottom bar (BUILD, ORCS, QUESTS, SHOP, MARKET, INVITE, NEWS) and the top HUD scale with the available width, with no overlapping or clipped labels in landscape, portrait, tablet or desktop, and the objective strip no longer crushes the buttons. 3) INVITE: the panel can no longer fail with blob_conflict when opened (backend writes retry on their own) and referral storage is migrating to Supabase. 4) LEVELS: shelter levels are now much slower and progressive — each level needs more points than the previous one (level 5: 80 cumulative points instead of 52; level 10: 210 instead of 102; level 15: 390 instead of 152) and digging asks for a level every 3 rooms (rooms 7–9 level 2, 10–12 level 3, up to 19–21 level 6). Your current level is kept exactly as is; only the next level asks for the new points. Your saved game stays linked to your account and is not lost, with an automatic backup copy.",
+      es: "Wallet sin CDN, pantalla que se adapta a tu teléfono, referidos y subida de nivel más lenta.",
+      en: "Wallet without CDN, screen that adapts to your phone, referrals and slower leveling.",
     },
   },
   {
     date: "2026-12-20", time: "22:10",
     title: { es: "Puerta de login arreglada: formulario al instante", en: "Sign-in gate fixed: form right away" },
     body: {
-      es: "La puerta de inicio se quedaba en «COMPROBANDO TU SESIÓN…» y luego solo mostraba REINTENTAR, sin formulario de correo: esperaba a que el SDK de Privy cargara entero desde el CDN (133 módulos) y en el teléfono el proveedor explotaba antes de mostrar nada. Arreglado de raíz: el formulario de correo aparece al instante, el código se envía y se verifica por la API REST de Privy sin esperar a ningún SDK, y tu sesión guardada se comprueba en segundo plano (si sigue válida, entras solo). Si algo falla, el error se muestra con su detalle real encima del formulario y REINTENTAR vuelve a comprobar la sesión de verdad. La wallet embebida se crea en segundo plano tras entrar, con reintentos y detalle en tu perfil si Privy la rechaza, sin bloquear el juego.",
-      en: "The sign-in gate was stuck on “CHECKING YOUR SESSION…” and then only showed RETRY, with no email form: it waited for the whole Privy SDK to load from the CDN (133 modules) and on the phone the provider crashed before showing anything. Fixed at the root: the email form appears right away, the code is sent and verified through Privy's REST API without waiting for any SDK, and your saved session is checked in the background (if it is still valid, you enter automatically). If anything fails, the error shows with its real detail above the form and RETRY truly re-checks the session. The embedded wallet is created in the background after you enter, with retries and the real detail in your profile if Privy rejects it, without blocking the game.",
+      es: "La puerta de login muestra el formulario al instante, sin esperar a que cargue nada.",
+      en: "The sign-in gate shows the form right away, without waiting for anything to load.",
     },
   },
   {
     date: "2026-12-20", time: "21:47",
     title: { es: "Inicio de sesión obligatorio e invitaciones con referidos", en: "Mandatory sign-in and invite referrals" },
     body: {
-      es: "Ghorzun ahora empieza con tu cuenta Privy: al abrir el juego inicias sesión o te registras solo con tu correo (código de 6 dígitos, sin Google) antes de jugar; tu partida guardada se vincula a tu cuenta y no se pierde, y puedes cerrar sesión en Configuración o en tu perfil. Si la wallet embebida no se crea sola al entrar, el juego la crea explícitamente con reintentos y muestra el detalle real si Privy lo rechaza. Nuevo sistema de invitaciones: cada jugador tiene un código único de 6 caracteres (letras y números) y un link de invitación en el botón INVITAR. Quien entra con tu código recibe una caja de bienvenida aleatoria de 100 a 2.500 de oro y un ítem raro del equipo (hacha de hierro, amuleto de chamán, botas rápidas o collar de jefe), una sola vez por cuenta y sin poder usar tu propio código. Tú ganas el 5% de todo el oro que generen tus referidos (producción de forja/taller, ventas en el mercado, recompensas de misiones/objetivos y botín de enemigos): se acumula en el panel INVITAR, donde ves cada referido con su nombre o correo, su fecha de registro y el oro que te ha generado, y lo cobras con el botón RECLAMAR ORO DE REFERIDOS.",
-      en: "Ghorzun now starts with your Privy account: when you open the game you sign in or register with email only (6-digit code, no Google) before playing; your saved game is linked to your account and is not lost, and you can log out in Settings or your profile. If the embedded wallet does not appear on sign-in, the game creates it explicitly with retries and shows the real detail if Privy rejects it. New invite system: every player gets a unique 6-character code (letters and numbers) and an invite link under the INVITE button. Whoever joins with your code gets a random welcome box of 100–2,500 gold plus a rare gear item (iron axe, shaman amulet, swift boots or chief collar), once per account and never with their own code. You earn 5% of all the gold your referrals generate (forge/workshop production, market sales, quest/objective rewards and enemy loot): it piles up in the INVITE panel, where you see each referral with their name or email, join date and the gold they have earned you, and you collect it with the CLAIM REFERRAL GOLD button.",
+      es: "Inicio de sesión obligatorio con tu correo e invitaciones con referidos: caja de bienvenida y 5% del oro que generen.",
+      en: "Mandatory sign-in with your email and invite referrals: welcome crate plus 5% of the gold they generate.",
     },
   },
   {
     date: "2026-12-20", time: "21:15",
     title: { es: "Wallet Privy arreglada: solo correo", en: "Privy wallet fixed: email only" },
     body: {
-      es: "CONECTAR WALLET fallaba con «Privy no pudo conectar»: el CDN del SDK de Privy cargaba varias copias de React a la vez y el proveedor explotaba al abrir, y su modal tampoco renderizaba desde el CDN. Arreglado: import map que deja una sola copia de React y login con UI propia del juego, solo con correo (Google no es obligatorio ni hace falta activarlo): escribes tu correo en tu perfil, te llega un código, lo verificas aquí mismo y Privy crea tu wallet embebida en Base Sepolia. Verificado contra la API real de Privy. Si algo falla, el panel ahora muestra el detalle real del error (código/mensaje) para diagnosticarlo sin adivinar.",
-      en: "CONNECT WALLET was failing with “Privy could not connect”: the Privy SDK CDN was loading several copies of React at once, the provider crashed on open, and its modal would not render from the CDN either. Fixed with an import map that keeps a single React copy plus sign-in with the game's own UI, email only (Google is not required and does not need enabling): type your email in your profile, get a code, verify it right here, and Privy creates your embedded wallet on Base Sepolia. Verified against Privy's real API. If anything fails, the panel now shows the real error detail (code/message) so it can be diagnosed without guessing.",
+      es: "Wallet Privy arreglada: entras solo con tu correo y código, sin Google.",
+      en: "Privy wallet fixed: you sign in with just your email and a code, no Google.",
     },
   },
   {
     date: "2026-12-20", time: "20:52",
     title: { es: "Ghorzun y wallet Privy", en: "Ghorzun and Privy wallet" },
     body: {
-      es: "El juego se renombra a GHORZUN en todas partes (tu partida guardada no cambia). Nueva wallet con Privy: botón CONECTAR WALLET en tu perfil y en Configuración para iniciar sesión con tu correo; Privy crea tu wallet embebida en Base Sepolia (testnet), con la partida y tu nombre de usuario vinculados a la wallet y sesión persistente. Sin minteo, sin transacciones y sin tocar la economía del juego; se juega igual sin conectar.",
-      en: "The game is renamed to GHORZUN everywhere (your saved game is unchanged). New Privy wallet: a CONNECT WALLET button in your profile and in Settings to sign in with your email; Privy creates your embedded wallet on Base Sepolia testnet, with your save and username linked to the wallet and a persistent session. No minting, no transactions, and the game economy is untouched; it plays the same without connecting.",
+      es: "El juego se llama Ghorzun y tu wallet embebida de Base Sepolia se crea al entrar.",
+      en: "The game is called Ghorzun and your Base Sepolia embedded wallet is created when you sign in.",
     },
   },
   {
     date: "2026-12-20", time: "19:40",
     title: { es: "Balance y salas con vida", en: "Balance and rooms with health" },
     body: {
-      es: "El Almacén suma +50 de almacenamiento por nivel. La radio admite máximo 5 candidatos en espera. Producción de todas las salas -20% y precios +30% (construir, mejorar, tienda y entrenamiento; la venta en el mercado no cambia). Excavar pide nivel de usuario creciente: hasta 6 salas sin requisito, la 7ª pide nivel 2, la 8ª nivel 3 y así. Enemigos con +15% de vida y +20% de daño. Cada sala tiene vida según su nivel: si un enemigo ataca una sala sin orcos defensores, cada golpe baja la vida de la sala y puede arruinarla; reconstruirla cuesta oro según su nivel (50/100/175/275/400) desde su panel, y una sala dañada se puede reparar. Un orco solo empieza a pegarle al enemigo cuando entra físicamente a la sala, nunca desde fuera.",
-      en: "Storage adds +50 storage per level. The radio holds at most 5 waiting candidates. All room production -20% and prices +30% (building, upgrading, shop and training; market selling is unchanged). Digging requires a growing user level: up to 6 rooms with no extra requirement, the 7th needs level 2, the 8th level 3, and so on. Enemies have +15% health and +20% damage. Every room has health by level: if an enemy attacks a room with no orc defenders inside, each hit lowers the room's health and can ruin it; rebuilding costs gold by level (50/100/175/275/400) from its panel, and a damaged room can be repaired. An orc only starts hitting the enemy once it has physically entered the room, never from outside.",
+      es: "Balance ajustado y salas con vida propia: un enemigo sin defensores las daña.",
+      en: "Balance tuned and rooms have their own health: an enemy with no defenders damages them.",
     },
   },
   {
@@ -4027,11 +4314,12 @@ const NEWS: NewsEntry[] = [
   },
 ];
 
-// Cada anuncio vive 3 días desde su fecha/hora y luego desaparece
-// solo de la lista. La insignia de ANUNCIOS cuenta los vigentes
+// Cada anuncio vive 24 horas desde su fecha/hora y luego
+// desaparece solo de la lista (orden del usuario 2026-12-21:
+// anuncios cortos, máximo 3-4 líneas con lo esencial). La insignia de ANUNCIOS cuenta los vigentes
 // publicados después de la última vez que se abrió el panel
 // (instante guardado en localStorage; abrirlo marca todo leído).
-const NEWS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const NEWS_TTL_MS = 24 * 60 * 60 * 1000;
 const NEWS_READ_KEY = "ghorzun-news-read-at";
 
 function newsTimestamp(entry: NewsEntry): number {
