@@ -36,6 +36,8 @@ import {
   enemyName, missionText, objectiveText, resourceName, roomDesc, roomName,
   shopDesc, shopName, statCode, statName, type Lang,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/i18n.ts";
+// @ts-expect-error ruta absoluta al cliente del Space
+import { PRIVY_IMPORT_MAP } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/privy-config.ts";
 
 const HOME = "/home/hatch";
 const SPACE_SRC = join(HOME, "workspace/ts-spaces/orc-shelter/client/src");
@@ -278,6 +280,12 @@ createRoot(rootEl).render(
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" href="${favicon}" />
     <title>Ghorzun</title>
+    <!-- Privy SDK (CDN jsDelivr): su cierre +esm arrastra varias copias
+         duplicadas de React/react-dom; este import map (antes de
+         cualquier módulo) las unifica en 19.3.1, si no PrivyProvider
+         explota al renderizar y el login muere. Fuente única:
+         PRIVY_IMPORT_MAP en privy-config.ts. -->
+    <script type="importmap">${JSON.stringify(PRIVY_IMPORT_MAP)}</script>
     <style>${css}</style>
   </head>
   <body>
@@ -717,19 +725,21 @@ function docsBody(lang: Lang): string {
   ];
   const privySec = sec("privy", T(lang, "Privy wallet (Base Sepolia testnet)", "Wallet Privy (Base Sepolia, testnet)"), [
     p(T(lang,
-      "Ghorzun uses <b>Privy</b> embedded wallets on <b>Base Sepolia</b> (testnet, chainId 84532). Privy is a wallet with email/Google login: no seed phrase and no browser extension — signing in creates your embedded wallet automatically.",
-      "Ghorzun usa wallets embebidas de <b>Privy</b> en <b>Base Sepolia</b> (testnet, chainId 84532). Privy es una wallet con inicio de sesión por correo/Google: sin frase semilla y sin extensión del navegador; al iniciar sesión tu wallet embebida se crea automáticamente.")),
+      "Ghorzun uses <b>Privy</b> embedded wallets on <b>Base Sepolia</b> (testnet, chainId 84532). Privy is a wallet with <b>email-only</b> login (Google is not required): no seed phrase and no browser extension — you enter your email, Privy sends you a one-time code, and signing in creates your embedded wallet automatically.",
+      "Ghorzun usa wallets embebidas de <b>Privy</b> en <b>Base Sepolia</b> (testnet, chainId 84532). Privy es una wallet con inicio de sesión <b>solo con correo</b> (Google no es obligatorio): sin frase semilla y sin extensión del navegador; pones tu correo, Privy te envía un código de un solo uso y al iniciar sesión tu wallet embebida se crea automáticamente.")),
     ul([
-      T(lang, "<b>Where:</b> the CONNECT WALLET button in your player profile (avatar, top left) and in Settings (gear).",
-        "<b>Dónde:</b> el botón CONECTAR WALLET en tu perfil de jugador (avatar, arriba a la izquierda) y en Configuración (engranaje)."),
-      T(lang, "<b>What it does in this trial:</b> email/Google login, embedded wallet address and a persistent session. Your save and username are linked to the wallet, and the profile shows the shortened address and the network (Base Sepolia). DISCONNECT closes the Privy session without leaving the game.",
-        "<b>Qué hace en esta prueba:</b> inicio de sesión con correo/Google, dirección de wallet embebida y sesión persistente. Tu partida y tu nombre de usuario se vinculan a la wallet, y el perfil muestra la dirección abreviada y la red (Base Sepolia). DESCONECTAR cierra la sesión de Privy sin salir del juego."),
+      T(lang, "<b>Where:</b> the Privy wallet panel in your player profile (avatar, top left) and in Settings (gear): type your email, tap SEND CODE, then type the 6-digit code from your inbox and tap VERIFY AND CONNECT.",
+        "<b>Dónde:</b> el panel de wallet Privy en tu perfil de jugador (avatar, arriba a la izquierda) y en Configuración (engranaje): escribe tu correo, toca ENVIAR CÓDIGO, luego escribe el código de 6 dígitos de tu bandeja y toca VERIFICAR Y CONECTAR."),
+      T(lang, "<b>What it does in this trial:</b> email login, embedded wallet address and a persistent session. Your save and username are linked to the wallet, and the profile shows the shortened address and the network (Base Sepolia). DISCONNECT closes the Privy session without leaving the game.",
+        "<b>Qué hace en esta prueba:</b> inicio de sesión con correo, dirección de wallet embebida y sesión persistente. Tu partida y tu nombre de usuario se vinculan a la wallet, y el perfil muestra la dirección abreviada y la red (Base Sepolia). DESCONECTAR cierra la sesión de Privy sin salir del juego."),
       T(lang, "<b>What it does not do:</b> no minting, no transactions, no purchases. Gold, resources and production stay exactly as they are — the game economy is untouched, and testnet assets have no real value.",
         "<b>Qué no hace:</b> sin minteo, sin transacciones, sin compras. El oro, los recursos y la producción quedan exactamente igual: la economía del juego no se toca, y los activos de testnet no tienen valor real."),
       T(lang, "<b>Optional:</b> the game plays exactly the same without connecting.",
         "<b>Opcional:</b> el juego se juega exactamente igual sin conectar."),
-      T(lang, "<b>Under the hood:</b> the official Privy SDK (@privy-io/react-auth) is not packed into the game file. Measured on 2026-12-20, its main module on the jsDelivr CDN (v3.54.0, +esm) is 391,550 bytes and the main modules it pulls in (js-sdk-core, viem, react-dom, headlessui, jose…) add up to ~1.35 MB uncompressed, which would take the single-file game from ~0.56 MB to ~1.9 MB. It loads on demand from jsDelivr, pinned to version 3.54.0, only when you open your profile or Settings and tap connect — so the game itself stays light and plays the same without Privy.",
-        "<b>Por dentro:</b> el SDK oficial de Privy (@privy-io/react-auth) no va empaquetado en el archivo del juego. Medido el 2026-12-20, su módulo principal en el CDN jsDelivr (v3.54.0, +esm) pesa 391.550 bytes y los módulos principales que arrastra (js-sdk-core, viem, react-dom, headlessui, jose…) suman ~1,35 MB sin comprimir, lo que llevaría el juego de un solo archivo de ~0,56 MB a ~1,9 MB. Se carga bajo demanda desde jsDelivr, fijado a la versión 3.54.0, solo cuando abres tu perfil o Configuración y tocas conectar: así el juego sigue ligero y se juega igual sin Privy."),
+      T(lang, "<b>Under the hood:</b> the official Privy SDK (@privy-io/react-auth) is not packed into the game file. Measured on 2026-12-20, its full module closure on the jsDelivr CDN (v3.54.0, +esm) is 133 modules and 3,877,971 bytes uncompressed (~3.66 MB once duplicate React copies are unified, see below), so packing it in would multiply the single-file game several times over. It loads on demand from jsDelivr, pinned to version 3.54.0, only when you open your profile or Settings and tap connect — so the game itself stays light and plays the same without Privy.",
+        "<b>Por dentro:</b> el SDK oficial de Privy (@privy-io/react-auth) no va empaquetado en el archivo del juego. Medido el 2026-12-20, su cierre completo de módulos en el CDN jsDelivr (v3.54.0, +esm) son 133 módulos y 3.877.971 bytes sin comprimir (~3,66 MB una vez unificadas las copias duplicadas de React, ver abajo), así que empaquetarlo multiplicaría el juego de un solo archivo varias veces. Se carga bajo demanda desde jsDelivr, fijado a la versión 3.54.0, solo cuando abres tu perfil o Configuración y tocas conectar: así el juego sigue ligero y se juega igual sin Privy."),
+      T(lang, "<b>Fixed on 2026-12-20:</b> CONNECT WALLET failed with “Privy could not connect” because jsDelivr's +esm bundles resolve each package's peer dependencies separately, so the SDK closure loaded six extra copies of React (18.2.0–19.2.4) besides Privy's 19.3.1, and the provider crashed while rendering before ever becoming ready; Privy's own login modal also would not render from the CDN (its lazy screens bundle their own internal context and stay empty). The page now carries an import map that redirects every duplicate React/react-dom URL to the single 19.3.1 copy, and sign-in uses the game's own email-code UI (headless Privy) instead of their modal. Bundling the SDK into the game was measured and rejected: its npm tree exceeds the package-approval limit (615 new packages on v2.25.0) with unresolvable transitive version conflicts on v3.54.0. Verified in a browser from the game's origin against Privy's real API: the provider initializes, sending a code answers 200, and a wrong code returns invalid_credentials. If connecting ever fails again, the panel shows the real error detail (Privy code/message) instead of a generic message.",
+        "<b>Arreglado el 2026-12-20:</b> CONECTAR WALLET fallaba con «Privy no pudo conectar» porque los bundles +esm de jsDelivr resuelven las dependencias peer de cada paquete por separado, así que el cierre del SDK cargaba seis copias extra de React (18.2.0–19.2.4) además de la 19.3.1 de Privy, y el proveedor explotaba al renderizar sin llegar nunca a estar listo; el modal de login de Privy tampoco renderizaba desde el CDN (sus pantallas diferidas empaquetan su propio contexto interno y quedan vacías). La página lleva ahora un import map que redirige cada URL duplicada de React/react-dom a la única copia 19.3.1, y el inicio de sesión usa la UI propia del juego de correo + código (Privy headless) en vez de su modal. Empaquetar el SDK en el juego se midió y se descartó: su árbol npm supera el límite de aprobación de paquetes (615 paquetes nuevos en v2.25.0) con conflictos de versiones transitivas sin resolver en v3.54.0. Verificado en navegador desde el origen del juego contra la API real de Privy: el proveedor inicializa, enviar un código responde 200 y un código erróneo devuelve invalid_credentials. Si conectar volviera a fallar, el panel muestra el detalle real del error (código/mensaje de Privy) en vez de un mensaje genérico."),
     ]),
   ].join(""));
 

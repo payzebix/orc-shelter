@@ -47,8 +47,8 @@ type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
 import {
-  connectPrivy, disconnectPrivy, isPrivyConfigured, preloadPrivy,
-  shortAddress, storedPrivySession, type PrivySession,
+  disconnectPrivy, isPrivyConfigured, preloadPrivy, sendPrivyCode,
+  shortAddress, storedPrivySession, verifyPrivyCode, type PrivySession,
 } from "./game/privy";
 import { PRIVY_NETWORK_NAME } from "./game/privy-config";
 
@@ -125,7 +125,11 @@ export function App() {
     () => storedPrivySession(),
   );
   const [privyBusy, setPrivyBusy] = useState(false);
-  const [privyError, setPrivyError] = useState(false);
+  const [privyError, setPrivyError] = useState<string | null>(null);
+  // Login headless por correo: paso correo -> código, UI del juego.
+  const [privyStep, setPrivyStep] = useState<"email" | "code">("email");
+  const [privyEmail, setPrivyEmail] = useState("");
+  const [privyCode, setPrivyCode] = useState("");
   const initialSettingsRef = useRef<{ settings: Settings; stored: boolean } | null>(null);
   if (!initialSettingsRef.current) initialSettingsRef.current = loadSettings();
   const [settings, setSettingsState] = useState<Settings>(initialSettingsRef.current.settings);
@@ -163,22 +167,56 @@ export function App() {
     setGame({ ...g });
   }, []);
 
-  const onConnectPrivy = useCallback(async () => {
-    setPrivyBusy(true);
-    setPrivyError(false);
-    try {
-      const session = await connectPrivy();
-      setPrivySession(session);
-      linkWallet(session.address);
-      gameAudio.play("objective");
-      showToastRef.current(t(settingsRef.current.lang, "privyConnectedToast"));
-    } catch {
-      setPrivyError(true);
+  const privyFail = useCallback((error: unknown) => {
+    // Detalle real (código/mensaje de Privy o del CDN) para
+    // diagnosticar desde el teléfono sin adivinar.
+    setPrivyError(error instanceof Error ? error.message : String(error));
+    gameAudio.play("error");
+  }, []);
+
+  const onSendPrivyCode = useCallback(async () => {
+    const email = privyEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setPrivyError(t(settingsRef.current.lang, "privyInvalidEmail"));
       gameAudio.play("error");
+      return;
+    }
+    setPrivyBusy(true);
+    setPrivyError(null);
+    try {
+      await sendPrivyCode(email);
+      setPrivyStep("code");
+      setPrivyCode("");
+      gameAudio.play("objective");
+    } catch (error) {
+      privyFail(error);
     } finally {
       setPrivyBusy(false);
     }
-  }, [linkWallet]);
+  }, [privyEmail, privyFail]);
+
+  const onVerifyPrivyCode = useCallback(async () => {
+    if (!/^\d{6}$/.test(privyCode.trim())) {
+      setPrivyError(t(settingsRef.current.lang, "privyInvalidCode"));
+      gameAudio.play("error");
+      return;
+    }
+    setPrivyBusy(true);
+    setPrivyError(null);
+    try {
+      const session = await verifyPrivyCode(privyCode);
+      setPrivySession(session);
+      linkWallet(session.address);
+      setPrivyStep("email");
+      setPrivyCode("");
+      gameAudio.play("objective");
+      showToastRef.current(t(settingsRef.current.lang, "privyConnectedToast"));
+    } catch (error) {
+      privyFail(error);
+    } finally {
+      setPrivyBusy(false);
+    }
+  }, [privyCode, linkWallet, privyFail]);
 
   const onDisconnectPrivy = useCallback(async () => {
     setPrivyBusy(true);
@@ -189,6 +227,8 @@ export function App() {
     } finally {
       setPrivySession(null);
       linkWallet("");
+      setPrivyStep("email");
+      setPrivyCode("");
       setPrivyBusy(false);
       showToastRef.current(t(settingsRef.current.lang, "privyDisconnectedToast"));
     }
@@ -1074,7 +1114,14 @@ export function App() {
               privySession={privySession}
               privyBusy={privyBusy}
               privyError={privyError}
-              onConnectPrivy={onConnectPrivy}
+              privyStep={privyStep}
+              privyEmail={privyEmail}
+              privyCode={privyCode}
+              onPrivyEmail={setPrivyEmail}
+              onPrivyCode={setPrivyCode}
+              onSendPrivyCode={onSendPrivyCode}
+              onVerifyPrivyCode={onVerifyPrivyCode}
+              onPrivyChangeEmail={() => { setPrivyStep("email"); setPrivyCode(""); setPrivyError(null); }}
               onDisconnectPrivy={onDisconnectPrivy}
             />
           )}
@@ -1093,7 +1140,14 @@ export function App() {
               privySession={privySession}
               privyBusy={privyBusy}
               privyError={privyError}
-              onConnectPrivy={onConnectPrivy}
+              privyStep={privyStep}
+              privyEmail={privyEmail}
+              privyCode={privyCode}
+              onPrivyEmail={setPrivyEmail}
+              onPrivyCode={setPrivyCode}
+              onSendPrivyCode={onSendPrivyCode}
+              onVerifyPrivyCode={onVerifyPrivyCode}
+              onPrivyChangeEmail={() => { setPrivyStep("email"); setPrivyCode(""); setPrivyError(null); }}
               onDisconnectPrivy={onDisconnectPrivy}
             />
           )}
@@ -2489,11 +2543,19 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-20", time: "21:15",
+    title: { es: "Wallet Privy arreglada: solo correo", en: "Privy wallet fixed: email only" },
+    body: {
+      es: "CONECTAR WALLET fallaba con «Privy no pudo conectar»: el CDN del SDK de Privy cargaba varias copias de React a la vez y el proveedor explotaba al abrir, y su modal tampoco renderizaba desde el CDN. Arreglado: import map que deja una sola copia de React y login con UI propia del juego, solo con correo (Google no es obligatorio ni hace falta activarlo): escribes tu correo en tu perfil, te llega un código, lo verificas aquí mismo y Privy crea tu wallet embebida en Base Sepolia. Verificado contra la API real de Privy. Si algo falla, el panel ahora muestra el detalle real del error (código/mensaje) para diagnosticarlo sin adivinar.",
+      en: "CONNECT WALLET was failing with “Privy could not connect”: the Privy SDK CDN was loading several copies of React at once, the provider crashed on open, and its modal would not render from the CDN either. Fixed with an import map that keeps a single React copy plus sign-in with the game's own UI, email only (Google is not required and does not need enabling): type your email in your profile, get a code, verify it right here, and Privy creates your embedded wallet on Base Sepolia. Verified against Privy's real API. If anything fails, the panel now shows the real error detail (code/message) so it can be diagnosed without guessing.",
+    },
+  },
+  {
     date: "2026-12-20", time: "20:52",
     title: { es: "Ghorzun y wallet Privy", en: "Ghorzun and Privy wallet" },
     body: {
-      es: "El juego se renombra a GHORZUN en todas partes (tu partida guardada no cambia). Nueva wallet con Privy: botón CONECTAR WALLET en tu perfil y en Configuración para iniciar sesión con correo o Google; Privy crea tu wallet embebida en Base Sepolia (testnet), con la partida y tu nombre de usuario vinculados a la wallet y sesión persistente. Sin minteo, sin transacciones y sin tocar la economía del juego; se juega igual sin conectar.",
-      en: "The game is renamed to GHORZUN everywhere (your saved game is unchanged). New Privy wallet: a CONNECT WALLET button in your profile and in Settings to sign in with email or Google; Privy creates your embedded wallet on Base Sepolia testnet, with your save and username linked to the wallet and a persistent session. No minting, no transactions, and the game economy is untouched; it plays the same without connecting.",
+      es: "El juego se renombra a GHORZUN en todas partes (tu partida guardada no cambia). Nueva wallet con Privy: botón CONECTAR WALLET en tu perfil y en Configuración para iniciar sesión con tu correo; Privy crea tu wallet embebida en Base Sepolia (testnet), con la partida y tu nombre de usuario vinculados a la wallet y sesión persistente. Sin minteo, sin transacciones y sin tocar la economía del juego; se juega igual sin conectar.",
+      en: "The game is renamed to GHORZUN everywhere (your saved game is unchanged). New Privy wallet: a CONNECT WALLET button in your profile and in Settings to sign in with your email; Privy creates your embedded wallet on Base Sepolia testnet, with your save and username linked to the wallet and a persistent session. No minting, no transactions, and the game economy is untouched; it plays the same without connecting.",
     },
   },
   {
@@ -2640,21 +2702,31 @@ function DocsLink({ lang }: { lang: Lang }) {
 }
 
 
-// Privy (Base Sepolia testnet): conectar/desconectar la wallet
-// embebida desde el perfil y desde Configuración. Sin configurar se
+// Privy (Base Sepolia testnet): login headless por correo (UI del
+// juego, sin modal de Privy) desde el perfil y Configuración. Sin configurar se
 // muestra deshabilitado con el aviso; conectado muestra la wallet
 // abreviada, la red y el botón de desconectar. Sin transacciones.
 function PrivyPanel({
-  lang, session, busy, error, onConnect, onDisconnect,
+  lang, session, busy, error, step, email, code,
+  onEmail, onCode, onSendCode, onVerifyCode, onChangeEmail, onDisconnect,
 }: {
   lang: Lang;
   session: PrivySession | null;
   busy: boolean;
-  error: boolean;
-  onConnect: () => void;
+  error: string | null;
+  step: "email" | "code";
+  email: string;
+  code: string;
+  onEmail: (email: string) => void;
+  onCode: (code: string) => void;
+  onSendCode: () => void;
+  onVerifyCode: () => void;
+  onChangeEmail: () => void;
   onDisconnect: () => void;
 }) {
   const configured = isPrivyConfigured();
+  const inputClass =
+    "w-full border-[3px] border-black bg-[#0b0820] px-3 py-2.5 text-xl text-white outline-none focus:border-[#ffcd75] disabled:opacity-60";
   return (
     <div className="mt-6">
       <h3 className="font-pixel mb-2 text-[9px] text-[#5ce1ff]">
@@ -2692,27 +2764,123 @@ function PrivyPanel({
           </>
         ) : (
           <>
-            <button
-              type="button"
-              onClick={onConnect}
-              disabled={!configured || busy}
-              aria-label={t(lang, "privyConnect")}
-              className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#2b7fd4] py-3 text-[10px] text-white"
-            >
-              <PxIcon name="pergamino" size={20} />
-              {busy ? t(lang, "privyConnecting") : t(lang, "privyConnect")}
-            </button>
+            <p className="text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, configured ? "privyHint" : "privyNotConfiguredHint")}
+            </p>
             {!configured && (
               <p className="font-pixel mt-2.5 text-center text-[8px] leading-4 text-[#ffcd75]">
                 {pxText(t(lang, "privyNotConfigured").toUpperCase())}
               </p>
             )}
-            <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, configured ? "privyHint" : "privyNotConfiguredHint")}
-            </p>
+            {step === "email" ? (
+              <form
+                className="mt-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (configured && !busy) onSendCode();
+                }}
+              >
+                <label
+                  htmlFor="privy-email"
+                  className="font-pixel mb-1.5 block text-[9px] text-[#5ce1ff]"
+                >
+                  {pxText(t(lang, "privyEmailLabel"))}
+                </label>
+                <input
+                  id="privy-email"
+                  type="email"
+                  autoComplete="email"
+                  inputMode="email"
+                  value={email}
+                  maxLength={254}
+                  placeholder={t(lang, "privyEmailPlaceholder")}
+                  aria-label={t(lang, "privyEmailLabel")}
+                  disabled={!configured || busy}
+                  onChange={(e) => onEmail(e.target.value)}
+                  className={inputClass}
+                />
+                <button
+                  type="submit"
+                  disabled={!configured || busy}
+                  aria-label={t(lang, "privySendCode")}
+                  className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#2b7fd4] py-3 text-[10px] text-white"
+                >
+                  <PxIcon name="pergamino" size={20} />
+                  {busy ? t(lang, "privySendingCode") : t(lang, "privySendCode")}
+                </button>
+              </form>
+            ) : (
+              <form
+                className="mt-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!busy) onVerifyCode();
+                }}
+              >
+                <p className="text-lg leading-5 text-[#a7f070]">
+                  {t(lang, "privyCodeSent", { email })}
+                </p>
+                <label
+                  htmlFor="privy-code"
+                  className="font-pixel mb-1.5 mt-3 block text-[9px] text-[#5ce1ff]"
+                >
+                  {pxText(t(lang, "privyCodeLabel"))}
+                </label>
+                <input
+                  id="privy-code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  value={code}
+                  maxLength={6}
+                  placeholder={t(lang, "privyCodePlaceholder")}
+                  aria-label={t(lang, "privyCodeLabel")}
+                  disabled={busy}
+                  onChange={(e) => onCode(e.target.value.replace(/\D/g, ""))}
+                  className={`${inputClass} text-center tracking-[0.4em]`}
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  aria-label={t(lang, "privyVerify")}
+                  className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+                >
+                  <PxIcon name="pergamino" size={20} />
+                  {busy ? t(lang, "privyVerifying") : t(lang, "privyVerify")}
+                </button>
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={onSendCode}
+                    disabled={busy}
+                    aria-label={t(lang, "privyResendCode")}
+                    className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-2.5 text-[9px] text-white"
+                  >
+                    {t(lang, "privyResendCode")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onChangeEmail}
+                    disabled={busy}
+                    aria-label={t(lang, "privyChangeEmail")}
+                    className="px-btn font-pixel flex-1 bg-[#3b5dc9] py-2.5 text-[9px] text-white"
+                  >
+                    {t(lang, "privyChangeEmail")}
+                  </button>
+                </div>
+              </form>
+            )}
             {error && (
-              <p className="mt-2 text-lg leading-5 text-[#ef7d57]" role="alert">
-                {t(lang, "privyError")}
+              <p
+                className="mt-2 break-words text-lg leading-5 text-[#ef7d57]"
+                role="alert"
+              >
+                {error === t(lang, "privyInvalidEmail") ||
+                error === t(lang, "privyInvalidCode")
+                  ? error
+                  : error.includes("exited_auth_flow")
+                    ? t(lang, "privyErrorCancelled")
+                    : `${t(lang, "privyError")} ${error}`}
               </p>
             )}
           </>
@@ -2725,8 +2893,15 @@ function PrivyPanel({
 type PrivyPanelProps = {
   privySession: PrivySession | null;
   privyBusy: boolean;
-  privyError: boolean;
-  onConnectPrivy: () => void;
+  privyError: string | null;
+  privyStep: "email" | "code";
+  privyEmail: string;
+  privyCode: string;
+  onPrivyEmail: (email: string) => void;
+  onPrivyCode: (code: string) => void;
+  onSendPrivyCode: () => void;
+  onVerifyPrivyCode: () => void;
+  onPrivyChangeEmail: () => void;
   onDisconnectPrivy: () => void;
 };
 
@@ -2734,7 +2909,9 @@ type PrivyPanelProps = {
 // registro y reinicio). Las misiones viven solo en el botón MISIONES.
 function AjustesSheet({
   game, lang, settings, onSettings, perf, paused, onTogglePause, confirmReset, setConfirmReset, onReset,
-  privySession, privyBusy, privyError, onConnectPrivy, onDisconnectPrivy,
+  privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
+  onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
+  onPrivyChangeEmail, onDisconnectPrivy,
 }: {
   game: GameState;
   lang: Lang;
@@ -2837,7 +3014,14 @@ function AjustesSheet({
         session={privySession}
         busy={privyBusy}
         error={privyError}
-        onConnect={onConnectPrivy}
+        step={privyStep}
+        email={privyEmail}
+        code={privyCode}
+        onEmail={onPrivyEmail}
+        onCode={onPrivyCode}
+        onSendCode={onSendPrivyCode}
+        onVerifyCode={onVerifyPrivyCode}
+        onChangeEmail={onPrivyChangeEmail}
         onDisconnect={onDisconnectPrivy}
       />
 
@@ -2901,7 +3085,9 @@ function AjustesSheet({
 // editable y guardado, nivel del refugio y datos de la partida.
 function PerfilSheet({
   game, lang, frame, onSaveName, onTribe,
-  privySession, privyBusy, privyError, onConnectPrivy, onDisconnectPrivy,
+  privySession, privyBusy, privyError, privyStep, privyEmail, privyCode,
+  onPrivyEmail, onPrivyCode, onSendPrivyCode, onVerifyPrivyCode,
+  onPrivyChangeEmail, onDisconnectPrivy,
 }: {
   game: GameState;
   lang: Lang;
@@ -2998,7 +3184,14 @@ function PerfilSheet({
         session={privySession}
         busy={privyBusy}
         error={privyError}
-        onConnect={onConnectPrivy}
+        step={privyStep}
+        email={privyEmail}
+        code={privyCode}
+        onEmail={onPrivyEmail}
+        onCode={onPrivyCode}
+        onSendCode={onSendPrivyCode}
+        onVerifyCode={onVerifyPrivyCode}
+        onChangeEmail={onPrivyChangeEmail}
         onDisconnect={onDisconnectPrivy}
       />
 
