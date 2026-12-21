@@ -51,18 +51,19 @@ function persistGame(state: string) {
   }
 }
 import {
-BUILD_ORDER, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
 RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
 SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
-buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker,
+buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
 demolishRefund, demolishRoom, demolishWarnings, digRequiredLevel,
-derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker,
+derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
-newGame, orcArrived, orcOnBreak, radioEtaSec, roomOrcs, roomStatus, roomUnderAttack,
+newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
 roomWorkers, sellResource, shopPrice, startBreak, tick, trainCostFor, trainCostFactor,
 trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
-upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
+upgradeRoom, useItem, usePotion, wakeOrc, welcomeGoldBonus, workCycleSec, workSpeedFactor, xpForLevel,
 WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
 medicSelfHealPerMin,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -121,11 +122,11 @@ const fmtCountdown = (seconds: number) => {
 };
 const fmtRate = (n: number) =>
   `${n >= 0 ? "+" : "−"}${Math.abs(n) >= 10 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(2)}/min`;
-// Umbral de «oro generando poco» (corrección 2026-12-21: antes
-// 1/min y el oro estaba en rojo casi toda la partida temprana,
-// porque un taller inicial da ~0,5-1,0/min). Rojo solo si el neto
-// es menor de 0,25/min (menos de 15/hora: prácticamente parado);
-// con un taller trabajando ya va en verde.
+// Umbral de «hierro generando poco» (dos monedas 2026-12-21):
+// rojo solo si el neto de hierro es menor de 0,25/min (menos de
+// 15/hora: prácticamente parado); con un taller trabajando ya va
+// en verde. El oro no se genera de continuo: su chip solo se pone
+// en rojo si las salas nv5 consumen oro y el saldo es cero.
 const GOLD_LOW_PER_MIN = 0.25;
 
 /** Qué chip del HUD muestra su tarjeta de detalle (long-press). */
@@ -285,7 +286,7 @@ export function App() {
   const [referralsError, setReferralsError] = useState<string | null>(null);
   const [referralsBusy, setReferralsBusy] = useState(false);
   const [welcomeBox, setWelcomeBox] = useState<
-    { gold: number; itemId: string } | null
+    { iron: number; goldBonus: number; itemId: string } | null
   >(null);
   const pendingRefRef = useRef<string | null>(null);
   if (pendingRefRef.current === null) {
@@ -439,7 +440,7 @@ export function App() {
   const spawnFloaters = useCallback(
     (before: GameState["resources"], after: GameState["resources"]) => {
       const colors: Record<string, string> = {
-        oro: "#ffcd75", comida: "#a7f070", agua: "#5ce1ff", energia: "#ffcd3b", minerales: "#c084fc",
+        oro: "#ffcd75", hierro: "#a8b8e8", comida: "#a7f070", agua: "#5ce1ff", energia: "#ffcd3b", minerales: "#c084fc",
       };
       const news: typeof floaters = [];
       (Object.keys(after) as (keyof typeof after)[]).forEach((r, i) => {
@@ -662,13 +663,18 @@ export function App() {
       if (state.welcome) {
         const welcome = state.welcome;
         if (g.referralWelcomeId !== welcome.id) {
+          // Dos monedas: el importe de la caja (campo `gold` del
+          // servidor, por compatibilidad) ahora es HIERRO; rara
+          // vez (10%) suma 2-5 de oro, determinista por id.
+          const goldBonus = welcomeGoldBonus(welcome.id);
           update((s) => {
-            s.resources.oro += welcome.gold;
+            s.resources.hierro += welcome.gold;
+            s.resources.oro += goldBonus;
             s.inventory[welcome.itemId] =
               (s.inventory[welcome.itemId] ?? 0) + 1;
             s.referralWelcomeId = welcome.id;
           }, { sfx: "objective" });
-          setWelcomeBox({ gold: welcome.gold, itemId: welcome.itemId });
+          setWelcomeBox({ iron: welcome.gold, goldBonus, itemId: welcome.itemId });
         }
         void confirmWelcomeClaimed(referralProfile(), welcome.id)
           .then(setReferrals)
@@ -690,7 +696,9 @@ export function App() {
       if (fresh.length) {
         const total = fresh.reduce((sum, c) => sum + c.amount, 0);
         update((s) => {
-          s.resources.oro += total;
+          // Saldo de referidos: se reclama en hierro 1:1 (los
+          // saldos ya ganados conservan su valor nominal).
+          s.resources.hierro += total;
           s.referralClaimIds = [
             ...new Set([
               ...(s.referralClaimIds ?? []),
@@ -767,7 +775,7 @@ export function App() {
     void refreshReferrals();
   }, [authenticated, game, authState.session, refreshReferrals]);
 
-  // Reporte del oro generado cada minuto jugando (acredita el 5%
+  // Reporte del hierro generado cada minuto jugando (acredita el 5%
   // a quien refirió) y al abrir el panel de referidos.
   useEffect(() => {
     if (!authenticated) return;
@@ -1338,10 +1346,13 @@ export function App() {
     if (firstEmpty >= 0) setSheet({ kind: "build", cell: firstEmpty });
     else showToast(t(lang, "noRock"));
   };
-  // Oro en rojo si genera poco: neto < 1/min (menos de 60/hora; una
-  // sala cuesta 150+, así que por debajo de eso el oro no da para
-  // construir). En verde cuando genera 1/min o más. Ver /docs.
-  const goldLow = d.net.oro < GOLD_LOW_PER_MIN;
+  // Dos monedas (2026-12-21): el HIERRO es la moneda de trabajo;
+  // en rojo si genera poco (<0,25/min neto). El ORO es escaso y no
+  // se genera de forma continua: su chip solo se pone en rojo si
+  // las salas nv5 consumen oro y el saldo llegó a cero (rinden a
+  // la mitad). Ver /docs.
+  const ironLow = d.net.hierro < GOLD_LOW_PER_MIN;
+  const goldDry = d.goldUpkeep > 0 && game.resources.oro <= 0.01;
   const healthAvg = game.orcs.length
     ? game.orcs.reduce((a, o) => a + (o.maxHealth > 0 ? (o.health / o.maxHealth) * 100 : 100), 0) / game.orcs.length
     : 100;
@@ -1369,11 +1380,12 @@ export function App() {
           sin caja a la derecha. */}
       <header className="relative z-30 shrink-0 border-b-[3px] border-black pt-safe" style={{ background: "linear-gradient(180deg,rgba(59,93,201,0.92) 0%,rgba(26,42,94,0.94) 55%,rgba(16,23,54,0.96) 100%)", boxShadow: "inset 0 2px 0 rgba(255,255,255,0.4), inset 0 -2px 0 rgba(0,0,0,0.5)" }}>
         {hudHidden ? (
-          /* Modo ocultar: SOLO oro (con su +/min en rojo/verde) y
-             vida %, sin rectángulos y con la misma división sutil,
-             más el ojo como icono. El tablero gana el alto. */
+          /* Modo ocultar: SOLO hierro (con su +/min en rojo/verde),
+             oro y vida %, sin rectángulos y con la misma división
+             sutil, más el ojo como icono. El tablero gana el alto. */
           <div className="mx-auto flex max-w-[1600px] items-center justify-end px-2 py-0.5">
-            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} rateAlways valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("oro")} />
+            <HudChip compact icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} rateAlways valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
+            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} onDetail={() => openRateDetail("oro")} />
             <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
             <button
               type="button"
@@ -1408,9 +1420,11 @@ export function App() {
           {/* En pantallas pequeñas cada recurso muestra solo icono y
               cantidad; la tasa se ve en pantallas grandes y el
               detalle completo (genera/consume por min y hora) sale
-              al dejar presionado el chip. Oro en rojo si genera
-              poco (<1/min neto), verde si genera bien. */}
-          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldLow ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldLow ? "#ff6b7a" : "#a7f070"} ariaExtra={goldLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("oro")} />
+              al dejar presionado el chip. Hierro en rojo si genera
+              poco (<0,25/min neto); oro en rojo solo si las salas
+              nv5 consumen y no queda oro. */}
+          <HudChip grow={0.85} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
+          <HudChip grow={0.7} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : undefined} onDetail={() => openRateDetail("oro")} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={1.25} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
           <HudChip grow={1.25} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
@@ -1707,12 +1721,23 @@ export function App() {
               {pxText(t(lang, "refWelcomeTitle"))}
             </h2>
             <p className="mt-2 flex items-center justify-center gap-2 text-2xl leading-7 text-white">
-              <PxIcon name="oro" size={24} />
-              +{fmt(welcomeBox.gold, lang)}
+              <PxIcon name="hierro" size={24} />
+              +{fmt(welcomeBox.iron, lang)}
+              {welcomeBox.goldBonus > 0 && (
+                <span className="flex items-center gap-1.5 text-[#ffcd75]">
+                  <PxIcon name="oro" size={24} />
+                  +{welcomeBox.goldBonus}
+                </span>
+              )}
             </p>
             <p className="mt-1 text-xl leading-6 text-[#cdbcf5]">
               {t(lang, "refWelcomeBody", {
-                gold: fmt(welcomeBox.gold, lang),
+                gold: fmt(welcomeBox.iron, lang),
+                goldBonus: welcomeBox.goldBonus > 0
+                  ? lang === "es"
+                    ? ` y ${welcomeBox.goldBonus} de oro`
+                    : ` and ${welcomeBox.goldBonus} gold`
+                  : "",
                 item: shopName(lang, welcomeBox.itemId),
               })}
             </p>
@@ -1722,6 +1747,49 @@ export function App() {
               className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]"
             >
               {t(lang, "refWelcomeBtn")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {game.coinMigrationNotice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-4">
+          <div
+            className="px-frame px-rise w-full max-w-sm bg-[#1e1845] p-4 text-center"
+            style={{ ["--frame" as string]: "#ffcd75" }}
+            role="alertdialog"
+            aria-label={t(lang, "coinMigrationTitle")}
+          >
+            <div className="flex items-center justify-center gap-3" aria-hidden>
+              <PxIcon name="hierro" size={44} />
+              <PxIcon name="oro" size={44} />
+            </div>
+            <h2 className="font-pixel mt-2 text-[11px] leading-5 text-[#ffcd75]">
+              {pxText(t(lang, "coinMigrationTitle"))}
+            </h2>
+            <p className="mt-2 flex items-center justify-center gap-4 text-2xl leading-7 text-white">
+              <span className="flex items-center gap-1.5">
+                <PxIcon name="hierro" size={24} />
+                {fmt(game.coinMigrationNotice.iron, lang)}
+              </span>
+              <span className="flex items-center gap-1.5 text-[#ffcd75]">
+                <PxIcon name="oro" size={24} />
+                {fmt(game.coinMigrationNotice.goldKept, lang)}
+              </span>
+            </p>
+            <p className="mt-1 text-xl leading-6 text-[#cdbcf5]">
+              {t(lang, "coinMigrationBody", {
+                before: fmt(game.coinMigrationNotice.goldBefore, lang),
+                gold: fmt(game.coinMigrationNotice.goldKept, lang),
+                iron: fmt(game.coinMigrationNotice.iron, lang),
+              })}
+            </p>
+            <button
+              type="button"
+              onClick={() => update((s) => { s.coinMigrationNotice = null; })}
+              className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]"
+            >
+              {t(lang, "coinMigrationBtn")}
             </button>
           </div>
         </div>
@@ -1807,13 +1875,14 @@ export function App() {
                 update((s) => demolishRoom(s, sheet.cell, Date.now()), {
                   burstCell: sheet.cell, burstKind: "demolish", sfx: "demolish",
                 });
-                setSheet(null); // cerrar para ver los escombros y el oro
+                setSheet(null); // cerrar para ver los escombros y el hierro
               }}
               onOrc={(id) => setSheet({ kind: "orc", id })}
               onAssign={(orcId) => update((s) => assignOrc(s, orcId, sheet.cell), { sfx: "assign" })}
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
               onAcceptCandidate={(id) => update((s) => acceptCandidate(s, id, Date.now()))}
               onRejectCandidate={(id) => update((s) => rejectCandidate(s, id), { sfx: "unassign" })}
+              onRerollCandidates={() => update((s) => rerollCandidates(s, Date.now()), { sfx: "objective" })}
             />
           )}
           {sheet.kind === "orc" && (
@@ -1833,6 +1902,8 @@ export function App() {
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
               onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
+              onReviveGold={() => update((s) => reviveWithGold(s, sheet.id, Date.now()), { sfx: "revive" })}
+              onFinishTrain={() => update((s) => finishTrainingWithGold(s, sheet.id, Date.now()), { sfx: "train" })}
               onUseItem={(itemId) => update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" })}
               onBreak={() => update((s) => {
                 const target = s.orcs.find((o) => o.id === sheet.id);
@@ -1869,6 +1940,9 @@ export function App() {
               onClaim={(id) => update((s) => claimObjective(s, id), { sfx: "objective" })}
               onClaimMission={(period, id) =>
                 update((s) => claimMission(s, period, id, Date.now()), { sfx: "objective" })
+              }
+              onRerollMissions={(period) =>
+                update((s) => rerollMissions(s, period, Date.now()), { sfx: "objective" })
               }
             />
           )}
@@ -2159,6 +2233,11 @@ function RateDetailCard({
               : t(lang, "healthDetailBody")}
         </p>
       )}
+      {(kind === "oro" || kind === "hierro") && (
+        <p className="mt-1.5 text-center text-base leading-5 text-[#cdbcf5]">
+          {t(lang, kind === "oro" ? "goldDetailBody" : "ironDetailBody")}
+        </p>
+      )}
       <p className="mt-1.5 text-center text-base leading-4 text-[#8fa3c9]">
         {t(lang, "rateDetailHint")}
       </p>
@@ -2243,11 +2322,23 @@ function SheetShell({
   );
 }
 
+/** Coste en oro (tienda y servicios premium). */
 function GoldCost({ amount, game, lang }: { amount: number; game: GameState; lang: Lang }) {
   const afford = game.resources.oro >= amount;
   return (
     <span className={`flex items-center gap-1 ${afford ? "text-[#ffcd75]" : "text-[#b13e53]"}`}>
       <PxIcon name="oro" size={16} />
+      <span className="font-pixel text-[9px]">{fmt(amount, lang)}</span>
+    </span>
+  );
+}
+
+/** Coste en monedas de hierro (excavar, salas, entrenamiento…). */
+function IronCost({ amount, game, lang }: { amount: number; game: GameState; lang: Lang }) {
+  const afford = game.resources.hierro >= amount;
+  return (
+    <span className={`flex items-center gap-1 ${afford ? "text-[#dbe4ff]" : "text-[#b13e53]"}`}>
+      <PxIcon name="hierro" size={16} />
       <span className="font-pixel text-[9px]">{fmt(amount, lang)}</span>
     </span>
   );
@@ -2268,7 +2359,7 @@ function BuildSheet({
   return (
     <div>
       <p className="mb-1 text-xl leading-6 text-[#cdbcf5]">
-        {t(lang, "goldAvailable", { gold: fmt(game.resources.oro, lang) })}
+        {t(lang, "goldAvailable", { gold: fmt(game.resources.hierro, lang) })}
       </p>
       <p
         className={`mb-3 flex items-center gap-1.5 text-xl leading-6 ${locked ? "text-[#ff6b7a]" : "text-[#a7f070]"}`}
@@ -2281,7 +2372,7 @@ function BuildSheet({
         {BUILD_ORDER.map((type) => {
           const def = ROOMS[type];
           const cost = buildCost(game, type);
-          const afford = game.resources.oro >= cost;
+          const afford = game.resources.hierro >= cost;
           return (
             <li
               key={type}
@@ -2307,7 +2398,7 @@ function BuildSheet({
               >
                 {locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
                 <span className="mt-1 flex justify-center">
-                  <GoldCost amount={cost} game={game} lang={lang} />
+                  <IronCost amount={cost} game={game} lang={lang} />
                 </span>
               </button>
             </li>
@@ -2484,7 +2575,7 @@ function OrcRow({
 
 function RoomSheet({
   game, lang, cell, frame, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
-  onAcceptCandidate, onRejectCandidate,
+  onAcceptCandidate, onRejectCandidate, onRerollCandidates,
 }: {
   game: GameState;
   lang: Lang;
@@ -2499,6 +2590,7 @@ function RoomSheet({
   onUnassign: (orcId: number) => void;
   onAcceptCandidate?: (id: number) => void;
   onRejectCandidate?: (id: number) => void;
+  onRerollCandidates?: () => void;
 }) {
   const [confirmDemolish, setConfirmDemolish] = useState(false);
   const room = game.cells[cell];
@@ -2579,7 +2671,7 @@ function RoomSheet({
               <PxIcon name="minerales" size={18} />
               {status.block ? (
                 <span className="font-pixel px-blink text-[9px] text-[#ff6b7a]">
-                  {pxText(t(lang, status.block === "sin_mina" ? "forgeNeedsMine" : "forgeNoMinerals"))}
+                  {pxText(t(lang, status.block === "sin_mina" ? "forgeNeedsMine" : status.block === "sin_oro" ? "goldUpkeepBadge" : "forgeNoMinerals"))}
                 </span>
               ) : (
                 <span className="text-[#cdbcf5]">
@@ -2611,6 +2703,19 @@ function RoomSheet({
           )}
           {room.type === "almacen" && (
             <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: STORAGE_PER_LEVEL * room.level })}</p>
+          )}
+          {room.level >= 5 && goldUpkeepPerMin(room) > 0 && !room.ruined && (
+            <p className="flex flex-wrap items-center gap-1.5 text-xl leading-6">
+              <PxIcon name="oro" size={18} />
+              {game.resources.oro <= 0.01 ? (
+                <span className="font-pixel px-blink text-[9px] leading-4 text-[#ff6b7a]" role="alert">
+                  {pxText(t(lang, "goldUpkeepBadge"))}
+                </span>
+              ) : null}
+              <span className="text-[#cdbcf5]">
+                {t(lang, "goldUpkeepLine", { n: goldUpkeepPerMin(room).toFixed(3).replace(/0+$/, "").replace(/\.$/, "") })}
+              </span>
+            </p>
           )}
           {room.type === "radio" && (
             <div className="mt-1">
@@ -2676,27 +2781,27 @@ function RoomSheet({
             </p>
             <button
               type="button"
-              disabled={game.resources.oro < rebuildCost(room.level)}
+              disabled={game.resources.hierro < rebuildCost(room.level)}
               onClick={onRebuild}
               aria-label={t(lang, "rebuildAria", { room: roomName(lang, room.type), cost: rebuildCost(room.level) })}
               className="px-btn font-pixel mt-2 flex w-full items-center justify-center gap-3 bg-[#f2760a] py-3 text-[10px] text-[#100c26]"
             >
               <PxIcon name="martillo" size={18} />
               {t(lang, "rebuildBtn")}
-              <GoldCost amount={rebuildCost(room.level)} game={game} lang={lang} />
+              <IronCost amount={rebuildCost(room.level)} game={game} lang={lang} />
             </button>
           </>
         ) : repairCost(room) > 0 ? (
           <button
             type="button"
-            disabled={game.resources.oro < repairCost(room)}
+            disabled={game.resources.hierro < repairCost(room)}
             onClick={onRepair}
             aria-label={t(lang, "repairAria", { room: roomName(lang, room.type), cost: repairCost(room) })}
             className="px-btn font-pixel mt-2 flex w-full items-center justify-center gap-3 bg-[#f2760a] py-2.5 text-[10px] text-[#100c26]"
           >
             <PxIcon name="martillo" size={18} />
             {t(lang, "repairBtn")}
-            <GoldCost amount={repairCost(room)} game={game} lang={lang} />
+            <IronCost amount={repairCost(room)} game={game} lang={lang} />
           </button>
         ) : null}
       </div>
@@ -2727,7 +2832,7 @@ function RoomSheet({
             ))}
           </ul>
           <p className="mt-1.5 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
-            <PxIcon name="oro" size={16} />
+            <PxIcon name="hierro" size={16} />
             {t(lang, "trainCostLine3", {
               min: trainDurationMin(room.level),
               c1: Math.round(trainCostForSkill(1) * trainCostFactor(room.level)),
@@ -2790,18 +2895,19 @@ function RoomSheet({
           frame={frame}
           onAccept={onAcceptCandidate}
           onReject={onRejectCandidate}
+          onReroll={onRerollCandidates}
         />
       )}
 
       <button
         type="button"
-        disabled={maxed || room.ruined || game.resources.oro < cost}
+        disabled={maxed || room.ruined || game.resources.hierro < cost}
         onClick={onUpgrade}
         aria-label={maxed ? t(lang, "maxLevelAria") : t(lang, "upgradeAria", { room: roomName(lang, room.type), level: room.level + 1, cost })}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
       >
         {maxed ? t(lang, "upgradeMax") : t(lang, "upgradeTo", { level: room.level + 1 })}
-        {!maxed && <GoldCost amount={cost} game={game} lang={lang} />}
+        {!maxed && <IronCost amount={cost} game={game} lang={lang} />}
       </button>
       {!maxed && def.prod && (
         <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
@@ -2819,8 +2925,8 @@ function RoomSheet({
         >
           <PxIcon name="martillo" size={18} />
           {t(lang, "demolishBtn")}
-          <span className="flex items-center gap-1 text-[#ffcd75]">
-            <PxIcon name="oro" size={16} />
+          <span className="flex items-center gap-1 text-[#dbe4ff]">
+            <PxIcon name="hierro" size={16} />
             <span className="font-pixel text-[9px]">{fmt(refund, lang)}</span>
           </span>
         </button>
@@ -2840,7 +2946,7 @@ function RoomSheet({
             <br />
             {t(lang, "recoverLine")}{" "}
             <span className="font-pixel text-[11px] text-[#a7f070]">
-              +{fmt(refund, lang)} {t(lang, "goldUpper")}
+              +{fmt(refund, lang)} {t(lang, "ironUpper")}
             </span>
             .
           </p>
@@ -2929,14 +3035,14 @@ function RoomSheet({
                   {isTrainingRoom(room.type) && (
                     <button
                       type="button"
-                      disabled={game.resources.oro < trainCostFor(orc, room.type, room.level) || !canTrain(orc, room.type, room.level)}
+                      disabled={game.resources.hierro < trainCostFor(orc, room.type, room.level) || !canTrain(orc, room.type, room.level)}
                       onClick={() => onAssign(orc.id)}
                       aria-label={t(lang, room.type === "biblioteca" ? "studyStartAria" : "trainStartAria", { name: orc.name, cost: trainCostFor(orc, room.type, room.level) })}
                       className="px-btn font-pixel bg-[#8b2fc9] px-2 py-2 text-[8px] text-white"
                     >
                       {t(lang, room.type === "biblioteca" ? "studyStart" : "trainStart")}
                       <span className="mt-0.5 flex justify-center">
-                        <GoldCost amount={trainCostFor(orc, room.type, room.level)} game={game} lang={lang} />
+                        <IronCost amount={trainCostFor(orc, room.type, room.level)} game={game} lang={lang} />
                       </span>
                     </button>
                   )}
@@ -2997,7 +3103,7 @@ function RoomSheet({
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
                 {isTrainingRoom(room.type) && (
                   <p className="mb-2 flex items-center gap-1.5 text-lg leading-5 text-[#ffcd75]">
-                    <PxIcon name="oro" size={16} />
+                    <PxIcon name="hierro" size={16} />
                     {t(lang, "assignTrainHint2", { min: trainDurationMin(room.level) })}
                   </p>
                 )}
@@ -3042,13 +3148,14 @@ function RoomSheet({
 // Candidatos captados por la radio: esperan hasta 6 horas reales a
 // ser aceptados; si el plazo vence, se marchan (también offline).
 function CandidatesList({
-  game, lang, frame, onAccept, onReject,
+  game, lang, frame, onAccept, onReject, onReroll,
 }: {
   game: GameState;
   lang: Lang;
   frame: number;
   onAccept?: (id: number) => void;
   onReject?: (id: number) => void;
+  onReroll?: () => void;
 }) {
   const candidates = game.candidates ?? [];
   const now = Date.now();
@@ -3070,6 +3177,18 @@ function CandidatesList({
         <p className="mb-2 border-2 border-[#ffcd75]/70 bg-[#0b0820]/60 px-2.5 py-1.5 text-lg leading-5 text-[#ffcd75]" role="alert">
           {t(lang, "candidatesFull", { max: MAX_CANDIDATES })}
         </p>
+      )}
+      {candidates.length > 0 && onReroll && (
+        <button
+          type="button"
+          disabled={game.resources.oro < REROLL_CANDIDATES_GOLD_COST}
+          onClick={onReroll}
+          aria-label={t(lang, "rerollCandidatesAria", { n: REROLL_CANDIDATES_GOLD_COST })}
+          className="px-btn font-pixel mb-2 flex w-full items-center justify-center gap-2 bg-[#8b2fc9] py-2.5 text-[9px] text-white"
+        >
+          <PxIcon name="oro" size={18} />
+          {pxText(t(lang, "rerollCandidatesBtn", { n: REROLL_CANDIDATES_GOLD_COST }))}
+        </button>
       )}
       {candidates.length === 0 ? (
         <p className="text-lg leading-5 text-[#cdbcf5]">{t(lang, "noCandidates")}</p>
@@ -3132,6 +3251,7 @@ function CandidatesList({
 
 function OrcSheet({
   game, lang, orcId, frame, onAssignMode, onAssignRoom, onUnassign, onEquip, onPotion, onUseItem, onBanish, onBreak, onWake,
+  onReviveGold, onFinishTrain,
 }: {
   game: GameState;
   lang: Lang;
@@ -3146,6 +3266,8 @@ function OrcSheet({
   onBanish: () => void;
   onBreak: () => void;
   onWake: () => void;
+  onReviveGold: () => void;
+  onFinishTrain: () => void;
 }) {
   const [confirmBanish, setConfirmBanish] = useState(false);
   const [confirmRevive, setConfirmRevive] = useState<string | null>(null);
@@ -3312,6 +3434,16 @@ function OrcSheet({
               {t(lang, "downNoPotion", { name: orc.name })}
             </p>
           )}
+          <button
+            type="button"
+            disabled={game.resources.oro < REVIVE_GOLD_COST}
+            onClick={onReviveGold}
+            aria-label={t(lang, "reviveGoldAria", { name: orc.name, n: REVIVE_GOLD_COST })}
+            className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#f2b83b] py-3 text-[10px] text-[#100c26]"
+          >
+            <PxIcon name="oro" size={18} />
+            {pxText(t(lang, "reviveGoldBtn", { n: REVIVE_GOLD_COST }))}
+          </button>
         </div>
       )}
 
@@ -3383,7 +3515,7 @@ function OrcSheet({
             color="#e879f9"
           />
           <p className="mt-1 flex items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
-            <PxIcon name="oro" size={16} />
+            <PxIcon name="hierro" size={16} />
             {t(lang, "trainCostLine3", {
               min: trainDurationMin(room.level),
               c1: Math.round(trainCostForSkill(1) * trainCostFactor(room.level)),
@@ -3417,10 +3549,22 @@ function OrcSheet({
               })()}
             </p>
           )}
-          {!orcLocked(orc, Date.now()) && canTrain(orc, room.type, room.level) && game.resources.oro < trainCostFor(orc, room.type, room.level) && (
+          {!orcLocked(orc, Date.now()) && canTrain(orc, room.type, room.level) && game.resources.hierro < trainCostFor(orc, room.type, room.level) && (
             <p className="font-pixel px-blink mt-1 text-[8px] leading-4 text-[#ff6b7a]" role="alert">
               {pxText(t(lang, "trainNoGoldWarn2", { cost: trainCostFor(orc, room.type, room.level) }).toUpperCase())}
             </p>
+          )}
+          {orcLocked(orc, Date.now()) && (
+            <button
+              type="button"
+              disabled={game.resources.oro < FINISH_TRAIN_GOLD_COST}
+              onClick={onFinishTrain}
+              aria-label={t(lang, "finishTrainAria", { name: orc.name, n: FINISH_TRAIN_GOLD_COST })}
+              className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#f2b83b] py-3 text-[10px] text-[#100c26]"
+            >
+              <PxIcon name="oro" size={18} />
+              {pxText(t(lang, "finishTrainBtn", { n: FINISH_TRAIN_GOLD_COST }))}
+            </button>
           )}
         </div>
       )}
@@ -3862,7 +4006,10 @@ function MercadoSheet({
     <div>
       <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "marketIntro", { min: nextHour })}{" "}
-        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
+        <span className="inline-flex items-center gap-1.5 align-middle">
+          <PxIcon name="hierro" size={18} />
+          <span className="font-pixel text-[11px] text-[#dbe4ff]">{fmt(game.resources.hierro, lang)}</span>
+        </span>
       </p>
       <ul className="space-y-2">
         {resources.map((r) => {
@@ -3877,7 +4024,7 @@ function MercadoSheet({
                     {pxText(resourceName(lang, r).toUpperCase())} · {fmt(stock, lang)} {t(lang, "unitsShort")}
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
-                    {t(lang, "priceLine")} <span className="text-[#ffcd75]">{t(lang, "goldPerUnit", { price: price.toFixed(2) })}</span>{" "}
+                    {t(lang, "priceLine")} <span className="text-[#dbe4ff]">{t(lang, "goldPerUnit", { price: price.toFixed(2) })}</span>{" "}
                     <span className={trend >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}>
                       {t(lang, trend >= 0 ? "rising" : "falling")}
                     </span>
@@ -3899,7 +4046,7 @@ function MercadoSheet({
                     >
                       {label}
                       <span className="block text-[7px] text-[#5d275d]">
-                        +{(Math.min(sellQty, stock) * price).toFixed(1)} {t(lang, "goldUpper")}
+                        +{(Math.min(sellQty, stock) * price).toFixed(1)} {t(lang, "ironUpper")}
                       </span>
                     </button>
                   );
@@ -3914,12 +4061,13 @@ function MercadoSheet({
 }
 
 function ObjetivosSheet({
-  game, lang, onClaim, onClaimMission,
+  game, lang, onClaim, onClaimMission, onRerollMissions,
 }: {
   game: GameState;
   lang: Lang;
   onClaim: (id: string) => void;
   onClaimMission: (period: MissionPeriod, id: string) => void;
+  onRerollMissions: (period: MissionPeriod) => void;
 }) {
   const [tab, setTab] = useState<MissionPeriod | "unique">("daily");
   // Reclamo con confirmación: primer toque pregunta, segundo cobra.
@@ -3952,11 +4100,12 @@ function ObjetivosSheet({
     },
   ];
   const claimButton = (
-    key: string, reward: number, text: string, onConfirm: () => void,
+    key: string, reward: number, text: string, onConfirm: () => void, goldReward = 0,
   ) => confirmId === key ? (
     <span className="flex shrink-0 flex-col gap-1.5">
       <span className="text-center text-base leading-4 text-[#ffcd75]">
         {t(lang, "claimConfirmQ", { n: fmt(reward, lang) })}
+        {goldReward > 0 && <> {t(lang, "missionGoldExtra", { n: goldReward })}</>}
       </span>
       <span className="flex gap-1.5">
         <button
@@ -3985,8 +4134,14 @@ function ObjetivosSheet({
       className="px-btn font-pixel px-blink shrink-0 bg-[#ffcd75] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
     >
       {t(lang, "claimBtn")}
-      <span className="mt-1 flex justify-center">
-        <GoldCost amount={reward} game={game} lang={lang} />
+      <span className="mt-1 flex items-center justify-center gap-1.5">
+        <IronCost amount={reward} game={game} lang={lang} />
+        {goldReward > 0 && (
+          <span className="flex items-center gap-1 text-[#ffcd75]">
+            <PxIcon name="oro" size={16} />
+            <span className="font-pixel text-[9px]">{goldReward}</span>
+          </span>
+        )}
       </span>
     </button>
   );
@@ -4020,17 +4175,32 @@ function ObjetivosSheet({
             : t(lang, "uniqueHint")}
       </p>
       {tab !== "unique" && (
-        <p className="mb-3 text-center text-base leading-5 text-[#a8b8e8]">
-          {t(lang, "missionScaleHint", {
-            level: playerLevel(game),
-            orcs: game.orcs.length,
-            rooms: game.cells.filter(Boolean).length,
-          })}
-        </p>
+        <>
+          <p className="mb-2 text-center text-base leading-5 text-[#a8b8e8]">
+            {t(lang, "missionScaleHint", {
+              level: playerLevel(game),
+              orcs: game.orcs.length,
+              rooms: game.cells.filter(Boolean).length,
+            })}
+          </p>
+          <button
+            type="button"
+            disabled={
+              game.resources.oro < REROLL_MISSIONS_GOLD_COST[tab] ||
+              activeMissions(game, tab, now).every((m) => m.claimed)
+            }
+            onClick={() => { setConfirmId(null); onRerollMissions(tab); }}
+            aria-label={t(lang, "rerollMissionsAria", { n: REROLL_MISSIONS_GOLD_COST[tab] })}
+            className="px-btn font-pixel mb-3 flex w-full items-center justify-center gap-2 bg-[#8b2fc9] py-2.5 text-[9px] text-white"
+          >
+            <PxIcon name="oro" size={18} />
+            {pxText(t(lang, "rerollMissionsBtn", { n: REROLL_MISSIONS_GOLD_COST[tab] }))}
+          </button>
+        </>
       )}
       {tab !== "unique" ? (
         <ul className="space-y-2">
-          {activeMissions(game, tab, now).map(({ id, type, cur, target, reward, claimed, done }) => (
+          {activeMissions(game, tab, now).map(({ id, type, cur, target, reward, goldReward, claimed, done }) => (
             <li
               key={id}
               className={`border-[3px] border-black px-2 py-2 ${claimed ? "bg-[#100c26] opacity-55" : "bg-[#100c26]"}`}
@@ -4042,6 +4212,9 @@ function ObjetivosSheet({
                   </p>
                   <p className="text-lg leading-5 text-[#cdbcf5]">
                     {fmt(Math.min(cur, target), lang)}/{fmt(target, lang)} · {t(lang, "rewardLine", { n: fmt(reward, lang) })}
+                    {goldReward > 0 && (
+                      <span className="text-[#ffcd75]"> {t(lang, "missionGoldExtra", { n: goldReward })}</span>
+                    )}
                   </p>
                   <div className="mt-1">
                     <Bar value={cur} max={target} color={done ? "#a7f070" : tab === "daily" ? "#41a6f6" : "#c084fc"} />
@@ -4049,7 +4222,7 @@ function ObjetivosSheet({
                 </div>
                 {done && !claimed && claimButton(
                   `${tab}:${id}`, reward, missionText(lang, type, target, tab),
-                  () => onClaimMission(tab, id),
+                  () => onClaimMission(tab, id), goldReward,
                 )}
               </div>
             </li>
@@ -4072,7 +4245,7 @@ function ObjetivosSheet({
                       {claimed ? "✓ " : ""}{objectiveText(lang, obj.id)}
                     </p>
                     <p className="text-lg leading-5 text-[#cdbcf5]">
-                      {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "rewardLine", { n: fmt(obj.reward, lang) })}
+                      {fmt(Math.min(p.cur, p.target), lang)}/{fmt(p.target, lang)} · {t(lang, "objectiveReward", { n: fmt(obj.reward, lang), gold: objectiveGoldReward(obj) })}
                     </p>
                     <div className="mt-1">
                       <Bar value={p.cur} max={p.target} color={done ? "#a7f070" : "#41a6f6"} />
@@ -4080,7 +4253,7 @@ function ObjetivosSheet({
                   </div>
                   {done && !claimed && claimButton(
                     `unique:${obj.id}`, obj.reward, objectiveText(lang, obj.id),
-                    () => onClaim(obj.id),
+                    () => onClaim(obj.id), objectiveGoldReward(obj),
                   )}
                 </div>
               </li>
@@ -4104,6 +4277,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "11:38",
+    title: { es: "v0.112 — Dos monedas: hierro y oro", en: "v0.112 — Two coins: iron and gold" },
+    body: {
+      es: "Ahora hay monedas de hierro y de oro: el hierro paga excavar, salas y entrenamiento y se gana en forja, taller, mercado, botín y misiones; el oro es escaso, paga la tienda y solo lo dan misiones difíciles, jefes y logros. Tu oro anterior se convirtió sin perder nada. La barra de vida se queda hasta el 100% y los orcos conversan según su sala, con respuesta.",
+      en: "Now there are iron coins and gold coins: iron pays for digging, rooms and training and comes from the forge, workshop, market, loot and quests; gold is scarce, pays for the shop and only hard quests, bosses and achievements give it. Your old gold was converted with nothing lost. Health bars stay until 100% and orcs chat about their room, with replies.",
+    },
+  },
   {
     date: "2026-12-21", time: "10:49",
     title: { es: "v0.102 — Enfermería, tribu y orcos con vida propia", en: "v0.102 — Infirmary, tribe and orcs with a life of their own" },
@@ -4624,13 +4805,13 @@ function ReferidosSheet({
 
       <div
         className="mt-4 border-[3px] border-black bg-[#100c26] px-3 py-3 text-center"
-        style={{ boxShadow: "inset 0 0 0 2px rgba(242,184,59,0.45)" }}
+        style={{ boxShadow: "inset 0 0 0 2px rgba(168,184,232,0.45)" }}
       >
         <p className="font-pixel text-[8px] leading-4 text-[#5ce1ff]">
           {pxText(t(lang, "refPending"))}
         </p>
-        <p className="mt-1.5 flex items-center justify-center gap-2 text-3xl leading-8 text-[#ffcd75]">
-          <PxIcon name="oro" size={28} />
+        <p className="mt-1.5 flex items-center justify-center gap-2 text-3xl leading-8 text-[#dbe4ff]">
+          <PxIcon name="hierro" size={28} />
           {fmt(state.pending, lang)}
         </p>
         <button
@@ -4640,7 +4821,7 @@ function ReferidosSheet({
           aria-label={t(lang, "refClaimBtn")}
           className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3.5 text-[10px] leading-4 text-[#100c26]"
         >
-          <PxIcon name="oro" size={20} />
+          <PxIcon name="hierro" size={20} />
           {busy ? t(lang, "refClaiming") : pxText(t(lang, "refClaimBtn"))}
         </button>
         {state.pending <= 0 && (
@@ -4686,7 +4867,7 @@ function ReferidosSheet({
                 </p>
               </div>
               <p className="flex shrink-0 items-center gap-1.5 text-xl text-[#a7f070]">
-                <PxIcon name="oro" size={18} />
+                <PxIcon name="hierro" size={18} />
                 +{fmt(ref.earned, lang)}
               </p>
             </li>
@@ -5127,7 +5308,7 @@ function PerfilSheet({
     { label: t(lang, "recruited"), value: fmt(game.counters.recruited, lang), icon: "orco" },
     { label: t(lang, "enemiesDefeated"), value: fmt(game.counters.incidentsWon, lang), icon: "espadas" },
     { label: t(lang, "objectivesDone"), value: `${game.objectivesClaimed.length}/${OBJECTIVES.length}`, icon: "pergamino" },
-    { label: t(lang, "goldProduced"), value: fmt(game.counters.produced.oro, lang), icon: "oro" },
+    { label: t(lang, "goldProduced"), value: fmt(game.counters.produced.hierro ?? 0, lang), icon: "hierro" },
     { label: t(lang, "mineralsExtracted"), value: fmt(game.counters.produced.minerales ?? 0, lang), icon: "minerales" },
     { label: t(lang, "happiness"), value: `${Math.round(d.happinessAvg)}%`, icon: "corazon" },
     { label: t(lang, "candidatesWaiting"), value: String(game.candidates?.length ?? 0), icon: "sonido" },

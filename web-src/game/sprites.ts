@@ -200,6 +200,29 @@ const ICON_DEFS: Record<string, IconDef> = {
       "................",
     ],
   },
+  // Moneda de hierro: disco gris azulado con remache central,
+  // distinta de la moneda de oro dorada.
+  hierro: {
+    pal: { g: "#94b0c2", G: "#566c86", l: "#d7e6f2", h: "#ffffff", d: "#334155" },
+    rows: [
+      ".....gggggg.....",
+      "...ggllllgggg...",
+      "..glgggggggggg..",
+      "..ggggGGGGgggg..",
+      "..gggGGddGGggg..",
+      "..ggGGddddGGgg..",
+      ".gggGGddddGGggg.",
+      ".gggGGddddGGggg.",
+      "..ggGGddddGGgg..",
+      "..gggGGddGGggg..",
+      "..ggggGGGGgggg..",
+      "...gggggggggg...",
+      ".....gggggg.....",
+      "................",
+      "................",
+      "................",
+    ],
+  },
   minerales: {
     pal: { c: "#2fb9ff", C: "#1668b5", l: "#a8ecff", p: "#c026d3", P: "#7c3aed", h: "#ffffff", g: "#f2b83b", G: "#b97e1e" },
     rows: [

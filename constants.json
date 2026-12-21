@@ -22,13 +22,15 @@
   "agua",
   "energia",
   "oro",
+  "hierro",
   "minerales"
  ],
  "starting": {
   "comida": 60,
   "agua": 60,
   "energia": 40,
-  "oro": 600,
+  "oro": 10,
+  "hierro": 600,
   "orcos": 6,
   "cap_orcos": 8,
   "minerales": 0
@@ -76,7 +78,7 @@
   },
   "forja": {
    "stat": "FUE",
-   "prod": "oro",
+   "prod": "hierro",
    "base": 0.9,
    "cost": 170,
    "energy": 2,
@@ -91,7 +93,7 @@
   },
   "taller": {
    "stat": "INT",
-   "prod": "oro",
+   "prod": "hierro",
    "base": 0.85,
    "cost": 150,
    "energy": 2
@@ -162,241 +164,275 @@
  "xp_curve": "round(60 * level^1.6)",
  "shop": {
   "hacha_hierro": {
-   "precio": 195,
+   "precio": 12,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 FUE al orco que la lleve",
    "stat": "FUE",
    "bono": 2,
-   "raro_caja_bienvenida": true
+   "raro_caja_bienvenida": true,
+   "moneda": "oro"
   },
   "amuleto_chaman": {
-   "precio": 195,
+   "precio": 12,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 INT al orco que lo lleve",
    "stat": "INT",
    "bono": 2,
-   "raro_caja_bienvenida": true
+   "raro_caja_bienvenida": true,
+   "moneda": "oro"
   },
   "botas_rapidas": {
-   "precio": 195,
+   "precio": 12,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 AGI al orco que las lleve",
    "stat": "AGI",
    "bono": 2,
-   "raro_caja_bienvenida": true
+   "raro_caja_bienvenida": true,
+   "moneda": "oro"
   },
   "collar_jefe": {
-   "precio": 195,
+   "precio": 12,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 CAR al orco que lo lleve",
    "stat": "CAR",
    "bono": 2,
-   "raro_caja_bienvenida": true
+   "raro_caja_bienvenida": true,
+   "moneda": "oro"
   },
   "colmillo_suerte": {
-   "precio": 160,
+   "precio": 10,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)",
    "stat": "SUE",
-   "bono": 2
+   "bono": 2,
+   "moneda": "oro"
   },
   "guantes_obrero": {
-   "precio": 170,
+   "precio": 11,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)",
    "stat": "EFI",
-   "bono": 2
+   "bono": 2,
+   "moneda": "oro"
   },
   "escudo_hueso": {
-   "precio": 220,
+   "precio": 14,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+1 FUE y +40 de vida máxima mientras lo lleve puesto",
    "stat": "FUE",
-   "bono": 1
+   "bono": 1,
+   "moneda": "oro"
   },
   "tambor_guerra": {
-   "precio": 190,
+   "precio": 12,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+1 CAR y +10 de felicidad al orco que lo lleve",
    "stat": "CAR",
-   "bono": 1
+   "bono": 1,
+   "moneda": "oro"
   },
   "hacha_guerra": {
-   "precio": 390,
+   "precio": 25,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 FUE al orco que la lleve",
    "stat": "FUE",
-   "bono": 3
+   "bono": 3,
+   "moneda": "oro"
   },
   "cetro_arcano": {
-   "precio": 390,
+   "precio": 25,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 INT al orco que lo lleve",
    "stat": "INT",
-   "bono": 3
+   "bono": 3,
+   "moneda": "oro"
   },
   "botas_viento": {
-   "precio": 390,
+   "precio": 25,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 AGI al orco que las lleve",
    "stat": "AGI",
-   "bono": 3
+   "bono": 3,
+   "moneda": "oro"
   },
   "manto_jefe": {
-   "precio": 390,
+   "precio": 25,
    "categoria": "equipo",
    "tipo": "equipo",
    "efecto": "+3 CAR al orco que lo lleve",
    "stat": "CAR",
-   "bono": 3
+   "bono": 3,
+   "moneda": "oro"
   },
   "pocion_salud": {
-   "precio": 78,
+   "precio": 3,
    "categoria": "consumibles",
    "tipo": "pocion",
-   "efecto": "+50 de salud a un orco; en un orco caido lo revive con el 15% de vida (desde su ficha, con confirmacion)"
+   "efecto": "+50 de salud a un orco; en un orco caido lo revive con el 15% de vida (desde su ficha, con confirmacion)",
+   "moneda": "oro"
   },
   "pocion_mayor": {
-   "precio": 150,
+   "precio": 6,
    "categoria": "consumibles",
    "tipo": "consumible",
-   "efecto": "+120 de salud y +20 de felicidad a un orco; en un orco caido lo revive con el 30% de vida (desde su ficha, con confirmacion)"
+   "efecto": "+120 de salud y +20 de felicidad a un orco; en un orco caido lo revive con el 30% de vida (desde su ficha, con confirmacion)",
+   "moneda": "oro"
   },
   "festin_tribu": {
-   "precio": "100 + 5 por orco (6 orcos=130, 24=220, 64=420)",
+   "precio": 5,
    "categoria": "consumibles",
    "tipo": "consumible",
-   "efecto": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio según el tamaño de la tribu: 100 + 5 por orco"
+   "efecto": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio según el tamaño de la tribu: 100 + 5 por orco",
+   "moneda": "oro",
+   "precio_formula": "4 + ceil(orcos/8) oro (5 con 6 orcos)"
   },
   "kit_reparacion": {
-   "precio": 170,
+   "precio": 10,
    "categoria": "consumibles",
    "tipo": "consumible",
-   "efecto": "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)"
+   "efecto": "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)",
+   "moneda": "oro"
   },
   "antena_imant": {
-   "precio": 350,
+   "precio": 15,
    "categoria": "consumibles",
    "tipo": "consumible",
-   "efecto": "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)"
+   "efecto": "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)",
+   "moneda": "oro"
   },
   "caja_comida": {
-   "precio": 59,
+   "precio": 3,
    "categoria": "recursos",
    "tipo": "recurso",
-   "efecto": "+50 de comida al instante"
+   "efecto": "+50 de comida al instante",
+   "moneda": "oro"
   },
   "caja_agua": {
-   "precio": 59,
+   "precio": 3,
    "categoria": "recursos",
    "tipo": "recurso",
-   "efecto": "+50 de agua al instante"
+   "efecto": "+50 de agua al instante",
+   "moneda": "oro"
   },
   "caja_energia": {
-   "precio": 65,
+   "precio": 3,
    "categoria": "recursos",
    "tipo": "recurso",
-   "efecto": "+50 de energía al instante"
+   "efecto": "+50 de energía al instante",
+   "moneda": "oro"
   },
   "caja_minerales": {
-   "precio": 78,
+   "precio": 4,
    "categoria": "recursos",
    "tipo": "recurso",
-   "efecto": "+25 minerales al instante (para la forja)"
+   "efecto": "+25 minerales al instante (para la forja)",
+   "moneda": "oro"
   },
   "banquete": {
-   "precio": 130,
+   "precio": 6,
    "categoria": "recursos",
    "tipo": "recurso",
-   "efecto": "+120 de comida al instante"
+   "efecto": "+120 de comida al instante",
+   "moneda": "oro"
   },
   "barril_agua": {
-   "precio": 130,
+   "precio": 6,
    "categoria": "recursos",
    "tipo": "recurso",
-   "efecto": "+120 de agua al instante"
+   "efecto": "+120 de agua al instante",
+   "moneda": "oro"
   },
   "caja_recursos": {
-   "precio": 225,
+   "precio": 10,
    "categoria": "cajas",
    "tipo": "sorpresa",
-   "efecto": "+80 de comida, +80 de agua y +40 de energía al instante"
+   "efecto": "+80 de comida, +80 de agua y +40 de energía al instante",
+   "moneda": "oro"
   },
   "caja_sorpresa": {
-   "precio": 390,
+   "precio": 20,
    "categoria": "cajas",
    "tipo": "sorpresa",
-   "efecto": "30% equipo +3 · 25% 300-600 oro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes (valor esperado ~380)"
+   "efecto": "30% equipo +3 · 25% 300-600 oro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes (valor esperado ~380)",
+   "moneda": "oro"
   },
   "cofre_guerra": {
-   "precio": 700,
+   "precio": 35,
    "categoria": "cajas",
    "tipo": "sorpresa",
-   "efecto": "Un equipo +3 al azar, una poción mayor y 100–300 de oro"
+   "efecto": "Un equipo +3 al azar, una poción mayor y 100–300 de oro",
+   "moneda": "oro"
   },
   "antorchas_eternas": {
-   "precio": 300,
+   "precio": 18,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)",
-   "max_compras": 3
+   "max_compras": 3,
+   "moneda": "oro"
   },
   "estandarte_clan": {
-   "precio": 450,
+   "precio": 28,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: +5% de producción de oro (forja y taller) (máx. 2)",
-   "max_compras": 2
+   "max_compras": 2,
+   "moneda": "oro"
   },
   "cristales_luz": {
-   "precio": 350,
+   "precio": 22,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: −10% de consumo de energía de las salas (máx. 2)",
-   "max_compras": 2
+   "max_compras": 2,
+   "moneda": "oro"
   },
   "decoracion_cueva": {
-   "precio": 800,
+   "precio": 40,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: +3 de felicidad objetivo para toda la tribu (máx. 8, precio creciente)",
    "max_compras": 8,
-   "precio_creciente_x_por_compra": 1.45
+   "precio_creciente_x_por_compra": 1.45,
+   "moneda": "oro"
   },
   "almacen_reforzado": {
-   "precio": 1200,
+   "precio": 60,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: +100 de almacenamiento de cada recurso (máx. 5, precio creciente)",
    "max_compras": 5,
-   "precio_creciente_x_por_compra": 1.7
+   "precio_creciente_x_por_compra": 1.7,
+   "moneda": "oro"
   },
   "sala_trofeos": {
-   "precio": 1500,
+   "precio": 75,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: +2% de producción de oro (forja y taller) (máx. 5, precio creciente)",
    "max_compras": 5,
-   "precio_creciente_x_por_compra": 1.8
+   "precio_creciente_x_por_compra": 1.8,
+   "moneda": "oro"
   },
   "corazon_montana": {
-   "precio": 4000,
+   "precio": 180,
    "categoria": "mejoras",
    "tipo": "mejora",
    "efecto": "Permanente: +10% de producción de todas las salas (máx. 3, precio creciente)",
    "max_compras": 3,
-   "precio_creciente_x_por_compra": 2.2
+   "precio_creciente_x_por_compra": 2.2,
+   "moneda": "oro"
   }
  },
  "market_sell": {
@@ -559,7 +595,7 @@
   }
  },
  "missions": {
-  "version_juego": "0.101",
+  "version_juego": "0.112",
   "version_regla": "cada actualización normal +0,001; cada actualización grande +0,01 (base 0.100; misiones 5/7 + banner = 0.101). Banner «Actualización disponible» comparando la versión embebida contra /version.json sin caché; versión visible al final de Configuración",
   "diarias": 5,
   "semanales": 7,
@@ -578,7 +614,8 @@
   "recompensa": {
    "formula_diaria": "recompensa_base * S^0,55",
    "crecimiento": 0.55,
-   "multiplicador_semanal": 2.9
+   "multiplicador_semanal": 2.9,
+   "moneda": "hierro; oro solo en misiones dificiles (ver dos_monedas_0_112.misiones_oro)"
   },
   "reglas": [
    "nunca se repite el mismo tipo dentro del mismo set diario o semanal",
@@ -1337,7 +1374,30 @@
    "4": 35,
    "5": 30
   },
-  "tabla_coste_oro": {
+  "gain": "exactamente +1 en una habilidad al azar (nunca +2/+3)",
+  "probabilidades": {
+   "entrenamiento": {
+    "nv1": "FUE 100",
+    "nv2": "FUE 80/AGI 20",
+    "nv3": "FUE 70/AGI 20/EFI 10",
+    "nv4": "FUE 60/AGI 25/EFI 15",
+    "nv5": "FUE 50/AGI 30/EFI 20"
+   },
+   "biblioteca": {
+    "nv1": "INT 100",
+    "nv2": "INT 80/CAR 20",
+    "nv3": "INT 70/CAR 20/SUE 10",
+    "nv4": "INT 60/CAR 25/SUE 15",
+    "nv5": "INT 50/CAR 30/SUE 20"
+   }
+  },
+  "level_gate": "nivel del orco > habilidad actual (requerido = habilidad+1); nivel 1 no entrena; sin elegible no se cobra",
+  "prepaid_up_front": true,
+  "orc_locked_during_session": true,
+  "nota": "antes coste solo por nivel de sala 13/26/46/72/104 y 1h fija (mejorar castigaba); corregido 2026-12-21",
+  "xp_per_min": 0.5,
+  "panel_header": "ENTRENANDO / ESTUDIANDO (no TRABAJANDO)",
+  "tabla_coste_hierro": {
    "h1_a_2": {
     "nv1": 15,
     "nv2": 13,
@@ -1374,29 +1434,7 @@
     "nv5": 205
    }
   },
-  "gain": "exactamente +1 en una habilidad al azar (nunca +2/+3)",
-  "probabilidades": {
-   "entrenamiento": {
-    "nv1": "FUE 100",
-    "nv2": "FUE 80/AGI 20",
-    "nv3": "FUE 70/AGI 20/EFI 10",
-    "nv4": "FUE 60/AGI 25/EFI 15",
-    "nv5": "FUE 50/AGI 30/EFI 20"
-   },
-   "biblioteca": {
-    "nv1": "INT 100",
-    "nv2": "INT 80/CAR 20",
-    "nv3": "INT 70/CAR 20/SUE 10",
-    "nv4": "INT 60/CAR 25/SUE 15",
-    "nv5": "INT 50/CAR 30/SUE 20"
-   }
-  },
-  "level_gate": "nivel del orco > habilidad actual (requerido = habilidad+1); nivel 1 no entrena; sin elegible no se cobra",
-  "prepaid_up_front": true,
-  "orc_locked_during_session": true,
-  "nota": "antes coste solo por nivel de sala 13/26/46/72/104 y 1h fija (mejorar castigaba); corregido 2026-12-21",
-  "xp_per_min": 0.5,
-  "panel_header": "ENTRENANDO / ESTUDIANDO (no TRABAJANDO)"
+  "moneda": "hierro (por adelantado; reembolso en hierro si se interrumpe)"
  },
  "grid": {
   "cols": 7,
@@ -1429,7 +1467,7 @@
  "banish_orc": "desde la ficha, con confirmacion; libera cupo, equipo vuelve al inventario; no si esta bloqueado entrenando ni si es el ultimo orco",
  "production_mult": 0.9,
  "price_mult": 1.3,
- "price_mult_applies_to": "construir, mejorar, tienda, entrenamiento/biblioteca (venta en mercado sin cambio)",
+ "price_mult_applies_to": "construir, mejorar, entrenamiento/biblioteca en HIERRO (x1.3); tienda en ORO con precios propios v0.112 sin multiplicador; venta en mercado paga hierro sin cambio",
  "radio": {
   "threshold_points": 900,
   "max_candidates_waiting": 5,
@@ -1464,7 +1502,7 @@
   "defense": "un orco solo pega/recibe cuando entro fisicamente a la sala (arrivesAt segun distancia caminando), nunca desde fuera",
   "room_damage_cap_frac_per_incident": 0.4
  },
- "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7; inicio neto comida/agua +0.31/min, energia +0.70/min (balance temprano 2026-12-21: produccion x0.9, taller base 0.85, misiones diarias x0.6 y semanales x0.7; EV misiones ~299 oro/dia en vez de ~469)",
+ "starting_orc_stats_note": "cocina AGI 9/7 y destileria INT 9/7; inicio neto comida/agua +0.31/min, energia +0.70/min; usuario nuevo: 10 oro + 600 hierro (v0.112; primeras salas: almacen 128, granja 146, dormitorio 164, taller 274, mina 457 de hierro)",
  "login": {
   "provider": "privy",
   "mandatory_before_play": true,
@@ -1477,8 +1515,6 @@
   "code_length": 6,
   "code_alphabet": "letters+numbers without 0/O/1/I",
   "invite_url": "https://orc-shelter.vercel.app/?ref=CODE",
-  "welcome_gold_min": 100,
-  "welcome_gold_max": 2500,
   "welcome_rare_items": [
    "hacha_hierro",
    "amuleto_chaman",
@@ -1488,19 +1524,6 @@
   "welcome_once_per_account": true,
   "self_referral": false,
   "referrer_rate": 0.05,
-  "gold_generated_counts": [
-   "forge/workshop production incl. offline",
-   "market sales",
-   "objective rewards",
-   "daily/weekly quest rewards",
-   "enemy loot"
-  ],
-  "gold_generated_excludes": [
-   "demolition/training refunds",
-   "surprise box",
-   "welcome box",
-   "referral claims"
-  ],
   "claim": "manual button, idempotent unique claim id, balance to zero",
   "backend": "Supabase (tablas ghorzun_users/welcome/claims + RPC atomica ghorzun_referral_action, RLS sin politicas publicas, SUPABASE_SERVICE_ROLE_KEY solo en servidor) con Vercel Blob privado de respaldo e importacion unica Blob->Supabase",
   "anti_abuse": [
@@ -1513,7 +1536,26 @@
    "credited generation capped by elapsed time (3000 + 3000/hour)"
   ],
   "welcome_only_new_accounts": "caja solo para cuentas recien creadas con codigo fijado al registrarse (gracia 1h desde el alta); cuenta vieja = ref_existing_account sin caja",
-  "email": "nunca: no se acepta del body, no se guarda ni se devuelve; panel muestra nombre de usuario o identificador enmascarado; identidad solo del JWT verificado (sub)"
+  "email": "nunca: no se acepta del body, no se guarda ni se devuelve; panel muestra nombre de usuario o identificador enmascarado; identidad solo del JWT verificado (sub)",
+  "welcome_iron_min": 100,
+  "welcome_iron_max": 2500,
+  "welcome_gold_rare": "10% de probabilidad de +2 a +5 de oro (determinista por id de caja, idempotente)",
+  "referrer_rate_currency": "5% del HIERRO generado; saldos ya ganados se reclaman 1:1 en hierro",
+  "iron_generated_counts": [
+   "forge/workshop production incl. offline",
+   "market sales",
+   "objective iron rewards",
+   "daily/weekly quest iron rewards",
+   "enemy loot"
+  ],
+  "protocol_fields": "welcome.gold y goldGeneratedTotal conservan el nombre por compatibilidad; el importe es hierro",
+  "iron_generated_excludes": [
+   "demolition/training refunds",
+   "surprise box",
+   "welcome box",
+   "referral claims",
+   "gold rewards"
+  ]
  },
  "player_level": {
   "points": {
@@ -1564,44 +1606,17 @@
   "on_break": 0
  },
  "caja_sorpresa": {
-  "precio": 390,
-  "valor_esperado": 377,
-  "tabla": [
-   {
-    "probabilidad_pct": 30,
-    "premio": "equipo_mas3",
-    "valor_tienda": 390
-   },
-   {
-    "probabilidad_pct": 25,
-    "premio": "oro_300_600",
-    "valor_tienda": 450
-   },
-   {
-    "probabilidad_pct": 20,
-    "premio": "equipo_mas2",
-    "valor_tienda": 190
-   },
-   {
-    "probabilidad_pct": 15,
-    "premio": "pociones_mayores",
-    "valor_tienda": 450
-   },
-   {
-    "probabilidad_pct": 10,
-    "premio": "recursos_grandes",
-    "valor_tienda": 423
-   }
-  ],
-  "nota": "antes EV ~166; tabla visible en tienda y /docs; EV 377 tras rebajas de equipo v0.102"
+  "precio_oro": 20,
+  "premio_monedas": "300-600 de HIERRO (nunca oro)",
+  "nota": "v0.112: la caja cuesta oro escaso y devuelve hierro/equipo/pociones/recursos; tabla visible en tienda y /docs"
  },
- "tonico_xp": "retirado 2026-12-21 (rompia XP solo trabajando); inventario convertido a 180 oro/unidad en ensureState",
+ "tonico_xp": "retirado 2026-12-21 (rompia XP solo trabajando); inventario convertido a 180 de hierro/unidad en ensureState",
  "overflow_storage": {
-  "conversion_oro_pct_precio_base_mercado": 25,
+  "conversion_hierro_pct_precio_base_mercado": 25,
   "aviso_registro_max_cada_min": 10,
-  "nota": "el excedente sobre el almacen ya no se pierde en silencio (2026-12-21)"
+  "nota": "el excedente sobre el almacen se convierte en hierro al 25% del precio base de mercado (v0.112)"
  },
- "gold_low_red_threshold_per_min": 0.25,
+ "gold_low_red_threshold_per_min": "hierro neto <0,25/min en rojo; el oro solo en rojo si hay salas nv5 consumiendo y saldo 0",
  "offline": {
   "cap_hours": 3,
   "rate": 0.5,
@@ -1716,7 +1731,7 @@
   "insignia": "no leidos igual que antes"
  },
  "version_banner": {
-  "version_actual": "0.102",
+  "version_actual": "0.112",
   "regla": "+0.001 normal, +0.01 grande",
   "diagnostico_0_101": "el comprobador nacio en la propia 0.101: el cliente anterior no podia anunciarla y al recargar ya coincidia embebida=desplegada",
   "chequeos": "al abrir con reintentos 2/8/30s, cada 5 min, visibilitychange, focus, pageshow (bfcache), online; banner tambien sobre login/carga; cierre por sesion"
@@ -1735,5 +1750,89 @@
    "caja_sorpresa": "390 se queda, EV ~377"
   },
   "sumideros_tardios": "decoracion/almacen reforzado/sala de trofeos/corazon de la montana con precio creciente, intactos"
+ },
+ "dos_monedas_0_112": {
+  "fecha": "2026-12-21",
+  "version": "0.112 (actualizacion grande +0,01 desde 0.102)",
+  "hierro": {
+   "uso": [
+    "excavar/construir salas",
+    "subir salas de nivel",
+    "entrenamiento/biblioteca",
+    "reparar/reconstruir",
+    "demoler devuelve 75% en hierro"
+   ],
+   "fuentes": [
+    "forja (produce hierro)",
+    "taller (produce hierro)",
+    "venta de minerales y recursos en el mercado",
+    "botin al matar enemigos",
+    "recompensa principal de misiones y objetivos",
+    "caja de bienvenida 100-2500",
+    "5% de referidos",
+    "excedente de almacen 25% precio base",
+    "caja sorpresa 300-600 y cofre de guerra 100-300"
+   ],
+   "inicio": 600,
+   "simulacion_ingreso_hora_activa": {
+    "temprana_nv1": "botin ~70/enemigo cada ~5,5 min (~760/h si se defiende todo) + misiones ~279/dia si se completa el set; sin taller/forja aun",
+    "media_nv10": "forja/taller ~210/h (3,5/min) + botin medio ~374/enemigo + misiones ~1015/dia",
+    "avanzada_nv26": "forja/taller ~720/h (12/min) + botin medio ~730/enemigo + misiones ~1650/dia"
+   },
+   "gastos_ejemplo": "primeras salas 128-457; entrenamiento 9-321 segun habilidad/nivel de sala; mejoras x1,9 por nivel"
+  },
+  "oro": {
+   "uso": [
+    "tienda (precios v0.112: pocion 3, equipo +2 10-14, equipo +3 25, cajas 3-35, mejoras 18-180)"
+   ],
+   "fuentes": [
+    "inicio: 10",
+    "misiones dificiles (ver misiones_oro)",
+    "objetivos unicos: max(1, round(recompensa_hierro/50)) de oro, total 66 en los 17 objetivos",
+    "jefe NV3: 15% de 3-8 de oro; elite NV2: 5% de 1-2 (EV avanzada ~1,8/h activa)",
+    "caja de bienvenida: 10% de +2 a +5"
+   ],
+   "sumideros": [
+    "tienda completa en oro",
+    "mantenimiento nv5 (ver mantenimiento_nv5)",
+    "revivir sin pocion: 5 oro",
+    "terminar entrenamiento/estudio al instante: 3 oro",
+    "re-tirar candidatos de radio: 2 oro",
+    "re-tirar misiones: 3 oro diarias / 5 semanales (las reclamadas no se reinician)",
+    "decoraciones/mejoras exclusivas con precio creciente (40-180+)"
+   ],
+   "comision_mercado": "NO aplicada: cobrar oro escaso por vender en el mercado castigaria la fuente basica de hierro; el mercado paga solo hierro y no hay arbitraje (nada comprado con oro se revende por oro)",
+   "simulacion_oro_dia_misiones": {
+    "nv1": 0.78,
+    "nv10": 5.69,
+    "nv26": 7.06
+   }
+  },
+  "misiones_oro": {
+   "diarias": "solo jefe round(3*S^0,3) (~3-6) y elite round(2*S^0,3) (~2-4); resto 0",
+   "semanales": "jefe round(8*S^0,3) (~8-15), elite round(5*S^0,3) (~5-10), enemigos round(3*S^0,3) (~3-5), construir/mejorar round(2*S^0,3) (~2-4), reclutar max(2,round(1,5*S^0,3)) (~2-3); resto 0",
+   "S": "fortaleza de la mision (nivel/orcos/salas)"
+  },
+  "mantenimiento_nv5": {
+   "forja": 0.01,
+   "taller": 0.01,
+   "radio": 0.008,
+   "enfermeria": 0.005,
+   "unidad": "oro/min solo con orcos presentes y sala con energia",
+   "sin_oro": "rendimiento a la mitad (forja/taller producen 50%, radio senal 50%, enfermeria cura 50%) con aviso SIN ORO en sala y chip",
+   "ejemplo": "las 4 salas nv5 trabajando: 0,033 oro/min = ~2 oro/h"
+  },
+  "migracion": {
+   "regla": "oro guardado <=10 queda en oro; si es mayor: oro conservado = min(100, 10+floor(5% del total)), resto a hierro 1:1; fraccion conservada en oro; aviso unico en el juego",
+   "ejemplos": {
+    "189": "19 oro + 170 hierro",
+    "600": "40 oro + 560 hierro",
+    "5000": "100 oro + 4900 hierro"
+   },
+   "referidos": "saldos ya ganados se reclaman 1:1 en hierro; contador de generado conserva base (sin salto)",
+   "misiones_en_curso": "conservan meta/progreso; recompensa nominal se paga en hierro; oro de mision solo en entradas nuevas"
+  },
+  "barras_vida": "visible siempre que vida <100% (tambien enfermeria y tras combate); desaparece solo al 100%",
+  "dialogos": "4 pares pregunta/respuesta por sala (13 salas, ES/EN); un orco habla de su sala y otro de la misma sala responde ~1,4 s despues; +3 felicidad como antes"
  }
 }

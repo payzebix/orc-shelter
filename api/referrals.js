@@ -10,7 +10,7 @@
 // SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY en Vercel, solo en el
 // servidor): cada acción corre en la función SQL
 // ghorzun_referral_action, atómica con bloqueo de filas, así dos
-// peticiones a la vez (reporte de oro + abrir el panel) no se
+// peticiones a la vez (reporte de hierro + abrir el panel) no se
 // pisan. Mientras tanto, respaldo en Vercel Blob (un único JSON
 // privado, store "ghorzun-referrals") con concurrencia optimista
 // y reintentos acotados con espera aleatoria; si el etag nunca
@@ -25,8 +25,11 @@
 // - Código propio único de 6 caracteres alfanuméricos por cuenta.
 // - El código de referido se fija UNA vez, nunca el propio, y no
 //   se puede cambiar. Caja de bienvenida una sola vez por cuenta:
-//   oro aleatorio 100–2500 (crypto) + 1 ítem raro del equipo.
-// - Quien refiere gana el 5% del oro GENERADO por sus referidos
+//   HIERRO aleatorio 100–2500 (crypto) + 1 ítem raro del equipo
+//   (dos monedas v0.112; el cliente suma rara vez 2-5 de oro,
+//   determinista por id de caja). El campo del protocolo sigue
+//   llamándose `gold` por compatibilidad: el importe es hierro.
+// - Quien refiere gana el 5% del HIERRO GENERADO por sus referidos
 //   (producción forja/taller, ventas de mercado, recompensas de
 //   objetivos/misiones y botín; el cliente reporta su contador
 //   acumulado y aquí se acredita el incremento, con tope por
@@ -57,7 +60,8 @@
 //   SQL ya desplegada (que aún bloquea con un reclamo sin
 //   aplicar) esta capa confirma antes el reclamo viejo SOLO si
 //   el cliente declara haberlo aplicado (appliedClaimIds), sin
-//   perder oro: total ganado/reclamado/por reclamar se conservan.
+//   perder saldo: total ganado/reclamado/por reclamar se
+//   conservan y se reclaman 1:1 en hierro (v0.112).
 
 "use strict";
 
@@ -75,7 +79,7 @@ const RARE_ITEM_IDS = ["hacha_hierro", "amuleto_chaman", "botas_rapidas", "colla
 // Alfabeto del código: letras y números sin 0/O/1/I (confusos).
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 6;
-// Tope de oro generado acreditable por reporte según el tiempo
+// Tope de hierro generado acreditable por reporte según el tiempo
 // desde el último reporte (anti-trampa básico: ni la mejor forja
 // genera esto por hora; el excedente no se acredita ni se pierde
 // la base: la base avanza igual).
@@ -487,7 +491,7 @@ function ensureUser(db, userId, profile, now) {
       claims: [], // [{ id, amount, applied }] todos los reclamos
       goldReported: null, // base del contador reportado
       goldReportedAt: null,
-      generatedCredited: 0, // oro generado acreditado a su referidor
+      generatedCredited: 0, // hierro generado acreditado a su referidor
       earnedForReferrer: 0,
     };
     db.users[userId] = user;
@@ -610,7 +614,7 @@ const actions = {
     return publicState(db, userId);
   },
 
-  /** Reporte del contador acumulado de oro generado: acredita el
+  /** Reporte del contador acumulado de hierro generado: acredita el
    *  5% del incremento al referidor (con tope por tiempo). */
   report(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
@@ -671,7 +675,7 @@ const actions = {
     return publicState(db, userId);
   },
 
-  /** El cliente aplicó el reclamo a su oro. */
+  /** El cliente aplicó el reclamo a su hierro. */
   claimApplied(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     markClaimsApplied(user, [body.claimId]);

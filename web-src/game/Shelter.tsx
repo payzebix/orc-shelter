@@ -17,7 +17,7 @@ type GameState, type Orc, type RoomBlock, type RoomType,
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { CHAT_PHRASES, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
+import { CHAT_DIALOGUES, CHAT_PHRASES, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
 
 export interface Walker {
@@ -1108,8 +1108,15 @@ export function Shelter({
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 2800) continue;
-          const phrases = CHAT_PHRASES[drawLang];
-          const text = phrases[fx.phrase % phrases.length] ?? "";
+          // Diálogo de su sala con respuesta del compañero; las
+          // burbujas de partidas anteriores caen al repertorio
+          // general.
+          const pair = fx.room
+            ? CHAT_DIALOGUES[drawLang][fx.room]?.[fx.phrase % 4]
+            : undefined;
+          const text = pair
+            ? (fx.reply ? pair[1] : pair[0])
+            : (CHAT_PHRASES[drawLang][fx.phrase % CHAT_PHRASES[drawLang].length] ?? "");
           if (!text) continue;
           const fontPx = Math.max(11, Math.round(cellW * 0.078));
           ctx.font = `${fontPx}px "VT323", monospace`;
@@ -1172,9 +1179,12 @@ export function Shelter({
           ctx.fillRect(cx - cellW * 0.1, feetY - orcH, cellW * 0.2, orcH);
           ctx.globalAlpha = 1;
         }
-        // Barra de vida: siempre visible para los defensores durante
-        // la invasión (con cifras), y si está herido en general.
-        if (incidentHere || lying || orc.health < orc.maxHealth * 0.6) {
+        // Barra de vida (orden del usuario 2026-12-21): visible
+        // SIEMPRE que la vida no esté al 100%, también en la
+        // enfermería, tras el combate y caminando herido. Solo
+        // desaparece al llegar al 100%. Antes se ocultaba por
+        // encima del 60% y parecía que ya estaba curado.
+        if (incidentHere || lying || orc.health < orc.maxHealth - 0.01) {
           const bw = cellW * 0.2;
           const bx = cx - bw / 2;
           const by = feetY - orcH - (incidentHere ? 15 : 7);
