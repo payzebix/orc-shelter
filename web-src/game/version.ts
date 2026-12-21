@@ -62,6 +62,12 @@
 // contrato V2»: buyGold sin límite diario y acreditación
 // verificando el evento GoldPurchased del V2) es normal:
 // +0,001 => 0.159.
+// La ronda de Fundición más accesible (2026-12-21, orden del
+// usuario: mínimo 3 habilidades con nivel 5 en vez de 8, se
+// mantiene orco nivel 6+ y jugador nivel 15+; el panel de la
+// Fundición lista los orcos que cumplen con nivel, habilidades
+// y sala actual, con botón de reasignar aunque trabajen en otra
+// sala) también es normal: +0,001 => 0.160.
 //
 // Por qué el banner no apareció en 0.101 (diagnóstico
 // 2026-12-21): el comprobador nació en la propia 0.101, así que
@@ -80,7 +86,7 @@
 // mayor, el juego muestra el banner «Actualización disponible»
 // con botón ACTUALIZAR (guarda la partida y recarga). La versión
 // actual también se ve al final de Configuración.
-export const GAME_VERSION = "0.159";
+export const GAME_VERSION = "0.160";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

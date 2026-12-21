@@ -67,7 +67,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // así que recuperar el oro de compra tarda ~9,9 días de
   // producción base. Subir la sala (x1,4/nivel y tope diario
   // mayor) y mejores orcos aceleran la recuperación.
-  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0026, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro y minerales en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 8 en 3 habilidades. Rinde con INT." },
+  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0026, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro y minerales en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -354,16 +354,18 @@ export const GOLD_UPKEEP_LV5: Partial<Record<RoomType, number>> = {
  *  no 3,5 h como antes. Sin oro rinden a la mitad igual. */
 export const GOLD_UPKEEP_LV5_TOTAL_PER_HOUR =
   Object.values(GOLD_UPKEEP_LV5).reduce((a, b) => a + (b ?? 0), 0) * 60;
-/** Fundición (v0.157): requisitos y economía exacta. El jugador
- *  necesita nivel 15 para comprarla; cada orco necesita nivel 6+
- *  y mínimo 8 en 3 habilidades (valores base, sin contar equipo).
+/** Fundición (v0.157; requisito de habilidades bajado en v0.160
+ *  por orden del usuario): requisitos y economía exacta. El
+ *  jugador necesita nivel 15 para comprarla; cada orco necesita
+ *  nivel 6+ y mínimo 5 en 3 habilidades (valores base, sin
+ *  contar equipo; antes era mínimo 8).
  *  Construir y cada subida cuestan hierro (fórmula normal de
  *  salas) Y oro (tabla fija). Consume hierro y minerales por oro
  *  producido; sin insumos no produce. Tope diario de oro por
  *  nivel de sala (día UTC): ni con 4 orcos se pasa del tope. */
 export const FUNDICION_PLAYER_LEVEL = 15;
 export const FUNDICION_ORC_LEVEL = 6;
-export const FUNDICION_SKILL_MIN = 8;
+export const FUNDICION_SKILL_MIN = 5;
 export const FUNDICION_SKILLS_NEEDED = 3;
 export const FUNDICION_GOLD_BUILD_COST = 30;
 /** Oro para subir DESDE cada nivel: nv1->2, 2->3, 3->4, 4->5. */
@@ -394,13 +396,13 @@ export function upgradeGoldCost(room: Room): number {
 export interface FundicionOrcCheck {
   ok: boolean;
   levelOk: boolean;
-  /** Habilidades base en 8 o más. */
+  /** Habilidades base en el mínimo (5) o más. */
   skillsAtMin: Stat[];
-  /** Cuántas habilidades más en 8 le faltan (0 si cumple). */
+  /** Cuántas habilidades más en el mínimo le faltan (0 si cumple). */
   missingSkills: number;
 }
 /** ¿Puede este orco trabajar en la Fundición? Nivel 6+ y mínimo
- *  8 en 3 habilidades base (el equipo no cuenta: la puerta es
+ *  5 en 3 habilidades base (el equipo no cuenta: la puerta es
  *  del orco, no de su ropa). */
 export function fundicionOrcCheck(orc: Orc): FundicionOrcCheck {
   const skillsAtMin = STATS.filter(
@@ -1364,8 +1366,8 @@ export function ensureState(s: GameState): GameState {
     s.radioReadyWarned = false;
   }
   s.fundicionDay ??= { day: utcDayKey(Date.now()), produced: 0 };
-  // Fundición: solo orcos cualificados (nivel 6+ y 8 en 3
-  // habilidades) pueden estar asignados; cualquier otro queda
+  // Fundición: solo orcos cualificados (nivel 6+ y mínimo 5 en
+  // 3 habilidades) pueden estar asignados; cualquier otro queda
   // sin sala (p. ej. partida editada o regla nueva).
   for (const orc of s.orcs) {
     if (orc.room === null) continue;
@@ -1373,7 +1375,7 @@ export function ensureState(s: GameState): GameState {
     if (room?.type === "fundicion" && !fundicionOrcCheck(orc).ok) {
       orc.room = null;
       orc.arrivesAt = null;
-      logEvent(s, `${orc.name} no cumple los requisitos de la Fundición (nivel 6+ y mínimo 8 en 3 habilidades) y queda sin sala.`);
+      logEvent(s, `${orc.name} no cumple los requisitos de la Fundición (nivel ${FUNDICION_ORC_LEVEL}+ y mínimo ${FUNDICION_SKILL_MIN} en ${FUNDICION_SKILLS_NEEDED} habilidades) y queda sin sala.`);
     }
   }
   s.upgrades ??= {};

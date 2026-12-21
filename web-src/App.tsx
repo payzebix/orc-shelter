@@ -2528,7 +2528,7 @@ function IronCost({ amount, game, lang }: { amount: number; game: GameState; lan
 }
 
 /** Qué le falta a un orco para la Fundición, en el idioma del
- *  juego (nivel 6+ y mínimo 8 en 3 habilidades). */
+ *  juego (nivel 6+ y mínimo 5 en 3 habilidades). */
 function fundicionMissingText(lang: Lang, orc: Orc): string {
   const check = fundicionOrcCheck(orc);
   const parts: string[] = [];
@@ -2845,6 +2845,25 @@ function RoomSheet({
   const cost = upgradeCost(room);
   const maxed = room.level >= 5;
   const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical);
+  // Fundición (v0.160): lista de orcos que cumplen (nivel 6+ y
+  // mínimo 5 en 3 habilidades), estén donde estén, para poder
+  // reasignarlos aunque trabajen en otra sala. Los ya presentes
+  // van al final; el resto por nivel e INT descendentes.
+  const fundicionQualified = room.type === "fundicion"
+    ? game.orcs
+        .filter((o) => fundicionOrcCheck(o).ok)
+        .sort((a, b) =>
+          Number(a.room === cell) - Number(b.room === cell) ||
+          b.level - a.level ||
+          (b.stats.INT ?? 0) - (a.stats.INT ?? 0) ||
+          a.name.localeCompare(b.name))
+    : [];
+  // En la Fundición los sin sala cualificados ya salen en la
+  // lista de arriba con su botón; la lista genérica de sin sala
+  // queda para los que no cumplen, mostrando qué les falta.
+  const idleForAssign = room.type === "fundicion"
+    ? idle.filter((o) => !fundicionOrcCheck(o).ok)
+    : idle;
   const d = derived(game);
   const invested = roomInvested(room);
   const investedGold = roomInvestedGold(room);
@@ -3393,7 +3412,138 @@ function RoomSheet({
                 )}
               </>
             )}
-            {occupants.length < MAX_WORKERS && idle.length > 0 && (
+            {room.type === "fundicion" && (
+              <>
+                <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#ffcd75]">
+                  {pxText(t(lang, "fundicionQualifiedTitle", { n: fundicionQualified.length }))}
+                </h3>
+                <p className="mb-2 text-lg leading-5 text-[#cdbcf5]">
+                  {t(lang, "fundicionQualifiedHint", {
+                    level: FUNDICION_ORC_LEVEL, min: FUNDICION_SKILL_MIN,
+                    n: FUNDICION_SKILLS_NEEDED,
+                  })}
+                </p>
+                {occupants.length >= MAX_WORKERS && (
+                  <p className="mb-2 text-lg leading-5 text-[#ffcd75]" role="alert">
+                    {t(lang, "fundicionFull", { max: MAX_WORKERS })}
+                  </p>
+                )}
+                {fundicionQualified.length === 0 ? (
+                  <p className="text-xl leading-6 text-[#ffcd75]">
+                    {t(lang, "fundicionNoneQualified")}
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {fundicionQualified.map((orc) => {
+                      const check = fundicionOrcCheck(orc);
+                      const currentRoom = orc.room !== null
+                        ? game.cells[orc.room]
+                        : null;
+                      const currentName = currentRoom
+                        ? roomName(lang, currentRoom.type)
+                        : t(lang, "noRoom");
+                      const alreadyHere = orc.room === cell;
+                      const unavailable = Boolean(orc.down || orc.medical) ||
+                        orcLocked(orc, Date.now());
+                      const full = occupants.length >= MAX_WORKERS && !alreadyHere;
+                      return (
+                        <li
+                          key={orc.id}
+                          className="border-[3px] border-black bg-[#100c26] px-2 py-1.5"
+                          style={{ boxShadow: "inset 0 0 0 2px rgba(255,205,117,0.45)" }}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => onOrc(orc.id)}
+                              aria-label={t(lang, "orcCardAria", { name: orc.name })}
+                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                            >
+                              <img
+                                src={orcSprite(orc.skin, orc.hair, currentRoom ? ROOMS[currentRoom.type].frame : "#4a5fc9", frame, currentRoom?.type ?? null, orc.id)}
+                                alt=""
+                                width={40}
+                                height={47}
+                                className="pixelated shrink-0"
+                                draggable={false}
+                              />
+                              <span className="min-w-0">
+                                <span className="font-pixel block truncate text-[9px] leading-4 text-white">
+                                  {pxText(orc.name.toUpperCase())}{" "}
+                                  <span className="text-[#5ce1ff]">
+                                    {t(lang, "levelShort")} {orc.level}
+                                  </span>
+                                  {orc.down && (
+                                    <span className="font-pixel px-blink ml-1.5 bg-[#b13e53] px-1 py-px text-[7px] text-white">
+                                      {t(lang, "downBadge")}
+                                    </span>
+                                  )}
+                                  {orc.medical && (
+                                    <span className="font-pixel ml-1.5 bg-[#1e8a7d] px-1 py-px text-[7px] text-white">
+                                      {t(lang, "patientBadge")}
+                                    </span>
+                                  )}
+                                  {orcLocked(orc, Date.now()) && (
+                                    <span className="font-pixel ml-1.5 bg-[#8b2fc9] px-1 py-px text-[7px] text-white">
+                                      {t(lang, "trainLockedBadge", {
+                                        time: fmtCountdown(((orc.trainEndsAt ?? 0) - Date.now()) / 1000),
+                                      })}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="block text-lg leading-5 text-[#ffcd75]">
+                                  {t(lang, "fundicionCurrentRoom", { room: currentName })}
+                                </span>
+                                <span className="flex flex-wrap gap-x-1.5 text-lg leading-5">
+                                  {STATS.map((stat) => {
+                                    const value = orc.stats[stat] ?? 0;
+                                    return (
+                                      <span
+                                        key={stat}
+                                        className={value >= FUNDICION_SKILL_MIN ? "text-[#a7f070]" : "text-[#8fa3c9]"}
+                                      >
+                                        {statCode(lang, stat)} {value}
+                                      </span>
+                                    );
+                                  })}
+                                </span>
+                                <span className="block text-lg leading-5 text-[#a7f070]">
+                                  {t(lang, "fundicionQualifiedSkills", {
+                                    n: check.skillsAtMin.length,
+                                    min: FUNDICION_SKILL_MIN,
+                                    list: check.skillsAtMin
+                                      .map((stat) => `${statCode(lang, stat)} ${orc.stats[stat] ?? 0}`)
+                                      .join(", "),
+                                  })}
+                                </span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={alreadyHere || unavailable || full}
+                              onClick={() => onAssign(orc.id)}
+                              aria-label={alreadyHere
+                                ? `${orc.name}: ${t(lang, "fundicionAlreadyHere")}`
+                                : orc.room !== null
+                                  ? t(lang, "fundicionReassignAria", { name: orc.name, room: currentName })
+                                  : t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
+                              className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] leading-4 text-[#100c26]"
+                            >
+                              {alreadyHere
+                                ? t(lang, "fundicionAlreadyHere")
+                                : orc.room !== null
+                                  ? t(lang, "fundicionReassign")
+                                  : t(lang, "assign")}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
+            )}
+            {occupants.length < MAX_WORKERS && idleForAssign.length > 0 && (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
                 {isTrainingRoom(room.type) && (
@@ -3403,7 +3553,7 @@ function RoomSheet({
                   </p>
                 )}
                 <ul className="space-y-2">
-                  {idle.map((orc) => {
+                  {idleForAssign.map((orc) => {
                     const fundicionCheck = room.type === "fundicion"
                       ? fundicionOrcCheck(orc)
                       : null;
@@ -3447,7 +3597,8 @@ function RoomSheet({
                 </ul>
               </>
             )}
-            {occupants.length < MAX_WORKERS && idle.length === 0 && (
+            {room.type !== "fundicion" &&
+              occupants.length < MAX_WORKERS && idleForAssign.length === 0 && (
               <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
                 {t(lang, "allAssigned")}
               </p>
@@ -5085,6 +5236,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "16:48",
+    title: { es: "v0.160 — Fundición más accesible", en: "v0.160 — Smeltery requirement lowered" },
+    body: {
+      es: "Ahora basta nivel 6 y mínimo 5 en 3 habilidades para trabajar en la Fundición. Su panel lista los orcos que cumplen y permite reasignarlos aunque estén en otra sala.",
+      en: "Working in the Smeltery now takes LV 6 and at least 5 in 3 skills. Its panel lists the orcs who qualify and lets you reassign them even from another room.",
+    },
+  },
   {
     date: "2026-12-21", time: "16:28",
     title: { es: "v0.159 — Cobro por contrato sin límites", en: "v0.159 — Contract payments with no limits" },
