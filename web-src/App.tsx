@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 // Versión estática: el libro de partidas se guarda en
 // localStorage del navegador (una partida por wallet,
 // {v:2, saves:{address: partida}}; la partida de la cuenta
@@ -74,6 +74,10 @@ function mergeSaveBooks(
       const k = /^0x[0-9a-fA-F]{40}$/.test(key) ? key.toLowerCase() : key;
       const prev = saves[k];
       if (!prev) { saves[k] = value; return; }
+      // v0.312: misma partida byte a byte, sin parsear nada.
+      // Al autoguardar solo cambia la wallet propia; las demás
+      // ya no se parsean enteras en cada guardado.
+      if (prev === value) return;
       const prevP = saveProgressOf(prev);
       const nextP = saveProgressOf(value);
       if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) return;
@@ -277,6 +281,7 @@ function loadSavedGame(): string | null {
     return null;
   }
 }
+let lastBackupWriteAt = 0;
 function persistGame(state: string): boolean {
   let localOk = true;
   try {
@@ -285,10 +290,16 @@ function persistGame(state: string): boolean {
     // Solo se escribe si cambió (v0.243).
     if (merged !== current) {
       window.localStorage.setItem(SAVE_KEY, merged);
-      const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
-      const mergedBackup = mergeSaveBooks(backup, merged);
-      if (mergedBackup !== backup)
-        window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+      // v0.312: el respaldo se escribe como mucho una vez por
+      // minuto; escribir el libro entero dos veces en
+      // localStorage (síncrono) era un tirón en el teléfono.
+      if (Date.now() - lastBackupWriteAt >= 60_000) {
+        lastBackupWriteAt = Date.now();
+        const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+        const mergedBackup = mergeSaveBooks(backup, merged);
+        if (mergedBackup !== backup)
+          window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+      }
     }
   } catch {
     // Almacenamiento no disponible (modo privado/cuota):
@@ -746,7 +757,30 @@ function UpdateBanner({
 export function App() {
 
   const [game, setGame] = useState<GameState | null>(null);
+  // v0.312 (rendimiento): el tick muta la partida en sitio (sin
+  // structuredClone cada segundo) y este contador dispara el
+  // render. La identidad de `game` solo cambia al cargar o al
+  // aplicar una acción del jugador (update clona).
+  const [renderTick, setRenderTick] = useState(0);
+  const pendingRenderRef = useRef(false);
   const [sheet, setSheet] = useState<Sheet>(null);
+  const sheetRef = useRef<Sheet>(null);
+  sheetRef.current = sheet;
+  // Derivados una vez por tick/acción (v0.312): antes derived()
+  // corría en cada render (tick, frame de panel, toast, perf)
+  // y los objetivos se evaluaban dos veces por objetivo.
+  const derivedMemo = useMemo(() => {
+    if (!game) return null;
+    const d = derived(game);
+    let claimable = claimableMissions(game, Date.now());
+    for (const o of OBJECTIVES) {
+      if (game.objectivesClaimed.includes(o.id)) continue;
+      const progress = o.progress(game);
+      if (progress.cur >= progress.target) claimable++;
+    }
+    return { d, claimable };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game, renderTick]);
   // Anuncios: instante en que se abrió ANUNCIOS por última vez
   // (persistido); los publicados después cuentan como no leídos.
   const [newsReadAt, setNewsReadAt] = useState<number>(() => loadNewsReadAt());
@@ -882,18 +916,34 @@ export function App() {
   const burstIdRef = useRef(0);
   const assigningRef = useRef<number | null>(null);
   assigningRef.current = assigning;
-  gameRef.current = game;
+  // v0.312: gameRef NO se asigna en el render. Antes, mientras
+  // se deslizaba (render del tick diferido), cualquier otro
+  // render restauraba la partida vieja en el ref y el tick
+  // siguiente partía de ahí: tirones y retrocesos. El ref lo
+  // fijan la carga, update() y el propio tick.
 
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
   useEffect(() => {
+    let flushTimer: number | undefined = undefined;
     const onScroll = () => {
       (window as unknown as { __ghorzunScrollingUntil?: number })
         .__ghorzunScrollingUntil = performance.now() + 220;
+      // Al parar el gesto se pinta el tick diferido sin
+      // esperar al siguiente segundo (v0.312).
+      window.clearTimeout(flushTimer);
+      flushTimer = window.setTimeout(() => {
+        if (!pendingRenderRef.current) return;
+        pendingRenderRef.current = false;
+        startTransition(() => setRenderTick((v) => v + 1));
+      }, 260);
     };
-    document.addEventListener("scroll", onScroll, true);
-    return () => document.removeEventListener("scroll", onScroll, true);
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      window.clearTimeout(flushTimer);
+      document.removeEventListener("scroll", onScroll, true);
+    };
   }, []);
   useEffect(() => {
     if (!sheet) return undefined;
@@ -917,7 +967,7 @@ export function App() {
     if (!g.ownerUserId || g.ownerUserId !== boundUserRef.current) return;
     g.walletAddress = address;
     dirtyRef.current = true;
-    setGame({ ...g });
+    setRenderTick((v) => v + 1);
   }, []);
 
   const walletFail = useCallback((error: unknown) => {
@@ -1475,18 +1525,27 @@ export function App() {
       });
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [authenticated, game, currentUserId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated, game, currentUserId, renderTick]);
 
   // Reporte del hierro generado cada minuto jugando (acredita el 5%
   // a quien refirió) y al abrir el panel de referidos.
   useEffect(() => {
     if (!authenticated) return;
+    let lastReported = -1;
+    let rounds = 0;
     const report = () => {
       const g = gameRef.current;
       if (!g) return;
+      // v0.312: sin hierro nuevo generado se reporta cada
+      // 5 min (para recoger reclamos) en vez de cada minuto.
+      const total = g.goldGeneratedTotal ?? 0;
+      rounds++;
+      if (total === lastReported && rounds % 5 !== 0) return;
+      lastReported = total;
       void reportGoldGenerated(
         referralProfile(),
-        g.goldGeneratedTotal ?? 0,
+        total,
       )
         .then((state) => {
           setReferrals(state);
@@ -2353,7 +2412,22 @@ export function App() {
   // al volver a la pestaña: lo ganado/gastado no se acumula.
   useEffect(() => {
     if (!authenticated) return;
+    let idleRounds = 0;
     const id = window.setInterval(() => {
+      // v0.312: sin nada pendiente de acreditar/debitar, la
+      // sync del libro mayor va cada 2 min en vez de cada 1
+      // (cada sync clona la partida y re-renderiza). Con
+      // pendientes, cada minuto como siempre.
+      const g = gameRef.current;
+      const hasPending = !!g && (
+        (g.goldPendingEarned ?? 0) > 0.001 ||
+        (g.goldPendingSpent ?? 0) > 0.001 ||
+        (g.goldPendingBurnItem ?? 0) > 0.001 ||
+        (g.goldPendingBurnUpgrade ?? 0) > 0.001 ||
+        (g.goldPendingConsumptionUpkeep ?? 0) > 0.001 ||
+        (g.goldPendingConsumptionSteal ?? 0) > 0.001
+      );
+      if (!hasPending && ++idleRounds % 2 === 1) return;
       void syncGoldLedger();
       // Pago quemado sin entregar (v0.256): reintento de
       // recuperación cada minuto, sin cobrar otra vez.
@@ -2397,24 +2471,36 @@ export function App() {
 
   // Tick de simulación (1s, con dt real acotado). La animación del
   // refugio va en el lienzo; aquí solo se animan los paneles abiertos.
+  // v0.312 (rendimiento): la simulación muta la partida EN SITIO.
+  // Antes cada segundo se hacía structuredClone de toda la
+  // partida (210 celdas, 68 orcos, registro, misiones…) y un
+  // re-render completo con objeto nuevo; en el teléfono eso era
+  // el tirón periódico. Ahora el render se dispara con un
+  // contador y como transición (no bloquea toques ni scroll).
   useEffect(() => {
     let last = Date.now();
     const t = window.setInterval(() => {
       const now = Date.now();
       const dt = Math.min(10, Math.max(0, (now - last) / 1000));
       last = now;
-      if (!gameRef.current || pausedRef.current || burnBusyRef.current || dt <= 0) return;
-      const s = structuredClone(gameRef.current);
+      const s = gameRef.current;
+      if (!s || pausedRef.current || burnBusyRef.current || dt <= 0) return;
       tick(s, dt, now);
-      gameRef.current = s;
-      // v0.288 scroll sin re-renders: mientras se desliza la
-      // cueva o un panel, la simulación avanza en el ref y el
-      // render se difiere hasta que el gesto termina.
+      dirtyRef.current = true;
+      // Scroll sin re-renders: mientras se desliza la cueva o
+      // un panel, la simulación avanza y el render se difiere
+      // hasta que el gesto termina (flush al parar, v0.312).
       const scrollingUntil = (window as unknown as {
         __ghorzunScrollingUntil?: number;
       }).__ghorzunScrollingUntil ?? 0;
-      if (performance.now() >= scrollingUntil) setGame(s);
-      dirtyRef.current = true;
+      if (document.visibilityState === "hidden") {
+        pendingRenderRef.current = true;
+      } else if (performance.now() >= scrollingUntil) {
+        pendingRenderRef.current = false;
+        startTransition(() => setRenderTick((v) => v + 1));
+      } else {
+        pendingRenderRef.current = true;
+      }
     }, 1000);
     return () => window.clearInterval(t);
   }, []);
@@ -2471,7 +2557,8 @@ export function App() {
         ...news,
       ]);
     }
-  }, [game]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game, renderTick]);
 
   // Orientación: en teléfono vertical se pide girar a horizontal
   // (en escritorio nunca). Se intenta bloquear a horizontal tras la
@@ -2548,18 +2635,23 @@ export function App() {
   const lastAttackSoundRef = useRef(0);
   useEffect(() => {
     if (!game) return;
+    // Salas con trabajadores en una pasada por la tribu
+    // (v0.312; antes roomWorkers filtraba 68 orcos por celda).
+    const staffed = new Set<number>();
+    for (const o of game.orcs) {
+      if (o.room !== null && !o.down && !o.medical &&
+          !orcSleeping(o) && !orcMothering(o)) staffed.add(o.room);
+    }
     let fire = 0, hum = 0, water = 0;
     game.cells.forEach((room, i) => {
-      if (!room || roomWorkers(game, i).length === 0) return;
+      if (!room || !staffed.has(i)) return;
       if (room.type === "forja" || room.type === "cocina" || room.type === "fundicion") fire = Math.min(1, fire + 0.6);
       if (room.type === "generador") hum = 1;
       if (room.type === "destileria") water = 1;
     });
     gameAudio.setLayers({ fire, hum, water });
 
-    const claimableNow = OBJECTIVES.filter(
-      (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
-    ).length + claimableMissions(game, Date.now());
+    const claimableNow = derivedMemo?.claimable ?? 0;
     // Música de invasión mientras haya enemigo; sonido de ataque
     // propio de cada enemigo al aparecer y cada ~2 s.
     gameAudio.setBattle(!!game.incident);
@@ -2619,7 +2711,8 @@ export function App() {
     if (candidatesNow > prev.candidates) gameAudio.play("recruit");
     if (game.orcs.length > prev.orcs) gameAudio.play("objective");
     if (claimableNow > prev.claimable) gameAudio.play("objective");
-  }, [game]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game, renderTick]);
 
   // Anuncio inferior de eventos: aparece con cada evento nuevo y
   // desaparece solo a los 5 segundos (fundido), sin esperar al siguiente.
@@ -2644,6 +2737,9 @@ export function App() {
     setWalkers((prev) => prev.filter((w) => w.id !== orcId));
   }, []);
   const onPerf = useCallback((info: PerfInfo) => {
+    // v0.312: el informe de FPS solo se pinta en Ajustes; fuera
+    // de ahí no debe re-renderizar todo el juego 2 veces/seg.
+    if (sheetRef.current?.kind !== "ajustes") return;
     const bucketed = { ...info, fps: Math.round(info.fps / 5) * 5 };
     setPerf((prev) =>
       prev && prev.fps === bucketed.fps && prev.canvasW === bucketed.canvasW &&
@@ -2653,8 +2749,8 @@ export function App() {
     );
   }, []);
 
-  // Autoguardado con debounce: no en cada tick, sino agrupado
-  // (cada 12 s si hay cambios, y al ocultar/cerrar la pestaña).
+  // Autoguardado agrupado: cada 15 s en idle si hay cambios,
+  // y al instante al ocultar/cerrar la pestaña (v0.312).
   useEffect(() => {
     const doSave = () => {
       const s = gameRef.current;
@@ -2691,11 +2787,32 @@ export function App() {
         saveFailuresRef.current = 0;
       }
     };
+    // v0.312: autoguardado en tiempo idle y nunca en pleno
+    // gesto de scroll (serializar + localStorage es síncrono
+    // y se notaba como un tirón cada ~12 s). Al ocultar o
+    // cerrar se guarda al instante, como siempre.
+    let idleId: number | undefined = undefined;
     const schedule = () => {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(doSave, 12000);
+      if (!dirtyRef.current) return;
+      const scrollingUntil = (window as unknown as {
+        __ghorzunScrollingUntil?: number;
+      }).__ghorzunScrollingUntil ?? 0;
+      if (performance.now() < scrollingUntil) return;
+      const idle = (window as unknown as {
+        requestIdleCallback?: (
+          cb: () => void, opts?: { timeout: number },
+        ) => number;
+      }).requestIdleCallback;
+      if (idle) {
+        if (idleId !== undefined) return;
+        idleId = idle(() => { idleId = undefined; doSave(); },
+          { timeout: 4000 });
+      } else {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = window.setTimeout(doSave, 0);
+      }
     };
-    const intervalId = window.setInterval(schedule, 12000);
+    const intervalId = window.setInterval(schedule, 15000);
     const onVis = () => {
       if (document.visibilityState === "hidden") doSave();
     };
@@ -2720,6 +2837,10 @@ export function App() {
     return () => {
       window.clearInterval(intervalId);
       window.clearTimeout(saveTimerRef.current);
+      const cancelIdle = (window as unknown as {
+        cancelIdleCallback?: (id: number) => void;
+      }).cancelIdleCallback;
+      if (idleId !== undefined) cancelIdle?.(idleId);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pagehide", doSave);
       window.removeEventListener("ghorzun-save-error", onSaveError);
@@ -2898,11 +3019,9 @@ export function App() {
     );
   }
 
-  const d = derived(game);
+  const d = derivedMemo?.d ?? derived(game);
   const now = Date.now();
-  const claimable = OBJECTIVES.filter(
-    (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
-  ).length + claimableMissions(game, now);
+  const claimable = derivedMemo?.claimable ?? 0;
   const unassigned = game.orcs.filter((o) => o.room === null && !o.down && !o.medical && o.expeditionId == null);
   const candidatesCount = game.candidates?.length ?? 0;
   const downCount = game.orcs.filter((o) => o.down).length;
@@ -3122,6 +3241,10 @@ export function App() {
           game={game}
           lang={lang}
           powered={d.powered}
+          roomBlocks={d.roomBlocks}
+          roomProd={d.roomProd}
+          attacked={d.attacked}
+          version={renderTick}
           assigning={assigning}
           paused={paused || portraitPhone || !!sheet}
           walkers={walkers}
@@ -7539,16 +7662,20 @@ function BankActionsPanel({
     let alive = true;
     setSellQuoteError(false);
     // Desglose exacto de cadena (quoteSellDetailed del
-    // Banco) sobre la cantidad ajustada al saldo.
-    quoteSellDetailedGold(sellGoldAmount)
-      .then((quote) => { if (alive) setSellQuote(quote); })
-      .catch(() => {
-        if (alive) {
-          setSellQuote(null);
-          setSellQuoteError(true);
-        }
-      });
-    return () => { alive = false; };
+    // Banco) sobre la cantidad ajustada al saldo, con
+    // debounce (v0.312): teclear la cantidad ya no dispara
+    // un RPC por tecla. Antes de firmar se re-cotiza fresco.
+    const timer = window.setTimeout(() => {
+      quoteSellDetailedGold(sellGoldAmount)
+        .then((quote) => { if (alive) setSellQuote(quote); })
+        .catch(() => {
+          if (alive) {
+            setSellQuote(null);
+            setSellQuoteError(true);
+          }
+        });
+    }, 350);
+    return () => { alive = false; window.clearTimeout(timer); };
   }, [sellGoldAmount]);
   // Desglose de retiro V6 (v0.208, Banco abierto sobre el
   // token nuevo): bruto acotado por respaldo real pro-rata,
@@ -8177,11 +8304,11 @@ function GoldShopSheet({
   const packagesLoading = Boolean(cfg.v6EconomyAddress) &&
     chainPackages === null && !packagesError;
   const packages = chainPackages ?? cfg.packages;
-  const loadPackages = useCallback(async () => {
+  const loadPackages = useCallback(async (fresh = false) => {
     if (!cfg.v6EconomyAddress) return;
     setPackagesError(false);
     try {
-      const loaded = await fetchContractPackages();
+      const loaded = await fetchContractPackages(fresh);
       if (loaded && loaded.length > 0) setChainPackages(loaded);
       else setPackagesError(true);
     } catch {
@@ -8290,7 +8417,7 @@ function GoldShopSheet({
     // precio flotante se movió, se muestra la nueva y se pide
     // confirmar otra vez; nunca se cobra un precio no visto.
     try {
-      const fresh = await fetchContractPackages();
+      const fresh = await fetchContractPackages(true);
       const quoted = fresh?.find(
         (p) => p.contractIndex === pkg.contractIndex,
       );
@@ -8584,7 +8711,7 @@ function GoldShopSheet({
           </p>
           <button
             type="button"
-            onClick={() => void loadPackages()}
+            onClick={() => void loadPackages(true)}
             aria-label={t(lang, "buyGoldPackagesRetry")}
             className="px-btn font-pixel mt-2 bg-[#ffc21f] px-3 py-2.5 text-[9px] text-[#100c26]"
           >
@@ -9303,6 +9430,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "18:31",
+    title: { es: "v0.312 — Rendimiento", en: "v0.312 — Performance" },
+    body: {
+      es: "El juego ya no se queda pegado.",
+      en: "The game no longer freezes.",
+    },
+  },
   {
     date: "2026-12-22", time: "17:45",
     title: { es: "v0.311 — Auditoría corregida", en: "v0.311 — Audit fixed" },

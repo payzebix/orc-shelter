@@ -200,6 +200,10 @@ function mergeSaveBooks(
       const k = /^0x[0-9a-fA-F]{40}$/.test(key) ? key.toLowerCase() : key;
       const prev = saves[k];
       if (!prev) { saves[k] = value; return; }
+      // v0.312: misma partida byte a byte, sin parsear nada.
+      // Al autoguardar solo cambia la wallet propia; las demás
+      // ya no se parsean enteras en cada guardado.
+      if (prev === value) return;
       const prevP = saveProgressOf(prev);
       const nextP = saveProgressOf(value);
       if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) return;
@@ -403,6 +407,7 @@ function loadSavedGame(): string | null {
     return null;
   }
 }
+let lastBackupWriteAt = 0;
 function persistGame(state: string): boolean {
   let localOk = true;
   try {
@@ -411,10 +416,16 @@ function persistGame(state: string): boolean {
     // Solo se escribe si cambió (v0.243).
     if (merged !== current) {
       window.localStorage.setItem(SAVE_KEY, merged);
-      const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
-      const mergedBackup = mergeSaveBooks(backup, merged);
-      if (mergedBackup !== backup)
-        window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+      // v0.312: el respaldo se escribe como mucho una vez por
+      // minuto; escribir el libro entero dos veces en
+      // localStorage (síncrono) era un tirón en el teléfono.
+      if (Date.now() - lastBackupWriteAt >= 60_000) {
+        lastBackupWriteAt = Date.now();
+        const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+        const mergedBackup = mergeSaveBooks(backup, merged);
+        if (mergedBackup !== backup)
+          window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+      }
     }
   } catch {
     // Almacenamiento no disponible (modo privado/cuota):

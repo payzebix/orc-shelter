@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.311",
+  "version": "0.312",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -3968,5 +3968,20 @@
     "sql": "supabase-referrals.sql idempotente y re-pegable (drop constraint if exists)",
     "bank_v2": "script/DeployBankV2.s.sol + recompilación limpia 21.966 B runtime; SIN DESPLEGAR",
     "legacy_v5": "sin rutas nuevas en el juego; verificación/pausa on-chain pendiente del dueño"
+  },
+  "actualizacion_0_312": {
+    "version": "0.312",
+    "anuncio_24h": {
+      "titulo": "v0.312 — Rendimiento",
+      "cuerpo": "El juego ya no se queda pegado."
+    },
+    "rendimiento": {
+      "cueva_grande": "210 celdas, 68 orcos",
+      "tick": "en sitio, sin structuredClone; render por contador en transición",
+      "derivados": "una pasada; roomProd/roomBlocks/attacked para el lienzo",
+      "lienzo": "30 fps en táctil, bandas estáticas por bloques de 4 filas, telones cacheados",
+      "guardado": "cada 15 s en tiempo idle, nunca en pleno scroll; respaldo 1/min",
+      "banco_rpc": "lotes JSON-RPC (22 lecturas en 1 POST, paquetes en 3 POST) con caché 15 s"
+    }
   }
 }

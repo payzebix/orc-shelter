@@ -34,7 +34,9 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.311 (auditoría run-5): críticos/altos/medios corregidos.
 # RE-PEGAR supabase-referrals.sql entero en Supabase tras
 # desplegar (ahora idempotente: drop constraint if exists).
-assert json.loads(version_json).get('version') == '0.311', f'version.json no es 0.311: {version_json}'
+# v0.312 (rendimiento): tick sin clon, lienzo 30 fps en
+# tactil, guardado en idle y RPC del Banco por lotes.
+assert json.loads(version_json).get('version') == '0.312', f'version.json no es 0.312: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

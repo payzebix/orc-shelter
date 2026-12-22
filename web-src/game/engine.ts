@@ -1903,6 +1903,14 @@ export function healOrc(s: GameState, orc: Orc, amount: number): number {
 
 /** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
  *  minerales, añadido con la mina) para que no queden undefined. */
+// v0.312 (rendimiento): estados ya normalizados por identidad.
+// ensureState completo corre al cargar, sobre el clon de cada
+// acción y al final de cada tick; derived() entre ticks usa la
+// vía rápida (ensureStateCached) en vez de repetir las ~10
+// pasadas por celdas/orcos en cada render y panel. Un clon
+// (structuredClone) es un objeto nuevo: se normaliza entero.
+const ensuredStates = new WeakSet<object>();
+
 export function ensureState(s: GameState): GameState {
   // Ascensor eliminado (v0.258, orden del usuario: «es
   // realmente inútil»): ya no existe como sala. Si una partida
@@ -1971,7 +1979,8 @@ export function ensureState(s: GameState): GameState {
       removed++;
       s.pendingFloorRoom = null;
     }
-    if (s.counters && Array.isArray(s.counters.builtTypes)) {
+    if (s.counters && Array.isArray(s.counters.builtTypes) &&
+        s.counters.builtTypes.some((t) => (t as string) === "ascensor")) {
       s.counters.builtTypes = s.counters.builtTypes.filter(
         (t) => (t as string) !== "ascensor",
       );
@@ -2038,16 +2047,20 @@ export function ensureState(s: GameState): GameState {
   if (Array.isArray(s.cells) && s.cells.length !== TOTAL_CELLS) {
     s.cells = Array.from({ length: TOTAL_CELLS }, (_, i) => s.cells[i] ?? null);
   }
-  s.digs = Array.isArray(s.digs) ? s.digs.filter((d) => d && !s.cells[d.cell]) : [];
+  if (!Array.isArray(s.digs)) s.digs = [];
+  else if (s.digs.some((d) => !d || s.cells[d.cell]))
+    s.digs = s.digs.filter((d) => d && !s.cells[d.cell]);
   s.expeditions = Array.isArray(s.expeditions) ? s.expeditions : [];
   s.floorsCleared = Array.isArray(s.floorsCleared) ? s.floorsCleared : [];
   s.pendingFloorRoom ??= null;
   s.counters.digsDone ??= 0;
   s.counters.expeditionsDone ??= 0;
   s.counters.floorBossesWon ??= 0;
-  s.socialAppliedIds = Array.isArray(s.socialAppliedIds)
-    ? s.socialAppliedIds.filter((id) => typeof id === "string").slice(-500)
-    : [];
+  if (!Array.isArray(s.socialAppliedIds)) s.socialAppliedIds = [];
+  else if (s.socialAppliedIds.length > 500 ||
+      s.socialAppliedIds.some((id) => typeof id !== "string"))
+    s.socialAppliedIds = s.socialAppliedIds
+      .filter((id) => typeof id === "string").slice(-500);
   // Coherencia excavación/expedición: un orco solo excava si
   // su trabajo existe; si no, queda libre en su sala/celda.
   for (const orc of s.orcs) {
@@ -2245,13 +2258,17 @@ export function ensureState(s: GameState): GameState {
   // Picos anti-granja (v0.206): se inicializan desde el estado
   // actual en partidas anteriores y solo suben.
   s.peakOrcs = Math.max(s.peakOrcs ?? 0, s.orcs.length);
-  s.peakRooms = Math.max(
-    s.peakRooms ?? 0, s.cells.filter(Boolean).length,
-  );
-  s.peakRoomLevelSum = Math.max(
-    s.peakRoomLevelSum ?? 0,
-    s.cells.reduce((a, r) => a + (r?.level ?? 0), 0),
-  );
+  {
+    let roomCount = 0;
+    let levelSum = 0;
+    for (const r of s.cells) {
+      if (!r) continue;
+      roomCount++;
+      levelSum += r.level;
+    }
+    s.peakRooms = Math.max(s.peakRooms ?? 0, roomCount);
+    s.peakRoomLevelSum = Math.max(s.peakRoomLevelSum ?? 0, levelSum);
+  }
   if (!s.equippedItemIds) {
     const ids = new Set<string>();
     for (const o of s.orcs) {
@@ -2263,9 +2280,11 @@ export function ensureState(s: GameState): GameState {
   }
   // Intenciones de quema ya entregadas (v0.206): solo las
   // recientes, para no entregar dos veces al recuperar.
-  s.appliedBurnIntentIds = Array.isArray(s.appliedBurnIntentIds)
-    ? s.appliedBurnIntentIds.filter((id) => typeof id === "string").slice(-500)
-    : [];
+  if (!Array.isArray(s.appliedBurnIntentIds)) s.appliedBurnIntentIds = [];
+  else if (s.appliedBurnIntentIds.length > 500 ||
+      s.appliedBurnIntentIds.some((id) => typeof id !== "string"))
+    s.appliedBurnIntentIds = s.appliedBurnIntentIds
+      .filter((id) => typeof id === "string").slice(-500);
   // v0.288: cola de jefes de piso y estados derivados coherentes.
   {
     const queue = Array.isArray(s.pendingFloorRooms) ? s.pendingFloorRooms : [];
@@ -2313,7 +2332,24 @@ export function ensureState(s: GameState): GameState {
   // El nivel de jugador nunca baja: el suelo se actualiza al
   // máximo alcanzado cada vez que se toca el estado.
   refreshLevelFloor(s);
+  ensuredStates.add(s);
   return s;
+}
+
+/** Vía rápida de ensureState para derived() (v0.312): si este
+ *  objeto ya se normalizó, solo se sincroniza lo que puede
+ *  cambiar entre ticks sin pasar por tick/acción (saldo del
+ *  Banco espejado y suelo de nivel). Todo lo demás lo deja
+ *  coherente el ensureState completo del fin del tick. */
+function ensureStateCached(s: GameState): void {
+  if (!ensuredStates.has(s)) {
+    ensureState(s);
+    return;
+  }
+  if (typeof s.ggoldBalance === "number" && Number.isFinite(s.ggoldBalance)) {
+    s.resources.oro = Math.max(0, s.ggoldBalance);
+  }
+  refreshLevelFloor(s);
 }
 
 /**
@@ -2328,12 +2364,15 @@ export function playerPoints(s: GameState): number {
   // reconstruir retenía el nivel vía levelFloor. Ahora:
   // salas y niveles cuentan su pico simultáneo y los reclutas
   // cuentan el pico de población sobre los 6 iniciales.
-  const rooms = s.cells.filter(Boolean);
-  const peakRooms = Math.max(s.peakRooms ?? 0, rooms.length);
-  const peakLevels = Math.max(
-    s.peakRoomLevelSum ?? 0,
-    rooms.reduce((a, r) => a + (r?.level ?? 0), 0),
-  );
+  let roomCount = 0;
+  let levelSum = 0;
+  for (const r of s.cells) {
+    if (!r) continue;
+    roomCount++;
+    levelSum += r.level;
+  }
+  const peakRooms = Math.max(s.peakRooms ?? 0, roomCount);
+  const peakLevels = Math.max(s.peakRoomLevelSum ?? 0, levelSum);
   const peakRecruits = Math.max(0, (s.peakOrcs ?? s.orcs.length) - 6);
   return (
     peakRooms * 2 +
@@ -2650,6 +2689,9 @@ export interface Derived {
   /** Salas bajo ataque ahora mismo (objetivo y, si es JEFE NV3,
    *  las vecinas): no producen mientras dure el combate. */
   attacked: Set<number>;
+  /** Producción efectiva/min por sala (v0.312): el lienzo la
+   *  lee de aquí en vez de recalcular roomStatus por fotograma. */
+  roomProd: Map<number, number>;
 }
 
 /** Todos los orcos asignados a la sala, incluidos caídos,
@@ -2687,7 +2729,18 @@ export function attackedCells(s: GameState): Set<number> {
 }
 
 export function roomUnderAttack(s: GameState, cell: number): boolean {
-  return attackedCells(s).has(cell);
+  // v0.312 (rendimiento): sin asignar un Set en cada llamada;
+  // se invoca por orco y por sala en el tick y en el lienzo.
+  const inc = s.incident;
+  if (!inc || inc.phase === "arriving") return false;
+  if (cell === inc.cell) return true;
+  if (enemyLevelOf(inc) !== 3) return false;
+  const col = inc.cell % GRID_COLS;
+  const row = Math.floor(inc.cell / GRID_COLS);
+  return (col > 0 && cell === inc.cell - 1) ||
+    (col < GRID_COLS - 1 && cell === inc.cell + 1) ||
+    (row > 0 && cell === inc.cell - GRID_COLS) ||
+    (row < GRID_ROWS - 1 && cell === inc.cell + GRID_COLS);
 }
 
 /** Vida/min que recupera un paciente en camilla en esta
@@ -2756,17 +2809,22 @@ export function healEtaSec(
  *  orcos están luchando, no trabajando. */
 export function roomProduction(
   s: GameState, cell: number, now: number = Date.now(),
+  // v0.312: trabajadores presentes precalculados por derived()
+  // (una pasada por la tribu, no un filter de 68 orcos por sala).
+  presentWorkers?: Orc[],
 ): number {
   const room = s.cells[cell];
   if (!room || room.ruined) return 0;
   const def = ROOMS[room.type];
   if (!def.prod || !def.stat) return 0;
   if (roomUnderAttack(s, cell)) return 0;
-  const workers = roomWorkers(s, cell).filter(
-    (o) => orcArrived(o, now) && !orcOnBreak(o) &&
-      // En la Fundición solo producen los orcos cualificados.
-      (room.type !== "fundicion" || fundicionOrcCheck(o).ok),
-  );
+  const present = presentWorkers ??
+    roomWorkers(s, cell).filter(
+      (o) => orcArrived(o, now) && !orcOnBreak(o),
+    );
+  const workers = room.type === "fundicion"
+    ? present.filter((o) => fundicionOrcCheck(o).ok)
+    : present;
   const sum = workers.reduce(
     (acc, o) =>
       acc + (0.5 + 0.05 * effectiveStat(o, def.stat as Stat)) *
@@ -2814,15 +2872,19 @@ export interface RoomStatus {
 
 export function roomStatus(
   s: GameState, cell: number, now: number = Date.now(),
+  // v0.312: contexto precalculado por derived() (presentes por
+  // sala + hay mina) para no re-escanear tribu y cueva por sala.
+  calc?: { presentWorkers?: Orc[]; hasMine?: boolean },
 ): RoomStatus {
   const room = s.cells[cell];
-  const gross = roomProduction(s, cell, now);
+  const gross = roomProduction(s, cell, now, calc?.presentWorkers);
   // Solo los presentes consumen insumos: el que camina hacia la
   // sala aún no trabaja ni gasta agua/minerales.
   const workers = room
-    ? roomWorkers(s, cell).filter(
-        (o) => orcArrived(o, now) && !orcOnBreak(o),
-      ).length
+    ? (calc?.presentWorkers ??
+        roomWorkers(s, cell).filter(
+          (o) => orcArrived(o, now) && !orcOnBreak(o),
+        )).length
     : 0;
   if (room?.ruined) {
     return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, ironUse: 0, block: "arruinada" };
@@ -2849,7 +2911,7 @@ export function roomStatus(
     return { prod: 0, gross: 0, waterUse: 0.2 * workers, mineralUse: 0, ironUse: 0, block: null };
   }
   if (room.type === "forja") {
-    if (!hasMine(s)) {
+    if (!(calc?.hasMine ?? hasMine(s))) {
       return { prod: 0, gross, waterUse: 0, mineralUse: 0, ironUse: 0, block: "sin_mina" };
     }
     if (s.resources.minerales <= 0.01) {
@@ -2908,8 +2970,20 @@ export function roomEnergyUse(
   return ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
 }
 
+const ENERGY_PRIORITY: Record<RoomType, number> = {
+  generador: 0, cocina: 1, destileria: 1, enfermeria: 1,
+  dormitorio: 1, granja: 1, almacen: 1, mina: 2, forja: 2,
+  taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
+  fundicion: 3, estar: 3, torre: 2, armeria: 3, invernadero: 2,
+  laboratorio: 3, tesoreria: 3, guarderia: 3, templo: 3, prision: 2,
+  cerveceria: 3,
+};
+
 export function derived(s: GameState, now: number = Date.now()): Derived {
-  ensureState(s);
+  // v0.312: ensureState completo solo con estado nuevo (carga,
+  // clon de acción) o al final de cada tick; entre ticks el
+  // render y los paneles no repiten la normalización entera.
+  ensureStateCached(s);
   let cap = START.cap;
   const storage = { ...STORAGE_BASE };
   let roomsBuilt = 0;
@@ -2919,17 +2993,32 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // Trabajadores presentes por celda (llegados, ni caídos ni
   // pacientes): son los únicos que producen y encienden la sala.
   const workersByCell = new Map<number, Orc[]>();
+  // Presentes según roomWorkers + llegados + sin break: es la
+  // lista que roomStatus/roomProduction filtraban por sala.
+  const presentByCell = new Map<number, Orc[]>();
+  let happinessSum = 0;
   for (const o of s.orcs) {
-    if (o.room === null || o.down || o.medical || orcOnBreak(o) || orcSleeping(o) || orcMothering(o) || o.templeVisitUntil != null || !orcArrived(o, now)) continue;
-    const list = workersByCell.get(o.room) ?? [];
-    list.push(o);
-    workersByCell.set(o.room, list);
+    happinessSum += o.happiness;
+    if (o.room === null || o.down || o.medical || orcSleeping(o) || orcMothering(o)) continue;
+    if (!orcArrived(o, now) || orcOnBreak(o)) continue;
+    const present = presentByCell.get(o.room);
+    if (present) present.push(o);
+    else presentByCell.set(o.room, [o]);
+    if (o.templeVisitUntil != null) continue;
+    const list = workersByCell.get(o.room);
+    if (list) list.push(o);
+    else workersByCell.set(o.room, [o]);
   }
 
+  let minePresent = false;
+  let cerveceriaWater = 0;
   s.cells.forEach((room, i) => {
     if (!room) return;
     roomsBuilt++;
     if (room.ruined) return; // arruinada: ni consume ni da bonos
+    if (room.type === "mina") minePresent = true;
+    if (room.type === "cerveceria")
+      cerveceriaWater += 0.2 * (workersByCell.get(i)?.length ?? 0);
     // Solo consumen energía las salas con al menos un orco trabajando.
     if ((workersByCell.get(i)?.length ?? 0) > 0) {
       energyUse += ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
@@ -2958,10 +3047,19 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // Sin energía almacenada y con balance negativo, las salas que
   // consumen se pausan (el generador sigue produciendo).
   const grossProd: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, hierro: 0, minerales: 0 };
+  // v0.312: el estado de cada sala se calcula UNA vez y se
+  // reutiliza para producción bruta, neta, bloqueos y lienzo
+  // (antes roomStatus corría dos veces por sala y derived).
+  const statuses = new Map<number, RoomStatus>();
   s.cells.forEach((room, i) => {
     if (!room) return;
+    const status = roomStatus(s, i, now, {
+      presentWorkers: presentByCell.get(i) ?? [],
+      hasMine: minePresent,
+    });
+    statuses.set(i, status);
     const def = ROOMS[room.type];
-    if (def.prod) grossProd[def.prod] += roomStatus(s, i, now).prod;
+    if (def.prod) grossProd[def.prod] += status.prod;
   });
   const energyUseTotal = energyUse;
   const starved = s.resources.energia <= 0.01 && grossProd.energia < energyUse;
@@ -2973,14 +3071,6 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // irrecuperable sin oro ni hierro. El generador (energy 0)
   // siempre está encendido, así que la recuperación es
   // automática: en cuanto sobra generación, todo vuelve.
-  const ENERGY_PRIORITY: Record<RoomType, number> = {
-    generador: 0, cocina: 1, destileria: 1, enfermeria: 1,
-    dormitorio: 1, granja: 1, almacen: 1, mina: 2, forja: 2,
-    taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
-    fundicion: 3, estar: 3, torre: 2, armeria: 3, invernadero: 2,
-    laboratorio: 3, tesoreria: 3, guarderia: 3, templo: 3, prision: 2,
-    cerveceria: 3,
-  };
   const poweredCells = new Set<number>();
   if (!starved) {
     s.cells.forEach((room, i) => {
@@ -3020,16 +3110,18 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   const prod: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, hierro: 0, minerales: 0 };
   const powered = new Set<number>();
   const roomBlocks = new Map<number, RoomBlock>();
+  const roomProd = new Map<number, number>();
   let waterUse = 0;
   let mineralUse = 0;
   let ironUse = 0;
+  let goldUpkeep = 0;
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
-    const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
-    void occupied;
-    const status = roomStatus(s, i, now);
+    const status = statuses.get(i);
+    if (!status) return;
     if (status.block) roomBlocks.set(i, status.block);
+    roomProd.set(i, status.prod);
     const isPowered = poweredCells.has(i);
     if (isPowered) {
       powered.add(i);
@@ -3038,6 +3130,10 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
       waterUse += status.waterUse;
       mineralUse += status.mineralUse;
       ironUse += status.ironUse;
+      // Mantenimiento en oro de salas nivel 5 con orcos
+      // presentes y con energía (misma pasada, v0.312).
+      if (!room.ruined && (workersByCell.get(i)?.length ?? 0) > 0)
+        goldUpkeep += goldUpkeepPerMin(room);
     }
   });
 
@@ -3045,19 +3141,9 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // de producción de hierro por compra) y sala de trofeos (+2%).
   prod.hierro *= 1 + 0.05 * Math.min(2, s.upgrades?.["estandarte_clan"] ?? 0);
   prod.hierro *= 1 + 0.02 * Math.min(5, s.upgrades?.["sala_trofeos"] ?? 0);
-  // Mantenimiento en oro de salas nivel 5 con orcos presentes
-  // y con energía: forja/taller/radio/enfermería.
-  let goldUpkeep = 0;
-  s.cells.forEach((room, i) => {
-    if (!room || room.ruined) return;
-    if ((workersByCell.get(i)?.length ?? 0) === 0) return;
-    if (!powered.has(i)) return;
-    goldUpkeep += goldUpkeepPerMin(room);
-  });
   const pop = s.orcs.length;
   const net: Record<Resource, number> = {
-    comida: prod.comida - CONSUMPTION * pop -
-      s.cells.reduce((a, r, i) => a + (r?.type === "cerveceria" && !r.ruined ? 0.2 * (workersByCell.get(i)?.length ?? 0) : 0), 0),
+    comida: prod.comida - CONSUMPTION * pop - cerveceriaWater,
     agua: prod.agua - CONSUMPTION * pop - waterUse,
     energia: prod.energia - energyUse,
     // Oro: la Fundición produce (con tope diario e insumos) y
@@ -3066,10 +3152,8 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     hierro: prod.hierro - ironUse,
     minerales: prod.minerales - mineralUse,
   };
-  const happinessAvg = pop
-    ? s.orcs.reduce((a, o) => a + o.happiness, 0) / pop
-    : 0;
-  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse, mineralUse, ironUse, goldUpkeep, roomBlocks, powered, happinessAvg, starved, attacked };
+  const happinessAvg = pop ? happinessSum / pop : 0;
+  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse, mineralUse, ironUse, goldUpkeep, roomBlocks, roomProd, powered, happinessAvg, starved, attacked };
 }
 
 /** Salvamento de emergencia (v0.206, recuperación mínima
@@ -4894,6 +4978,10 @@ export function tick(s: GameState, dt: number, now: number) {
   if (!s.incident && (s.pendingFloorRooms?.length ?? 0) > 0 &&
       now >= (s.floorBossCooldownUntil ?? 0)) spawnFloorBoss(s, now);
   s.lastSeen = now;
+  // v0.312: coherencia completa una vez por tick (defensores,
+  // prisioneros, excavaciones, caídos…); el render posterior
+  // ya no repite ensureState vía derived().
+  ensureState(s);
 }
 
 function clamp(v: number, lo: number, hi: number) {
@@ -6163,7 +6251,11 @@ export function wakeFromSleep(
 /** Capacidad de la sala de estar según nivel (v0.242). */
 /** Nivel máximo construido de un tipo de sala (0 si no hay). */
 export function roomLevelOf(s: GameState, type: RoomType): number {
-  return Math.max(0, ...s.cells.map((r) => (r && !r.ruined && r.type === type ? r.level : 0)));
+  let best = 0;
+  for (const r of s.cells) {
+    if (r && !r.ruined && r.type === type && r.level > best) best = r.level;
+  }
+  return best;
 }
 export function loungeCapacity(level: number): number {
   return 2 + 2 * Math.max(1, Math.min(5, level));

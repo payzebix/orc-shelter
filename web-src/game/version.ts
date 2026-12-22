@@ -615,7 +615,16 @@
 // Es GRANDE: +0,01 => 0.311, anuncio 24 h exacto
 // «v0.311 — Auditoría corregida» / «Inventario verificable
 // y comercio recuperable.»
-export const GAME_VERSION = "0.311";
+// La ronda de rendimiento (2026-12-22, orden del usuario
+// «el juego se queda pegado» en el teléfono): tick en sitio
+// sin structuredClone ni re-render completo, derived() en
+// una pasada con ensureState cacheado, lienzo a 30 fps en
+// táctil con bandas estáticas por bloques y telones
+// cacheados, scroll pasivo, guardado en idle, timers sin
+// peticiones redundantes y RPC del Banco por lotes.
+// Es normal: +0,001 => 0.312, anuncio 24 h exacto
+// «v0.312 — Rendimiento» / «El juego ya no se queda pegado.»
+export const GAME_VERSION = "0.312";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

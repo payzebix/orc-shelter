@@ -302,6 +302,81 @@ async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   throw lastError ?? new Error("rpc_unavailable");
 }
 
+// v0.312 (rendimiento): lecturas RPC por lotes JSON-RPC.
+// Abrir el Banco disparaba ~33 POST sueltos (22 del estado de
+// cadena en paralelo, paquetes en serie, saldos, cotización),
+// compitiendo por conexiones en el teléfono. Ahora el estado
+// de cadena es 1 POST y los paquetes 3. Si un RPC no acepta
+// lotes se cae a las llamadas individuales de siempre.
+let rpcBatchUnsupported = false;
+async function rpcBatchOnce(
+  url: string,
+  calls: { method: string; params: unknown[] }[],
+): Promise<unknown[] | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(calls.map((call, id) => ({
+        jsonrpc: "2.0", id, method: call.method, params: call.params,
+      }))),
+    });
+    const data = (await res.json().catch(() => null)) as unknown;
+    if (!res.ok) throw new Error(`rpc_http_${res.status}`);
+    if (!Array.isArray(data)) return null; // sin soporte de lotes
+    const out: unknown[] = new Array(calls.length);
+    for (const entry of data as {
+      id?: number; result?: unknown; error?: { message?: string };
+    }[]) {
+      if (typeof entry?.id !== "number") continue;
+      if (entry.error)
+        throw new Error(entry.error.message || "rpc_batch_error");
+      out[entry.id] = entry.result;
+    }
+    return out;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function rpcBatch(
+  calls: { method: string; params: unknown[] }[],
+): Promise<unknown[]> {
+  if (calls.length === 0) return [];
+  if (!rpcBatchUnsupported) {
+    const urls = GOLD_PURCHASE_CONFIG.rpcUrls;
+    let lastError: Error | null = null;
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < urls.length; i++) {
+        const index = (rpcPreferred + i) % urls.length;
+        const url = urls[index];
+        if (!url) continue;
+        try {
+          const result = await rpcBatchOnce(url, calls);
+          if (result === null) {
+            rpcBatchUnsupported = true;
+            break;
+          }
+          rpcPreferred = index;
+          return result;
+        } catch (error) {
+          lastError = error instanceof Error ? error : new Error(String(error));
+          if (/execution reverted|invalid opcode/i.test(lastError.message))
+            throw lastError;
+        }
+      }
+      if (rpcBatchUnsupported) break;
+      if (round === 0)
+        await new Promise((r) => window.setTimeout(r, 900));
+    }
+    if (!rpcBatchUnsupported && lastError) throw lastError;
+  }
+  return Promise.all(calls.map((call) => rpc(call.method, call.params)));
+}
+
 export interface WalletBalances {
   /** ETH de Base Sepolia (pago + gas), en wei. */
   ethWei: bigint;
@@ -324,17 +399,18 @@ export async function estimateTransferGasWei(
 ): Promise<bigint | null> {
   const contract = activeGoldContract();
   try {
-    const [gasHex, priceHex] = await Promise.all([
-      rpc<string>("eth_estimateGas", [
-        {
+    const [gasHex, priceHex] = await rpcBatch([
+      {
+        method: "eth_estimateGas",
+        params: [{
           from,
           to: contract,
           data: buyPackageCalldata(pkg, referrer),
           value: `0x${ethAmountWei(pkg).toString(16)}`,
-        },
-      ]),
-      rpc<string>("eth_gasPrice", []),
-    ]);
+        }],
+      },
+      { method: "eth_gasPrice", params: [] },
+    ]) as [string, string];
     const gas = BigInt(gasHex || "0x0");
     const price = BigInt(priceHex || "0x0");
     if (gas === 0n || price === 0n) return null;
@@ -363,51 +439,86 @@ const addressArg = (address: string): string =>
  *  paquete grande, el reparto 60/30/10 y el precio resultante.
  *  Lanza si la lectura falla: no se vende a precios locales
  *  que podrían estar viejos. */
-export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
+// Caché corta de paquetes (v0.312): reabrir el Banco o
+// cambiar de pestaña no repite las lecturas; antes de firmar
+// se pide fresh y la cotización es exacta de cadena.
+let packagesCache: { at: number; packages: GoldPackage[] } | null = null;
+let packagesInFlight: Promise<GoldPackage[] | null> | null = null;
+
+export async function fetchContractPackages(
+  fresh = false,
+): Promise<GoldPackage[] | null> {
   const contract = activeGoldContract();
   if (!contract) return null;
-  const count = Number(
-    await ethCallWord(contract, BANK_SELECTORS.packageCount),
-  );
-  const packages: GoldPackage[] = [];
-  for (let index = 0; index < Math.min(count, 256); index++) {
-    const pkgHex = await rpc<string>("eth_call", [
-      { to: contract, data: BANK_SELECTORS.packages + uintArg(index) },
-      "latest",
-    ]);
-    const pkgWords = String(pkgHex || "0x").replace(/^0x/, "");
-    const pkgWord = (i: number) =>
-      BigInt("0x" + (pkgWords.slice(i * 64, i * 64 + 64) || "0"));
-    if (pkgWord(2) !== 1n) continue;
-    const goldWei = pkgWord(0);
-    const discountBps = Number(pkgWord(1));
-    const quoteHex = await rpc<string>("eth_call", [
-      { to: contract, data: BANK_SELECTORS.quotePackage + uintArg(index) },
-      "latest",
-    ]);
-    const hex = String(quoteHex || "0x").replace(/^0x/, "");
-    const word = (i: number) =>
-      BigInt("0x" + (hex.slice(i * 64, i * 64 + 64) || "0"));
-    const costWei = word(1);
-    packages.push({
-      id: `bank:${index}`,
-      gold: weiToGold(goldWei),
-      eth: Number(costWei) / 1e18,
-      // Bonus equivalente del descuento: 909 bps ≈ +10% de oro,
-      // 1667 bps ≈ +20% (el descuento exacto va en discountBps).
-      bonusPct: discountBps > 0
-        ? Math.round((discountBps / (10_000 - discountBps)) * 100)
-        : 0,
-      contractIndex: index,
-      priceWei: costWei.toString(),
-      liquidityWei: word(2).toString(),
-      treasuryWei: word(3).toString(),
-      founderWei: word(4).toString(),
-      spotAfterWei: word(5).toString(),
-      discountBps,
+  if (!fresh && packagesCache &&
+      Date.now() - packagesCache.at < 15_000)
+    return packagesCache.packages;
+  if (!fresh && packagesInFlight) return packagesInFlight;
+  const promise = (async (): Promise<GoldPackage[]> => {
+    const count = Number(
+      await ethCallWord(contract, BANK_SELECTORS.packageCount),
+    );
+    const total = Math.min(count, 256);
+    // Paquetes en un lote y cotizaciones de los activos en
+    // otro (v0.312): 3 POST en vez de 1 + 2 por paquete en serie.
+    const pkgHexes = await rpcBatch(
+      Array.from({ length: total }, (_, index) => ({
+        method: "eth_call",
+        params: [
+          { to: contract, data: BANK_SELECTORS.packages + uintArg(index) },
+          "latest",
+        ],
+      })),
+    ) as string[];
+    const active: { index: number; goldWei: bigint; discountBps: number }[] = [];
+    pkgHexes.forEach((pkgHex, index) => {
+      const pkgWords = String(pkgHex || "0x").replace(/^0x/, "");
+      const pkgWord = (i: number) =>
+        BigInt("0x" + (pkgWords.slice(i * 64, i * 64 + 64) || "0"));
+      if (pkgWord(2) !== 1n) return;
+      active.push({
+        index, goldWei: pkgWord(0), discountBps: Number(pkgWord(1)),
+      });
     });
+    const quoteHexes = await rpcBatch(active.map(({ index }) => ({
+      method: "eth_call",
+      params: [
+        { to: contract, data: BANK_SELECTORS.quotePackage + uintArg(index) },
+        "latest",
+      ],
+    }))) as string[];
+    const packages = active.map(({ index, goldWei, discountBps }, i) => {
+      const hex = String(quoteHexes[i] || "0x").replace(/^0x/, "");
+      const word = (w: number) =>
+        BigInt("0x" + (hex.slice(w * 64, w * 64 + 64) || "0"));
+      const costWei = word(1);
+      return {
+        id: `bank:${index}`,
+        gold: weiToGold(goldWei),
+        eth: Number(costWei) / 1e18,
+        // Bonus equivalente del descuento: 909 bps ≈ +10% de oro,
+        // 1667 bps ≈ +20% (el descuento exacto va en discountBps).
+        bonusPct: discountBps > 0
+          ? Math.round((discountBps / (10_000 - discountBps)) * 100)
+          : 0,
+        contractIndex: index,
+        priceWei: costWei.toString(),
+        liquidityWei: word(2).toString(),
+        treasuryWei: word(3).toString(),
+        founderWei: word(4).toString(),
+        spotAfterWei: word(5).toString(),
+        discountBps,
+      };
+    });
+    packagesCache = { at: Date.now(), packages };
+    return packages;
+  })();
+  packagesInFlight = promise;
+  try {
+    return await promise;
+  } finally {
+    if (packagesInFlight === promise) packagesInFlight = null;
   }
-  return packages;
 }
 
 /** Estado real del Banco activo en cadena (v0.232): saldo
@@ -451,60 +562,91 @@ export interface EconomyChainState {
   walletGgold: number;
 }
 
-export async function fetchEconomyChainState(
+const chainStateInFlight = new Map<string, Promise<EconomyChainState>>();
+
+export function fetchEconomyChainState(
+  walletAddress: string,
+): Promise<EconomyChainState> {
+  const key = walletAddress.toLowerCase();
+  const existing = chainStateInFlight.get(key);
+  if (existing) return existing;
+  const promise = fetchEconomyChainStateInner(walletAddress);
+  chainStateInFlight.set(key, promise);
+  promise.then(
+    () => chainStateInFlight.delete(key),
+    () => chainStateInFlight.delete(key),
+  );
+  return promise;
+}
+
+async function fetchEconomyChainStateInner(
   walletAddress: string,
 ): Promise<EconomyChainState> {
   const bank = GOLD_PURCHASE_CONFIG.bankAddress;
   const token = GOLD_PURCHASE_CONFIG.bankWalletGoldTokenAddress;
-  const read = (to: string, data: string) => ethCallWord(to, data);
-  const zero = Promise.resolve(0n);
+  // v0.312: las 22 lecturas van en UN lote JSON-RPC (antes 22
+  // POST en paralelo al abrir el Banco). Sin wallet, las
+  // lecturas del jugador se sustituyen por cero sin pedirlas.
+  const bankReads = [
+    BANK_SELECTORS.spotPriceWei,
+    BANK_SELECTORS.pricingReserveEth,
+    BANK_SELECTORS.pricingReserveGold,
+    BANK_SELECTORS.totalGoldSupply,
+    BANK_SELECTORS.liquidityAccumulatedEth,
+    BANK_SELECTORS.totalGoldBought,
+    BANK_SELECTORS.totalSmelteryCredited,
+    BANK_SELECTORS.totalEarnedCredited,
+    BANK_SELECTORS.totalMigrationClaimed,
+    BANK_SELECTORS.totalGoldSpent,
+    BANK_SELECTORS.totalGoldSold,
+    BANK_SELECTORS.coverageBps,
+    BANK_SELECTORS.liquidityBps,
+    BANK_SELECTORS.treasuryBps,
+    BANK_SELECTORS.founderBps,
+  ].map((data) => ({ to: bank, data }));
+  const playerReads = walletAddress
+    ? [
+        { to: token, data: GGOLD_SELECTORS.balanceOf + addressArg(walletAddress) },
+        {
+          to: token,
+          data: GGOLD_SELECTORS.allowance +
+            addressArg(walletAddress) + addressArg(bank),
+        },
+        { to: bank, data: BANK_SELECTORS.goldBalanceOf + addressArg(walletAddress) },
+        { to: bank, data: BANK_SELECTORS.migrationEntitlement + addressArg(walletAddress) },
+        { to: bank, data: BANK_SELECTORS.migrationClaimed + addressArg(walletAddress) },
+        { to: bank, data: BANK_SELECTORS.migrationRemaining + addressArg(walletAddress) },
+      ]
+    : [];
+  const calls = [
+    ...[...bankReads, ...playerReads].map((read) => ({
+      method: "eth_call",
+      params: [{ to: read.to, data: read.data }, "latest"] as unknown[],
+    })),
+    { method: "eth_getBalance", params: [bank, "latest"] as unknown[] },
+  ];
+  const results = await rpcBatch(calls);
+  const word = (i: number): bigint => {
+    const hex = String(results[i] || "0x").replace(/^0x/, "");
+    return BigInt("0x" + (hex.slice(0, 64) || "0"));
+  };
   const [
     spot, reserveEth, reserveGold, supply, liquidity,
     packageMinted, smelteryMinted, earnedMinted, migrationMinted,
     burned, sold, coverageBps, liqBps, treBps, fouBps,
-    playerGgold, playerAllowance, bankBalance,
-    migEntitlement, migClaimed, migRemaining, contractEthHex,
-  ] = await Promise.all([
-    read(bank, BANK_SELECTORS.spotPriceWei),
-    read(bank, BANK_SELECTORS.pricingReserveEth),
-    read(bank, BANK_SELECTORS.pricingReserveGold),
-    read(bank, BANK_SELECTORS.totalGoldSupply),
-    read(bank, BANK_SELECTORS.liquidityAccumulatedEth),
-    read(bank, BANK_SELECTORS.totalGoldBought),
-    read(bank, BANK_SELECTORS.totalSmelteryCredited),
-    read(bank, BANK_SELECTORS.totalEarnedCredited),
-    read(bank, BANK_SELECTORS.totalMigrationClaimed),
-    read(bank, BANK_SELECTORS.totalGoldSpent),
-    read(bank, BANK_SELECTORS.totalGoldSold),
-    read(bank, BANK_SELECTORS.coverageBps),
-    read(bank, BANK_SELECTORS.liquidityBps),
-    read(bank, BANK_SELECTORS.treasuryBps),
-    read(bank, BANK_SELECTORS.founderBps),
-    walletAddress
-      ? read(token, GGOLD_SELECTORS.balanceOf + addressArg(walletAddress))
-      : zero,
-    walletAddress
-      ? read(
-          token,
-          GGOLD_SELECTORS.allowance +
-            addressArg(walletAddress) +
-            addressArg(bank),
-        )
-      : zero,
-    walletAddress
-      ? read(bank, BANK_SELECTORS.goldBalanceOf + addressArg(walletAddress))
-      : zero,
-    walletAddress
-      ? read(bank, BANK_SELECTORS.migrationEntitlement + addressArg(walletAddress))
-      : zero,
-    walletAddress
-      ? read(bank, BANK_SELECTORS.migrationClaimed + addressArg(walletAddress))
-      : zero,
-    walletAddress
-      ? read(bank, BANK_SELECTORS.migrationRemaining + addressArg(walletAddress))
-      : zero,
-    rpc<string>("eth_getBalance", [bank, "latest"]).catch(() => "0x0"),
-  ]);
+  ] = bankReads.map((_, i) => word(i)) as [
+    bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint,
+    bigint, bigint, bigint, bigint, bigint, bigint, bigint,
+  ];
+  const playerWord = (i: number): bigint =>
+    walletAddress ? word(bankReads.length + i) : 0n;
+  const playerGgold = playerWord(0);
+  const playerAllowance = playerWord(1);
+  const bankBalance = playerWord(2);
+  const migEntitlement = playerWord(3);
+  const migClaimed = playerWord(4);
+  const migRemaining = playerWord(5);
+  const contractEthHex = String(results[results.length - 1] || "0x0");
   const contractEthBalance = Number(BigInt(contractEthHex || "0x0")) / 1e18;
   return {
     spotEthPerGold: Number(spot) / 1e18,
