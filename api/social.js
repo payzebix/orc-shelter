@@ -524,9 +524,22 @@ function parseWalletToken(token, req) {
     throw new Error("bad_token");
   return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
 }
+// v0.314 (menos consumo Vercel): recuperar la dirección
+// ECDSA en JS puro (BigInt) era el coste fijo de CADA
+// petición. La firma de un token no cambia: se cachea el
+// éxito por hash del token en la instancia (tope 1024).
+// Caducidad y dominio se siguen comprobando al parsear y
+// revocación/challenge en cada petición, como siempre.
+const verifiedTokenCache = new Map();
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
+  const cacheKey = crypto.createHash("sha256")
+    .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
+    .digest("hex");
+  const cachedUntil = verifiedTokenCache.get(cacheKey);
+  if (cachedUntil && cachedUntil > Date.now())
+    return { userId: address, domain, nonce, issuedAt, expiresAt };
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -546,6 +559,12 @@ function verifyParsedWalletToken(session) {
   const recovered = recoverAddress(hash, signature);
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
+  while (verifiedTokenCache.size >= 1024) {
+    const oldest = verifiedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    verifiedTokenCache.delete(oldest);
+  }
+  verifiedTokenCache.set(cacheKey, expiresAt);
   return { userId: address, domain, nonce, issuedAt, expiresAt };
 }
 function verifyWalletToken(token, req) {
@@ -778,11 +797,17 @@ async function storeWrite(db, etag, backend) {
  *  se pisa el saldo de otra petición ni se duplica un reclamo. */
 async function mutateDb(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const read = await blobRead();
+    // v0.314: base cacheada si es reciente (CAS protege) y
+    // copia nativa; antes cada mutación releía el documento
+    // entero de Supabase y lo stringificaba/parseaba 3 veces.
+    const read = attempt === 0 && docCache.db &&
+        Date.now() - docCache.at < 2_500
+      ? { db: docCache.db, etag: docCache.etag, backend: docCache.backend }
+      : await blobRead();
     const { etag, backend } = read;
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
-    const db = JSON.parse(before);
+    const db = structuredClone(read.db);
     pruneSocialDb(db, Date.now());
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
@@ -1790,6 +1815,7 @@ function send(res, status, obj) {
   res.setHeader("access-control-allow-methods", "POST, OPTIONS");
   res.end(JSON.stringify(obj));
 }
+let lastTradeReconcileAt = 0;
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
@@ -1823,7 +1849,7 @@ module.exports = async (req, res) => {
   const userId = parsedSession.userId;
   try {
     let gateDb;
-    try { ({ db: gateDb } = await blobRead()); }
+    try { ({ db: gateDb } = await blobRead({ cached: true })); }
     catch { return send(res, 503, { error: "security_registry_unavailable" }); }
     if (sessionRevoked(gateDb, parsedSession))
       return send(res, 401, { error: "session_revoked" });
@@ -1841,7 +1867,14 @@ module.exports = async (req, res) => {
         revokeSessionDb(db, session, body.all === true));
       return send(res, 200, { ok: true, ...result });
     }
-    if (body.action === "me") await reconcileTradeStates(Date.now());
+    // v0.314: reconciliar comercio lee el documento de oro
+    // entero; como mucho una vez por minuto por instancia
+    // (la recuperación de huérfanas espera ≤1 min).
+    if (body.action === "me" &&
+        Date.now() - lastTradeReconcileAt >= 60_000) {
+      lastTradeReconcileAt = Date.now();
+      await reconcileTradeStates(Date.now());
+    }
     const result = ["listItem", "reserveListing", "cancelListing", "buyListing"]
       .includes(body.action)
       ? await handleTradeAction(body.action, userId, body, Date.now())

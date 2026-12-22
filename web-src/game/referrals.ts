@@ -141,15 +141,27 @@ export interface ReferralProfile {
 }
 
 /** Estado propio (crea cuenta/código si es nueva y aplica el
- *  código pendiente si lo hay). */
+ *  código pendiente si lo hay). v0.314: llamadas idénticas en
+ *  vuelo comparten petición (entrar + abrir panel a la vez). */
+let referralMeInFlight: {
+  key: string;
+  promise: Promise<ReferralState>;
+} | null = null;
 export function fetchReferralState(
   profile: ReferralProfile,
   refCode?: string | null,
 ): Promise<ReferralState> {
-  return callReferrals("me", {
+  const key = `${profile.name ?? ""}|${refCode ?? ""}`;
+  if (referralMeInFlight?.key === key) return referralMeInFlight.promise;
+  const promise = callReferrals("me", {
     name: profile.name ?? "",
     refCode: refCode ?? "",
+  }).finally(() => {
+    if (referralMeInFlight?.promise === promise)
+      referralMeInFlight = null;
   });
+  referralMeInFlight = { key, promise };
+  return promise;
 }
 
 export function confirmWelcomeClaimed(

@@ -1042,9 +1042,22 @@ function parseWalletToken(token, req) {
     throw new Error("bad_token");
   return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
 }
+// v0.314 (menos consumo Vercel): recuperar la dirección
+// ECDSA en JS puro (BigInt) era el coste fijo de CADA
+// petición. La firma de un token no cambia: se cachea el
+// éxito por hash del token en la instancia (tope 1024).
+// Caducidad y dominio se siguen comprobando al parsear y
+// revocación/challenge en cada petición, como siempre.
+const verifiedTokenCache = new Map();
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
+  const cacheKey = crypto.createHash("sha256")
+    .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
+    .digest("hex");
+  const cachedUntil = verifiedTokenCache.get(cacheKey);
+  if (cachedUntil && cachedUntil > Date.now())
+    return { userId: address, domain, nonce, issuedAt, expiresAt };
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -1064,6 +1077,12 @@ function verifyParsedWalletToken(session) {
   const recovered = recoverAddress(hash, signature);
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
+  while (verifiedTokenCache.size >= 1024) {
+    const oldest = verifiedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    verifiedTokenCache.delete(oldest);
+  }
+  verifiedTokenCache.set(cacheKey, expiresAt);
   return { userId: address, domain, nonce, issuedAt, expiresAt };
 }
 function verifyWalletToken(token, req) {
@@ -1489,6 +1508,54 @@ async function rpcOnce(url, method, params, timeoutMs = 8000) {
   }
 }
 
+/** Lote JSON-RPC (v0.314): varias lecturas en un solo POST
+ *  por endpoint, con el mismo fallback que rpc(). Con
+ *  deps.rpcFetch (tests) cae a llamadas individuales. */
+async function rpcBatch(calls, deps = {}) {
+  if (deps.rpcFetch)
+    return Promise.all(calls.map(([method, params]) =>
+      rpc(method, params, deps)));
+  const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
+    ? deps.rpcUrls
+    : GOLD_CONFIG.rpcUrls;
+  let lastError = null;
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(),
+      deps.rpcTimeoutMs ?? 8000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(calls.map(([method, params], i) => ({
+          jsonrpc: "2.0", id: i + 1, method, params,
+        }))),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(`rpc_batch: ${res.status}`);
+      // Endpoint sin lotes (respuesta no-array): llamadas
+      // individuales como antes, nunca saldo inventado.
+      if (!Array.isArray(data))
+        return Promise.all(calls.map(([method, params]) =>
+          rpc(method, params, deps)));
+      const byId = new Map(data.map((r) => [r && r.id, r]));
+      return calls.map((_, i) => {
+        const entry = byId.get(i + 1);
+        if (!entry || entry.error)
+          throw new Error(
+            `rpc_batch: ${(entry && entry.error && entry.error.message) || "sin respuesta"}`);
+        return entry.result;
+      });
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError ?? new Error("rpc_unavailable");
+}
+
 async function rpc(method, params, deps = {}) {
   const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
     ? deps.rpcUrls
@@ -1827,8 +1894,24 @@ async function fetchGgoldBalance(address, tokenAddress, deps = {}) {
  *  V6) en la wallet: respalda el derecho de migración 1:1
  *  registrado en la V7 y se entrega al reclamarlo, sin
  *  doble derecho. */
+const legacyChainCache = new Map();
+function legacyChainCached(key, load) {
+  const hit = legacyChainCache.get(key);
+  if (hit && Date.now() - hit.at < 120_000) return hit.promise;
+  const promise = load();
+  legacyChainCache.set(key, { at: Date.now(), promise });
+  if (legacyChainCache.size > 512) {
+    const oldest = legacyChainCache.keys().next().value;
+    if (oldest !== undefined) legacyChainCache.delete(oldest);
+  }
+  return promise;
+}
+
 async function fetchLegacyGgoldBalance(address, deps = {}) {
-  return fetchGgoldBalance(address, GOLD_CONFIG.legacyTokenAddressV7, deps);
+  if (deps.rpcFetch || deps.rpcUrls)
+    return fetchGgoldBalance(address, GOLD_CONFIG.legacyTokenAddressV7, deps);
+  return legacyChainCached(`legacy:${lower(address)}`, () =>
+    fetchGgoldBalance(address, GOLD_CONFIG.legacyTokenAddressV7, deps));
 }
 
 /** Derecho de migración REGISTRADO y reclamado en cadena
@@ -1839,20 +1922,26 @@ async function fetchLegacyGgoldBalance(address, deps = {}) {
  *  cadena. ok=false si el RPC falla: el neteo de migración
  *  se cierra (fail closed), nunca se inventa. */
 async function fetchMigrationOnChain(address, deps = {}) {
+  if (!deps.rpcFetch && !deps.rpcUrls)
+    return legacyChainCached(`migration:${lower(address)}`, () =>
+      fetchMigrationOnChainFresh(address, deps));
+  return fetchMigrationOnChainFresh(address, deps);
+}
+
+async function fetchMigrationOnChainFresh(address, deps = {}) {
   try {
     const arg = lower(address).replace(/^0x/, "").padStart(64, "0");
-    const read = async (economy, signature) => {
-      const hex = await rpc("eth_call", [
-        { to: economy, data: selectorOf(signature) + arg }, "latest",
-      ], deps);
-      return Number(BigInt(hex || "0x0")) / 1e18;
-    };
-    const [ent7, claimed7, ent6, claimed6] = await Promise.all([
-      read(GOLD_CONFIG.economyAddressV7, "migrationEntitlement(address)"),
-      read(GOLD_CONFIG.economyAddressV7, "migrationClaimed(address)"),
-      read(GOLD_CONFIG.economyAddressV6, "migrationEntitlement(address)"),
-      read(GOLD_CONFIG.economyAddressV6, "migrationClaimed(address)"),
-    ]);
+    const call = (economy, signature) => ["eth_call", [
+      { to: economy, data: selectorOf(signature) + arg }, "latest",
+    ]];
+    const hexes = await rpcBatch([
+      call(GOLD_CONFIG.economyAddressV7, "migrationEntitlement(address)"),
+      call(GOLD_CONFIG.economyAddressV7, "migrationClaimed(address)"),
+      call(GOLD_CONFIG.economyAddressV6, "migrationEntitlement(address)"),
+      call(GOLD_CONFIG.economyAddressV6, "migrationClaimed(address)"),
+    ], deps);
+    const [ent7, claimed7, ent6, claimed6] =
+      hexes.map((hex) => Number(BigInt(hex || "0x0")) / 1e18);
     // El derecho reclamable hoy es el de la V7 (entregando el
     // legacy); el de la V6 es histórico y no respalda reclamo
     // nuevo ni neteo.
@@ -1877,21 +1966,19 @@ async function fetchMigrationOnChain(address, deps = {}) {
 async function fetchBankState(address, deps = {}) {
   try {
     const arg = lower(address).replace(/^0x/, "").padStart(64, "0");
-    const read = async (signature) => {
-      const hex = await rpc("eth_call", [
-        { to: GOLD_CONFIG.bankAddress, data: selectorOf(signature) + arg },
-        "latest",
-      ], deps);
-      return Number(BigInt(hex || "0x0")) / 1e18;
-    };
+    const call = (signature) => ["eth_call", [
+      { to: GOLD_CONFIG.bankAddress, data: selectorOf(signature) + arg },
+      "latest",
+    ]];
+    const hexes = await rpcBatch([
+      call("goldBalanceOf(address)"),
+      call("migrationEntitlement(address)"),
+      call("migrationClaimed(address)"),
+      call("migrationRemaining(address)"),
+      call("walletGoldLocked(address)"),
+    ], deps);
     const [balance, entitlement, claimed, remaining, walletLocked] =
-      await Promise.all([
-        read("goldBalanceOf(address)"),
-        read("migrationEntitlement(address)"),
-        read("migrationClaimed(address)"),
-        read("migrationRemaining(address)"),
-        read("walletGoldLocked(address)"),
-      ]);
+      hexes.map((hex) => Number(BigInt(hex || "0x0")) / 1e18);
     return {
       ok: true,
       balance: round2(balance),
@@ -3960,11 +4047,17 @@ function pruneGoldDb(db, nowMs = Date.now()) {
 
 async function mutateDb(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const read = await blobRead();
+    // v0.314: base cacheada si es reciente (CAS protege) y
+    // copia nativa; antes cada mutación releía el documento
+    // entero de Supabase y lo stringificaba/parseaba 3 veces.
+    const read = attempt === 0 && docCache.db &&
+        Date.now() - docCache.at < 2_500
+      ? { db: docCache.db, etag: docCache.etag, backend: docCache.backend }
+      : await blobRead();
     const { etag, backend } = read;
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
-    const db = JSON.parse(before);
+    const db = structuredClone(read.db);
     pruneGoldDb(db);
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
@@ -6636,7 +6729,7 @@ module.exports = async (req, res) => {
     // revocación y challenge sobre el token parseado; la
     // firma se verifica después y solo entonces se marca
     // visto / se consume el bucket de la wallet.
-    const { db: gateDb } = await blobRead();
+    const { db: gateDb } = await blobRead({ cached: true });
     if (sessionRevoked(gateDb, parsedSession))
       return send(res, 401, { error: "session_revoked" });
     const challengeState = peekSessionChallengeDb(gateDb, parsedSession);

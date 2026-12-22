@@ -1014,7 +1014,29 @@ export async function waitForReceipt(
 
 // ------------------------------------------------------- /api/gold
 
+// v0.314 (menos consumo Vercel): lecturas idénticas en vuelo
+// comparten una sola petición (historial al entrar + al abrir
+// el Banco a la vez ya no duplica la llamada).
+const goldReadInFlight = new Map<string, Promise<Record<string, unknown>>>();
+const GOLD_READ_ACTIONS = new Set(["history", "bankStatus", "tradeInventory"]);
+
 async function callGoldApi(
+  action: string,
+  extra: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  if (GOLD_READ_ACTIONS.has(action)) {
+    const key = `${action}:${JSON.stringify(extra)}`;
+    const pending = goldReadInFlight.get(key);
+    if (pending) return pending;
+    const promise = callGoldApiOnce(action, extra)
+      .finally(() => goldReadInFlight.delete(key));
+    goldReadInFlight.set(key, promise);
+    return promise;
+  }
+  return callGoldApiOnce(action, extra);
+}
+
+async function callGoldApiOnce(
   action: string,
   extra: Record<string, unknown> = {},
 ): Promise<Record<string, unknown>> {

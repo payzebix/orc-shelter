@@ -379,9 +379,22 @@ function parseWalletToken(token, req) {
     throw new Error("bad_token");
   return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
 }
+// v0.314 (menos consumo Vercel): recuperar la dirección
+// ECDSA en JS puro (BigInt) era el coste fijo de CADA
+// petición. La firma de un token no cambia: se cachea el
+// éxito por hash del token en la instancia (tope 1024).
+// Caducidad y dominio se siguen comprobando al parsear y
+// revocación/challenge en cada petición, como siempre.
+const verifiedTokenCache = new Map();
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
+  const cacheKey = crypto.createHash("sha256")
+    .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
+    .digest("hex");
+  const cachedUntil = verifiedTokenCache.get(cacheKey);
+  if (cachedUntil && cachedUntil > Date.now())
+    return { userId: address, domain, nonce, issuedAt, expiresAt };
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -401,6 +414,12 @@ function verifyParsedWalletToken(session) {
   const recovered = recoverAddress(hash, signature);
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
+  while (verifiedTokenCache.size >= 1024) {
+    const oldest = verifiedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    verifiedTokenCache.delete(oldest);
+  }
+  verifiedTokenCache.set(cacheKey, expiresAt);
   return { userId: address, domain, nonce, issuedAt, expiresAt };
 }
 function verifyWalletToken(token, req) {
@@ -713,11 +732,17 @@ async function storeWrite(db, etag, backend) {
  *  se pisa el saldo de otra petición ni se duplica un reclamo. */
 async function mutateDb(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const read = await blobRead();
+    // v0.314: base cacheada si es reciente (CAS protege) y
+    // copia nativa; antes cada mutación releía el documento
+    // entero de Supabase y lo stringificaba/parseaba 3 veces.
+    const read = attempt === 0 && docCache.db &&
+        Date.now() - docCache.at < 2_500
+      ? { db: docCache.db, etag: docCache.etag, backend: docCache.backend }
+      : await blobRead();
     const { etag, backend } = read;
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
-    const db = JSON.parse(before);
+    const db = structuredClone(read.db);
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
     // Solo se escribe si cambió de verdad (v0.243).
@@ -1075,7 +1100,11 @@ async function supabaseAction(userId, action, body) {
     // función SQL no la devuelve; se lee de la fila propia.
     if (state && !state.error && state.referredByAddress === undefined) {
       try {
-        const fresh = await supabaseUserRow(cfg, userId);
+        // v0.314: fuera de "me" el referido no cambia en esta
+        // petición; se reutiliza la fila ya leída al entrar.
+        const fresh = row && action !== "me"
+          ? row
+          : await supabaseUserRow(cfg, userId);
         state.referredByAddress =
           fresh && /^0x[0-9a-fA-F]{40}$/.test(fresh.referred_by || "")
             ? String(fresh.referred_by).toLowerCase()
@@ -1947,7 +1976,7 @@ module.exports = async (req, res) => {
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let gateDb;
     try {
-      ({ db: gateDb } = await blobRead());
+      ({ db: gateDb } = await blobRead({ cached: true }));
     } catch {
       return send(res, 503, { error: "security_registry_unavailable" });
     }

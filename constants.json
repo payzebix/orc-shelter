@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.313",
+  "version": "0.314",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -3996,6 +3996,22 @@
       "historial": "movimientos fuera de cadena agregados por día (oro inicial, ganado pendiente del Banco, upkeep/robo/gasto liquidado sin evento en cadena) + filas pendientes vivas; al entrar en cadena se retira el movimiento para no duplicar",
       "log_tribu": "upkeep nv5 acumulado y anotado cada 0,10 de oro; importe en excavación de Fundición, acelerar, bendición del templo y compra en mercado",
       "upkeep": "capado al saldo disponible, nunca consume más oro del que hay"
+    }
+  },
+  "actualizacion_0_314": {
+    "version": "0.314",
+    "anuncio_24h": {
+      "titulo": "v0.314 — Menos consumo",
+      "cuerpo": "Servidor optimizado para no pausarse."
+    },
+    "consumo_vercel": {
+      "aviso": "75% del Fluid Active CPU gratuito (4 h) del equipo payzeryrs-projects",
+      "guardado": "servidor como mucho 1/min (antes ~240/h por jugador) con flush al ocultar/cerrar; autoguardado local 30 s",
+      "oro": "sync cada 2 min con pendientes y 5 min sin ellos; Banco sin duplicar si la sync es de hace <30 s; inventario comerciable agrupado 4 s",
+      "referidos": "reporte cada 5 min con hierro nuevo y 15 min sin cambios; panel al abrir",
+      "social": "panel cacheado 20 s sin entregas; reconciliacion de comercio 1/min por instancia",
+      "version": "chequeo cada 15 min sin cache-buster ni focus, maximo 1/min entre eventos",
+      "servidor": "firma de sesion verificada cacheada por token, gate de revocacion cacheado 5 s (save 15 s), mutaciones sobre copia cacheada con CAS y structuredClone, RPC por lotes con cache legacy/migracion 2 min, guardado sin reparsear ni devolver la fila entera"
     }
   }
 }

@@ -639,7 +639,19 @@
 // Fundición, acelerar, bendición del templo y mercado.
 // Es normal: +0,001 => 0.313, anuncio 24 h exacto
 // «v0.313 — Oro sin pérdidas» / «Cada gasto de oro queda registrado.»
-export const GAME_VERSION = "0.313";
+// La ronda de menos consumo de Vercel (2026-12-22, aviso del
+// 75% del Fluid Active CPU gratuito): guardado en servidor
+// como mucho 1/min con flush al ocultar/cerrar, sync de oro
+// cada 2 min con pendientes y 5 min sin ellos, reporte de
+// referidos cada 5/15 min, inventario comerciable agrupado
+// 4 s, versión cada 15 min sin cache-buster, firma de sesión
+// verificada cacheada por token en la instancia, gate de
+// revocación cacheado, mutaciones sobre la copia cacheada
+// con CAS, RPC del servidor por lotes con caché de legacy/
+// migración y guardado sin reparsear la partida entera.
+// Es normal: +0,001 => 0.314, anuncio 24 h exacto
+// «v0.314 — Menos consumo» / «Servidor optimizado para no pausarse.»
+export const GAME_VERSION = "0.314";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

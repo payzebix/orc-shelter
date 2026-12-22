@@ -262,9 +262,22 @@ function parseWalletToken(token, req) {
     throw new Error("bad_token");
   return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
 }
+// v0.314 (menos consumo Vercel): recuperar la dirección
+// ECDSA en JS puro (BigInt) era el coste fijo de CADA
+// petición. La firma de un token no cambia: se cachea el
+// éxito por hash del token en la instancia (tope 1024).
+// Caducidad y dominio se siguen comprobando al parsear y
+// revocación/challenge en cada petición, como siempre.
+const verifiedTokenCache = new Map();
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
+  const cacheKey = crypto.createHash("sha256")
+    .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
+    .digest("hex");
+  const cachedUntil = verifiedTokenCache.get(cacheKey);
+  if (cachedUntil && cachedUntil > Date.now())
+    return { userId: address, domain, nonce, issuedAt, expiresAt };
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -284,6 +297,12 @@ function verifyParsedWalletToken(session) {
   const recovered = recoverAddress(hash, signature);
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
+  while (verifiedTokenCache.size >= 1024) {
+    const oldest = verifiedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    verifiedTokenCache.delete(oldest);
+  }
+  verifiedTokenCache.set(cacheKey, expiresAt);
   return { userId: address, domain, nonce, issuedAt, expiresAt };
 }
 function verifyWalletToken(token, req) {
@@ -445,6 +464,13 @@ function supabaseMissing(status, detail) {
 /** Puntuación de progreso de una fila (v0.245): entre filas
  *  duplicadas de la misma wallet gana la de más progreso. */
 function saveRowScore(row) {
+  // v0.314: con metadatos guardados no se parsea el state
+  // entero solo para ordenar duplicadas (nivel/orcos/salas
+  // dominan la puntuación; la restaurada gana igual).
+  if (row && (Number(row.level) > 1 || Number(row.orcs) > 6 ||
+      Number(row.rooms) > 4))
+    return (Number(row.level) || 1) * 100_000 +
+      (Number(row.orcs) || 0) * 1_000 + (Number(row.rooms) || 0) * 100;
   const progress = row ? saveProgress(row.state) : null;
   if (progress) return progress.score;
   return (Number(row?.level) || 1) * 100_000 +
@@ -499,7 +525,7 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
       ).catch(() => undefined);
     }
     const res = await fetch(
-      `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(storedKey)}&version=eq.${version - 1}`,
+      `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(storedKey)}&version=eq.${version - 1}&select=version`,
       {
         method: "PATCH",
         headers: supabaseHeaders(cfg, { prefer: "return=representation" }),
@@ -510,7 +536,7 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
     const rows = await res.json().catch(() => []);
     return Array.isArray(rows) && rows.length > 0;
   }
-  const res = await fetch(`${cfg.url}/rest/v1/ghorzun_saves`, {
+  const res = await fetch(`${cfg.url}/rest/v1/ghorzun_saves?select=version`, {
     method: "POST",
     headers: supabaseHeaders(cfg, {
       prefer: "return=representation,resolution=ignore-duplicates",
@@ -585,6 +611,11 @@ function blobSaveEntry(db, wallet) {
 // ghorzun_docs con caché de 30 s; Blob solo de respaldo).
 let goldDocCache = { db: null, at: 0 };
 async function readGoldDoc() {
+  // v0.314: caché de instancia 15 s (la revocación tarda
+  // como mucho eso en verse aquí; antes se leía el documento
+  // de oro entero en cada guardado pese a existir la caché).
+  if (goldDocCache.db && Date.now() - goldDocCache.at < 15_000)
+    return goldDocCache.db;
   const cfg = supabaseConfig();
   if (cfg) {
     try {
@@ -709,7 +740,14 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
           Number(expectedVersion) !== currentVersion && row?.state !== state)
         return { conflict: true, state: row?.state || null,
           version: currentVersion, backend: "supabase" };
-      if (row && wouldOverwriteProgress(row.state, state))
+      const metaScore = row
+        ? (Number(row.level) || 1) * 100_000 +
+          (Number(row.orcs) || 0) * 1_000 +
+          (Number(row.rooms) || 0) * 100
+        : 0;
+      const overwriteRisk = !!row && row.fresh !== true &&
+        (progress.fresh || progress.score < metaScore - 20_000);
+      if (overwriteRisk && wouldOverwriteProgress(row.state, state))
         return { blocked: true, state: row.state, version: currentVersion, backend: "supabase" };
       const duplicates = (rows || []).slice(1);
       const needsHeal = !!row &&

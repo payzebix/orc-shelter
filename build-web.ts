@@ -238,6 +238,14 @@ function mergeSaveBooks(
 let lastSentSaveHash = "";
 let saveSyncTimer: number | undefined = undefined;
 let pendingServerSave: { wallet: string; state: string } | null = null;
+// v0.314 (menos consumo Vercel): el servidor recibe la
+// partida como mucho una vez por minuto (antes cada ~15 s,
+// 240/h por jugador: la mayor fuente de CPU). Lo local se
+// sigue guardando al momento y al ocultar/cerrar la pestaña
+// se envía lo pendiente al instante (keepalive), así que el
+// riesgo real es solo un cierre brusco sin pagehide.
+const SERVER_SAVE_MIN_INTERVAL_MS = 60_000;
+let lastServerSaveAt = 0;
 // v0.245: ningún autoguardado sube a la BD hasta que la carga
 // de la BD de esta wallet se resolvió. Antes el autoguardado
 // de la partida local fresca podía ganar la carrera, crear su
@@ -309,6 +317,7 @@ async function flushServerSave() {
     }
     if (res.ok) {
       lastSentSaveHash = saveHash(pending.state);
+      lastServerSaveAt = Date.now();
       saveFailures = 0;
       window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       const data = (await res.json().catch(() => null)) as
@@ -336,9 +345,25 @@ function scheduleServerSave(bookJson: string) {
     if (saveHash(own) === lastSentSaveHash) return;
     pendingServerSave = { wallet, state: own };
     window.clearTimeout(saveSyncTimer);
-    saveSyncTimer = window.setTimeout(() => void flushServerSave(), 2500);
+    // Debounce corto + suelo de 1/min entre envíos: los
+    // autoguardados intermedios se agrupan en el último.
+    const wait = Math.max(
+      2500,
+      lastServerSaveAt + SERVER_SAVE_MIN_INTERVAL_MS - Date.now(),
+    );
+    saveSyncTimer = window.setTimeout(() => void flushServerSave(), wait);
   } catch { /* libro ilegible: no se sube nada */ }
 }
+// Al ocultar o cerrar, lo pendiente sube ya (keepalive en
+// flushServerSave), sin esperar al suelo de 1/min.
+window.addEventListener("pagehide", () => void flushServerSave());
+document.addEventListener("visibilitychange", () => {
+  // Ocultar envía ya salvo que se acabe de enviar (<15 s):
+  // cambiar de pestaña en bucle no debe multiplicar envíos.
+  if (document.visibilityState === "hidden" &&
+      Date.now() - lastServerSaveAt >= 15_000)
+    void flushServerSave();
+});
 let loadRetryTimer: number | undefined = undefined;
 async function loadServerSave(
   rawWallet: string, attempt = 0,
@@ -378,12 +403,15 @@ async function loadServerSave(
     }
     window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
     window.clearTimeout(loadRetryTimer);
+    // v0.314: backoff 30 s -> 5 min; sin red o con el servidor
+    // caído no se golpea /api/save cada 30 s para siempre.
+    const delay = Math.min(300_000, 30_000 * 2 ** (attempt - 2));
     loadRetryTimer = window.setTimeout(() => {
-      void loadServerSave(rawWallet).then((book) => {
+      void loadServerSave(rawWallet, attempt + 1).then((book) => {
         if (book) window.dispatchEvent(
           new CustomEvent("ghorzun-save-recovered"));
       });
-    }, 30_000);
+    }, delay);
     return null;
   }
 }

@@ -112,6 +112,14 @@ function mergeSaveBooks(
 let lastSentSaveHash = "";
 let saveSyncTimer: number | undefined = undefined;
 let pendingServerSave: { wallet: string; state: string } | null = null;
+// v0.314 (menos consumo Vercel): el servidor recibe la
+// partida como mucho una vez por minuto (antes cada ~15 s,
+// 240/h por jugador: la mayor fuente de CPU). Lo local se
+// sigue guardando al momento y al ocultar/cerrar la pestaña
+// se envía lo pendiente al instante (keepalive), así que el
+// riesgo real es solo un cierre brusco sin pagehide.
+const SERVER_SAVE_MIN_INTERVAL_MS = 60_000;
+let lastServerSaveAt = 0;
 // v0.245: ningún autoguardado sube a la BD hasta que la carga
 // de la BD de esta wallet se resolvió. Antes el autoguardado
 // de la partida local fresca podía ganar la carrera, crear su
@@ -183,6 +191,7 @@ async function flushServerSave() {
     }
     if (res.ok) {
       lastSentSaveHash = saveHash(pending.state);
+      lastServerSaveAt = Date.now();
       saveFailures = 0;
       window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       const data = (await res.json().catch(() => null)) as
@@ -210,9 +219,25 @@ function scheduleServerSave(bookJson: string) {
     if (saveHash(own) === lastSentSaveHash) return;
     pendingServerSave = { wallet, state: own };
     window.clearTimeout(saveSyncTimer);
-    saveSyncTimer = window.setTimeout(() => void flushServerSave(), 2500);
+    // Debounce corto + suelo de 1/min entre envíos: los
+    // autoguardados intermedios se agrupan en el último.
+    const wait = Math.max(
+      2500,
+      lastServerSaveAt + SERVER_SAVE_MIN_INTERVAL_MS - Date.now(),
+    );
+    saveSyncTimer = window.setTimeout(() => void flushServerSave(), wait);
   } catch { /* libro ilegible: no se sube nada */ }
 }
+// Al ocultar o cerrar, lo pendiente sube ya (keepalive en
+// flushServerSave), sin esperar al suelo de 1/min.
+window.addEventListener("pagehide", () => void flushServerSave());
+document.addEventListener("visibilitychange", () => {
+  // Ocultar envía ya salvo que se acabe de enviar (<15 s):
+  // cambiar de pestaña en bucle no debe multiplicar envíos.
+  if (document.visibilityState === "hidden" &&
+      Date.now() - lastServerSaveAt >= 15_000)
+    void flushServerSave();
+});
 let loadRetryTimer: number | undefined = undefined;
 async function loadServerSave(
   rawWallet: string, attempt = 0,
@@ -252,12 +277,15 @@ async function loadServerSave(
     }
     window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
     window.clearTimeout(loadRetryTimer);
+    // v0.314: backoff 30 s -> 5 min; sin red o con el servidor
+    // caído no se golpea /api/save cada 30 s para siempre.
+    const delay = Math.min(300_000, 30_000 * 2 ** (attempt - 2));
     loadRetryTimer = window.setTimeout(() => {
-      void loadServerSave(rawWallet).then((book) => {
+      void loadServerSave(rawWallet, attempt + 1).then((book) => {
         if (book) window.dispatchEvent(
           new CustomEvent("ghorzun-save-recovered"));
       });
-    }, 30_000);
+    }, delay);
     return null;
   }
 }
@@ -1513,6 +1541,9 @@ export function App() {
     const sig = `${currentUserId}|${JSON.stringify(counts)}`;
     if (tradeSyncSigRef.current === sig) return;
     tradeSyncSigRef.current = sig;
+    // v0.314: agrupado 4 s (antes 0,4 s): varias compras o
+    // entregas seguidas suben en una sola llamada; vender
+    // sincroniza explícito antes de listar.
     const timer = window.setTimeout(() => {
       void syncTradeInventoryFor(game).then((ok) => {
         if (!ok && tradeSyncSigRef.current === sig) {
@@ -1522,29 +1553,32 @@ export function App() {
             const g = gameRef.current;
             if (g && tradeSyncSigRef.current === sig)
               void syncTradeInventoryFor(g);
-          }, 15_000);
+          }, 60_000);
         }
       });
-    }, 400);
+    }, 4_000);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authenticated, game, currentUserId, renderTick]);
 
-  // Reporte del hierro generado cada minuto jugando (acredita el 5%
-  // a quien refirió) y al abrir el panel de referidos.
+  // Reporte del hierro generado jugando (acredita el 5% a
+  // quien refirió) y al abrir el panel de referidos.
+  // v0.314 (menos consumo Vercel): con hierro nuevo cada
+  // 5 min y sin cambios cada 15 min (antes cada minuto);
+  // el panel sigue reportando al abrirse.
   useEffect(() => {
     if (!authenticated) return;
     let lastReported = -1;
-    let rounds = 0;
+    let lastReportAt = 0;
     const report = () => {
       const g = gameRef.current;
       if (!g) return;
-      // v0.312: sin hierro nuevo generado se reporta cada
-      // 5 min (para recoger reclamos) en vez de cada minuto.
       const total = g.goldGeneratedTotal ?? 0;
-      rounds++;
-      if (total === lastReported && rounds % 5 !== 0) return;
+      const sinceLast = Date.now() - lastReportAt;
+      if (sinceLast < (total === lastReported ? 900_000 : 300_000))
+        return;
       lastReported = total;
+      lastReportAt = Date.now();
       void reportGoldGenerated(
         referralProfile(),
         total,
@@ -1615,6 +1649,10 @@ export function App() {
   // no gastable, hasta acreditarse), la quema netea contra el
   // derecho sin mintear y mover GGOLD fuera recorta el saldo.
   const goldSyncBusyRef = useRef(false);
+  // v0.314 (menos consumo Vercel): última sync de oro, para no
+  // repetirla en cada vuelta de pestaña ni al abrir el Banco
+  // si acaba de hacerse. Las acciones con dinero fuerzan.
+  const lastGoldSyncAtRef = useRef(0);
   // Quema inmediata en curso (v0.186): mientras se firma y se
   // confirma, el tick se pausa y la sincronización espera, para
   // que nada cambie el saldo entre quemar y entregar.
@@ -1664,6 +1702,7 @@ export function App() {
     if (goldSyncBusyRef.current) return fail("busy");
     if (burnBusyRef.current && !force) return fail("busy");
     goldSyncBusyRef.current = true;
+    lastGoldSyncAtRef.current = Date.now();
     const sentEarned = g.goldPendingEarned ?? 0;
     const sentSpent = g.goldPendingSpent ?? 0;
     const sentBurnItem = g.goldPendingBurnItem ?? 0;
@@ -2433,16 +2472,15 @@ export function App() {
     }
   }, [authenticated, game, currentUserId, refreshGoldHistory, syncGoldLedger, recoverBurnIntents]);
 
-  // Sincronización periódica del libro mayor (cada minuto) y
-  // al volver a la pestaña: lo ganado/gastado no se acumula.
+  // Sincronización periódica del libro mayor y al volver a la
+  // pestaña: lo ganado/gastado no se acumula.
+  // v0.314 (menos consumo Vercel): con pendientes cada 2 min
+  // y sin pendientes cada 5 min (antes 1/2 min); al volver a
+  // la pestaña solo si la última sync tiene más de 1 min.
+  // Comprar/vender/reclamar fuerzan su propia sync al momento.
   useEffect(() => {
     if (!authenticated) return;
-    let idleRounds = 0;
     const id = window.setInterval(() => {
-      // v0.312: sin nada pendiente de acreditar/debitar, la
-      // sync del libro mayor va cada 2 min en vez de cada 1
-      // (cada sync clona la partida y re-renderiza). Con
-      // pendientes, cada minuto como siempre.
       const g = gameRef.current;
       const hasPending = !!g && (
         (g.goldPendingEarned ?? 0) > 0.001 ||
@@ -2452,15 +2490,18 @@ export function App() {
         (g.goldPendingConsumptionUpkeep ?? 0) > 0.001 ||
         (g.goldPendingConsumptionSteal ?? 0) > 0.001
       );
-      if (!hasPending && ++idleRounds % 2 === 1) return;
-      void syncGoldLedger();
+      const sinceLast = Date.now() - lastGoldSyncAtRef.current;
+      if (sinceLast >= (hasPending ? 120_000 : 300_000))
+        void syncGoldLedger();
       // Pago quemado sin entregar (v0.256): reintento de
       // recuperación cada minuto, sin cobrar otra vez.
       if (loadPendingBurnDeliveries().length > 0)
         void recoverBurnIntents();
     }, 60_000);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void syncGoldLedger();
+      if (document.visibilityState === "visible" &&
+          Date.now() - lastGoldSyncAtRef.current >= 60_000)
+        void syncGoldLedger();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -2476,7 +2517,10 @@ export function App() {
       void refreshGoldHistory();
       // v0.278: al abrir el Banco se sincroniza el saldo para
       // que la barra superior y el Banco digan lo mismo.
-      void syncGoldLedger();
+      // v0.314: si la sync es de hace <30 s, el historial ya
+      // trae el saldo; no se duplica la llamada.
+      if (Date.now() - lastGoldSyncAtRef.current >= 30_000)
+        void syncGoldLedger();
     }
   }, [sheet, authenticated, refreshGoldHistory, syncGoldLedger]);
 
@@ -2774,8 +2818,9 @@ export function App() {
     );
   }, []);
 
-  // Autoguardado agrupado: cada 15 s en idle si hay cambios,
-  // y al instante al ocultar/cerrar la pestaña (v0.312).
+  // Autoguardado agrupado: cada 30 s en idle si hay cambios
+  // (v0.314, antes 15 s; en la web el servidor recibe como
+  // mucho 1/min), y al instante al ocultar/cerrar (v0.312).
   useEffect(() => {
     const doSave = () => {
       const s = gameRef.current;
@@ -2837,7 +2882,7 @@ export function App() {
         saveTimerRef.current = window.setTimeout(doSave, 0);
       }
     };
-    const intervalId = window.setInterval(schedule, 15000);
+    const intervalId = window.setInterval(schedule, 30000);
     const onVis = () => {
       if (document.visibilityState === "hidden") doSave();
     };
@@ -2877,22 +2922,30 @@ export function App() {
   }, []);
 
   // Comprobación de actualización: consulta /version.json del
-  // mismo dominio sin caché al abrir (con reintentos cortos),
-  // cada 5 min, al volver a primer plano, al restaurarse desde
-  // bfcache (pageshow) y al recuperar red (online). El banner se
-  // renderiza también sobre login/carga, no solo en el juego.
-  // Solo avisa si la versión desplegada es mayor
-  // que la embebida (sin falsos positivos si coinciden) y no se
-  // cerró ya en esta sesión. Si el archivo no existe (p. ej. en
-  // el Space) no pasa nada.
+  // mismo dominio al abrir, cada 15 min, al volver a primer
+  // plano, al restaurarse desde bfcache (pageshow) y al
+  // recuperar red (online). El banner se renderiza también
+  // sobre login/carga, no solo en el juego. Solo avisa si la
+  // versión desplegada es mayor que la embebida (sin falsos
+  // positivos si coinciden) y no se cerró ya en esta sesión.
+  // Si el archivo no existe (p. ej. en el Space) no pasa nada.
+  // v0.314 (menos consumo): sin cache-buster en la URL (el
+  // servidor ya sirve version.json con no-store), sin chequeo
+  // en cada focus y como mucho un chequeo por minuto entre
+  // eventos; reintentos al abrir solo si el primero falla.
   useEffect(() => {
     let cancelled = false;
-    const check = async () => {
+    let lastCheckAt = 0;
+    let checkOk = false;
+    const check = async (force = false) => {
+      if (!force && Date.now() - lastCheckAt < 60_000) return;
+      lastCheckAt = Date.now();
       try {
-        const res = await fetch(`version.json?t=${Date.now()}`, {
+        const res = await fetch("version.json", {
           cache: "no-store",
         });
         if (!res.ok) return;
+        checkOk = true;
         const data = (await res.json()) as { version?: unknown };
         const remote = typeof data.version === "string" ? data.version : "";
         if (cancelled || !isNewerVersion(remote)) return;
@@ -2908,24 +2961,22 @@ export function App() {
         // Sin red o sin version.json: se reintenta en el próximo ciclo.
       }
     };
-    void check();
-    // Reintentos cortos al abrir: si la red aún no está lista en
-    // el primer chequeo, el banner no debe esperar 5 minutos.
+    void check(true);
+    // Reintentos cortos al abrir solo si el primer chequeo no
+    // llegó (red aún no lista): el banner no espera 15 min.
     const retries = [2_000, 8_000, 30_000].map((ms) =>
-      window.setTimeout(() => void check(), ms),
+      window.setTimeout(() => { if (!checkOk) void check(true); }, ms),
     );
-    const timer = window.setInterval(() => void check(), 5 * 60_000);
+    const timer = window.setInterval(() => void check(), 15 * 60_000);
     const onVis = () => {
       if (document.visibilityState === "visible") void check();
     };
-    const onFocus = () => void check();
     // pageshow: restauración desde bfcache en el teléfono (la
     // página vuelve sin recargar y sin disparar focus/visibility
     // en algunos navegadores). online: al recuperar la red.
     const onPageShow = () => void check();
     const onOnline = () => void check();
     document.addEventListener("visibilitychange", onVis);
-    window.addEventListener("focus", onFocus);
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("online", onOnline);
     return () => {
@@ -2933,7 +2984,6 @@ export function App() {
       retries.forEach((id) => window.clearTimeout(id));
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
-      window.removeEventListener("focus", onFocus);
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("online", onOnline);
     };
@@ -9535,6 +9585,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "19:16",
+    title: { es: "v0.314 — Menos consumo", en: "v0.314 — Less usage" },
+    body: {
+      es: "Servidor optimizado para no pausarse.",
+      en: "Server optimized so it does not pause.",
+    },
+  },
   {
     date: "2026-12-22", time: "18:55",
     title: { es: "v0.313 — Oro sin pérdidas", en: "v0.313 — No lost gold" },
