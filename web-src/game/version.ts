@@ -310,7 +310,27 @@
 // Fundición e historial sobre token/economía nuevos en
 // cliente, servidor, api/gold.js, /docs EN/ES y
 // constants.json. Es normal: +0,001 => 0.221.
-export const GAME_VERSION = "0.221";
+// La ronda del Banco más claro (2026-12-22, capturas del
+// usuario: retiró todo su GGOLD (18,09) y al intentar
+// retirar 100/20 con 0 GGOLD en wallet la cotización salía
+// 0 sin explicación; «también dice que tengo 16 oro pero de
+// que?»): el Banco muestra el desglose oro en el juego
+// (ganado/Fundición sin mintear, se gasta en tienda y
+// mejoras, no se retira hasta mintearlo) separado del
+// GGOLD en wallet (retirable a ETH), releído de cadena al
+// cambiar de pestaña y al cambiar el oro en juego. En
+// Retirar la cantidad se limita al GGOLD en wallet: si
+// pide más se ajusta al máximo disponible (botón, input al
+// salir y botón MÁX) y avisa «solo tienes X GGOLD en
+// wallet; el oro en juego no se retira hasta mintearlo»;
+// con 0 en wallet se explica que no hay nada que retirar y
+// cuántos de oro en juego quedan sin mintear. Cotización
+// nunca 0 sin explicación: bruto 0 (pool sin respaldo) o
+// ilegible pausan el retiro con el motivo visible y no se
+// abre la confirmación. Anuncio 24 h exacto «v0.222 — Banco
+// más claro» / «Oro en juego y GGOLD en wallet separados.»
+// Es normal: +0,001 => 0.222.
+export const GAME_VERSION = "0.222";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

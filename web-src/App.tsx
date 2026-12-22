@@ -5301,6 +5301,7 @@ function BankActionsPanel({
   const [sellQuote, setSellQuote] = useState<
     { grossEth: number; feeEth: number; netEth: number } | null
   >(null);
+  const [sellQuoteError, setSellQuoteError] = useState(false);
   const [sellBusy, setSellBusy] = useState(false);
   const [claimBusy, setClaimBusy] = useState(false);
   const loadChain = useCallback(async () => {
@@ -5390,20 +5391,42 @@ function BankActionsPanel({
       setBurnBusy(null);
     }
   };
-  const sellGoldAmount = Math.min(
+  // v0.222 (capturas del usuario: retiró todo su GGOLD y al
+  // pedir 100/20 con 0 en wallet la cotización salía 0 sin
+  // explicación, y el «Oro: 16» en juego se confundía con el
+  // retirable): solo se retira el GGOLD en wallet. Si pide
+  // más, la cantidad se ajusta al máximo disponible y se
+  // avisa; el oro en juego no se retira hasta mintearlo.
+  const walletGgold = chain ? chain.playerGgold : null;
+  const requestedSellAmount = Math.min(
     Math.max(0, Number(sellAmount.replace(",", ".")) || 0),
     240,
   );
+  const sellGoldAmount = walletGgold === null
+    ? requestedSellAmount
+    : Math.min(requestedSellAmount, walletGgold);
+  const sellOverWallet = walletGgold !== null &&
+    requestedSellAmount > walletGgold + 0.000001;
+  const sellQuoteZero = sellQuote !== null && sellGoldAmount > 0 &&
+    !(sellQuote.grossEth > 0);
   useEffect(() => {
     if (!(sellGoldAmount > 0)) {
       setSellQuote(null);
+      setSellQuoteError(false);
       return;
     }
     let alive = true;
-    // Desglose exacto de cadena (quoteSellDetailed V6).
+    setSellQuoteError(false);
+    // Desglose exacto de cadena (quoteSellDetailed V7) sobre
+    // la cantidad ya ajustada al GGOLD en wallet.
     quoteSellDetailedGold(sellGoldAmount)
       .then((quote) => { if (alive) setSellQuote(quote); })
-      .catch(() => { if (alive) setSellQuote(null); });
+      .catch(() => {
+        if (alive) {
+          setSellQuote(null);
+          setSellQuoteError(true);
+        }
+      });
     return () => { alive = false; };
   }, [sellGoldAmount]);
   // Desglose de retiro V6 (v0.208, Banco abierto sobre el
@@ -5419,18 +5442,30 @@ function BankActionsPanel({
   const onSell = async () => {
     if (withdrawPaused) return;
     if (!walletAddress || sellBusy || !(sellGoldAmount > 0)) return;
-    const amount = Math.min(sellGoldAmount, chain?.playerGgold ?? 0);
+    const amount = sellGoldAmount;
     if (amount <= 0.000001) {
-      setBurnMsg(t(lang, "econSellNoGgold"));
+      setBurnMsg(t(lang, "econSellNoGgold", {
+        game: fmtGold(game.resources.oro),
+      }));
       return;
     }
     // Ventana emergente centrada (v0.186) con cotización
-    // exacta fresca antes de firmar la venta.
+    // exacta fresca antes de firmar la venta. Cotización 0 o
+    // ilegible: se explica y no se abre la confirmación
+    // (v0.222, nunca un 0 sin explicación).
     let quote = sellQuote;
     try {
       quote = await quoteSellDetailedGold(amount);
+      setSellQuote(quote);
+      setSellQuoteError(false);
     } catch {
-      quote = sellQuote;
+      setSellQuoteError(true);
+      setBurnMsg(t(lang, "econSellQuoteUnavailable"));
+      return;
+    }
+    if (!quote || !(quote.grossEth > 0)) {
+      setBurnMsg(t(lang, "econSellQuoteZero"));
+      return;
     }
     const ok = await onRequestTxConfirm({
       title: t(lang, "txSellTitle", { n: fmtGold(amount) }),
@@ -5616,7 +5651,32 @@ function BankActionsPanel({
           {t(lang, "econYourGgold", { n: fmtGold(chain.playerGgold) })}
         </p>
       )}
-      {sellQuote !== null && sellGoldAmount > 0 && (() => {
+      {sellOverWallet && walletGgold !== null && (
+        <p className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2 text-lg leading-5 text-[#ffcd75]" role="alert">
+          {t(lang, "econSellOverWallet", { n: fmtGold(walletGgold) })}
+        </p>
+      )}
+      {walletGgold !== null && walletGgold <= 0.000001 && (
+        <p className="mt-1 text-lg leading-5 text-[#ffb3ba]" role="status">
+          {t(lang, "econSellNoGgold", { game: fmtGold(game.resources.oro) })}
+        </p>
+      )}
+      {sellGoldAmount > 0 && sellQuote === null && !sellQuoteError && (
+        <p className="font-pixel px-blink mt-1.5 text-[9px] leading-4 text-[#5ce1ff]" role="status">
+          {pxText(t(lang, "econChainLoading"))}
+        </p>
+      )}
+      {sellQuoteZero && (
+        <p className="mt-1.5 border-[3px] border-black bg-[#3d1420] px-3 py-2 text-lg leading-5 text-[#ffb3ba]" role="alert">
+          {t(lang, "econSellQuoteZero")}
+        </p>
+      )}
+      {sellGoldAmount > 0 && sellQuote === null && sellQuoteError && (
+        <p className="mt-1.5 border-[3px] border-black bg-[#3d1420] px-3 py-2 text-lg leading-5 text-[#ffb3ba]" role="alert">
+          {t(lang, "econSellQuoteUnavailable")}
+        </p>
+      )}
+      {sellQuote !== null && !sellQuoteZero && sellGoldAmount > 0 && (() => {
         const breakdown = withdrawBreakdown(sellQuote);
         return breakdown ? (
           <div className="mt-1.5 border-2 border-black bg-[#100c26] px-3 py-2 text-lg leading-6">
@@ -5640,17 +5700,36 @@ function BankActionsPanel({
           type="number"
           inputMode="decimal"
           min="0"
-          max="240"
+          max={walletGgold === null ? 240 : Math.min(240, walletGgold)}
           step="1"
           value={sellAmount}
           onChange={(e) => setSellAmount(e.target.value)}
+          onBlur={() => {
+            // Ajuste visible al máximo en wallet (v0.222).
+            if (sellOverWallet) {
+              setSellAmount(String(Math.round(sellGoldAmount * 100) / 100));
+            }
+          }}
           aria-label={t(lang, "econSellAmountAria")}
           className="font-pixel w-24 border-[3px] border-black bg-[#100c26] px-2 py-2 text-center text-[10px] text-[#ffcd75]"
         />
         <button
           type="button"
+          className="px-btn font-pixel bg-[#4a5fc9] px-2 py-2.5 text-[8px] leading-4 text-white"
+          disabled={walletGgold === null || walletGgold <= 0.000001}
+          aria-label={t(lang, "bankMaxBtn")}
+          onClick={() => {
+            if (walletGgold !== null) {
+              setSellAmount(String(Math.min(240, Math.round(walletGgold * 100) / 100)));
+            }
+          }}
+        >
+          {pxText(t(lang, "bankMaxBtn"))}
+        </button>
+        <button
+          type="button"
           className={`${btn} bg-[#f2b83b]`}
-          disabled={withdrawPaused || !walletAddress || sellBusy || !(sellGoldAmount > 0)}
+          disabled={withdrawPaused || !walletAddress || sellBusy || !(sellGoldAmount > 0) || sellQuoteZero || sellQuoteError || sellQuote === null}
           aria-label={t(lang, "econSellBtn", { n: fmtGold(sellGoldAmount) })}
           onClick={() => void onSell()}
         >
@@ -5973,6 +6052,30 @@ function GoldShopSheet({
     void loadBalances();
   }, [loadBalances]);
 
+  // Desglose del Banco (v0.222): oro en juego (sin mintear,
+  // tienda/mejoras) separado del GGOLD en wallet (retirable).
+  // Se relee al cambiar de pestaña y cuando cambia el oro en
+  // juego (depósito/retiro), para no mostrar un saldo viejo.
+  const [walletGgold, setWalletGgold] = useState<number | null>(null);
+  const [walletGgoldError, setWalletGgoldError] = useState(false);
+  useEffect(() => {
+    if (!walletAddress) {
+      setWalletGgold(null);
+      setWalletGgoldError(false);
+      return;
+    }
+    let alive = true;
+    fetchGgoldBalance(walletAddress)
+      .then((value) => {
+        if (alive) {
+          setWalletGgold(value);
+          setWalletGgoldError(false);
+        }
+      })
+      .catch(() => { if (alive) setWalletGgoldError(true); });
+    return () => { alive = false; };
+  }, [walletAddress, bankTab, game.resources.oro]);
+
   const fail = (message: string, hash?: string | null) => {
     setError(message);
     setErrorHash(hash ?? null);
@@ -6167,10 +6270,36 @@ function GoldShopSheet({
           {cfg.networkName.toUpperCase()} · TESTNET
         </span>
       </h3>
-      <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
-        {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
-        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
-      </p>
+      <div className="mt-1.5 border-2 border-black bg-[#100c26] px-3 py-2">
+        <p className="flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
+          <PxIcon name="oro" size={18} />
+          <span>
+            {t(lang, "bankGoldInGame", {
+              n: fmtGoldAmount(game.resources.oro, lang),
+            })}
+          </span>
+        </p>
+        <p className="text-base leading-5 text-[#9d8fd0]">
+          {t(lang, "bankGoldInGameHint")}
+        </p>
+        <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#ffcd75]">
+          <PxIcon name="oro" size={18} />
+          <span>
+            {!walletAddress
+              ? t(lang, "bankGgoldInWallet", { n: 0 })
+              : walletGgold !== null
+                ? t(lang, "bankGgoldInWallet", {
+                    n: fmtGoldAmount(walletGgold, lang),
+                  })
+                : walletGgoldError
+                  ? t(lang, "bankGgoldUnreadable")
+                  : t(lang, "bankGgoldLoading")}
+          </span>
+        </p>
+        <p className="text-base leading-5 text-[#9d8fd0]">
+          {t(lang, "bankGgoldInWalletHint")}
+        </p>
+      </div>
       {walletAddress ? (
         <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
@@ -7003,6 +7132,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "10:03",
+    title: { es: "v0.222 — Banco más claro", en: "v0.222 — Clearer Bank" },
+    body: {
+      es: "Oro en juego y GGOLD en wallet separados.",
+      en: "In-game gold and wallet GGOLD, separated.",
+    },
+  },
   {
     date: "2026-12-22", time: "08:11",
     title: { es: "v0.221 — V7 activo con token nuevo", en: "v0.221 — V7 live with a new token" },
