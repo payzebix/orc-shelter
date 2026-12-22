@@ -380,7 +380,7 @@
 // GRANDE: +0,01 desde 0.223 => 0.232, anuncio 24 h exacto
 // «v0.232 — Banco activo: un solo saldo» / «Comprar, vender
 // e historial en cadena. Reclama tu migración.»
-export const GAME_VERSION = "0.232";
+export const GAME_VERSION = "0.242";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

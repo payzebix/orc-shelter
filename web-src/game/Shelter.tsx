@@ -11,7 +11,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
-MAX_WORKERS, ROOMS, enemyLevelOf, enemyOf, neighborCells, orcArrived, orcOnBreak, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
+MAX_WORKERS, ROOMS, TOTAL_CELLS, digJobAt, enemyLevelOf, enemyOf, floorOfCell, neighborCells, orcArrived, orcOnBreak, orcSleeping, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
@@ -61,7 +61,9 @@ interface Props {
   onPerf: (perf: PerfInfo) => void;
 }
 
-const TOTAL_CELLS = 21; // 7 columnas x 3 filas (antes 8x3)
+// v0.242: 63 celdas (7x9, tres pisos) con scroll vertical:
+// el tablero mide tres pantallas de alto y se desliza hacia
+// abajo; HUD y botones quedan fijos fuera del scroll.
 
 function colsForWidth(w: number): number {
   return w >= 900 ? 7 : 3;
@@ -112,7 +114,7 @@ export function Shelter({
   // escenas de sala se dibujan por fracciones de celda, así que
   // estirar la celda estira la sala sin deformar la jugabilidad.
   const innerW = avail.w;
-  const size = { w: avail.w, h: avail.h };
+  const size = { w: avail.w, h: avail.h * 3 };
 
   // Referencias vivas para el bucle (sin reiniciarlo en cada render).
   const stateRef = useRef({ game, lang, powered, assigning, paused, walkers, bursts });
@@ -765,7 +767,10 @@ export function Shelter({
       });
       sortedOrcs.forEach((orc) => {
         if (orc.room === null || walkingIds.has(orc.id)) return;
-        const room = g.cells[orc.room];
+        const room = g.cells[orc.room] ??
+          (orc.digCell != null || g.pendingFloorRoom?.cell === orc.room
+            ? { type: "mina" as RoomType, level: 1 }
+            : null);
         if (!room) return;
         const workers = roomOrcs(g, orc.room);
         const idx = workers.findIndex((o) => o.id === orc.id);
@@ -777,7 +782,7 @@ export function Shelter({
         // levantan y luchan como en cualquier sala (sin Zzz).
         const incidentHere = roomUnderAttack(g, orc.room) &&
           orcArrived(orc) && !orc.down && !orc.medical;
-        const onBreak = orcOnBreak(orc);
+        const onBreak = orcOnBreak(orc) || orcSleeping(orc);
         // Interacción con la sala: cada orco trabaja en su puesto,
         // luego camina a un segundo punto (mueble/estantería/barril),
         // trabaja ahí mirando al otro lado y vuelve. Ciclo de 16 s
@@ -1071,7 +1076,7 @@ export function Shelter({
         }
         // Z flotantes al dormir: nunca bajo ataque (se levantan a
         // luchar), ni caído ni paciente.
-        if (room.type === "dormitorio" && !incidentHere && !lying) {
+        if ((room.type === "dormitorio" || orcSleeping(orc)) && !incidentHere && !lying) {
           for (let i = 0; i < 3; i++) {
             const cyc = ((t * 0.00035 + i / 3 + orc.id * 0.21) % 1 + 1) % 1;
             ctx.globalAlpha = 0.95 * (1 - cyc);
@@ -1714,6 +1719,46 @@ export function Shelter({
         ctx.arc(chainX + 2, topY + 36, 4, Math.PI * 0.2, Math.PI * 1.5);
         ctx.stroke();
       }
+      // Excavaciones (v0.242): barra de progreso y pico sobre
+      // la celda que se está picando, con el % y la sala que
+      // saldrá. Los orcos excavando se dibujan picando (mina).
+      for (const job of g.digs ?? []) {
+        const { x: cellX, y: cellY } = cellXY(job.cell);
+        if (!inView(cellY)) continue;
+        const frac = Math.max(0, Math.min(1, job.progress / Math.max(1, job.total)));
+        const bw = cellW * 0.72;
+        const bx = cellX + (cellW - bw) / 2;
+        const by = cellY + cellH * 0.10;
+        ctx.fillStyle = "rgba(0,0,0,0.78)";
+        ctx.fillRect(bx - 2, by - 2, bw + 4, 12);
+        ctx.fillStyle = "#14213d";
+        ctx.fillRect(bx, by, bw, 8);
+        ctx.fillStyle = "#f2b83b";
+        ctx.fillRect(bx, by, bw * frac, 8);
+        const pickBounce = Math.abs(Math.sin(t * 0.012 + job.cell)) * 4;
+        const pis = Math.min(34, cellW * 0.16);
+        ctx.drawImage(iconCanvas("pico"), cellX + cellW / 2 - pis / 2, by + 12 - pickBounce, pis, pis);
+        ctx.font = `${Math.max(8, Math.round(cellW * 0.05))}px "Press Start 2P", monospace`;
+        ctx.textAlign = "center";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "#0b0820";
+        const label = `${roomShort(drawLang, job.type)} ${Math.floor(frac * 100)}%`;
+        ctx.strokeText(label, cellX + cellW / 2, by + 24 + pis);
+        ctx.fillStyle = "#ffcd75";
+        ctx.fillText(label, cellX + cellW / 2, by + 24 + pis);
+        ctx.textAlign = "left";
+        // Polvo de roca cayendo mientras pican.
+        for (let i = 0; i < 5; i++) {
+          const cyc = ((t * 0.0011 + i / 5 + job.cell * 0.13) % 1 + 1) % 1;
+          ctx.globalAlpha = 0.7 * (1 - cyc);
+          ctx.fillStyle = "#c8b8a8";
+          ctx.fillRect(
+            cellX + cellW * (0.2 + ((i * 37 + job.cell * 11) % 60) / 100),
+            cellY + cellH * (0.35 + cyc * 0.45), 3, 3,
+          );
+        }
+        ctx.globalAlpha = 1;
+      }
       // Viñeta de cueva profunda sobre los bordes.
       let vig = gradCache.get("vig");
       if (!vig) {
@@ -1793,7 +1838,7 @@ export function Shelter({
   }, [size.w, size.h, cols, quality, cellsSig, reducedMotion, paused, bgVersion]);
 
   return (
-    <div ref={wrapRef} className="flex min-h-0 w-full flex-1 items-center justify-center">
+    <div ref={wrapRef} className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden" style={{ WebkitOverflowScrolling: "touch", scrollBehavior: "smooth" }}>
     <div
       className="relative bg-[#141033]"
       style={{
@@ -1828,6 +1873,8 @@ export function Shelter({
             ruined={!!room?.ruined}
             powered={powered.has(cell)}
             incidentType={room && roomUnderAttack(game, cell) ? (game.incident?.type ?? null) : null}
+            digPct={(() => { const j = digJobAt(game, cell); return j ? Math.floor((j.progress / Math.max(1, j.total)) * 100) : null; })()}
+            floor={floorOfCell(cell)}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             adjacent={
               !room &&
@@ -1879,12 +1926,14 @@ export function Shelter({
 
 const CellOverlay = memo(function CellOverlay({
   cell, cols, roomType, level, workers, block, ruined, powered,
-  incidentType, adjacent, candidates, lang, onTap,
+  incidentType, adjacent, candidates, lang, onTap, digPct,
 }: {
   cell: number;
   candidates: number;
   lang: Lang;
   cols: number;
+  digPct: number | null;
+  floor: number;
   roomType: string | null;
   level: number;
   workers: number;
@@ -1908,7 +1957,9 @@ const CellOverlay = memo(function CellOverlay({
         <button
           type="button"
           onClick={() => onTap(cell)}
-          aria-label={t(lang, "digCellAria", { row, col })}
+          aria-label={digPct !== null
+            ? `${t(lang, "digCellAria", { row, col })} ${digPct}%`
+            : t(lang, "digCellAria", { row, col })}
           className={`${adjacent ? "px-dig" : ""} group absolute inset-0 flex items-center justify-center`}
           style={{ animationDelay: `${(cell % 6) * 0.43}s` }}
         >

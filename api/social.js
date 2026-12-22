@@ -1,0 +1,781 @@
+// Ghorzun — backend social (v0.242): comercio entre jugadores
+// y clanes. POST /api/social { action, ... } con la sesión
+// firmada por la wallet (misma verificación que /api/referrals
+// y /api/gold: dominio allow-list, challenge del servidor y
+// revocación). Almacenamiento: un JSON privado en el mismo
+// Blob store (ghorzun/social.json) con concurrencia optimista:
+// cada acción muta atómicamente, así un ítem listado se vende
+// UNA sola vez (sin doble gasto) y las entregas llevan id
+// idempotente que el cliente aplica una vez a su partida.
+//
+// Comercio: el vendedor escrow el ítem en el servidor al
+// listar (su cliente lo retira del inventario al confirmar);
+// el comprador paga el precio en oro quemándolo en el Banco
+// (cola de quema del libro mayor, como cualquier gasto) y el
+// vendedor recibe el precio menos la comisión del 10% como
+// oro reclamable: la comisión sale de circulación (quemada).
+// Clanes: crear/unirse/salir, miembros visibles, defensa
+// aliada (+1% daño defensor por miembro, tope +20%) y misión
+// semanal de clan (enemigos derrotados entre todos) con
+// recompensa en hierro reclamable una vez por semana.
+"use strict";
+const crypto = require("node:crypto");
+const BLOB_PATHNAME = "ghorzun/social.json";
+const TRADE_FEE_RATE = 0.10;
+const TRADE_MIN_GOLD = 1;
+const TRADE_MAX_GOLD = 240;
+const MAX_LISTINGS_PER_WALLET = 10;
+const MAX_CLAN_MEMBERS = 30;
+const CLAN_MISSION_TARGET = 50;
+const CLAN_MISSION_IRON = 500;
+// Ítems comerciables: equipo y consumibles de la tienda
+// (debe coincidir con SHOP de engine.ts; sin cajas/mejoras).
+const TRADEABLE_ITEMS = new Set([
+  "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
+  "colmillo_suerte", "guantes_obrero", "escudo_hueso", "tambor_guerra",
+  "hacha_guerra", "cetro_arcano", "botas_viento", "manto_jefe",
+  "pocion_salud", "pocion_mayor", "festin_tribu", "kit_reparacion",
+  "antena_imant", "caja_comida", "caja_agua",
+]);
+function emptyDb() {
+  return { listings: {}, clans: {}, members: {}, claims: {},
+    sessionFirstSeen: {}, sessionRevocations: {}, sessionEpochs: {} };
+}
+function normalizeDb(db) {
+  const out = emptyDb();
+  if (db && typeof db === "object") {
+    for (const k of Object.keys(out)) {
+      if (db[k] && typeof db[k] === "object") out[k] = db[k];
+    }
+  }
+  return out;
+}
+function maskedId(userId) {
+  return userId ? `${userId.slice(0, 6)}…${userId.slice(-4)}` : "";
+}
+function weekKey(now) {
+  const d = new Date(now);
+  const day = (d.getUTCDay() + 6) % 7;
+  const monday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day);
+  return new Date(monday).toISOString().slice(0, 10);
+}
+function cleanName(v, max) {
+  return String(v || "").replace(/[<>&"']/g, "").trim().slice(0, max);
+}
+function publicState(db, userId, now) {
+  const listings = Object.values(db.listings)
+    .filter((l) => l && l.status === "open")
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 100)
+    .map((l) => ({
+      id: l.id, itemId: l.itemId, priceGold: l.priceGold,
+      seller: maskedId(l.seller), mine: l.seller === userId,
+      createdAt: l.createdAt,
+    }));
+  const myClanId = db.members[userId]?.clanId || null;
+  const clans = Object.values(db.clans)
+    .map((c) => ({
+      id: c.id, name: c.name, tag: c.tag,
+      members: Object.values(db.members).filter((m) => m.clanId === c.id).length,
+      mine: c.id === myClanId,
+    }))
+    .sort((a, b) => b.members - a.members)
+    .slice(0, 50);
+  let clan = null;
+  if (myClanId && db.clans[myClanId]) {
+    const c = db.clans[myClanId];
+    const members = Object.entries(db.members)
+      .filter(([, m]) => m.clanId === myClanId)
+      .map(([id, m]) => ({
+        wallet: maskedId(id), name: m.name || "", me: id === userId,
+        joinedAt: m.joinedAt, weekKills: m.weekKey === weekKey(now) ? (m.weekKills || 0) : 0,
+      }))
+      .sort((a, b) => b.weekKills - a.weekKills);
+    const missionKills = members.reduce((a, m) => a + m.weekKills, 0);
+    clan = {
+      id: c.id, name: c.name, tag: c.tag, members,
+      defensePct: Math.min(20, Math.max(0, members.length - 1)),
+      mission: {
+        week: weekKey(now), kills: missionKills,
+        target: CLAN_MISSION_TARGET, iron: CLAN_MISSION_IRON,
+        claimed: Boolean(db.claims[`${userId}:clan:${weekKey(now)}`]),
+      },
+    };
+  }
+  const deliveries = Object.values(db.claims)
+    .filter((c) => c && c.userId === userId && !c.applied)
+    .map((c) => ({ id: c.id, kind: c.kind, itemId: c.itemId || null,
+      gold: c.gold || 0, iron: c.iron || 0 }));
+  return { listings, clans, clan, deliveries, feeRate: TRADE_FEE_RATE };
+}
+const actions = {
+  me(db, userId, body, now) {
+    return publicState(db, userId, now);
+  },
+  listItem(db, userId, body, now) {
+    const itemId = String(body.itemId || "");
+    const price = Math.round(Number(body.priceGold) || 0);
+    if (!TRADEABLE_ITEMS.has(itemId)) return { error: "bad_item" };
+    if (price < TRADE_MIN_GOLD || price > TRADE_MAX_GOLD) return { error: "bad_price" };
+    const mine = Object.values(db.listings)
+      .filter((l) => l.seller === userId && l.status === "open").length;
+    if (mine >= MAX_LISTINGS_PER_WALLET) return { error: "too_many_listings" };
+    const id = `lst_${crypto.randomBytes(8).toString("hex")}`;
+    db.listings[id] = { id, itemId, priceGold: price, seller: userId,
+      status: "open", createdAt: now };
+    return { listingId: id, ...publicState(db, userId, now) };
+  },
+  cancelListing(db, userId, body, now) {
+    const l = db.listings[String(body.listingId || "")];
+    if (!l || l.status !== "open") return { error: "listing_gone" };
+    if (l.seller !== userId) return { error: "not_yours" };
+    l.status = "cancelled";
+    const cid = `${userId}:return:${l.id}`;
+    db.claims[cid] = { id: cid, userId, kind: "item", itemId: l.itemId, applied: false };
+    return publicState(db, userId, now);
+  },
+  buyListing(db, userId, body, now) {
+    const l = db.listings[String(body.listingId || "")];
+    if (!l || l.status !== "open") return { error: "listing_gone" };
+    if (l.seller === userId) return { error: "own_listing" };
+    // Venta atómica: el estado pasa a sold en la misma mutación
+    // que crea las entregas; otro comprador verá listing_gone.
+    l.status = "sold";
+    l.buyer = userId;
+    l.soldAt = now;
+    const fee = Math.max(0.01, Math.round(l.priceGold * TRADE_FEE_RATE * 100) / 100);
+    const sellerGold = Math.round((l.priceGold - fee) * 100) / 100;
+    const itemClaim = `${userId}:item:${l.id}`;
+    db.claims[itemClaim] = { id: itemClaim, userId, kind: "item",
+      itemId: l.itemId, applied: false };
+    const goldClaim = `${l.seller}:gold:${l.id}`;
+    db.claims[goldClaim] = { id: goldClaim, userId: l.seller, kind: "gold",
+      gold: sellerGold, applied: false };
+    return { bought: { itemId: l.itemId, priceGold: l.priceGold, fee },
+      ...publicState(db, userId, now) };
+  },
+  createClan(db, userId, body, now) {
+    if (db.members[userId]?.clanId) return { error: "already_in_clan" };
+    const name = cleanName(body.name, 24);
+    const tag = cleanName(body.tag, 5).toUpperCase();
+    if (name.length < 3 || tag.length < 2) return { error: "bad_clan_name" };
+    if (Object.values(db.clans).some((c) => c.name.toLowerCase() === name.toLowerCase()))
+      return { error: "clan_name_taken" };
+    const id = `clan_${crypto.randomBytes(6).toString("hex")}`;
+    db.clans[id] = { id, name, tag, createdAt: now, founder: userId };
+    db.members[userId] = { clanId: id, name: cleanName(body.playerName, 24),
+      joinedAt: now, weekKey: weekKey(now), weekKills: 0, killsBase: null };
+    return publicState(db, userId, now);
+  },
+  joinClan(db, userId, body, now) {
+    if (db.members[userId]?.clanId) return { error: "already_in_clan" };
+    const clan = db.clans[String(body.clanId || "")];
+    if (!clan) return { error: "clan_gone" };
+    const count = Object.values(db.members).filter((m) => m.clanId === clan.id).length;
+    if (count >= MAX_CLAN_MEMBERS) return { error: "clan_full" };
+    db.members[userId] = { clanId: clan.id, name: cleanName(body.playerName, 24),
+      joinedAt: now, weekKey: weekKey(now), weekKills: 0, killsBase: null };
+    return publicState(db, userId, now);
+  },
+  leaveClan(db, userId, body, now) {
+    delete db.members[userId];
+    return publicState(db, userId, now);
+  },
+  reportKills(db, userId, body, now) {
+    const m = db.members[userId];
+    if (!m?.clanId) return publicState(db, userId, now);
+    const total = Math.max(0, Math.floor(Number(body.incidentsWon) || 0));
+    const wk = weekKey(now);
+    if (m.weekKey !== wk) { m.weekKey = wk; m.weekKills = 0; m.killsBase = total; }
+    if (m.killsBase === null || m.killsBase === undefined) m.killsBase = total;
+    // Solo cuenta el incremento desde la base, con tope semanal
+    // por miembro para que editar la partida no complete solo.
+    m.weekKills = Math.min(50, Math.max(m.weekKills || 0, total - m.killsBase));
+    if (cleanName(body.playerName, 24)) m.name = cleanName(body.playerName, 24);
+    return publicState(db, userId, now);
+  },
+  claimClanMission(db, userId, body, now) {
+    const state = publicState(db, userId, now);
+    if (!state.clan) return { error: "no_clan" };
+    if (state.clan.mission.kills < CLAN_MISSION_TARGET) return { error: "mission_incomplete" };
+    const cid = `${userId}:clan:${weekKey(now)}`;
+    if (db.claims[cid]) return { error: "already_claimed" };
+    db.claims[cid] = { id: cid, userId, kind: "iron",
+      iron: CLAN_MISSION_IRON, applied: false };
+    return publicState(db, userId, now);
+  },
+  deliveryApplied(db, userId, body, now) {
+    const ids = Array.isArray(body.ids) ? body.ids.slice(0, 50) : [];
+    for (const id of ids) {
+      const c = db.claims[String(id)];
+      if (c && c.userId === userId) c.applied = true;
+    }
+    return publicState(db, userId, now);
+  },
+};
+const KECCAK_RC = [
+  0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an,
+  0x8000000080008000n, 0x000000000000808bn, 0x0000000080000001n,
+  0x8000000080008081n, 0x8000000000008009n, 0x000000000000008an,
+  0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
+  0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n,
+  0x8000000000008003n, 0x8000000000008002n, 0x8000000000000080n,
+  0x000000000000800an, 0x800000008000000an, 0x8000000080008081n,
+  0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n,
+];
+const KECCAK_RHO = [
+  0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15,
+  21, 8, 18, 2, 61, 56, 14,
+];
+const MASK64 = (1n << 64n) - 1n;
+
+function keccakF(state) {
+  const rot = (x, n) =>
+    n === 0 ? x : ((x << BigInt(n)) | (x >> BigInt(64 - n))) & MASK64;
+  for (let round = 0; round < 24; round++) {
+    const at = (i) => state[i] ?? 0n;
+    const c = [];
+    for (let x = 0; x < 5; x++)
+      c[x] = at(x) ^ at(x + 5) ^ at(x + 10) ^ at(x + 15) ^ at(x + 20);
+    const d = [];
+    for (let x = 0; x < 5; x++)
+      d[x] = (c[(x + 4) % 5] ?? 0n) ^ rot(c[(x + 1) % 5] ?? 0n, 1);
+    for (let x = 0; x < 5; x++)
+      for (let y = 0; y < 5; y++) state[x + 5 * y] = at(x + 5 * y) ^ (d[x] ?? 0n);
+    const b = new Array(25).fill(0n);
+    for (let x = 0; x < 5; x++)
+      for (let y = 0; y < 5; y++)
+        b[y + 5 * ((2 * x + 3 * y) % 5)] = rot(
+          at(x + 5 * y),
+          KECCAK_RHO[x + 5 * y] ?? 0,
+        );
+    for (let x = 0; x < 5; x++)
+      for (let y = 0; y < 5; y++)
+        state[x + 5 * y] =
+          (b[x + 5 * y] ?? 0n) ^
+          (~(b[((x + 1) % 5) + 5 * y] ?? 0n) &
+            MASK64 &
+            (b[((x + 2) % 5) + 5 * y] ?? 0n));
+    state[0] = at(0) ^ (KECCAK_RC[round] ?? 0n);
+  }
+}
+
+/** keccak-256 de unos bytes -> 32 bytes. */
+function keccak256(data) {
+  const rate = 136;
+  const state = new Array(25).fill(0n);
+  const padded = new Uint8Array(Math.ceil((data.length + 1) / rate) * rate);
+  padded.set(data);
+  padded[data.length] = (padded[data.length] ?? 0) | 0x01;
+  padded[padded.length - 1] = (padded[padded.length - 1] ?? 0) | 0x80;
+  for (let off = 0; off < padded.length; off += rate) {
+    for (let i = 0; i < rate / 8; i++) {
+      let lane = 0n;
+      for (let j = 7; j >= 0; j--)
+        lane = (lane << 8n) | BigInt(padded[off + i * 8 + j] ?? 0);
+      state[i] = (state[i] ?? 0n) ^ lane;
+    }
+    keccakF(state);
+  }
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 4; i++) {
+    let lane = state[i] ?? 0n;
+    for (let j = 0; j < 8; j++) {
+      out[i * 8 + j] = Number(lane & 0xffn);
+      lane >>= 8n;
+    }
+  }
+  return out;
+}
+
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const clean = hex.replace(/^0x/, "");
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++)
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+const SECP_P =
+  0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SECP_N =
+  0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const SECP_G = [
+  0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+  0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+];
+
+function modPow(base, exp, mod) {
+  let result = 1n;
+  let b = ((base % mod) + mod) % mod;
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % mod;
+    b = (b * b) % mod;
+    e >>= 1n;
+  }
+  return result;
+}
+
+function ecAdd(p1, p2) {
+  if (!p1) return p2;
+  if (!p2) return p1;
+  const [x1, y1] = p1;
+  const [x2, y2] = p2;
+  let slope;
+  if (x1 === x2) {
+    if ((y1 + y2) % SECP_P === 0n) return null;
+    slope =
+      ((3n * x1 * x1) % SECP_P) * modPow(2n * y1, SECP_P - 2n, SECP_P) % SECP_P;
+  } else {
+    slope =
+      (((y2 - y1) % SECP_P + SECP_P) % SECP_P) *
+      modPow(((x2 - x1) % SECP_P + SECP_P) % SECP_P, SECP_P - 2n, SECP_P) %
+      SECP_P;
+  }
+  const x3 = (((slope * slope - x1 - x2) % SECP_P) + SECP_P) % SECP_P;
+  const y3 = (((slope * (x1 - x3) - y1) % SECP_P) + SECP_P) % SECP_P;
+  return [x3, y3];
+}
+
+function ecMul(k, point) {
+  let result = null;
+  let addend = point;
+  let scalar = k;
+  while (scalar > 0n) {
+    if (scalar & 1n) result = ecAdd(result, addend);
+    addend = ecAdd(addend, addend);
+    scalar >>= 1n;
+  }
+  return result;
+}
+
+/** Recupera la dirección que firmó un hash de 32 bytes con una
+ *  firma ECDSA de 65 bytes (r, s, v). Null si no es válida. */
+function recoverAddress(hash, signatureHex) {
+  try {
+    const sig = hexToBytes(String(signatureHex));
+    if (sig.length !== 65) return null;
+    const r = BigInt("0x" + bytesToHex(sig.subarray(0, 32)));
+    const s = BigInt("0x" + bytesToHex(sig.subarray(32, 64)));
+    let v = sig[64] ?? 0;
+    if (v >= 27) v -= 27;
+    if (v !== 0 && v !== 1) return null;
+    if (r <= 0n || r >= SECP_N || s <= 0n || s >= SECP_N) return null;
+    const x = r;
+    const alpha = (modPow(x, 3n, SECP_P) + 7n) % SECP_P;
+    let y = modPow(alpha, (SECP_P + 1n) / 4n, SECP_P);
+    if (modPow(y, 2n, SECP_P) !== alpha) return null;
+    if (Number(y & 1n) !== v) y = SECP_P - y;
+    const z = BigInt("0x" + bytesToHex(hash));
+    const rInv = modPow(r, SECP_N - 2n, SECP_N);
+    const u1 = (((-z) % SECP_N) + SECP_N) * rInv % SECP_N;
+    const u2 = s * rInv % SECP_N;
+    const point = ecAdd(ecMul(u1, SECP_G), ecMul(u2, [x, y]));
+    if (!point) return null;
+    const pub = new Uint8Array(64);
+    pub.set(hexToBytes(point[0].toString(16).padStart(64, "0")), 0);
+    pub.set(hexToBytes(point[1].toString(16).padStart(64, "0")), 32);
+    return "0x" + bytesToHex(keccak256(pub).subarray(12));
+  } catch {
+    return null;
+  }
+}
+
+const SESSION_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+// Allow-list del SERVIDOR (v0.220, alto A5): Origin/Referer
+// nunca prueban dominio. localhost solo con
+// SESSION_ALLOW_LOCALHOST=1 (desarrollo/tests).
+const SESSION_DOMAINS = new Set([
+  "orc-shelter.vercel.app",
+  ...(process.env.SESSION_ALLOW_LOCALHOST === "1"
+    ? ["localhost", "127.0.0.1"] : []),
+  ...String(process.env.SESSION_DOMAINS || "")
+    .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
+]);
+
+/** Verifica el token de sesión v2 firmado por la wallet
+ *  (v0.206): dominio + nonce + caducidad corta (24 h). Las
+ *  sesiones v1 de 7 días ya no valen: hay que volver a firmar.
+ *  El dominio firmado debe estar en la allow-list del
+ *  servidor; Origin/Referer no cuentan. Devuelve
+ *  { userId, domain, nonce, issuedAt, expiresAt }. */
+function verifyWalletToken(token, req) {
+  if (!token || typeof token !== "string" || token.length > 8192)
+    throw new Error("no_token");
+  let payload;
+  try {
+    const b64 = token.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    payload = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error("bad_token");
+  }
+  const address = String(payload?.address ?? "").toLowerCase();
+  const domain = String(payload?.domain ?? "").toLowerCase();
+  const nonce = String(payload?.nonce ?? "");
+  const issuedAt = Number(payload?.issuedAt);
+  const expiresAt = Number(payload?.expiresAt);
+  const signature = payload?.signature;
+  if (payload?.v !== 2 ||
+      !/^0x[0-9a-f]{40}$/.test(address) ||
+      !/^[a-z0-9.-]+$/.test(domain) || domain.includes("..") ||
+      !/^[0-9a-f]{32}$/.test(nonce) ||
+      !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) ||
+      typeof signature !== "string")
+    throw new Error("bad_token");
+  void req;
+  if (!SESSION_DOMAINS.has(domain))
+    throw new Error("bad_domain");
+  const now = Date.now();
+  if (issuedAt > now + 60_000) throw new Error("bad_token");
+  if (expiresAt <= now) throw new Error("expired");
+  if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
+    throw new Error("bad_token");
+  const message = [
+    "Ghorzun login",
+    `Domain: ${domain}`,
+    `Wallet: ${address}`,
+    `Nonce: ${nonce}`,
+    `Issued: ${new Date(issuedAt).toISOString()}`,
+    `Expires: ${new Date(expiresAt).toISOString()}`,
+  ].join("\n");
+  const msgBytes = new TextEncoder().encode(message);
+  const prefix = new TextEncoder().encode(
+    `\x19Ethereum Signed Message:\n${msgBytes.length}`,
+  );
+  const joined = new Uint8Array(prefix.length + msgBytes.length);
+  joined.set(prefix);
+  joined.set(msgBytes, prefix.length);
+  const hash = keccak256(joined);
+  const recovered = recoverAddress(hash, signature);
+  if (!recovered || recovered.toLowerCase() !== address)
+    throw new Error("bad_signature");
+  return { userId: address, domain, nonce, issuedAt, expiresAt };
+}
+
+
+// ------------------------------------------------------------------
+// Prueba de propiedad de la cuenta anterior (migración v0.146):
+// reclamar el id anterior no basta. El cliente envía el token
+// de su sesión anterior guardado en el navegador y aquí se
+// verifica UNA vez contra el emisor de aquella sesión (JWT
+// ES256 contra su JWKS público, o intercambio del refresh
+// token). Sin prueba válida no se migra saldo ni referidos a
+// ninguna wallet. Es el único contacto con el proveedor
+// anterior y solo durante la migración; jugar, conectar y
+// firmar ya no dependen de él.
+// ------------------------------------------------------------------
+
+function blobAuth() {
+  const token =
+    process.env.BLOB_READ_WRITE_TOKEN || process.env.VERCEL_OIDC_TOKEN || "";
+  let storeId = (process.env.BLOB_STORE_ID || "").replace(/^store_/, "");
+  if (!storeId && token) storeId = token.split("_")[3] || "";
+  return { token, storeId };
+}
+
+async function blobRead() {
+  const { token, storeId } = blobAuth();
+  if (!token || !storeId) throw new Error("blob_not_configured");
+  // Cache-busting único + no-cache: una lectura obsoleta devuelve
+  // un etag viejo y TODAS las escrituras dan 412 (blob_conflict).
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
+  const res = await fetch(url, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      "cache-control": "no-cache",
+      pragma: "no-cache",
+    },
+  });
+  if (res.status === 404) return { db: emptyDb(), etag: null };
+  if (!res.ok) throw new Error(`blob_read_${res.status}`);
+  const text = await res.text();
+  let db;
+  try {
+    db = JSON.parse(text);
+  } catch {
+    throw new Error("blob_corrupt");
+  }
+  return { db: normalizeDb(db), etag: res.headers.get("etag") };
+}
+
+function etagVariants(etag) {
+  if (!etag) return [null];
+  const stripped = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
+  return stripped === etag ? [etag] : [etag, stripped];
+}
+
+async function blobWrite(db, etag) {
+  const { token, storeId } = blobAuth();
+  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`;
+  const headers = {
+    authorization: `Bearer ${token}`,
+    "x-api-version": "13",
+    "x-vercel-blob-store-id": storeId,
+    "x-vercel-blob-access": "private",
+    "x-content-type": "application/json",
+    "x-add-random-suffix": "0",
+    "x-allow-overwrite": "1",
+    "x-cache-control-max-age": "0",
+  };
+  if (etag) headers["x-if-match"] = etag;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify(db),
+  });
+  if (res.status === 412) return false; // otro escribió antes: reintentar
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`blob_write_${res.status}:${detail.slice(0, 120)}`);
+  }
+  return true;
+}
+
+/** Lee, aplica la mutación (pura sobre db) y escribe con
+ *  concurrencia optimista (A5, v0.183): SIN reescritura
+ *  incondicional. Si el etag no casa tras los reintentos se
+ *  lanza blob_conflict y el cliente reintenta la acción; nunca
+ *  se pisa el saldo de otra petición ni se duplica un reclamo. */
+async function mutateDb(mutator) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const { db, etag } = await blobRead();
+    const result = mutator(db);
+    if (result && result.__noWrite) return result.value;
+    for (const variant of etagVariants(etag)) {
+      if (await blobWrite(db, variant)) return result;
+    }
+    await new Promise((r) =>
+      setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
+    );
+  }
+  throw new Error("blob_conflict: reintenta la acción");
+}
+
+// ------------------------------------------------------------------
+// Supabase (PostgREST + RPC atómica); Blob como respaldo mientras
+// las tablas no existan o falten las variables de entorno.
+// ------------------------------------------------------------------
+
+let supabaseProbe = { ready: null, at: 0 };
+
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_PER_WALLET = 30;
+const RATE_MAX_PER_IP = 90;
+const rateBuckets = new Map();
+const RATE_MAX_BUCKETS = 5000;
+function rateLimited(key, max, nowMs = Date.now()) {
+  const existing = rateBuckets.get(key);
+  const bucket = (existing || []).filter(
+    (at) => nowMs - at < RATE_WINDOW_MS,
+  );
+  if (bucket.length >= max) {
+    rateBuckets.set(key, bucket);
+    return true;
+  }
+  // Tope duro + limpieza amortizada (v0.220, DoS).
+  if (!existing && rateBuckets.size >= RATE_MAX_BUCKETS) {
+    let scanned = 0;
+    for (const [k, v] of rateBuckets) {
+      if (scanned++ >= 64) break;
+      if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS)
+        rateBuckets.delete(k);
+    }
+    if (rateBuckets.size >= RATE_MAX_BUCKETS) return true;
+  }
+  bucket.push(nowMs);
+  rateBuckets.delete(key);
+  rateBuckets.set(key, bucket);
+  return false;
+}
+function clientIp(req) {
+  // Cabeceras de plataforma primero (v0.206), como en gold.js.
+  const headers = (req && req.headers) || {};
+  const platform = String(
+    headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
+  ).split(",")[0].trim();
+  if (platform) return platform;
+  const forwarded = String(headers["x-forwarded-for"] || "")
+    .split(",").map((x) => x.trim()).filter(Boolean);
+  if (forwarded.length) return forwarded[forwarded.length - 1];
+  return String((req && req.socket && req.socket.remoteAddress) || "unknown");
+}
+
+function persistentRateLimited(db, key, max, nowMs = Date.now()) {
+  db.rateLimits =
+    db.rateLimits && typeof db.rateLimits === "object" ? db.rateLimits : {};
+  const minute = Math.floor(nowMs / RATE_WINDOW_MS);
+  const bucketKey = `${key}:${minute}`;
+  const count = Number(db.rateLimits[bucketKey]) || 0;
+  if (count >= max) return true;
+  db.rateLimits[bucketKey] = count + 1;
+  for (const k of Object.keys(db.rateLimits)) {
+    const at = Number(k.slice(k.lastIndexOf(":") + 1));
+    if (!Number.isFinite(at) || minute - at > 2) delete db.rateLimits[k];
+  }
+  return false;
+}
+
+function sessionNonceHash(nonce, userId = "") {
+  return crypto.createHash("sha256")
+    .update(`${String(userId).toLowerCase()}:${String(nonce)}`)
+    .digest("hex");
+}
+function legacySessionNonceHash(nonce) {
+  return crypto.createHash("sha256").update(String(nonce)).digest("hex");
+}
+
+function sessionRevoked(db, session) {
+  const revoked =
+    db.sessionRevocations && typeof db.sessionRevocations === "object"
+      ? db.sessionRevocations : {};
+  if (revoked[sessionNonceHash(session.nonce, session.userId)] ||
+      revoked[legacySessionNonceHash(session.nonce)]) return true;
+  const epochs =
+    db.sessionEpochs && typeof db.sessionEpochs === "object"
+      ? db.sessionEpochs : {};
+  const epoch = Number(epochs[session.userId]) || 0;
+  return epoch > 0 && session.issuedAt <= epoch;
+}
+
+function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
+  db.sessionRevocations =
+    db.sessionRevocations && typeof db.sessionRevocations === "object"
+      ? db.sessionRevocations : {};
+  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
+    session.expiresAt;
+  for (const [k, exp] of Object.entries(db.sessionRevocations)) {
+    if (Number(exp) <= nowMs) delete db.sessionRevocations[k];
+  }
+  if (all) {
+    db.sessionEpochs =
+      db.sessionEpochs && typeof db.sessionEpochs === "object"
+        ? db.sessionEpochs : {};
+    db.sessionEpochs[session.userId] = nowMs;
+  }
+  return { revoked: true, all: all === true };
+}
+
+// Challenge de sesión emitido por /api/gold (v0.220): aquí se
+// verifica contra el Blob de gold la primera vez y se cachea
+// el first-seen en este registro; una firma con fecha futura
+// o nonce inventado no entra, y revocar todo mata las
+// sesiones emitidas antes de la época.
+const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
+async function verifySessionChallenge(db, session) {
+  const hash = sessionNonceHash(session.nonce, session.userId);
+  const seen =
+    db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
+      ? db.sessionFirstSeen : {};
+  if (seen[hash] === session.issuedAt) return "seen";
+  const { token, storeId } = blobAuth();
+  if (!token || !storeId) return null;
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${GOLD_BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
+  const res = await fetch(url, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      "cache-control": "no-cache",
+      pragma: "no-cache",
+    },
+  });
+  if (!res.ok) return null;
+  let goldDb;
+  try {
+    goldDb = JSON.parse(await res.text());
+  } catch {
+    return null;
+  }
+  const challenges =
+    goldDb.sessionChallenges &&
+    typeof goldDb.sessionChallenges === "object"
+      ? goldDb.sessionChallenges : {};
+  const rec = challenges[hash];
+  if (!rec || rec.userId !== session.userId ||
+      rec.issuedAt !== session.issuedAt ||
+      rec.expiresAt !== session.expiresAt) return null;
+  if (!rec.seenAt && Date.now() > (rec.signBy || 0)) return null;
+  return "ok";
+}
+
+// ------------------------------------------------------------------
+// HTTP
+// ------------------------------------------------------------------
+
+function send(res, status, obj) {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-headers", "authorization, content-type");
+  res.setHeader("access-control-allow-methods", "POST, OPTIONS");
+  res.end(JSON.stringify(obj));
+}
+
+function send(res, status, obj) {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-headers", "authorization, content-type");
+  res.setHeader("access-control-allow-methods", "POST, OPTIONS");
+  res.end(JSON.stringify(obj));
+}
+module.exports = async (req, res) => {
+  if (req.method === "OPTIONS") return send(res, 204, {});
+  if (req.method !== "POST") return send(res, 405, { error: "method" });
+  if (rateLimited("social-preauth-global", 900) ||
+      rateLimited(`social-preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP))
+    return send(res, 429, { error: "rate_limited" });
+  let body = req.body;
+  if (typeof body === "string") {
+    if (body.length > 65_536) return send(res, 413, { error: "body_too_large" });
+    try { body = JSON.parse(body); } catch { body = null; }
+  }
+  if (!body || typeof body !== "object") {
+    try {
+      const chunks = []; let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 65_536) return send(res, 413, { error: "body_too_large" });
+        chunks.push(chunk);
+      }
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    } catch { return send(res, 400, { error: "bad_json" }); }
+  }
+  const SOCIAL_ACTIONS = new Set(Object.keys(actions));
+  if (typeof body.action !== "string" || !SOCIAL_ACTIONS.has(body.action))
+    return send(res, 400, { error: "bad_action" });
+  const auth = String(req.headers.authorization || "");
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  let session;
+  try { session = verifyWalletToken(token, req); }
+  catch (error) { return send(res, 401, { error: String(error.message || "unauthorized") }); }
+  const userId = session.userId;
+  try {
+    if (rateLimited(`social-wallet:${userId}`, RATE_MAX_PER_WALLET * 2))
+      return send(res, 429, { error: "rate_limited" });
+    let gateDb;
+    try { ({ db: gateDb } = await blobRead()); }
+    catch { return send(res, 503, { error: "security_registry_unavailable" }); }
+    if (sessionRevoked(gateDb, session))
+      return send(res, 401, { error: "session_revoked" });
+    const challengeState = await verifySessionChallenge(gateDb, session);
+    if (!challengeState) return send(res, 401, { error: "bad_session_challenge" });
+    const result = await mutateDb((db) => {
+      if (challengeState === "ok") {
+        db.sessionFirstSeen[sessionNonceHash(session.nonce, session.userId)] =
+          session.issuedAt;
+      }
+      return actions[body.action](db, userId, body, Date.now());
+    });
+    if (result && result.error) return send(res, 400, result);
+    return send(res, 200, { ok: true, ...result });
+  } catch (error) {
+    return send(res, 500, { error: String(error.message || "server_error") });
+  }
+};
+module.exports._test = { actions, emptyDb, publicState, weekKey };

@@ -3154,5 +3154,30 @@
     },
     "banco_ui": "pestañas COMPRAR / VENDER / HISTORIAL (BUY / SELL / HISTORY) sobre el contrato, encabezado con un solo saldo y aviso de Banco activo",
     "integracion": "bankActive=true en cliente/servidor/docs/constants; gastar/ganar/consumir contra el saldo del Banco"
+  },
+  "actualizacion_0_242": {
+    "version": "0.242",
+    "tipo": "grande (+0.01)",
+    "rejilla": "7x9=63 celdas, 3 pisos de 3 filas; vista vertical deslizable",
+    "excavacion": "1-4 orcos, tiempo segun FUE/eficiencia, acelerar 1-10 oro quemado en Banco, cancelar devuelve mitad, offline tope 3h",
+    "pisos_profundos": "mina +60% minerales/piso, enemigos +35% escala/piso, jefe guardian al abrir piso",
+    "comercio": "api/social.js, comision 10% quemada, venta unica atomica servidor",
+    "clanes": "defensa +1%/miembro extra tope +20%, mision semanal 50 enemigos = 500 hierro/miembro",
+    "expediciones": "30min/2h/6h, botin segun nivel/equipo/SUE, riesgo heridos",
+    "sala_de_estar": "break camina a sala de estar, dialoga, recupera mas rapido, vuelve a puesto o sin trabajo",
+    "sueno": "acumula trabajando, umbral 85 duerme en dormitorio, despertar tocando -8 felicidad",
+    "salas_nuevas": [
+      "torre",
+      "armeria",
+      "invernadero",
+      "laboratorio",
+      "tesoreria",
+      "guarderia",
+      "templo",
+      "prision",
+      "ascensor",
+      "cerveceria"
+    ],
+    "anuncio": "v0.242 — Excava hacia abajo / Vista vertical, excavación con orcos, pisos profundos, clanes y expediciones."
   }
 }

@@ -98,6 +98,10 @@ roomWorkers, sellResource, shopPrice, shopPriceTotal, MAX_BUY_QTY, startBreak, t
 trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
 upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
 claimEmergencySalvage, emergencySalvageAvailable,
+EXPEDITION_TIERS, accelerateDig, addGold, burnGold, cancelDig, digAccelerateGoldCost,
+digEtaMin, digJobAt, digPowerPerMin, floorOfCell, orcSleeping,
+startDig, startExpedition, ARMORY_RECIPES, craftInArmory, brewLabPotion,
+  templeBlessing, nurseryBreed, prisonerConvert, prisonerSell,
 WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
 medicSelfHealPerMin,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -152,6 +156,11 @@ import {
   type GoldPackage,
 } from "./game/gold-config";
 import { migrateWalletGoldOnChain } from "./game/gold";
+import {
+  buyTradeListing, cancelTradeListing, claimClanMission, confirmSocialDeliveries,
+  createClan, fetchSocialState, joinClan, leaveClan, listTradeItem,
+  reportClanKills, type SocialState,
+} from "./game/social";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -166,6 +175,7 @@ type Sheet =
   | { kind: "ajustes" }
   | { kind: "perfil" }
   | { kind: "referidos" }
+  | { kind: "social" }
   | null;
 
 const fmt = (n: number, lang: Lang = "en") =>
@@ -1484,11 +1494,24 @@ export function App() {
         const now = Date.now();
         const result = (() => {
           switch (descriptor.type) {
-            case "build":
-              return buildRoom(
+            case "build": {
+              // v0.242: la entrega recuperada inicia la excavación
+              // con los dos mejores excavadores libres, no construye
+              // instantáneo saltándose el tiempo.
+              const diggers = state.orcs
+                .filter((o) => !o.down && !o.medical && o.digCell == null && o.expeditionId == null && !orcOnBreak(o))
+                .sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a))
+                .slice(0, 2)
+                .map((o) => o.id);
+              return startDig(
                 state, descriptor.cell,
-                descriptor.roomType as RoomType, paidOnChain,
+                descriptor.roomType as RoomType, diggers, now, paidOnChain,
               );
+            }
+            case "templeBlessing":
+              return templeBlessing(state, paidOnChain);
+            case "accelerateDig":
+              return accelerateDig(state, descriptor.cell, now, paidOnChain);
             case "upgrade":
               return upgradeRoom(state, descriptor.cell, paidOnChain);
             case "rerollCandidates":
@@ -1791,7 +1814,9 @@ export function App() {
     const mq = window.matchMedia(
       "(orientation: portrait) and (max-width: 820px) and (pointer: coarse)",
     );
-    const apply = () => setPortraitPhone(mq.matches);
+    // v0.242: vertical también se juega (scroll hacia abajo);
+    // ya no hay aviso de girar el teléfono.
+    const apply = () => setPortraitPhone(false);
     apply();
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
@@ -2113,7 +2138,7 @@ export function App() {
     }
     // Tocar a un orco de break lo manda a trabajar otra vez
     // (orden del usuario 2026-12-21), con su bajada de felicidad.
-    if (orcOnBreak(orc)) {
+    if (orcOnBreak(orc) || orcSleeping(orc)) {
       update((s) => wakeOrc(s, orc.id, Date.now()), { sfx: "assign" });
       return;
     }
@@ -2167,7 +2192,7 @@ export function App() {
   const claimable = OBJECTIVES.filter(
     (o) => !game.objectivesClaimed.includes(o.id) && o.progress(game).cur >= o.progress(game).target,
   ).length + claimableMissions(game, now);
-  const unassigned = game.orcs.filter((o) => o.room === null && !o.down && !o.medical);
+  const unassigned = game.orcs.filter((o) => o.room === null && !o.down && !o.medical && o.expeditionId == null);
   const candidatesCount = game.candidates?.length ?? 0;
   const downCount = game.orcs.filter((o) => o.down).length;
   const assigningOrc = assigning !== null ? game.orcs.find((o) => o.id === assigning) : undefined;
@@ -2481,6 +2506,7 @@ export function App() {
           <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
           <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <NavBtn icon="regalo" label={t(lang, "navInvite")} color="#c026d3" badge={referrals && referrals.pending >= 1 ? Math.floor(referrals.pending) : undefined} active={sheet?.kind === "referidos"} onClick={() => setSheet({ kind: "referidos" })} />
+          <NavBtn icon="espadas" label={lang === "es" ? "CLAN" : "CLAN"} color="#0e7490" active={sheet?.kind === "social"} onClick={() => setSheet({ kind: "social" })} />
           <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" badge={newsUnread > 0 ? newsUnread : undefined} ariaLabel={newsUnread > 0 ? t(lang, "newsUnreadAria", { n: newsUnread }) : undefined} active={sheet?.kind === "anuncios"} onClick={openNews} />
         </div>
       </nav>
@@ -2858,12 +2884,24 @@ export function App() {
       {sheet && (
         <SheetShell title={sheetTitle(sheet, game, lang)} lang={lang} onClose={() => setSheet(null)}>
           {sheet.kind === "build" && (
-            <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy} onBuild={(type) => {
-              // Construir con oro (Fundición) quema de una vez (v0.186).
+            <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy}
+              onCancelDig={() => { update((s) => cancelDig(s, sheet.cell), { sfx: "demolish" }); setSheet(null); }}
+              onAccelerateDig={() => {
+                const job = digJobAt(game, sheet.cell);
+                void spendWithBurn(
+                  "upgrade", job ? digAccelerateGoldCost(job) : 0,
+                  (s, paid) => accelerateDig(s, sheet.cell, Date.now(), paid),
+                  { sfx: "build", burstCell: sheet.cell, burstKind: "build", confirmTitle: lang === "en" ? "Speed up digging" : "Acelerar excavación", descriptor: { type: "accelerateDig", cell: sheet.cell } },
+                ).then((ok) => { if (ok) setSheet(null); });
+              }}
+              onBuild={(type, orcIds) => {
+              // Excavar con tiempo (v0.242): los orcos elegidos
+              // pican la celda; la Fundición quema su oro de una
+              // vez (v0.186) al empezar la excavación.
               void spendWithBurn(
                 "upgrade", buildGoldCost(type),
-                (s, paid) => buildRoom(s, sheet.cell, type, paid),
-                { burstCell: sheet.cell, burstKind: "build", sfx: "build", confirmTitle: t(lang, "txBuildTitle", { room: roomName(lang, type) }), descriptor: { type: "build", cell: sheet.cell, roomType: type } },
+                (s, paid) => startDig(s, sheet.cell, type, orcIds, Date.now(), paid),
+                { sfx: "build", confirmTitle: t(lang, "txBuildTitle", { room: roomName(lang, type) }), descriptor: { type: "build", cell: sheet.cell, roomType: type } },
               ).then((ok) => { if (ok) setSheet(null); });
             }} />
           )}
@@ -2878,6 +2916,14 @@ export function App() {
               smelteryMintQueued={goldEconomy?.pendingSmelteryMint ?? 0}
               smelteryLastMint={goldEconomy?.lastSmelteryMint ?? null}
               onClaimSmeltery={() => void claimSmeltery()}
+              onRoomAction={(fn) => update(fn)}
+              onTempleBlessing={() => {
+                void spendWithBurn("item", 5, (s, paid) => templeBlessing(s, paid), {
+                  sfx: "upgrade",
+                  confirmTitle: lang === "en" ? "Temple blessing" : "Bendición del templo",
+                  descriptor: { type: "templeBlessing" },
+                });
+              }}
               onUpgrade={() => {
                 // Mejorar con oro quema de una vez (v0.186).
                 const room = game.cells[sheet.cell];
@@ -3041,6 +3087,9 @@ export function App() {
               }
             />
           )}
+          {sheet.kind === "social" && (
+            <SocialSheet game={game} lang={lang} onGame={(fn) => update(fn, { sfx: "objective" })} />
+          )}
           {sheet.kind === "anuncios" && <AnunciosSheet lang={lang} />}
           {sheet.kind === "referidos" && (
             <ReferidosSheet
@@ -3117,6 +3166,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "ajustes": return t(lang, "settingsTitle");
     case "perfil": return t(lang, "profile");
     case "referidos": return t(lang, "refTitle");
+    case "social": return lang === "es" ? "CLAN Y COMERCIO" : "CLAN & TRADE";
   }
 }
 
@@ -3447,21 +3497,415 @@ function fundicionMissingText(lang: Lang, orc: Orc): string {
   return parts.join(lang === "es" ? " y " : " and ");
 }
 
+/** Panel social (v0.242): comercio entre jugadores, clanes y
+ *  expediciones. El servidor valida la venta única; el oro del
+ *  comprador se quema en el Banco y el vendedor recibe el
+ *  precio menos la comisión como entrega idempotente. */
+function SocialSheet({
+  game, lang, onGame,
+}: {
+  game: GameState;
+  lang: Lang;
+  onGame: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
+}) {
+  const es = lang === "es";
+  const [tab, setTab] = useState<"trade" | "clan" | "expedition">("trade");
+  const [state, setState] = useState<SocialState | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sellItem, setSellItem] = useState("");
+  const [sellPrice, setSellPrice] = useState(5);
+  const [clanName, setClanName] = useState("");
+  const [clanTag, setClanTag] = useState("");
+  const [party, setParty] = useState<number[]>([]);
+  const [tier, setTier] = useState(1);
+
+  const applyState = useCallback((next: SocialState) => {
+    setState(next);
+    const deliveries = next.deliveries ?? [];
+    onGame((s) => {
+      s.clanId = next.clan?.id ?? "";
+      s.clanName = next.clan?.name ?? "";
+      s.clanDefensePct = next.clan?.defensePct ?? 0;
+      const applied = new Set(s.socialAppliedIds ?? []);
+      for (const d of deliveries) {
+        if (applied.has(d.id)) continue;
+        applied.add(d.id);
+        if (d.kind === "item" && d.itemId) {
+          s.inventory[d.itemId] = (s.inventory[d.itemId] ?? 0) + 1;
+        } else if (d.kind === "gold" && d.gold > 0) {
+          addGold(s, d.gold);
+        } else if (d.kind === "iron" && d.iron > 0) {
+          s.resources.hierro += d.iron;
+        }
+      }
+      s.socialAppliedIds = [...applied].slice(-500);
+      return { ok: true, msg: "" };
+    });
+    if (deliveries.length > 0) {
+      void confirmSocialDeliveries(deliveries.map((d) => d.id)).catch(() => undefined);
+    }
+  }, [onGame]);
+
+  const run = useCallback(async (fn: () => Promise<SocialState>) => {
+    setBusy(true);
+    setError("");
+    try {
+      applyState(await fn());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [applyState]);
+
+  useEffect(() => {
+    void run(async () => {
+      const next = await reportClanKills(
+        game.counters.incidentsWon, game.playerName ?? "",
+      ).catch(() => fetchSocialState());
+      return next;
+    });
+    // Solo al abrir el panel.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const inventoryItems = Object.entries(game.inventory)
+    .filter(([, n]) => n > 0)
+    .map(([id, n]) => ({ item: SHOP.find((i) => i.id === id), n }))
+    .filter((x) => x.item && x.item.kind !== "mejora" && x.item.kind !== "sorpresa");
+  const freeOrcs = game.orcs.filter((o) =>
+    !o.down && !o.medical && o.digCell == null && o.expeditionId == null &&
+    !orcOnBreak(o) && !orcSleeping(o) && o.health >= o.maxHealth * 0.4);
+
+  return (
+    <div>
+      <div className="mb-3 flex gap-1.5" role="tablist" aria-label={es ? "Secciones sociales" : "Social sections"}>
+        {([
+          ["trade", es ? "COMERCIO" : "TRADE"],
+          ["clan", es ? "CLAN" : "CLAN"],
+          ["expedition", es ? "EXPEDICION" : "EXPEDITION"],
+        ] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className="px-btn font-pixel flex-1 py-2.5 text-[9px]"
+            style={{ backgroundColor: tab === id ? "#ffc21f" : "#2c2360", color: tab === id ? "#100c26" : "#cdbcf5" }}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {error && <p className="mb-2 text-lg text-[#ff6b7a]" role="alert">{error}</p>}
+      {busy && <p className="mb-2 text-lg text-[#8fa3c9]">{es ? "Conectando…" : "Connecting…"}</p>}
+
+      {tab === "trade" && (
+        <div>
+          <p className="text-lg leading-5 text-[#cdbcf5]">
+            {es
+              ? "Vende ítems y equipo a otras wallets por oro. Comisión del 10% quemada en el Banco; el servidor valida que cada ítem se vende una sola vez."
+              : "Sell items and gear to other wallets for gold. 10% fee burned in the Bank; the server validates each item sells only once."}
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <label className="text-lg text-[#cdbcf5]">
+              {es ? "Ítem" : "Item"}
+              <select aria-label={es ? "Ítem a vender" : "Item to sell"} value={sellItem}
+                onChange={(e) => setSellItem(e.target.value)}
+                className="ml-2 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white">
+                <option value="">—</option>
+                {inventoryItems.map(({ item, n }) => (
+                  <option key={item!.id} value={item!.id}>{shopName(lang, item!.id)} x{n}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-lg text-[#cdbcf5]">
+              {es ? "Precio oro" : "Gold price"}
+              <input aria-label={es ? "Precio en oro" : "Price in gold"} type="number" min={1} max={240}
+                value={sellPrice} onChange={(e) => setSellPrice(Math.max(1, Math.min(240, Number(e.target.value) || 1)))}
+                className="ml-2 w-20 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
+            </label>
+            <button type="button" disabled={busy || !sellItem}
+              aria-label={es ? "Poner ítem a la venta" : "List item for sale"}
+              onClick={() => void run(async () => {
+                const next = await listTradeItem(sellItem, sellPrice);
+                onGame((s) => {
+                  if ((s.inventory[sellItem] ?? 0) > 0) s.inventory[sellItem]!--;
+                  return { ok: true, msg: es ? "Ítem a la venta." : "Item listed." };
+                });
+                return next;
+              })}
+              className="px-btn font-pixel bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]">
+              {es ? "VENDER" : "LIST"}
+            </button>
+          </div>
+          <ul className="mt-3 space-y-2">
+            {(state?.listings ?? []).map((l) => (
+              <li key={l.id} className="flex items-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-pixel block truncate text-[9px] text-white">
+                    {pxText(shopName(lang, l.itemId).toUpperCase())}
+                  </span>
+                  <span className="text-base text-[#8fa3c9]">{l.mine ? (es ? "Tuyo" : "Yours") : l.seller}</span>
+                </span>
+                <span className="font-pixel text-[10px] text-[#ffcd75]">{l.priceGold} {es ? "ORO" : "GOLD"}</span>
+                {l.mine ? (
+                  <button type="button" disabled={busy}
+                    aria-label={es ? "Cancelar venta" : "Cancel listing"}
+                    onClick={() => void run(() => cancelTradeListing(l.id))}
+                    className="px-btn font-pixel bg-[#b13e53] px-2 py-2 text-[8px] text-white">
+                    {es ? "CANCELAR" : "CANCEL"}
+                  </button>
+                ) : (
+                  <button type="button" disabled={busy || game.resources.oro < l.priceGold}
+                    aria-label={es ? `Comprar por ${l.priceGold} de oro` : `Buy for ${l.priceGold} gold`}
+                    onClick={() => void run(async () => {
+                      const next = await buyTradeListing(l.id);
+                      onGame((s) => {
+                        burnGold(s, l.priceGold, "item");
+                        return { ok: true, msg: es ? "Compra hecha: oro quemado en el Banco." : "Bought: gold burned in the Bank." };
+                      });
+                      return next;
+                    })}
+                    className="px-btn font-pixel bg-[#ffc21f] px-2 py-2 text-[8px] text-[#100c26]">
+                    {es ? "COMPRAR" : "BUY"}
+                  </button>
+                )}
+              </li>
+            ))}
+            {state && state.listings.length === 0 && (
+              <li className="text-lg text-[#8fa3c9]">{es ? "Nadie vende nada ahora. ¡Sé el primero!" : "Nothing for sale right now. Be the first!"}</li>
+            )}
+          </ul>
+        </div>
+      )}
+
+      {tab === "clan" && (
+        <div>
+          {state?.clan ? (
+            <div>
+              <p className="font-pixel text-[11px] text-[#ffcd75]">
+                {pxText(`[${state.clan.tag}] ${state.clan.name.toUpperCase()}`)}
+              </p>
+              <p className="mt-1 text-lg text-[#cdbcf5]">
+                {es
+                  ? `Defensa aliada: +${state.clan.defensePct}% de daño defensor. Misión semanal: ${state.clan.mission.kills}/${state.clan.mission.target} enemigos entre todos → ${state.clan.mission.iron} de hierro.`
+                  : `Ally defense: +${state.clan.defensePct}% defender damage. Weekly mission: ${state.clan.mission.kills}/${state.clan.mission.target} enemies together → ${state.clan.mission.iron} iron.`}
+              </p>
+              <ul className="mt-2 space-y-1">
+                {state.clan.members.map((m) => (
+                  <li key={m.wallet} className="flex justify-between border-2 border-black bg-[#100c26] px-2 py-1.5 text-lg text-[#cdbcf5]">
+                    <span>{m.name || m.wallet}{m.me ? (es ? " (tú)" : " (you)") : ""}</span>
+                    <span>{m.weekKills} {es ? "esta semana" : "this week"}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3 flex gap-2">
+                <button type="button" disabled={busy || state.clan.mission.claimed || state.clan.mission.kills < state.clan.mission.target}
+                  aria-label={es ? "Reclamar misión de clan" : "Claim clan mission"}
+                  onClick={() => void run(() => claimClanMission())}
+                  className="px-btn font-pixel flex-1 bg-[#38b764] py-2.5 text-[9px] text-[#100c26]">
+                  {state.clan.mission.claimed ? (es ? "RECLAMADA" : "CLAIMED") : (es ? "RECLAMAR MISION" : "CLAIM MISSION")}
+                </button>
+                <button type="button" disabled={busy}
+                  aria-label={es ? "Salir del clan" : "Leave clan"}
+                  onClick={() => void run(() => leaveClan())}
+                  className="px-btn font-pixel bg-[#b13e53] px-3 py-2.5 text-[9px] text-white">
+                  {es ? "SALIR" : "LEAVE"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <p className="text-lg leading-5 text-[#cdbcf5]">
+                {es
+                  ? "Crea un clan o únete a uno: defensa aliada (+1% por miembro, máx +20%) y misión semanal entre todos."
+                  : "Create or join a clan: ally defense (+1% per member, max +20%) and a weekly mission together."}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <input aria-label={es ? "Nombre del clan" : "Clan name"} value={clanName}
+                  onChange={(e) => setClanName(e.target.value)} maxLength={24}
+                  placeholder={es ? "Nombre del clan" : "Clan name"}
+                  className="border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
+                <input aria-label={es ? "Etiqueta del clan" : "Clan tag"} value={clanTag}
+                  onChange={(e) => setClanTag(e.target.value.toUpperCase())} maxLength={5}
+                  placeholder="TAG"
+                  className="w-20 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
+                <button type="button" disabled={busy || clanName.trim().length < 3 || clanTag.trim().length < 2}
+                  aria-label={es ? "Crear clan" : "Create clan"}
+                  onClick={() => void run(() => createClan(clanName.trim(), clanTag.trim(), game.playerName ?? ""))}
+                  className="px-btn font-pixel bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]">
+                  {es ? "CREAR" : "CREATE"}
+                </button>
+              </div>
+              <ul className="mt-3 space-y-2">
+                {(state?.clans ?? []).map((c) => (
+                  <li key={c.id} className="flex items-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2">
+                    <span className="min-w-0 flex-1 text-lg text-[#cdbcf5]">
+                      [{c.tag}] {c.name} · {c.members} {es ? "miembros" : "members"}
+                    </span>
+                    <button type="button" disabled={busy}
+                      aria-label={es ? `Unirse a ${c.name}` : `Join ${c.name}`}
+                      onClick={() => void run(() => joinClan(c.id, game.playerName ?? ""))}
+                      className="px-btn font-pixel bg-[#2b7fd4] px-2 py-2 text-[8px] text-white">
+                      {es ? "UNIRSE" : "JOIN"}
+                    </button>
+                  </li>
+                ))}
+                {state && state.clans.length === 0 && (
+                  <li className="text-lg text-[#8fa3c9]">{es ? "Aún no hay clanes. ¡Crea el primero!" : "No clans yet. Create the first!"}</li>
+                )}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "expedition" && (
+        <div>
+          <p className="text-lg leading-5 text-[#cdbcf5]">
+            {es
+              ? "Manda hasta 4 orcos fuera por botín (hierro, minerales y comida). Más nivel y equipo, más botín; pueden volver heridos."
+              : "Send up to 4 orcs out for loot (iron, minerals and food). Higher level and gear, more loot; they may return wounded."}
+          </p>
+          {(game.expeditions ?? []).map((exp) => (
+            <p key={exp.id} className="mt-2 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-[#ffcd75]">
+              {es ? "Expedición" : "Expedition"} NV{exp.tier} · {exp.orcIds.map((id) => game.orcs.find((o) => o.id === id)?.name ?? "").filter(Boolean).join(", ")}
+              {" · "}{fmtCountdown(Math.max(0, (exp.endsAt - Date.now()) / 1000))}
+            </p>
+          ))}
+          <div className="mt-3 flex gap-1.5" role="group" aria-label={es ? "Nivel de expedición" : "Expedition tier"}>
+            {EXPEDITION_TIERS.map((t) => (
+              <button key={t.tier} type="button" aria-pressed={tier === t.tier}
+                aria-label={`NV${t.tier} ${t.minutes} min`}
+                onClick={() => setTier(t.tier)}
+                className="px-btn font-pixel flex-1 py-2 text-[8px] leading-4"
+                style={{ backgroundColor: tier === t.tier ? "#ffc21f" : "#2c2360", color: tier === t.tier ? "#100c26" : "#cdbcf5" }}>
+                NV{t.tier} · {t.minutes >= 60 ? `${t.minutes / 60}h` : `${t.minutes}m`}
+                <span className="block">~{t.iron} {es ? "hierro" : "iron"}</span>
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={es ? "Orcos de la expedición" : "Expedition orcs"}>
+            {freeOrcs.map((orc) => {
+              const active = party.includes(orc.id);
+              return (
+                <button key={orc.id} type="button" aria-pressed={active}
+                  aria-label={`${orc.name} NV${orc.level}`}
+                  onClick={() => setParty((prev) => active
+                    ? prev.filter((id) => id !== orc.id)
+                    : prev.length >= 4 ? prev : [...prev, orc.id])}
+                  className="px-btn font-pixel px-2 py-2 text-[8px]"
+                  style={{ backgroundColor: active ? "#38b764" : "#2c2360", color: active ? "#100c26" : "#cdbcf5" }}>
+                  {pxText(orc.name.toUpperCase())} NV{orc.level}
+                </button>
+              );
+            })}
+          </div>
+          <button type="button" disabled={party.length === 0}
+            aria-label={es ? "Enviar expedición" : "Send expedition"}
+            onClick={() => {
+              onGame((s) => startExpedition(s, party, tier, Date.now()));
+              setParty([]);
+            }}
+            className="px-btn font-pixel mt-4 w-full bg-[#38b764] py-3 text-[10px] text-[#100c26]">
+            {es ? "ENVIAR EXPEDICION" : "SEND EXPEDITION"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function BuildSheet({
-  game, lang, cell, burnBusy, onBuild,
+  game, lang, cell, burnBusy, onBuild, onCancelDig, onAccelerateDig,
 }: {
   game: GameState;
   lang: Lang;
   cell: number;
   burnBusy: boolean;
-  onBuild: (type: RoomType) => void;
+  onBuild: (type: RoomType, orcIds: number[]) => void;
+  onCancelDig: () => void;
+  onAccelerateDig: () => void;
 }) {
-  void cell;
   const required = digRequiredLevel(game);
   const level = playerLevel(game);
   const locked = level < required;
+  const es = lang === "es";
+  const job = digJobAt(game, cell);
+  const pending = game.pendingFloorRoom?.cell === cell ? game.pendingFloorRoom : null;
+  const freeOrcs = game.orcs.filter((o) =>
+    !o.down && !o.medical && !orcLocked(o, Date.now()) && o.digCell == null &&
+    o.expeditionId == null && !orcOnBreak(o) && !orcSleeping(o));
+  const [diggers, setDiggers] = useState<number[]>(() =>
+    [...freeOrcs].sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a))
+      .slice(0, 2).map((o) => o.id));
+  if (job) {
+    const pct = Math.floor((job.progress / Math.max(1, job.total)) * 100);
+    const eta = digEtaMin(game, job);
+    const gold = digAccelerateGoldCost(job);
+    return (
+      <div>
+        <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
+          {pxText(`${es ? "EXCAVANDO" : "DIGGING"} ${roomName(lang, job.type).toUpperCase()} · ${es ? "PISO" : "FLOOR"} ${floorOfCell(cell) + 1}`)}
+        </p>
+        <div className="mt-3 h-5 border-[3px] border-black bg-[#14213d]" role="progressbar" aria-valuenow={pct} aria-valuemax={100} aria-label={es ? "Progreso de excavación" : "Digging progress"}>
+          <div className="h-full bg-[#f2b83b]" style={{ width: `${pct}%` }} />
+        </div>
+        <p className="mt-2 text-xl leading-6 text-[#cdbcf5]">
+          {pct}% · {job.orcIds.map((id) => game.orcs.find((o) => o.id === id)?.name ?? "").filter(Boolean).join(", ")}
+          {" · "}{Number.isFinite(eta) ? `~${Math.ceil(eta)} min` : "—"}
+        </p>
+        <p className="mt-1 text-lg leading-5 text-[#8fa3c9]">
+          {es
+            ? "Los excavadores pican según su Fuerza y Eficiencia. Offline la excavación avanza con el tope de 3 h."
+            : "Diggers pick by Strength and Efficiency. Offline digging advances with the 3 h cap."}
+        </p>
+        <button type="button" onClick={onAccelerateDig} disabled={game.resources.oro < gold}
+          aria-label={es ? `Acelerar con ${gold} de oro quemado en el Banco` : `Speed up for ${gold} gold burned in the Bank`}
+          className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]">
+          {pxText(es ? `ACELERAR · ${gold} ORO (QUEMA EN BANCO)` : `SPEED UP · ${gold} GOLD (BANK BURN)`)}
+        </button>
+        <button type="button" onClick={onCancelDig}
+          aria-label={es ? "Cancelar excavación, devuelve la mitad" : "Cancel digging, half refunded"}
+          className="px-btn font-pixel mt-2 w-full bg-[#b13e53] py-3 text-[10px] text-white">
+          {pxText(es ? `CANCELAR · DEVUELVE ${Math.floor(job.ironCost / 2)} HIERRO` : `CANCEL · REFUND ${Math.floor(job.ironCost / 2)} IRON`)}
+        </button>
+      </div>
+    );
+  }
+  if (pending) {
+    return (
+      <p className="text-xl leading-6 text-[#ffcd75]" role="alert">
+        {es
+          ? `El jefe guardián del piso ${floorOfCell(cell) + 1} guarda esta celda. Derróbalo con tus orcos de aquí y de las salas vecinas para construir ${roomName(lang, pending.type)} y abrir el piso.`
+          : `The floor ${floorOfCell(cell) + 1} guardian boss holds this cell. Defeat it with your orcs here and in neighboring rooms to build ${roomName(lang, pending.type)} and open the floor.`}
+      </p>
+    );
+  }
   return (
     <div>
+      <p className="mb-2 text-xl leading-6 text-[#cdbcf5]">
+        {es
+          ? `Piso ${floorOfCell(cell) + 1}. Elige hasta 4 orcos excavadores: picarán la celda con tiempo según su Fuerza y Eficiencia.`
+          : `Floor ${floorOfCell(cell) + 1}. Pick up to 4 diggers: they will pick the cell over time by Strength and Efficiency.`}
+      </p>
+      <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label={es ? "Orcos excavadores" : "Digger orcs"}>
+        {freeOrcs.map((orc) => {
+          const active = diggers.includes(orc.id);
+          return (
+            <button key={orc.id} type="button" aria-pressed={active}
+              aria-label={`${orc.name} ${statCode(lang, "FUE")} ${effectiveStat(orc, "FUE")}`}
+              onClick={() => setDiggers((prev) => active
+                ? prev.filter((id) => id !== orc.id)
+                : prev.length >= 4 ? prev : [...prev, orc.id])}
+              className="px-btn font-pixel px-2 py-2 text-[8px]"
+              style={{ backgroundColor: active ? "#38b764" : "#2c2360", color: active ? "#100c26" : "#cdbcf5" }}>
+              {pxText(orc.name.toUpperCase())} {statCode(lang, "FUE")}{effectiveStat(orc, "FUE")}
+            </button>
+          );
+        })}
+        {freeOrcs.length === 0 && (
+          <p className="text-lg text-[#ff6b7a]">{es ? "No hay orcos libres para excavar." : "No free orcs to dig."}</p>
+        )}
+      </div>
       <p className="mb-1 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "goldAvailable", { gold: fmt(game.resources.hierro, lang) })}
       </p>
@@ -3522,8 +3966,8 @@ function BuildSheet({
               </div>
               <button
                 type="button"
-                disabled={!afford || locked || fundicionLocked || fundicionBuilt || (burnBusy && goldCost > 0)}
-                onClick={() => onBuild(type)}
+                disabled={!afford || locked || fundicionLocked || fundicionBuilt || diggers.length === 0 || (burnBusy && goldCost > 0)}
+                onClick={() => onBuild(type, diggers)}
                 aria-label={fundicionLocked
                   ? t(lang, "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL })
                   : fundicionBuilt
@@ -3597,6 +4041,17 @@ function OrcDetail({
         </div>
         <span className="shrink-0 text-base leading-4 text-[#cdbcf5]">
           {healthPct}% · {Math.floor(orc.health)}/{orc.maxHealth}
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="font-pixel shrink-0 text-[8px] text-[#8fa3c9]">
+          {lang === "es" ? "SUENO" : "SLEEP"}
+        </span>
+        <div className="min-w-0 flex-1">
+          <Bar value={orc.sleepiness ?? 0} max={100} color={(orc.sleepiness ?? 0) >= 85 ? "#e04a4a" : (orc.sleepiness ?? 0) >= 60 ? "#f2b83b" : "#41a6f6"} />
+        </div>
+        <span className="shrink-0 text-base leading-4 text-[#cdbcf5]">
+          {Math.round(orc.sleepiness ?? 0)}%{orcSleeping(orc) ? " Zzz" : ""}
         </span>
       </div>
       {context === "tribe" && (
@@ -3719,7 +4174,7 @@ function RoomSheet({
   game, lang, cell, frame, burnBusy, claimSmelteryBusy, smelteryMintQueued,
   smelteryLastMint,
   onClaimSmeltery, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
-  onAcceptCandidate, onRejectCandidate, onRerollCandidates,
+  onAcceptCandidate, onRejectCandidate, onRerollCandidates, onRoomAction, onTempleBlessing,
 }: {
   game: GameState;
   lang: Lang;
@@ -3740,6 +4195,8 @@ function RoomSheet({
   onAcceptCandidate?: (id: number) => void;
   onRejectCandidate?: (id: number) => void;
   onRerollCandidates?: () => void;
+  onRoomAction?: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
+  onTempleBlessing?: () => void;
 }) {
   const [confirmDemolish, setConfirmDemolish] = useState(false);
   const room = game.cells[cell];
@@ -3975,6 +4432,87 @@ function RoomSheet({
           )}
           {room.type === "almacen" && (
             <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: STORAGE_PER_LEVEL * room.level })}</p>
+          )}
+          {/* Paneles de salas v0.242 */}
+          {room.type === "armeria" && onRoomAction && (
+            <div className="mt-1 flex flex-col gap-1.5">
+              {ARMORY_RECIPES.map((r) => {
+                const discount = 1 - 0.08 * (room.level - 1);
+                const hierro = Math.ceil(r.hierro * discount);
+                const minerales = Math.ceil(r.minerales * discount);
+                return (
+                  <button key={r.item} type="button" className="px-btn px-btn-gold justify-between"
+                    disabled={game.resources.hierro < hierro || game.resources.minerales < minerales}
+                    onClick={() => onRoomAction((st) => craftInArmory(st, r.item))}>
+                    <span>{lang === "en" ? "Craft" : "Fabricar"} {shopName(lang, r.item)}</span>
+                    <span>{hierro} Fe · {minerales} min</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {room.type === "laboratorio" && onRoomAction && (
+            <button type="button" className="px-btn px-btn-gold mt-1"
+              disabled={(game.labBoostUntil ?? 0) > Date.now() || game.resources.minerales < 60}
+              onClick={() => onRoomAction((st) => brewLabPotion(st))}>
+              {(game.labBoostUntil ?? 0) > Date.now()
+                ? (lang === "en" ? "+20% production active" : "+20% de producción activo")
+                : (lang === "en" ? `Brew potion: +20% production ${30 * room.level} min (60 minerals)` : `Poción: +20% producción ${30 * room.level} min (60 minerales)`)}
+            </button>
+          )}
+          {room.type === "templo" && onTempleBlessing && (
+            <button type="button" className="px-btn px-btn-gold mt-1" disabled={game.resources.oro < 5 || burnBusy}
+              onClick={onTempleBlessing}>
+              {lang === "en" ? "Blessing: +20 happiness for all (5 gold, burned in Bank)" : "Bendición: +20 felicidad a todos (5 oro, quemado en el Banco)"}
+            </button>
+          )}
+          {room.type === "guarderia" && onRoomAction && (
+            <button type="button" className="px-btn px-btn-gold mt-1"
+              disabled={Date.now() < (game.nurseryReadyAt ?? 0) || game.resources.comida < 100}
+              onClick={() => onRoomAction((st) => nurseryBreed(st))}>
+              {Date.now() < (game.nurseryReadyAt ?? 0)
+                ? (lang === "en" ? "Nursery busy (1 pup per day)" : "Guardería ocupada (1 cría al día)")
+                : (lang === "en" ? "Raise a pup with inherited stats (100 food)" : "Criar un orco con stats heredados (100 comida)")}
+            </button>
+          )}
+          {room.type === "prision" && onRoomAction && (
+            <div className="mt-1 flex flex-col gap-1.5">
+              <p className="text-xl leading-6 text-[#cdbcf5]">
+                {lang === "en" ? `Prisoners: ${game.prisoners ?? 0}` : `Prisioneros: ${game.prisoners ?? 0}`}
+              </p>
+              <button type="button" className="px-btn px-btn-gold" disabled={(game.prisoners ?? 0) < 1}
+                onClick={() => onRoomAction((st) => prisonerConvert(st))}>
+                {lang === "en" ? "Convert prisoner into an orc" : "Convertir prisionero en orco"}
+              </button>
+              <button type="button" className="px-btn" disabled={(game.prisoners ?? 0) < 1}
+                onClick={() => onRoomAction((st) => prisonerSell(st))}>
+                {lang === "en" ? `Sell prisoner (+${150 + 50 * room.level} iron)` : `Vender prisionero (+${150 + 50 * room.level} hierro)`}
+              </button>
+            </div>
+          )}
+          {room.type === "tesoreria" && (
+            <p className="text-xl leading-6 text-[#a7f070]">
+              {lang === "en"
+                ? `Interest on stored gold · goblin theft protection ${20 * room.level}%`
+                : `Interés sobre el oro guardado · protección anti-robo goblin ${20 * room.level}%`}
+            </p>
+          )}
+          {room.type === "torre" && (
+            <p className="text-xl leading-6 text-[#a7f070]">
+              {lang === "en"
+                ? `+${4 * room.level}s invasion warning · lookouts attack from above`
+                : `+${4 * room.level}s de aviso de invasión · los vigías atacan desde arriba`}
+            </p>
+          )}
+          {room.type === "ascensor" && (
+            <p className="text-xl leading-6 text-[#a7f070]">
+              {lang === "en" ? "Trips between floors take 60% less time" : "Los viajes entre pisos tardan un 60% menos"}
+            </p>
+          )}
+          {room.type === "cerveceria" && (
+            <p className="text-xl leading-6 text-[#a7f070]">
+              {lang === "en" ? "Happiness for all · shorter breaks · uses food and water" : "Felicidad para todos · breaks más cortos · consume comida y agua"}
+            </p>
           )}
           {room.level >= 5 && goldUpkeepPerMin(room) > 0 && !room.ruined && (
             <p className="flex flex-wrap items-center gap-1.5 text-xl leading-6">
@@ -4911,12 +5449,14 @@ function OrcSheet({
         </div>
       )}
 
-      {orcOnBreak(orc) ? (
+      {orcOnBreak(orc) || orcSleeping(orc) ? (
         <div className="mt-4">
           <p className="text-center text-xl leading-6 text-[#5ce1ff]">
-            {orc.breakUntil != null
-              ? t(lang, "breakLeft", { time: fmtCountdown((orc.breakUntil - Date.now()) / 1000) })
-              : t(lang, "onBreakBadge")}
+            {orcSleeping(orc)
+              ? (lang === "es" ? "Durmiendo Zzz: despertarlo le baja la felicidad." : "Sleeping Zzz: waking him lowers happiness.")
+              : orc.breakUntil != null
+                ? t(lang, "breakLeft", { time: fmtCountdown((orc.breakUntil - Date.now()) / 1000) })
+                : t(lang, "onBreakBadge")}
           </p>
           <button
             type="button"
@@ -7252,6 +7792,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "11:05",
+    title: { es: "v0.242 — Excava hacia abajo", en: "v0.242 — Excava hacia abajo" },
+    body: {
+      es: "Vista vertical, excavación con orcos, pisos profundos, clanes y expediciones.",
+      en: "Vista vertical, excavación con orcos, pisos profundos, clanes y expediciones.",
+    },
+  },
   {
     date: "2026-12-22", time: "10:22",
     title: { es: "v0.232 — Banco activo: un solo saldo", en: "v0.232 — Bank live: one balance" },

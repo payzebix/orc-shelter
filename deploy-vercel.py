@@ -64,6 +64,10 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # hasta la activación 0.232 confirmada por el dueño. Sin
 # cambios de rutas ni variables nuevas.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
+# v0.242: backend social /api/social (comercio + clanes, sesion
+# firmada por wallet, mismo store Blob privado; build-web.ts lo
+# copia a web/api/). Web regenerada version.json 0.242.
+social_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/social.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del
 # navegador (EIP-1193, sin WalletConnect); no hay bundle que
 # subir ni páginas de callback.
@@ -73,7 +77,7 @@ import glob
 # build-web.ts en web/rooms/): binarios en base64 con caché
 # inmutable; el juego los descarga solo para las salas presentes.
 room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.webp')))
-assert len(room_files) == 15, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+assert len(room_files) == 26, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
 room_entries = [{
     'file': 'rooms/' + os.path.basename(f),
     'data': base64.b64encode(open(f, 'rb').read()).decode(),
@@ -115,6 +119,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'version.json', 'data': version_json},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'api/gold.js', 'data': gold_fn},
+              {'file': 'api/social.js', 'data': social_fn},
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))

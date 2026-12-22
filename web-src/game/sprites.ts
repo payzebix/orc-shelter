@@ -1544,6 +1544,17 @@ const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
   almacen: { x: 64, y: 52, rgb: "255,200,110" },
   mina: { x: 88, y: 50, rgb: "120,220,255" },
   fundicion: { x: 34, y: 56, rgb: "255,180,60" },
+  estar: { x: 64, y: 54, rgb: "255,170,90" },
+  torre: { x: 70, y: 40, rgb: "255,205,117" },
+  armeria: { x: 50, y: 55, rgb: "200,200,216" },
+  invernadero: { x: 50, y: 45, rgb: "167,240,112" },
+  laboratorio: { x: 50, y: 55, rgb: "115,239,247" },
+  tesoreria: { x: 50, y: 60, rgb: "255,205,117" },
+  guarderia: { x: 50, y: 55, rgb: "255,179,217" },
+  templo: { x: 50, y: 50, rgb: "216,185,138" },
+  prision: { x: 50, y: 50, rgb: "138,138,168" },
+  ascensor: { x: 50, y: 50, rgb: "255,158,100" },
+  cerveceria: { x: 40, y: 55, rgb: "255,170,90" },
 };
 
 function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, type: RoomType) {
@@ -1884,6 +1895,11 @@ const TINTS: Record<RoomType, string> = {
   almacen: "#4d3712",
   mina: "#33265e",
   fundicion: "#5e2c0e",
+  estar: "#4a2438",
+  torre: "#2c3a5e", armeria: "#4a2c1e", invernadero: "#1e4a2e",
+  laboratorio: "#2e5a4a", tesoreria: "#5a4a14", guarderia: "#5e2c4a",
+  templo: "#3a2c5e", prision: "#2e2e3e", ascensor: "#3e3a2c",
+  cerveceria: "#4a3414",
 };
 
 function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {

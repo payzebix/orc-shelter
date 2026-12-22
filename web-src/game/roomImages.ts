@@ -26,11 +26,23 @@ import biblioteca from "../assets/rooms/biblioteca.webp";
 import enfermeria from "../assets/rooms/enfermeria.webp";
 import almacen from "../assets/rooms/almacen.webp";
 import fundicion from "../assets/rooms/fundicion.webp";
+import estar from "../assets/rooms/estar.webp";
+import torre from "../assets/rooms/torre.webp";
+import armeria from "../assets/rooms/armeria.webp";
+import invernadero from "../assets/rooms/invernadero.webp";
+import laboratorio from "../assets/rooms/laboratorio.webp";
+import tesoreria from "../assets/rooms/tesoreria.webp";
+import guarderia from "../assets/rooms/guarderia.webp";
+import templo from "../assets/rooms/templo.webp";
+import prision from "../assets/rooms/prision.webp";
+import ascensor from "../assets/rooms/ascensor.webp";
+import cerveceria from "../assets/rooms/cerveceria.webp";
 import roca from "../assets/rooms/roca.webp";
 
 export const ROOM_BG_URL: Record<RoomType, string> = {
   cocina, destileria, generador, dormitorio, mina, forja, taller,
-  radio, granja, entrenamiento, biblioteca, enfermeria, almacen, fundicion,
+  radio, granja, entrenamiento, biblioteca, enfermeria, almacen, fundicion, estar,
+  torre, armeria, invernadero, laboratorio, tesoreria, guarderia, templo, prision, ascensor, cerveceria,
 };
 export const ROCK_BG_URL = roca;
 

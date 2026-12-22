@@ -981,7 +981,9 @@ export type BurnDescriptor =
   | { type: "reviveGold"; orcId: number }
   | { type: "finishTrain"; orcId: number }
   | { type: "buyItem"; itemId: string; qty: number }
-  | { type: "rerollMissions"; period: "daily" | "weekly" };
+  | { type: "rerollMissions"; period: "daily" | "weekly" }
+  | { type: "templeBlessing" }
+  | { type: "accelerateDig"; cell: number };
 
 export interface BurnIntent {
   id: string;

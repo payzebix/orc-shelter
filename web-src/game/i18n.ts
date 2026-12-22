@@ -1395,6 +1395,17 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   radio: { name: "Radio", desc: "Attracts tribe candidates (max 5 waiting; one CHA 5 orc takes ~20 min per candidate). Scales with CHA.", short: "RADIO" },
   almacen: { name: "Storage", desc: "+50 storage per level. No work posts.", short: "STORAGE" },
   mina: { name: "Mine", desc: "Extracts minerals. Scales with STR. Sell them at the market for iron coins.", short: "MINE" },
+  torre: { name: "Watchtower", desc: "Lookouts spot invasions earlier (more warning by level) and attack from above in any room under attack.", short: "WATCHTOWER" },
+  armeria: { name: "Armory", desc: "Crafts gear with iron and minerals from its panel; higher levels make forging cheaper.", short: "ARMORY" },
+  invernadero: { name: "Greenhouse", desc: "Grows food and herbs under crystal light. Scales with AGI and uses water (0.3/min per orc).", short: "GREENHOUSE" },
+  laboratorio: { name: "Laboratory", desc: "Mineral potions: +20% temporary production from its panel (30 min per level).", short: "LAB" },
+  tesoreria: { name: "Treasury", desc: "Slow interest on your stored gold and protection against goblin theft (20% per level).", short: "TREASURY" },
+  guarderia: { name: "Nursery", desc: "Raises a young orc with stats inherited from your two highest-CAR orcs (once a day, costs food).", short: "NURSERY" },
+  templo: { name: "Temple", desc: "Blessing for gold burned in the Bank: +20 happiness for every orc.", short: "TEMPLE" },
+  prision: { name: "Prison", desc: "Captures defeated enemies: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
+  ascensor: { name: "Elevator", desc: "Moves orcs between floors much faster: trips take 60% less time.", short: "ELEVATOR" },
+  cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water.", short: "BREWERY" },
+  estar: { name: "Lounge", desc: "Orcs on break come here to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
   fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 6+ with at least 5 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
 };
 
@@ -1403,7 +1414,10 @@ const ROOM_SHORT_ES: Record<RoomType, string> = {
   granja: "GRANJA", forja: "FORJA", taller: "TALLER",
   dormitorio: "DORMITORIO", entrenamiento: "ENTRENA",
   biblioteca: "BIBLIOTECA", enfermeria: "ENFERM.",
-  radio: "RADIO", almacen: "ALMACEN", mina: "MINA", fundicion: "FUNDICION",
+  radio: "RADIO", almacen: "ALMACEN", mina: "MINA", fundicion: "FUNDICION", estar: "SALA ESTAR", torre: "TORRE", armeria: "ARMERIA",
+  invernadero: "INVERNADERO", laboratorio: "LABORATORIO", tesoreria: "TESORERIA",
+  guarderia: "GUARDERIA", templo: "TEMPLO", prision: "PRISION",
+  ascensor: "ASCENSOR", cerveceria: "CERVECERIA",
 };
 
 export function roomName(lang: Lang, type: RoomType): string {
@@ -2177,6 +2191,52 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["La vagoneta está llena", "La llevo a la forja."],
       ["Cuidado con esa roca suelta", "Gracias, casi me cae encima."],
     ],
+    torre: [
+      ["¿Se ve algo moverse?", "Solo murciélagos, tranquilo."],
+      ["Desde aquí se ve todo", "Nadie entra sin que lo veamos."],
+    ],
+    armeria: [
+      ["Este filo quedó perfecto", "La tribu dormirá segura."],
+      ["Pásame más minerales", "Voy, la forja no para."],
+    ],
+    invernadero: [
+      ["Las hierbas crecen rápido", "Con esta luz de cristal, sí."],
+      ["Huele a comida fresca", "La cocina nos lo agradecerá."],
+    ],
+    laboratorio: [
+      ["¿Eso burbujea normal?", "Normalísimo. Creo."],
+      ["Una gota más y listo", "No explotes otra vez, porfa."],
+    ],
+    tesoreria: [
+      ["Conté el oro dos veces", "Y yo lo guardé bajo llave."],
+      ["El interés suma poco a poco", "Poco a poco se hace mucho."],
+    ],
+    guarderia: [
+      ["El crío ya muerde fuerte", "Salió a su madre."],
+      ["Shh, que duerme", "Soñará con ser jefe."],
+    ],
+    templo: [
+      ["La montaña nos escucha", "Y nos da fuerzas."],
+      ["Enciende otra vela", "Por la tribu entera."],
+    ],
+    prision: [
+      ["El prisionero pide agua", "Dale, no somos monstruos."],
+      ["¿Se unirá a la tribu?", "Con tiempo, quizá."],
+    ],
+    ascensor: [
+      ["Sube más rápido que yo", "Y sin cansarse, el listo."],
+      ["Cuidado con la cuerda", "Revisada esta mañana."],
+    ],
+    cerveceria: [
+      ["Esta tanda salió espumosa", "La mejor de la cueva."],
+      ["Un trago y a trabajar", "Con moderación, eh."],
+    ],
+    estar: [
+      ["Qué bien se está aquí sentado", "Y con la chimenea encendida, mejor."],
+      ["¿Has probado el caldo de hoy?", "Rico, rico. Me ha sentado de lujo."],
+      ["Cinco minutos más y vuelvo", "Yo igual, a recargar fuerzas."],
+      ["Este sofá de setas es lo mejor", "La tribu descansa como reyes."],
+    ],
     fundicion: [
       ["El oro fundido brilla como el sol", "Despacio, que cada gota cuenta."],
       ["¿Cuánto llevamos hoy?", "Casi el tope diario, jefe."],
@@ -2262,6 +2322,52 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Dig here, it sounds hollow", "Minerals! Good eye."],
       ["The cart is full", "Taking it to the forge."],
       ["Watch that loose rock", "Thanks, almost fell on me."],
+    ],
+    torre: [
+      ["Anything moving out there?", "Just bats, all quiet."],
+      ["You can see everything from here", "Nobody gets in unseen."],
+    ],
+    armeria: [
+      ["That edge came out perfect", "The tribe sleeps safer."],
+      ["Pass me more minerals", "On it, the forge never stops."],
+    ],
+    invernadero: [
+      ["The herbs grow fast", "Crystal light does that."],
+      ["Smells like fresh food", "The kitchen will thank us."],
+    ],
+    laboratorio: [
+      ["Is that bubbling normal?", "Totally normal. I think."],
+      ["One more drop and done", "Please don't explode again."],
+    ],
+    tesoreria: [
+      ["Counted the gold twice", "And I locked it away."],
+      ["Interest adds up slowly", "Slowly becomes a lot."],
+    ],
+    guarderia: [
+      ["The pup already bites hard", "Takes after his mother."],
+      ["Shh, he's sleeping", "Dreaming of being chief."],
+    ],
+    templo: [
+      ["The mountain hears us", "And gives us strength."],
+      ["Light another candle", "For the whole tribe."],
+    ],
+    prision: [
+      ["The prisoner asks for water", "Give him some, we're not monsters."],
+      ["Will he join the tribe?", "With time, maybe."],
+    ],
+    ascensor: [
+      ["It climbs faster than me", "And never tires, clever thing."],
+      ["Mind the rope", "Checked it this morning."],
+    ],
+    cerveceria: [
+      ["This batch came out foamy", "Best in the cave."],
+      ["One sip and back to work", "In moderation, eh."],
+    ],
+    estar: [
+      ["So good to sit down a while", "Even better by the fireplace."],
+      ["Tried today's stew yet?", "Delicious. Just what I needed."],
+      ["Five more minutes, then back", "Same here, recharging."],
+      ["This mushroom sofa is the best", "The tribe rests like royalty."],
     ],
     fundicion: [
       ["Molten gold shines like the sun", "Slowly now, every drop counts."],

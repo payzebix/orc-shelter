@@ -135,7 +135,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "social.ts"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
@@ -380,7 +380,7 @@ createRoot(rootEl).render(
       roomImages++;
     } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
-  if (roomImages !== 15) throw new Error(`Fondos de sala esperados 15 (14 salas + roca), salieron ${roomImages}`);
+  if (roomImages !== 26) throw new Error(`Fondos de sala esperados 26 (25 salas + roca), salieron ${roomImages}`);
   console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala webp`);
   if (!js || !css) throw new Error("Bundle sin JS o sin CSS");
   js = js.replaceAll("</script", "<\\/script");
@@ -465,6 +465,11 @@ createRoot(rootEl).render(
   // acreditar (idempotente por hash).
   await cp(join(ROOT, "api", "gold.js"), join(OUT_DIR, "api", "gold.js"));
   console.log(`OK ${join(OUT_DIR, "api", "gold.js")}: función de compra de oro copiada`);
+  // 7b3. Backend social v0.242: /api/social (comercio entre
+  // jugadores y clanes, sesión firmada por wallet, venta única
+  // atómica en el servidor). Mismo store Blob privado.
+  await cp(join(ROOT, "api", "social.js"), join(OUT_DIR, "api", "social.js"));
+  console.log(`OK ${join(OUT_DIR, "api", "social.js")}: función social copiada`);
 
   // 7c. Sin bundle de SDK de terceros (v0.146): se borran los
   // bundles anteriores para que el despliegue no suba ninguno.
@@ -522,6 +527,7 @@ const DOC_SECTIONS: { id: string; en: string; es: string }[] = [
   { id: "buy-gold", en: "Buy gold (ETH Sepolia)", es: "Comprar oro (ETH Sepolia)" },
   { id: "gold-economy", en: "Gold economy (v0.208)", es: "Economía del oro (v0.208)" },
   { id: "enemies", en: "Enemies", es: "Enemigos" },
+  { id: "deep", en: "Digging down (v0.242)", es: "Excavar hacia abajo (v0.242)" },
   { id: "missions", en: "Quests", es: "Misiones" },
   { id: "offline", en: "Offline", es: "Sin conexión" },
   { id: "strategy", en: "Strategy", es: "Estrategia" },
@@ -707,6 +713,17 @@ function docsBody(lang: Lang): string {
     almacen: { en: `+${STORAGE_PER_LEVEL} storage per level for food, water, energy and minerals. No work posts, no energy use.`, es: `+${STORAGE_PER_LEVEL} de almacenamiento por nivel para comida, agua, energía y minerales. Sin puestos y sin consumo de energía.` },
     mina: { en: "Minerals sell for the best market price and fuel the Forge. Build it before the Forge.", es: "Los minerales se venden al mejor precio de mercado y alimentan la Forja. Constrúyela antes que la Forja." },
     fundicion: { en: `Late-game gold room (v0.157): player lv${FUNDICION_PLAYER_LEVEL}+ to build, only one at a time, build and every upgrade cost iron AND gold. Workers need orc lv${FUNDICION_ORC_LEVEL}+ and ${FUNDICION_SKILL_MIN}+ in ${FUNDICION_SKILLS_NEEDED} skills; its panel lists the orcs who qualify and can reassign them from another room. Burns ${FUNDICION_IRON_PER_GOLD} iron + ${FUNDICION_MINERALS_PER_GOLD} minerals + ${FUNDICION_WATER_PER_GOLD} water per gold, daily-capped; with no water it stops too (v0.161). Gold accumulates in the room: claim it from 1 gold in its panel and it mints on-chain to your wallet in that same request, with the transaction shown (v0.210). Daily cap reviewed in v0.210 and kept: 3/4.5/6.5/9/12 by level, 240/day global. Full simulation below.`, es: `Sala tardía de oro (v0.157): jugador nv${FUNDICION_PLAYER_LEVEL}+ para construirla, solo una a la vez, construir y cada mejora cuestan hierro Y oro. Los trabajadores necesitan orco nv${FUNDICION_ORC_LEVEL}+ y ${FUNDICION_SKILL_MIN}+ en ${FUNDICION_SKILLS_NEEDED} habilidades; su panel lista los orcos que cumplen y permite reasignarlos desde otra sala. Quema ${FUNDICION_IRON_PER_GOLD} de hierro + ${FUNDICION_MINERALS_PER_GOLD} minerales + ${FUNDICION_WATER_PER_GOLD} de agua por oro, con tope diario; sin agua también se para (v0.161). El oro se acumula en la sala: reclámalo desde 1 de oro en su panel y se mintea en cadena a tu wallet en esa misma petición, con la transacción visible (v0.210). Tope diario revisado en v0.210 y mantenido: 3/4,5/6,5/9/12 por nivel, global 240/día. Simulación completa abajo.` },
+    estar: { en: "Orcs on break walk here, sit and chat, recovering fatigue and happiness faster by level (capacity lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is gone, full or unpowered, they stay unassigned.", es: "Los orcos de break caminan aquí, se sientan y dialogan, recuperando cansancio y felicidad más rápido según el nivel (capacidad nv1: 4, nv5: 12). Al terminar vuelven a su puesto anterior; si ya no está, está lleno o sin energía, quedan sin trabajo." },
+    torre: { en: "Lookouts add +4s of invasion warning per level and attack from above in any room under attack.", es: "Los vigías suman +4s de aviso de invasión por nivel y atacan desde arriba en cualquier sala atacada." },
+    armeria: { en: "Craft gear from its panel with iron and minerals; each level above 1 makes forging 8% cheaper.", es: "Fabrica equipo desde su panel con hierro y minerales; cada nivel sobre 1 abarata la forja un 8%." },
+    invernadero: { en: "Food under crystal light; uses 0.3 water/min per worker and drops to half rate with no water.", es: "Comida con luz de cristal; consume 0,3 de agua/min por trabajador y baja a la mitad sin agua." },
+    laboratorio: { en: "Brew a potion for 60 minerals: +20% production for 30 min per level.", es: "Poción por 60 minerales: +20% de producción durante 30 min por nivel." },
+    tesoreria: { en: "Slow interest on stored gold and 20% goblin-theft protection per level.", es: "Interés lento sobre el oro guardado y 20% de protección anti-robo goblin por nivel." },
+    guarderia: { en: "Raise a pup with stats inherited from your two highest-CAR orcs, once a day for 100 food (needs dormitory capacity).", es: "Cría un orco con stats heredados de tus dos orcos con más CAR, una vez al día por 100 de comida (necesita cupo de dormitorio)." },
+    templo: { en: "Blessing from its panel: 5 gold burned in the Bank, +20 happiness for every orc.", es: "Bendición desde su panel: 5 de oro quemado en el Banco, +20 de felicidad para todos." },
+    prision: { en: "Defeated enemies can be captured (25% + 10% per level): convert them into orcs or sell them for iron from its panel.", es: "Los enemigos derrotados pueden ser capturados (25% + 10% por nivel): conviértelos en orcos o véndelos por hierro desde su panel." },
+    ascensor: { en: "Trips between floors take 60% less time while it stands.", es: "Los viajes entre pisos tardan un 60% menos mientras exista." },
+    cerveceria: { en: "Happiness for the whole tribe and breaks 8% shorter per level; uses food and water while staffed.", es: "Felicidad para toda la tribu y breaks un 8% más cortos por nivel; consume comida y agua con personal." },
   };
   const roomCards = BUILD_ORDER.map((type) => {
     const def = ROOMS[type];
@@ -1085,6 +1102,32 @@ function docsBody(lang: Lang): string {
       OBJECTIVES.map((o) => [esc(objectiveText(lang, o.id)), fmt(lang, o.progress(newGame(0)).target, 0), `+${fmt(lang, o.reward, 0)} ${T(lang, "iron", "hierro")} + ${fmt(lang, objectiveGoldReward(o), 0)} ${T(lang, "gold", "oro")}`])),
   ].join(""));
 
+
+  // ------------------------------------------------- v0.242 excavar
+  const deepSec = sec("deep", T(lang, "Digging down, clans & expeditions (v0.242)", "Excavar hacia abajo, clanes y expediciones (v0.242)"), [
+    p(T(lang,
+      `<b>Vertical view:</b> the shelter now plays in portrait and landscape. Scroll down to dig deeper: there are <b>3 floors (63 cells)</b> under each other, with the HUD and buttons always on screen. Existing saves keep every room and orc; the new floors start as rock.`,
+      `<b>Vista vertical:</b> el refugio se juega en vertical y en horizontal. Desliza hacia abajo para excavar más hondo: hay <b>3 pisos (63 celdas)</b> uno bajo otro, con el HUD y los botones siempre visibles. Las partidas existentes conservan salas y orcos; los pisos nuevos empiezan como roca.`)),
+    p(T(lang,
+      `<b>Digging takes time:</b> building a room is no longer instant. Pick 1-4 orcs to dig (you see them pickaxing with a progress bar); speed depends on how many dig and their STR/efficiency, health, fatigue and sleepiness. The iron cost is the same as before. You can <b>speed it up with gold</b> (burned in the Bank, 1-10 by remaining work) or <b>cancel for half the iron back</b>. Digging advances offline within the usual 3-hour cap, and the diggers stay as workers in the finished room.`,
+      `<b>Excavar lleva tiempo:</b> construir una sala ya no es instantáneo. Elige 1-4 orcos para excavar (se les ve picando con barra de progreso); la velocidad depende de cuántos pican y su FUE/eficiencia, vida, cansancio y sueño. El coste en hierro es el de antes. Puedes <b>acelerarlo con oro</b> (quemado en el Banco, 1-10 según lo que falte) o <b>cancelar recuperando la mitad del hierro</b>. La excavación avanza offline dentro del tope de 3 horas, y los excavadores se quedan trabajando en la sala terminada.`)),
+    p(T(lang,
+      `<b>Deep floors:</b> a Mine digs <b>+60% minerals per floor</b> below the first, but enemies scale stronger (+35% per open floor). The first room dug on a new floor wakes its <b>floor boss</b>: defeat the guardian (neighbors can help) before building anything else there; the pending room is built the moment it falls.`,
+      `<b>Pisos profundos:</b> una Mina extrae <b>+60% de minerales por piso</b> bajo el primero, pero los enemigos escalan más fuerte (+35% por piso abierto). La primera sala excavada en un piso nuevo despierta a su <b>jefe de piso</b>: derrota al guardián (los vecinos pueden ayudar) antes de construir nada más ahí; la sala pendiente se construye al caer.`)),
+    p(T(lang,
+      `<b>Lounge & sleep:</b> orcs on break walk to the <b>Lounge</b> if there is room, sit, chat and recover fatigue/happiness faster by level, then walk back to their post (if it is gone or full, they stay unassigned). Orcs also get <b>sleepy</b> while working: at very high sleepiness they leave their post and sleep in the Dormitory (Zzz, sleep bar on their card), working slower before that; waking them by tapping costs -8 happiness, like interrupting a break.`,
+      `<b>Sala de estar y sueño:</b> los orcos de break caminan a la <b>Sala de estar</b> si hay sitio, se sientan, dialogan y recuperan cansancio/felicidad más rápido según el nivel, y vuelven caminando a su puesto (si ya no está o está lleno, quedan sin trabajo). Los orcos también acumulan <b>sueño</b> trabajando: con sueño muy alto dejan su puesto y duermen en el Dormitorio (Zzz y barra de sueño en su ficha), rindiendo menos antes de irse; despertarlos tocándolos cuesta -8 de felicidad, como interrumpir el break.`)),
+    p(T(lang,
+      `<b>New rooms:</b> Watchtower (earlier invasion warning, lookouts attack from above), Armory (craft gear with iron+minerals), Greenhouse (food, uses water), Laboratory (+20% production potion), Treasury (slow gold interest, goblin-theft protection), Nursery (a pup with inherited stats, once a day), Temple (blessing for burned gold), Prison (capture enemies: convert or sell), Elevator (trips 60% faster) and Brewery (happiness, shorter breaks). All level 1-5; level 5 costs iron+gold burned in the Bank, like the rest.`,
+      `<b>Salas nuevas:</b> Torre de guardia (aviso de invasión antes, vigías que atacan desde arriba), Armería (fabrica equipo con hierro+minerales), Invernadero (comida, consume agua), Laboratorio (poción +20% producción), Tesorería (interés lento del oro, protección anti-robo goblin), Guardería (cría con stats heredados, 1 al día), Templo (bendición por oro quemado), Prisión (captura enemigos: convertir o vender), Ascensor (viajes 60% más rápidos) y Cervecería (felicidad, breaks más cortos). Todas nivel 1-5; el nivel 5 cuesta hierro+oro quemado en el Banco, como las demás.`)),
+    p(T(lang,
+      `<b>Trade & clans (CLAN button):</b> list gear/consumables for gold and buy from other wallets; the server settles each listing exactly once (no double-spend) and the <b>10% commission is burned in the Bank</b>. Create or join a clan: members are visible, allied defense adds +1% defender damage per extra member (cap +20%), and the weekly clan quest (50 enemies defeated together) pays 500 iron to each member.`,
+      `<b>Comercio y clanes (botón CLAN):</b> publica equipo/consumibles por oro y compra a otras wallets; el servidor liquida cada anuncio una sola vez (sin doble gasto) y la <b>comisión del 10% se quema en el Banco</b>. Crea o únete a un clan: los miembros son visibles, la defensa aliada suma +1% de daño defensor por miembro extra (tope +20%) y la misión semanal de clan (50 enemigos entre todos) paga 500 de hierro a cada miembro.`)),
+    p(T(lang,
+      `<b>Expeditions:</b> send 1-4 orcs out for loot (30 min / 2 h / 6 h tiers). Rewards scale with level, gear and LCK; the deeper tier risks injuries. They return on their own, tired, ready to reassign.`,
+      `<b>Expediciones:</b> manda 1-4 orcos fuera por botín (niveles de 30 min / 2 h / 6 h). La recompensa escala con nivel, equipo y SUE; el nivel más hondo arriesga heridos. Vuelven solos, cansados, listos para reasignar.`)),
+  ].join(""));
+
   // ----------------------------------------------------------- offline
   const offlineSec = sec("offline", T(lang, "Offline production", "Producción sin conexión"), [
     p(T(lang,
@@ -1331,7 +1374,7 @@ function docsBody(lang: Lang): string {
     <p class="sub">${T(lang, "THE COMPLETE GUIDE — rooms, items, enemies, training tables and strategy, with the game's real numbers.",
       "LA GUÍA COMPLETA: salas, ítems, enemigos, tablas de entrenamiento y estrategia, con los números reales del juego.")}</p>
   </div>`;
-  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${offlineSec}${strategySec}${walletSec}${referralsSec}${buyGoldSec}${economySec}${faqSec}
+  return `<div class="lang lang-${lang}">${hero}${nav}${startSec}${resourcesSec}${coinsSec}${roomsSec}${orcsSecFull}${trainingSecFull}${itemsSec}${enemiesSec}${missionsSec}${deepSec}${offlineSec}${strategySec}${walletSec}${referralsSec}${buyGoldSec}${economySec}${faqSec}
   <footer><a class="backfoot" href="/">${T(lang, "← BACK TO THE GAME", "← VOLVER AL JUEGO")}</a>
   <p>${T(lang, "Numbers generated from the game engine: if the game changes, this guide changes with it.",
     "Números generados desde el motor del juego: si el juego cambia, esta guía cambia con él.")}</p></footer></div>`;
