@@ -136,7 +136,7 @@ import {
   confirmGoldApplied, createBurnIntent,
   estimateTransferGasWei, explorerTxUrl,
   fetchBankTransactions, fetchBurnIntents, fetchContractPackages,
-  fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
+  fetchBankBalance, fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
   fetchWalletBalances, loadPendingBurnDeliveries,
   loadPendingBurnVerifies, loadPendingGoldPurchase,
   payGoldPackage, quoteSellDetailedGold, registerGoldIntent,
@@ -148,8 +148,10 @@ import {
   type GoldPurchase,
 } from "./game/gold";
 import {
-  GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
+  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, ethAmountWei,
+  type GoldPackage,
 } from "./game/gold-config";
+import { migrateWalletGoldOnChain } from "./game/gold";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -981,6 +983,8 @@ export function App() {
     const sentSpent = g.goldPendingSpent ?? 0;
     const sentBurnItem = g.goldPendingBurnItem ?? 0;
     const sentBurnUpgrade = g.goldPendingBurnUpgrade ?? 0;
+    const sentConsumptionUpkeep = g.goldPendingConsumptionUpkeep ?? 0;
+    const sentConsumptionSteal = g.goldPendingConsumptionSteal ?? 0;
     const sentSmeltery = g.goldPendingSmelteryMint ?? 0;
     try {
       const result = await syncGoldBalance({
@@ -989,6 +993,10 @@ export function App() {
         pendingSpent: sentSpent,
         pendingBurnItem: sentBurnItem,
         pendingBurnUpgrade: sentBurnUpgrade,
+        // Consumo automático (v0.232): el servidor lo netea o
+        // lo debita del saldo del Banco vía operator.
+        pendingConsumptionUpkeep: sentConsumptionUpkeep,
+        pendingConsumptionSteal: sentConsumptionSteal,
         // Sin reclamo no se reporta producción (v0.209): se
         // acumula en la partida hasta reclamar desde 1 oro.
         pendingSmelteryMint: claimSmeltery ? sentSmeltery : 0,
@@ -1055,8 +1063,35 @@ export function App() {
           (result.economy?.pendingBurnItem ?? 0) + burnItemDuring;
         state.goldPendingBurnUpgrade =
           (result.economy?.pendingBurnUpgrade ?? 0) + burnUpgradeDuring;
-        const ggold = result.ggoldBalance ?? result.economy?.ggoldBalance;
-        if (typeof ggold === "number") state.ggoldBalance = ggold;
+        // Saldo único del Banco (v0.232) en el campo espejo.
+        const bankBal = result.bankBalance ??
+          result.economy?.bankBalance ?? result.ggoldBalance ??
+          result.economy?.ggoldBalance;
+        if (typeof bankBal === "number") state.ggoldBalance = bankBal;
+        // Consumo liquidado en esta sync: sale de la cola
+        // local (upkeep primero) y nunca supera la quema
+        // pendiente que queda tras el neteo.
+        let settled = result.consumptionSettled;
+        const upkeepLeft = Math.max(
+          0, (state.goldPendingConsumptionUpkeep ?? 0) -
+            Math.min(settled, sentConsumptionUpkeep),
+        );
+        settled = Math.max(0, settled - sentConsumptionUpkeep);
+        const stealLeft = Math.max(
+          0, (state.goldPendingConsumptionSteal ?? 0) -
+            Math.min(settled, sentConsumptionSteal),
+        );
+        const burnLeft = state.goldPendingBurnItem +
+          state.goldPendingBurnUpgrade;
+        const consumptionLeft = upkeepLeft + stealLeft;
+        if (consumptionLeft > burnLeft && consumptionLeft > 0) {
+          const scale = burnLeft / consumptionLeft;
+          state.goldPendingConsumptionUpkeep = upkeepLeft * scale;
+          state.goldPendingConsumptionSteal = stealLeft * scale;
+        } else {
+          state.goldPendingConsumptionUpkeep = upkeepLeft;
+          state.goldPendingConsumptionSteal = stealLeft;
+        }
         state.goldPendingSmelteryMint = Math.max(
           0,
           (state.goldPendingSmelteryMint ?? 0) -
@@ -1165,17 +1200,16 @@ export function App() {
     }
   }, [claimSmelteryBusy, showToast, syncGoldLedger]);
 
-  // Comprar quema el oro DE UNA VEZ (v0.186, orden del
-  // usuario): al confirmar se firma la quema (approve si hace
-  // falta + burnForItem/burnForUpgrade) por la parte del
-  // precio que respalda el GGOLD de la wallet y el ítem o la
-  // mejora solo se entrega si la quema se confirma en cadena.
-  // Si el usuario rechaza o la tx falla, no se cobra ni se
-  // entrega nada. El resto del precio, cubierto por derecho
-  // sin mintear, netea contra ese derecho al sincronizar: sin
-  // cola de quema pendiente nueva. La pendiente anterior a la
-  // v0.186 no bloquea la compra ni se descuenta con esta
-  // quema: se quema una vez con su botón en el panel.
+  // Comprar gasta el oro DE UNA VEZ (v0.232 Banco activo):
+  // al confirmar se firma spendGold por la parte del precio
+  // que respalda el saldo único del Banco (tienda hasta 5
+  // ítems, mejoras/nivel 5, premium) y el ítem o la mejora
+  // solo se entrega si el gasto se confirma en cadena. Si el
+  // usuario rechaza o la tx falla, no se cobra ni se entrega
+  // nada. El resto del precio, cubierto por derecho sin
+  // acreditar (oro inicial/ganado/Fundición), netea contra
+  // ese derecho al sincronizar. El gasto pendiente anterior
+  // se liquida una vez con su botón en el Banco.
   const spendWithBurn = useCallback(
     async (
       kind: "item" | "upgrade",
@@ -1235,7 +1269,7 @@ export function App() {
         }
         let ggold: number;
         try {
-          ggold = await fetchGgoldBalance(wallet);
+          ggold = (await fetchBankBalance(wallet)) ?? 0;
         } catch (error) {
           showToast(t(lang, "burnFailed", {
             error: error instanceof Error ? error.message : String(error),
@@ -1257,8 +1291,7 @@ export function App() {
                 label: t(lang, "txWhatSign"),
                 value: onChain > 0.000001
                   ? t(lang, "txBurnSignLine", {
-                      fn: kind === "item"
-                        ? "burnForItem" : "burnForUpgrade",
+                      fn: "spendGold",
                       n: fmtGoldAmount(onChain, lang),
                     })
                   : t(lang, "txNoSignLine"),
@@ -1280,7 +1313,7 @@ export function App() {
               },
               {
                 label: t(lang, "txGgoldAfter"),
-                value: `${fmtGoldAmount(ggold - onChain, lang)} GGOLD`,
+                value: `${fmtGoldAmount(ggold - onChain, lang)} ${t(lang, "txGoldUnit")}`,
               },
             ],
           });
@@ -1321,7 +1354,19 @@ export function App() {
           showToast(t(lang, "burnSigning", { n: fmt(onChain, lang) }));
           let hash: string;
           try {
-            hash = await burnGoldOnChain(kind, onChain, wallet);
+            const category = descriptor.type === "buyItem"
+              ? BANK_SPEND_CATEGORY.item
+              : descriptor.type === "build" ||
+                  descriptor.type === "upgrade"
+                ? BANK_SPEND_CATEGORY.upgrade
+                : BANK_SPEND_CATEGORY.premium;
+            hash = await burnGoldOnChain(kind, onChain, wallet, {
+              category,
+              itemCount: descriptor.type === "buyItem"
+                ? Math.min(5, Math.max(1, descriptor.qty))
+                : 1,
+              refId: intent.id,
+            });
             savePendingBurnDelivery({
               intentId: intent.id,
               descriptor,
@@ -5269,14 +5314,15 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
-// Acciones del Banco (v0.196): depositar (paquetes, en
-// GoldShopSheet) y retirar oro a ETH; sin panel de economía.
+// Acciones del Banco activo (v0.232): en Comprar, reclamo
+// de migración y migración del GGOLD anterior; en Vender,
+// venta desde el saldo único y gasto pendiente antiguo.
 function BankActionsPanel({
   mode, game, lang, walletAddress, economy, onBurned, onSold,
   onRequestTxConfirm,
 }: {
-  /** deposit: solo reclamo pendiente si existe; withdraw:
-   *  retirar oro a ETH y quema pendiente antigua si existe. */
+  /** deposit: migración pendiente si existe; withdraw:
+   *  vender oro del saldo y gasto pendiente antiguo. */
   mode: "deposit" | "withdraw";
   game: GameState;
   lang: Lang;
@@ -5331,8 +5377,8 @@ function BankActionsPanel({
   const onBurn = async (kind: "item" | "upgrade") => {
     const pending = kind === "item" ? pendingBurnItem : pendingBurnUpgrade;
     if (!walletAddress || burnBusy || pending <= 0) return;
-    // Solo se puede quemar GGOLD que la wallet ya tiene.
-    const amount = Math.min(pending, chain?.playerGgold ?? 0);
+    // Solo se liquida contra el saldo único del Banco.
+    const amount = Math.min(pending, chain?.bankBalance ?? 0);
     if (amount <= 0.000001) {
       setBurnMsg(t(lang, "econBurnNoGgold"));
       return;
@@ -5345,7 +5391,7 @@ function BankActionsPanel({
         {
           label: t(lang, "txWhatSign"),
           value: t(lang, "txBurnSignLine", {
-            fn: kind === "item" ? "burnForItem" : "burnForUpgrade",
+            fn: "spendGold",
             n: fmtGold(amount),
           }),
         },
@@ -5356,7 +5402,7 @@ function BankActionsPanel({
         },
         {
           label: t(lang, "txGgoldAfter"),
-          value: `${fmtGold((chain?.playerGgold ?? 0) - amount)} GGOLD`,
+          value: `${fmtGold((chain?.bankBalance ?? 0) - amount)} ${t(lang, "txGoldUnit")}`,
         },
         {
           label: t(lang, "txPendingAfter"),
@@ -5391,13 +5437,10 @@ function BankActionsPanel({
       setBurnBusy(null);
     }
   };
-  // v0.222 (capturas del usuario: retiró todo su GGOLD y al
-  // pedir 100/20 con 0 en wallet la cotización salía 0 sin
-  // explicación, y el «Oro: 16» en juego se confundía con el
-  // retirable): solo se retira el GGOLD en wallet. Si pide
-  // más, la cantidad se ajusta al máximo disponible y se
-  // avisa; el oro en juego no se retira hasta mintearlo.
-  const walletGgold = chain ? chain.playerGgold : null;
+  // Vender desde el saldo único del Banco (v0.232): si pide
+  // más que el saldo, la cantidad se ajusta al máximo y se
+  // avisa; cotización 0 o ilegible nunca sin explicación.
+  const walletGgold = chain ? chain.bankBalance : null;
   const requestedSellAmount = Math.min(
     Math.max(0, Number(sellAmount.replace(",", ".")) || 0),
     240,
@@ -5417,8 +5460,8 @@ function BankActionsPanel({
     }
     let alive = true;
     setSellQuoteError(false);
-    // Desglose exacto de cadena (quoteSellDetailed V7) sobre
-    // la cantidad ya ajustada al GGOLD en wallet.
+    // Desglose exacto de cadena (quoteSellDetailed del
+    // Banco) sobre la cantidad ajustada al saldo.
     quoteSellDetailedGold(sellGoldAmount)
       .then((quote) => { if (alive) setSellQuote(quote); })
       .catch(() => {
@@ -5507,7 +5550,7 @@ function BankActionsPanel({
         },
         {
           label: t(lang, "txGgoldAfter"),
-          value: `${fmtGold((chain?.playerGgold ?? 0) - amount)} GGOLD`,
+          value: `${fmtGold((chain?.bankBalance ?? 0) - amount)} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -5535,10 +5578,10 @@ function BankActionsPanel({
     }
   };
   const migrationClaimable = chain
-    ? Math.max(
-        0,
-        chain.migrationEntitlementOnChain - chain.migrationClaimedOnChain,
-      )
+    ? Math.max(0, chain.bankMigrationRemaining)
+    : 0;
+  const walletGgoldMigratable = chain
+    ? Math.max(0, chain.walletGgold)
     : 0;
   const onClaimMigration = async () => {
     if (!walletAddress || claimBusy || migrationClaimable <= 0.000001) return;
@@ -5553,12 +5596,12 @@ function BankActionsPanel({
         },
         {
           label: t(lang, "txReceive"),
-          value: `${fmtGold(migrationClaimable)} GGOLD`,
+          value: `${fmtGold(migrationClaimable)} ${t(lang, "txGoldUnit")}`,
           color: "#a7f070",
         },
         {
           label: t(lang, "txGgoldAfter"),
-          value: `${fmtGold((chain?.playerGgold ?? 0) + migrationClaimable)} GGOLD`,
+          value: `${fmtGold((chain?.bankBalance ?? 0) + migrationClaimable)} ${t(lang, "txGoldUnit")}`,
         },
         {
           label: t(lang, "txBalanceAfter"),
@@ -5570,23 +5613,59 @@ function BankActionsPanel({
     setClaimBusy(true);
     setBurnMsg(null);
     try {
-      // Reclamar exige entregar el legacy (v0.221 V7): el
-      // contrato hace transferFrom del token anterior y lo
-      // bloquea mientras mintea el nuevo. Si el legacy en
-      // wallet no cubre el reclamo, no se reclama nada.
-      const legacyHeld = chain?.playerLegacyGgold ?? 0;
-      if (legacyHeld + 0.001 < migrationClaimable) {
-        setBurnMsg(t(lang, "econClaimMigrationLegacyShort", {
-          n: fmtGold(migrationClaimable), held: fmtGold(legacyHeld),
-        }));
-        return;
-      }
+      // claimMigration acredita el oro en juego registrado
+      // (p. ej. 16) al saldo único, una sola vez (v0.232).
       const hash = await claimMigrationOnChain(migrationClaimable, walletAddress);
       await waitForReceipt(hash);
       const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
       if (serverEconomy) onSold(0, serverEconomy);
       setBurnMsg(t(lang, "econClaimMigrationDone", {
         n: fmtGold(migrationClaimable),
+      }));
+      void loadChain();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setBurnMsg(
+        message.startsWith("signing_rejected")
+          ? t(lang, "buyGoldSigningRejected")
+          : message,
+      );
+    } finally {
+      setClaimBusy(false);
+    }
+  };
+  const onMigrateWalletGold = async () => {
+    if (!walletAddress || claimBusy || walletGgoldMigratable <= 0.000001)
+      return;
+    const amount = walletGgoldMigratable;
+    const ok = await onRequestTxConfirm({
+      title: t(lang, "txMigrateTitle"),
+      lines: [
+        {
+          label: t(lang, "txWhatSign"),
+          value: t(lang, "txMigrateSignLine", { n: fmtGold(amount) }),
+        },
+        {
+          label: t(lang, "txReceive"),
+          value: `${fmtGold(amount)} ${t(lang, "txGoldUnit")}`,
+          color: "#a7f070",
+        },
+        {
+          label: t(lang, "txGgoldAfter"),
+          value: `${fmtGold((chain?.bankBalance ?? 0) + amount)} ${t(lang, "txGoldUnit")}`,
+        },
+      ],
+    });
+    if (!ok) return;
+    setClaimBusy(true);
+    setBurnMsg(null);
+    try {
+      const hash = await migrateWalletGoldOnChain(amount, walletAddress);
+      await waitForReceipt(hash);
+      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      if (serverEconomy) onSold(0, serverEconomy);
+      setBurnMsg(t(lang, "bankMigrateWalletDone", {
+        n: fmtGold(amount),
       }));
       void loadChain();
     } catch (e) {
@@ -5607,20 +5686,35 @@ function BankActionsPanel({
   // oro pendiente de reclamar; en Retirar, la cantidad, lo
   // que recibes y la quema pendiente antigua si existe.
   if (mode === "deposit") {
-    if (migrationClaimable <= 0.000001 && !burnMsg) return null;
+    if (migrationClaimable <= 0.000001 &&
+        walletGgoldMigratable <= 0.000001 && !burnMsg) return null;
     return (
       <div className="mt-3">
-        {migrationClaimable > 0.000001 && (
+        {(migrationClaimable > 0.000001 ||
+          walletGgoldMigratable > 0.000001) && (
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={`${btn} bg-[#38b764]`}
-              disabled={!walletAddress || claimBusy}
-              aria-label={t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) })}
-              onClick={() => void onClaimMigration()}
-            >
-              {pxText(t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) }))}
-            </button>
+            {migrationClaimable > 0.000001 && (
+              <button
+                type="button"
+                className={`${btn} bg-[#38b764]`}
+                disabled={!walletAddress || claimBusy}
+                aria-label={t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) })}
+                onClick={() => void onClaimMigration()}
+              >
+                {pxText(t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) }))}
+              </button>
+            )}
+            {walletGgoldMigratable > 0.000001 && (
+              <button
+                type="button"
+                className={`${btn} bg-[#5ce1ff]`}
+                disabled={!walletAddress || claimBusy}
+                aria-label={t(lang, "bankMigrateWalletBtn", { n: fmtGold(walletGgoldMigratable) })}
+                onClick={() => void onMigrateWalletGold()}
+              >
+                {pxText(t(lang, "bankMigrateWalletBtn", { n: fmtGold(walletGgoldMigratable) }))}
+              </button>
+            )}
           </div>
         )}
         {burnMsg && (
@@ -5648,7 +5742,7 @@ function BankActionsPanel({
       </p>
       {chain && walletAddress && (
         <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
-          {t(lang, "econYourGgold", { n: fmtGold(chain.playerGgold) })}
+          {t(lang, "econYourGgold", { n: fmtGold(chain.bankBalance) })}
         </p>
       )}
       {sellOverWallet && walletGgold !== null && (
@@ -5784,11 +5878,11 @@ function BankActionsPanel({
   );
 }
 
-// Historial del Banco (v0.196; v0.221 sobre el token
-// nuevo V7): 10 transacciones por página con paginación.
-// Depósitos, gastos, retiros y migración reales de la
-// cadena (V7 activa + legacy V6/V5) fusionados con las compras
-// antiguas del servidor, sin duplicar por hash.
+// Historial del Banco activo (v0.232): 10 transacciones
+// por página. Compra, venta, gasto, consumo, ganancia,
+// fundición y migración reales de la cadena (Banco + legacy
+// V7/V6/V5) fusionados con las compras antiguas del
+// servidor, sin duplicar por hash.
 function BankHistory({
   lang, walletAddress, purchases, historyError, historyBusy,
 }: {
@@ -6006,8 +6100,8 @@ function GoldShopSheet({
   onRequestTxConfirm: RequestTxConfirm;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
-  // Paquetes y cotización exacta de la V6 activa (v0.208):
-  // el Banco lee la cadena y, si la lectura falla, pausa la
+  // Paquetes y cotización exacta del Banco activo (v0.232):
+  // se lee la cadena y, si la lectura falla, se pausa la
   // compra antes que cobrar un precio viejo.
   const [chainPackages, setChainPackages] = useState<GoldPackage[] | null>(null);
   const [packagesError, setPackagesError] = useState(false);
@@ -6059,16 +6153,17 @@ function GoldShopSheet({
     void loadBalances();
   }, [loadBalances]);
 
-  // Desglose del Banco (v0.222): oro en juego (sin mintear,
-  // tienda/mejoras) separado del GGOLD en wallet (retirable).
-  // Se relee al cambiar de pestaña y cuando cambia el oro en
-  // juego (depósito/retiro), para no mostrar un saldo viejo.
+  // Saldo único del Banco (v0.232) + GGOLD anterior en
+  // wallet migrable. Se relee al cambiar de pestaña y cuando
+  // cambia el oro, para no mostrar un saldo viejo.
   const [walletGgold, setWalletGgold] = useState<number | null>(null);
   const [walletGgoldError, setWalletGgoldError] = useState(false);
+  const [bankBalance, setBankBalance] = useState<number | null>(null);
   useEffect(() => {
     if (!walletAddress) {
       setWalletGgold(null);
       setWalletGgoldError(false);
+      setBankBalance(null);
       return;
     }
     let alive = true;
@@ -6080,6 +6175,9 @@ function GoldShopSheet({
         }
       })
       .catch(() => { if (alive) setWalletGgoldError(true); });
+    fetchBankBalance(walletAddress)
+      .then((value) => { if (alive) setBankBalance(value); })
+      .catch(() => { if (alive) setBankBalance(null); });
     return () => { alive = false; };
   }, [walletAddress, bankTab, game.resources.oro]);
 
@@ -6233,7 +6331,7 @@ function GoldShopSheet({
         },
         {
           label: t(lang, "txReceive"),
-          value: `${fmt(pkg.gold, lang)} ${t(lang, "txGoldUnit")} (GGOLD)`,
+          value: `${fmt(pkg.gold, lang)} ${t(lang, "txGoldUnit")}`,
           color: "#a7f070",
         },
         {
@@ -6282,33 +6380,38 @@ function GoldShopSheet({
           <PxIcon name="oro" size={18} />
           <span>
             {t(lang, "bankGoldInGame", {
-              n: fmtGoldAmount(game.resources.oro, lang),
+              n: fmtGoldAmount(
+                bankBalance ?? game.ggoldBalance ?? game.resources.oro,
+                lang,
+              ),
             })}
           </span>
         </p>
         <p className="text-base leading-5 text-[#9d8fd0]">
           {t(lang, "bankGoldInGameHint")}
         </p>
-        <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#ffcd75]">
-          <PxIcon name="oro" size={18} />
-          <span>
-            {!walletAddress
-              ? t(lang, "bankGgoldInWallet", { n: 0 })
-              : walletGgold !== null
-                ? t(lang, "bankGgoldInWallet", {
-                    n: fmtGoldAmount(walletGgold, lang),
-                  })
-                : walletGgoldError
-                  ? t(lang, "bankGgoldUnreadable")
-                  : t(lang, "bankGgoldLoading")}
-          </span>
-        </p>
-        <p className="text-base leading-5 text-[#9d8fd0]">
-          {t(lang, "bankGgoldInWalletHint")}
-        </p>
+        {walletAddress && (walletGgold === null || walletGgold > 0.000001) && (
+          <>
+            <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#ffcd75]">
+              <PxIcon name="oro" size={18} />
+              <span>
+                {walletGgold !== null
+                  ? t(lang, "bankGgoldInWallet", {
+                      n: fmtGoldAmount(walletGgold, lang),
+                    })
+                  : walletGgoldError
+                    ? t(lang, "bankGgoldUnreadable")
+                    : t(lang, "bankGgoldLoading")}
+              </span>
+            </p>
+            <p className="text-base leading-5 text-[#9d8fd0]">
+              {t(lang, "bankGgoldInWalletHint")}
+            </p>
+          </>
+        )}
       </div>
-      {!GOLD_PURCHASE_CONFIG.bankActive && (
-        <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="status">
+      {GOLD_PURCHASE_CONFIG.bankActive && (
+        <div className="mt-2 border-[3px] border-black bg-[#143d24] px-3 py-2.5" role="status">
           <p className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
             {pxText(t(lang, "bankPendingTitle"))}
           </p>
@@ -6583,16 +6686,16 @@ function TiendaSheet({
   const [category, setCategory] = useState<ShopCategory | "todo">("todo");
   const [query, setQuery] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  // Cantidad 1-5 por transacción (v0.186) y GGOLD real para
-  // mostrar la quema exacta en la ventana emergente.
+  // Cantidad 1-5 por firma (v0.232) y saldo real del Banco
+  // para mostrar el gasto exacto en la ventana emergente.
   const [qty, setQty] = useState(1);
   const [ggold, setGgold] = useState<number | null>(null);
   useEffect(() => {
     if (!confirmId || !walletAddress) return;
     let alive = true;
     setGgold(null);
-    fetchGgoldBalance(walletAddress)
-      .then((value) => { if (alive) setGgold(value); })
+    fetchBankBalance(walletAddress)
+      .then((value) => { if (alive) setGgold(value ?? 0); })
       .catch(() => { if (alive) setGgold(null); });
     return () => { alive = false; };
   }, [confirmId, walletAddress]);
@@ -6703,7 +6806,7 @@ function TiendaSheet({
                       ? t(lang, "shopConfirmBurn", { price: fmt(confirmPrice, lang) })
                       : confirmOnChain > 0.000001
                         ? t(lang, "txBurnSignLine", {
-                            fn: "burnForItem",
+                            fn: "spendGold",
                             n: fmtGoldAmount(confirmOnChain, lang),
                           })
                         : t(lang, "txNoSignLine")}
@@ -6745,7 +6848,7 @@ function TiendaSheet({
                       {t(lang, "txGgoldAfter")}
                     </dt>
                     <dd className="text-right text-xl leading-6 text-white">
-                      {fmtGoldAmount(ggold - confirmOnChain, lang)} GGOLD
+                      {fmtGoldAmount(ggold - confirmOnChain, lang)} {t(lang, "txGoldUnit")}
                     </dd>
                   </div>
                 )}
@@ -7149,6 +7252,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "10:22",
+    title: { es: "v0.232 — Banco activo: un solo saldo", en: "v0.232 — Bank live: one balance" },
+    body: {
+      es: "Comprar, vender e historial en cadena. Reclama tu migración.",
+      en: "Buy, sell and history on-chain. Claim your migration.",
+    },
+  },
   {
     date: "2026-12-22", time: "10:13",
     title: { es: "v0.223 — Contrato Banco listo", en: "v0.223 — Bank contract ready" },

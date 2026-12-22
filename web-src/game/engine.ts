@@ -1214,6 +1214,13 @@ export interface GameState {
    *  burnForUpgrade; el servidor lleva la misma cola. */
   goldPendingBurnItem?: number;
   goldPendingBurnUpgrade?: number;
+  /** Consumo automático pendiente de debitar del Banco
+   *  (v0.232): upkeep de salas nv5 y robo del goblin. El
+   *  servidor lo netea contra derecho sin acreditar o lo
+   *  debita del saldo único vía operator (debitConsumption
+   *  con topes duros). Ausentes en partidas anteriores = 0. */
+  goldPendingConsumptionUpkeep?: number;
+  goldPendingConsumptionSteal?: number;
   /** Oro de Fundición acumulado sin reclamar (v0.209): la
    *  producción se acumula aquí y NO entra en el saldo; desde
    *  1 oro se puede reclamar y el servidor lo valida con sus
@@ -1224,9 +1231,9 @@ export interface GameState {
    *  sola vez (v0.173): saldo actual convertido a GGOLD
    *  pendiente de mint del operador, sin perder progreso. */
   goldMigrationEntitlement?: number;
-  /** GGOLD real en la wallet según la última sincronización
-   *  (v0.183, fuente única; v0.186: comprar quema de una vez
-   *  y este saldo baja con la quema confirmada). */
+  /** Saldo único real en el Banco según la última
+   *  sincronización (v0.232; antes GGOLD en wallet v0.183).
+   *  Gastar/vender lo baja en la misma cantidad confirmada. */
   ggoldBalance?: number;
   nextOrcId: number;
   lastSeen: number;
@@ -1293,6 +1300,7 @@ export function burnGold(
   amount: number,
   reason: "item" | "upgrade" = "item",
   paidOnChain = 0,
+  consumption?: "upkeep" | "steal",
 ) {
   if (!(amount > 0)) return;
   spendGold(s, amount);
@@ -1307,6 +1315,16 @@ export function burnGold(
       s.goldPendingBurnUpgrade = (s.goldPendingBurnUpgrade ?? 0) + rest;
     } else {
       s.goldPendingBurnItem = (s.goldPendingBurnItem ?? 0) + rest;
+    }
+    // Consumo automático (v0.232): se anota aparte para que
+    // el servidor lo debite del saldo del Banco vía operator
+    // con su categoría (upkeep/robo) en el Historial.
+    if (consumption === "upkeep") {
+      s.goldPendingConsumptionUpkeep =
+        (s.goldPendingConsumptionUpkeep ?? 0) + rest;
+    } else if (consumption === "steal") {
+      s.goldPendingConsumptionSteal =
+        (s.goldPendingConsumptionSteal ?? 0) + rest;
     }
   }
 }
@@ -3284,7 +3302,7 @@ export function tick(s: GameState, dt: number, now: number) {
     recordFundicionGold(s, fundicionGold, now);
   }
   if (goldBefore > 0.01 && d.goldUpkeep > 0) {
-    burnGold(s, d.goldUpkeep * min, "upgrade"); // upkeep quema (C3)
+    burnGold(s, d.goldUpkeep * min, "upgrade", 0, "upkeep"); // upkeep: consumo del Banco (v0.232)
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
@@ -3878,7 +3896,7 @@ export function tick(s: GameState, dt: number, now: number) {
               Math.max(1, Math.round(1 + (inc.attack ?? ENEMIES[enemy].attack) * 0.25)),
             );
             if (stolen > 0) {
-              burnGold(s, stolen, "item"); // el robo quema (C3)
+              burnGold(s, stolen, "item", 0, "steal"); // robo: consumo del Banco (v0.232)
               inc.stolenGold = (inc.stolenGold ?? 0) + stolen;
               logEvent(s, `El goblin roba ${stolen} de oro. Recupéralo derrotándolo.`);
             }
@@ -4143,7 +4161,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       recordFundicionGold(s, fundicionGoldStep, simStart);
     }
     if (goldBeforeStep > 0.01 && d.goldUpkeep > 0) {
-      burnGold(s, d.goldUpkeep * step * OFFLINE_RATE, "upgrade");
+      burnGold(s, d.goldUpkeep * step * OFFLINE_RATE, "upgrade", 0, "upkeep");
     }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
     addEarnedIron(s, d.prod.hierro * step * OFFLINE_RATE);

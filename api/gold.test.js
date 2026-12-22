@@ -37,7 +37,8 @@ const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   GOLD_ACTIONS, SMELTERY_UNVERIFIED_GLOBAL_DAILY_CAP,
   keccak256, BANK_EVENT_TOPICS, BANK_SPEND_CATEGORY, bankStatus,
   parseBankLogs, bankCreditSmelteryCalldata,
-  bankCreditEarnedCalldata, bankDebitConsumptionCalldata } =
+  bankCreditEarnedCalldata, bankDebitConsumptionCalldata,
+  bankPackageIndex, BANK_DEPLOY_BLOCK } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -81,7 +82,7 @@ assert.equal(GOLD_CONFIG.economyAddressV6Abandoned, "0x16BF5b058D7AeaE9D0DC2Dc8E
 // V7 ACTIVO con token nuevo (v0.221).
 assert.equal(v7PackageIndex("v7:2"), 2);
 assert.equal(v7PackageIndex("v6:2"), null);
-assert.equal(GOLD_CONFIG.v7Active, true);
+assert.equal(GOLD_CONFIG.v7Active, false); // V7 legacy desde v0.232
 assert.equal(GOLD_CONFIG.tokenAddressV7, "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF");
 assert.equal(GOLD_CONFIG.economyAddressV7, "0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E");
 assert.equal(GOLD_CONFIG.tokenV7DeployBlock, 75098390);
@@ -363,6 +364,7 @@ let mockTx = mock.tx;
 let mockReceipt = mock.receipt;
 let mockBlockSec = null; // null = ahora
 let mockGgoldWei = 0n;
+let mockBankWei = 0n;
 global.fetch = async (url, opts = {}) => {
   const u = String(url);
   if (u.includes("private.blob.vercel-storage.com")) {
@@ -378,7 +380,12 @@ global.fetch = async (url, opts = {}) => {
     const { method } = JSON.parse(opts.body);
     const result =
       method === "eth_call"
-        ? ((JSON.parse(opts.body).params[0].data.startsWith(selectorOf("migrationEntitlement(address)")) ||
+        ? (String(JSON.parse(opts.body).params[0].to || "").toLowerCase() ===
+            GOLD_CONFIG.bankAddress.toLowerCase()
+            ? "0x" + (JSON.parse(opts.body).params[0].data.startsWith(
+                selectorOf("goldBalanceOf(address)"))
+                ? mockBankWei : 0n).toString(16).padStart(64, "0")
+            : (JSON.parse(opts.body).params[0].data.startsWith(selectorOf("migrationEntitlement(address)")) ||
             JSON.parse(opts.body).params[0].data.startsWith(selectorOf("migrationClaimed(address)")))
             ? "0x" + "0".repeat(64)
             : JSON.parse(opts.body).params[0].data.startsWith("0x70a08231")
@@ -453,12 +460,16 @@ global.fetch = async (url, opts = {}) => {
       }),
       /wrong_amount/,
     );
-    // v0.221: Banco abierto con el token nuevo V7; intención
-    // v7 aceptada y paquetes legacy v6/v5 rechazados.
+    // v0.232: Banco activo; intención bank aceptada y
+    // paquetes legacy v7/v6/v5 rechazados.
     const intent = await handleAction(USER, {
-      action: "intent", packageId: "v7:2",
+      action: "intent", packageId: "bank:2",
     });
     assert.equal(intent.intent, true);
+    await assert.rejects(
+      handleAction(USER, { action: "intent", packageId: "v7:2" }),
+      /bad_package/,
+    );
     await assert.rejects(
       handleAction(USER, { action: "intent", packageId: "v6:2" }),
       /bad_package/,
@@ -858,10 +869,11 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(burnOld.economy.pendingBurnItem, 0);
     assert.equal(burnOld.economy.burnedOnChain, 192.97);
-    // Intención de quema del servidor (ruta actual V7): paga
-    // la compra y NO salda la cola vieja.
+    // Intención de gasto del servidor (ruta actual Banco):
+    // paga la compra y NO salda la cola vieja.
     mockBlockSec = null;
     db.balances[USER].economy.pendingBurnItem = 50;
+    db.balances[USER].economy.lastBankBalance = 100;
     const intentRes = await handleAction(USER, {
       action: "burnIntent", kind: "burnItem", amount: 20,
       onChainAmount: 20,
@@ -869,16 +881,13 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(intentRes.intent.status, "issued");
     const HASH_BURN_INTENT = "0x" + "68".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.economyAddressV7, value: "0x0", input: "0x6fafc052" };
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankAddress, value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.economyAddressV7, blockNumber: "0x10",
+      status: "0x1", to: GOLD_CONFIG.bankAddress, blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.economyAddressV7,
-        topics: [
-          "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928",
-          topicAddr(PLAYER),
-        ],
-        data: "0x" + word(20n * 10n ** 18n),
+        address: GOLD_CONFIG.bankAddress,
+        topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
+        data: "0x" + word(20n * 10n ** 18n) + word(0n) + word(5n),
       }],
     };
     const burnIntent = await handleAction(USER, {
@@ -1196,8 +1205,8 @@ global.fetch = async (url, opts = {}) => {
     );
     assert.equal(selectorOf("balanceOf(address)"), "0x70a08231");
     assert.equal(
-      selectorOf("mintSmeltery(address,uint256,uint256)"),
-      "0xf451b29b",
+      selectorOf("creditSmeltery(address,uint256,uint256,bytes32)"),
+      "0xe503b46d",
     );
     const CLAIM_USER = "0x3333333333333333333333333333333333333333";
     const FAIL_USER = "0x4444444444444444444444444444444444444444";
@@ -1278,9 +1287,9 @@ global.fetch = async (url, opts = {}) => {
           status: "0x1", blockNumber: "0x100",
           transactionHash: MINT_HASH,
           logs: [{
-            address: GOLD_CONFIG.economyAddressV7,
+            address: GOLD_CONFIG.bankAddress,
             topics: [
-              "0x57d2340f8ce345f35336c52d6d8171c4d91d678ecaec46faf1ccbb5fa1ee0c00",
+              BANK_EVENT_TOPICS.smelteryCredited,
               topicAddr(lastMintPlayer),
             ],
             data: "0x" + word(lastMintWei) + word(lastMintWei) +
@@ -1488,13 +1497,21 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(cut, true);
   }
 
-  // ---- v0.223 contrato Banco GhorzunBank (sin desplegar)
+  // ---- v0.232 contrato Banco GhorzunBank ACTIVO
   {
-    // Dormido: sin dirección, no activo; Comprar/Vender
-    // siguen sobre la V7 y nada del Banco acredita oro.
-    assert.equal(GOLD_CONFIG.bankDeployed, false);
-    assert.equal(GOLD_CONFIG.bankActive, false);
-    assert.equal(GOLD_CONFIG.bankAddress, "");
+    // Desplegado y verificado en cadena (orden del usuario
+    // 2026-12-22): un solo saldo, V7 legacy.
+    assert.equal(GOLD_CONFIG.bankDeployed, true);
+    assert.equal(GOLD_CONFIG.bankActive, true);
+    assert.equal(GOLD_CONFIG.bankAddress,
+      "0x05bc28b14225596a0B80205f1A9EcFd1926bB20A");
+    assert.equal(GOLD_CONFIG.bankDeployBlock, 75137431);
+    assert.equal(BANK_DEPLOY_BLOCK, 75137431);
+    assert.equal(GOLD_CONFIG.bankMigrationGold, 16);
+    assert.equal(GOLD_CONFIG.bankMigrationRegisterBlock, 75137482);
+    assert.equal(GOLD_CONFIG.bankSeededLiquidityEth, 0.01);
+    assert.equal(bankPackageIndex("bank:2"), 2);
+    assert.equal(bankPackageIndex("v7:2"), null);
     assert.equal(GOLD_CONFIG.bankSellDailyCapGold, 240);
     assert.equal(GOLD_CONFIG.bankSellDailyCapGlobalGold, 240);
     assert.equal(GOLD_CONFIG.bankSmelteryClaimMinGold, 1);
@@ -1503,20 +1520,19 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(GOLD_CONFIG.bankEarnedDailyCapGlobalGold, 500);
     assert.equal(GOLD_CONFIG.bankMaxItemsPerSpend, 5);
     const status = bankStatus();
-    assert.equal(status.bank.deployed, false);
-    assert.equal(status.bank.active, false);
-    assert.equal(status.bank.address, null);
+    assert.equal(status.bank.deployed, true);
+    assert.equal(status.bank.active, true);
+    assert.equal(status.bank.address, GOLD_CONFIG.bankAddress);
     assert.equal(status.bank.historyPageSize, 10);
     assert.equal(GOLD_ACTIONS.has("bankStatus"), true);
     assert.equal(GOLD_ACTIONS.has("verifyBankTx"), true);
-    const viaAction = await handleAction(USER, { action: "bankStatus" });
-    assert.equal(viaAction.bank.active, false);
-    assert.equal(viaAction.balance, null);
-    // verifyBankTx falla cerrado sin desplegar (nunca
-    // acredita un movimiento inventado).
-    await assert.rejects(
-      handleAction(USER, { action: "verifyBankTx", txHash: HASH }),
-      /bank_not_deployed/);
+    const viaAction = await handleAction(USER, { action: "bankStatus" },
+      null, {
+        rpcUrls: ["https://ok.example"],
+        rpcFetch: async () => "0x" + (16n * 10n ** 18n).toString(16),
+      });
+    assert.equal(viaAction.bank.active, true);
+    assert.equal(viaAction.balance, 16);
     // Topics del historial completo: compra, venta, gasto,
     // consumo, ganancia, fundición y migración.
     const kinds = new Set(Object.values(BANK_EVENT_TOPICS));
@@ -1525,14 +1541,30 @@ global.fetch = async (url, opts = {}) => {
       assert.equal(kinds.has(kind), true, kind);
     assert.deepEqual(BANK_SPEND_CATEGORY,
       { item: 0, upgrade: 1, premium: 2, upkeep: 3, steal: 4 });
-    // Parser: sin dirección del Banco no parsea nada (un log
-    // de otro contrato nunca cuenta como movimiento).
+    // Parser: un log de otro contrato nunca cuenta; la
+    // compra lee el oro de word0 (word1 es el coste ETH).
     assert.deepEqual(parseBankLogs([{
       address: OTHER,
-      topics: [Object.keys(BANK_EVENT_TOPICS)[0],
+      topics: [BANK_EVENT_TOPICS.compra,
         "0x" + USER.slice(2).padStart(64, "0")],
       data: "0x" + "0".repeat(128),
     }], USER), []);
+    const word = (v) => BigInt(v).toString(16).padStart(64, "0");
+    const compra = parseBankLogs([{
+      address: GOLD_CONFIG.bankAddress,
+      topics: [BANK_EVENT_TOPICS.compra,
+        "0x" + USER.slice(2).padStart(64, "0")],
+      data: "0x" + word(20n * 10n ** 18n) + word(10n ** 17n),
+    }], USER);
+    assert.deepEqual(compra, [{ kind: "compra", gold: 20 }]);
+    const gasto = parseBankLogs([{
+      address: GOLD_CONFIG.bankAddress,
+      topics: [BANK_EVENT_TOPICS.gasto,
+        "0x" + USER.slice(2).padStart(64, "0")],
+      data: "0x" + word(8n * 10n ** 18n) + word(2n),
+    }], USER);
+    assert.deepEqual(gasto,
+      [{ kind: "gasto_premium", gold: 8, category: 2 }]);
     // Calldata del operator: selectores exactos del contrato
     // compilado (cast sig) + jugador/importe/idempotencia.
     const creditId = "ab".repeat(32);
@@ -1548,9 +1580,50 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(
       bankCreditEarnedCalldata(USER, 3, creditId).endsWith(creditId),
       true);
+    // Sync con saldo único: migración restante 16 respalda
+    // el saldo y nunca se netea; el consumo candidato sale
+    // del gasto pendiente acotado al saldo del Banco.
+    const dbBank = {
+      balances: {}, purchases: {}, intents: {}, economyTxs: {},
+      burnIntents: {}, smelteryClaims: {}, globalCaps: {},
+    };
+    const tBank = Date.parse("2026-12-22T15:00:00Z");
+    const r1 = syncBalanceDb(dbBank, USER, {
+      pendingEarned: 0, pendingSpent: 0,
+      pendingBurnItem: 0, pendingBurnUpgrade: 0,
+      pendingSmelteryMint: 0, snapshot: {},
+    }, tBank, {
+      ggoldBalance: 0, legacyGgoldBalance: 0,
+      migrationOnChain: { ok: true, entitlement: 0, claimed: 0 },
+      bankState: {
+        ok: true, balance: 0, entitlement: 16, claimed: 0,
+        remaining: 16, walletLocked: 0,
+      },
+    });
+    assert.equal(r1.economy.bankMigrationRemaining, 16);
+    assert.equal(r1.balance, 10); // oro inicial, sin fabricar
+    const ecoBank = dbBank.balances[USER].economy;
+    ecoBank.startCredit = 0;
+    dbBank.balances[USER].balance = 16;
+    const r2 = syncBalanceDb(dbBank, USER, {
+      pendingEarned: 0, pendingSpent: 5,
+      pendingBurnItem: 0, pendingBurnUpgrade: 5,
+      pendingConsumptionUpkeep: 5, pendingConsumptionSteal: 0,
+      pendingSmelteryMint: 0, snapshot: {},
+    }, tBank + 60_000, {
+      ggoldBalance: 0, legacyGgoldBalance: 0,
+      migrationOnChain: { ok: true, entitlement: 0, claimed: 0 },
+      bankState: {
+        ok: true, balance: 16, entitlement: 16, claimed: 16,
+        remaining: 0, walletLocked: 0,
+      },
+    });
+    assert.equal(r2.consumptionCandidate.total, 5);
+    assert.equal(r2.consumptionCandidate.upkeep, 5);
+    assert.equal(r2.bankBalance, 16);
   }
 
-  console.log("OK gold.test.js v0.223: contrato Banco GhorzunBank listo y probado sin desplegar (bankStatus dormido, verifyBankTx falla cerrado, topics compra/venta/gasto/consumo/ganancia/fundición/migración, calldata operator idempotente); v0.221: V7 activo con token nuevo (paquetes v7, migración entregando el legacy, V6 legacy con corte, mint/quema en V7); v0.220: auditoría Cloudflare altos/medios (challenge+allow-list sesión, Fundición Sybil 1/12, legacy sin doble gasto, neteo/claimed reconciliado, burn intent precio/cobertura, dispatch Set, buckets con tope); v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  console.log("OK gold.test.js v0.232: Banco activo un solo saldo (bank:<i>, migración 16, parse compra word0, sync saldo único + consumo candidato, calldata operator idempotente, V7 legacy); v0.223: contrato Banco listo; v0.221: V7 activo con token nuevo (paquetes v7, migración entregando el legacy, V6 legacy con corte, mint/quema en V7); v0.220: auditoría Cloudflare altos/medios (challenge+allow-list sesión, Fundición Sybil 1/12, legacy sin doble gasto, neteo/claimed reconciliado, burn intent precio/cobertura, dispatch Set, buckets con tope); v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

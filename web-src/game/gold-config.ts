@@ -1,4 +1,24 @@
-// Ghorzun — configuración de la tienda de oro (v0.221:
+// Ghorzun — configuración del Banco de oro (v0.232: Banco
+// ACTIVO, orden del usuario 2026-12-22 «Sí, despliega el
+// contrato Banco», desplegado y verificado en cadena por el
+// agente principal: GhorzunBank
+// 0x05bc28b14225596a0B80205f1A9EcFd1926bB20A (tx
+// 0xeac0653fd7f5e703ed253ff4b2f707c30582faf2062409e9ff2bcf64d2038cce,
+// bloque 75137431, gas 5138006), spot 0,00509 verificado,
+// reservas heredadas de la V7, token wallet legacy
+// 0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF, roles
+// owner/tesorería/fundador/operator como la V7, snapshot cap
+// 10.000 y ventana 90 días. Siembra inicial 0,01 ETH desde
+// tesorería (tx
+// 0x5f8f6a54bc90738c5c1cd10ba7fd1be73d4c47613f4e9bcdfdaeb567610892b4;
+// la liquidez crece con cada compra: 60%). Migración
+// registrada para 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a:
+// 16 de oro en juego, wallet GGOLD 0 (tx
+// 0xb7faf2adb35c4c5922b8a775ca2aa5bd3943144d83443acca4053c493d30b577,
+// bloque 75137482). Un solo saldo en el contrato:
+// Comprar/Vender/Historial, gastar, ganar y consumir contra
+// ese saldo; la V7 queda legacy.
+// Historial v0.221:
 // V7 ACTIVO con token nuevo, órdenes del usuario 2026-12-22
 // «ya hazlo con la v7» + «Token nuevo y V7 activo ya»,
 // desplegado y verificado en cadena por el agente principal:
@@ -283,7 +303,7 @@ export const GOLD_PURCHASE_CONFIG = {
    *  (approve + claimMigration). La primera V7 desplegada
    *  (0x143B…f45) y la economía V6 quedan abandonadas. */
   v7Deployed: true,
-  v7Active: true,
+  v7Active: false,
   v7TokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF" as string,
   v7TokenDeployTx: "0x04a7b0388cab6fd6e1be9f867e697700d79281ea2018d1a03023f4e9a47b4c1f" as string,
   v7TokenDeployBlock: 75098390,
@@ -331,33 +351,45 @@ export const GOLD_PURCHASE_CONFIG = {
    *  antes de confirmar. */
   bankDepositPausedUntilV6: false,
   bankWithdrawPausedUntilV6: false,
-  /** Contrato Banco GhorzunBank (v0.223, diseño aprobado por
-   *  el usuario 2026-12-22 «Sí, haz el contrato Banco así»):
-   *  creado, compilado y probado con Forge (18/18 + suite
-   *  completa), SIN DESPLEGAR NI FIRMAR. Un solo saldo de oro
-   *  en cadena custodiado por el contrato: Comprar (paquetes
-   *  20/110/240, curva flotante, reparto 60/30/10) acredita al
-   *  saldo, Vender paga ETH menos 30% a tesorería (topes
-   *  240/día jugador y global, bruto capado a la parte
-   *  proporcional), Gastar (tienda hasta 5 ítems/firma,
-   *  mejoras/nivel 5, premium) debita y quema, Ganar
-   *  (Fundición desde 1, 12/240; misiones/enemigos 15/500)
-   *  acredita al mismo saldo vendible, consumo
-   *  (upkeep/robo) debita el operator con topes, Historial
-   *  10/página desde eventos y migración sin doble gasto
-   *  (oro en juego registrado una vez + GGOLD en wallet
-   *  entregado y bloqueado). Activación = actualización
-   *  grande 0.232 con confirmación expresa del dueño: pegar
-   *  aquí la dirección, bankActive=true (y lo mismo en
-   *  api/gold.js), pausar la V7 y registrar el snapshot.
-   *  Hasta entonces Comprar/Vender/Historial siguen sobre la
-   *  V7 y el Banco avisa que está pendiente de despliegue. */
-  bankDeployed: false,
-  bankActive: false,
-  bankAddress: "" as string,
-  bankDeployBlock: 0,
-  /** GGOLD en wallet que se entregará y bloqueará al migrar
-   *  al Banco (el token activo V7). */
+  /** Contrato Banco GhorzunBank ACTIVO (v0.232, orden del
+   *  usuario 2026-12-22 «Sí, despliega el contrato Banco»):
+   *  desplegado y verificado en cadena por el agente
+   *  principal. Un solo saldo de oro custodiado por el
+   *  contrato: Comprar (paquetes 20/110/240, curva flotante,
+   *  reparto 60/30/10) acredita al saldo, Vender paga ETH
+   *  menos 30% a tesorería (topes 240/día jugador y global,
+   *  bruto capado a la parte proporcional), Gastar (tienda
+   *  hasta 5 ítems/firma, mejoras/nivel 5, premium) debita y
+   *  quema, Ganar (Fundición desde 1, 12/240; misiones/
+   *  enemigos 15/500) acredita al mismo saldo vendible,
+   *  consumo (upkeep/robo) debita el operator con topes,
+   *  Historial 10/página desde eventos y migración sin doble
+   *  gasto (oro en juego registrado una vez + GGOLD en
+   *  wallet entregado y bloqueado). La V7 queda legacy:
+   *  compras/logs V7 solo anteriores al bloque del Banco. */
+  bankDeployed: true,
+  bankActive: true,
+  bankAddress: "0x05bc28b14225596a0B80205f1A9EcFd1926bB20A" as string,
+  bankDeployTx: "0xeac0653fd7f5e703ed253ff4b2f707c30582faf2062409e9ff2bcf64d2038cce" as string,
+  bankDeployBlock: 75137431,
+  bankDeployGas: 5138006,
+  bankSeededLiquidityEth: 0.01,
+  bankSeedTx: "0x5f8f6a54bc90738c5c1cd10ba7fd1be73d4c47613f4e9bcdfdaeb567610892b4" as string,
+  bankSpotPriceEthPerGold: 0.00509,
+  bankPricingReserveEth: 502.718,
+  bankPricingReserveGold: 98_691,
+  bankMigrationWallet: "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a" as string,
+  bankMigrationGold: 16,
+  bankMigrationRegisterTx: "0xb7faf2adb35c4c5922b8a775ca2aa5bd3943144d83443acca4053c493d30b577" as string,
+  bankMigrationRegisterBlock: 75137482,
+  bankMigrationSnapshotCapGold: 10_000,
+  bankMigrationWindowDays: 90,
+  bankOwnerWallet: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77" as string,
+  bankTreasuryWallet: "0x07084Fdd2C98C5EE8acB436A7f2e15442283310a" as string,
+  bankFounderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924" as string,
+  bankOperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb" as string,
+  /** GGOLD en wallet que se entrega y bloquea al migrar al
+   *  Banco (el token de la V7 legacy). */
   bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF" as string,
   bankSellDailyCapGold: 240,
   bankSellDailyCapGlobalGold: 240,
@@ -405,15 +437,14 @@ export function explorerTxUrl(txHash: string): string {
   return `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`;
 }
 
-/** Contrato de cobro activo: la economía V7 sobre el token
- *  nuevo (v0.221). La V6, el V5 y la primera V7 abandonada
- *  son legacy. */
+/** Contrato activo: el Banco GhorzunBank (v0.232), un solo
+ *  saldo en cadena. La V7, la V6 y el V5 son legacy. */
 export function activeGoldContract(): string {
-  return GOLD_PURCHASE_CONFIG.v7EconomyAddress;
+  return GOLD_PURCHASE_CONFIG.bankAddress;
 }
 
-/** Token GGOLD activo: el nuevo (v0.221). El anterior queda
- *  como legacy: se entrega al reclamar la migración. */
+/** GGOLD en wallet (token de la V7 legacy): se entrega y
+ *  bloquea al migrarlo al Banco (v0.232). */
 export function activeGoldToken(): string {
   return GOLD_PURCHASE_CONFIG.v7TokenAddress;
 }
@@ -630,12 +661,12 @@ export function weiToGold(wei: bigint): number {
 }
 
 // ------------------------------------------------------------ Banco
-// Selectores de GhorzunBank (v0.223, keccak256 de la firma,
-// verificados con cast sig contra el contrato compilado).
+// Selectores de GhorzunBank ACTIVO (v0.232, keccak256 de la
+// firma, verificados con cast sig contra el contrato
+// compilado y desplegado en el bloque 75137431).
 // Comprar/Vender reutilizan las firmas de la V7 a propósito
 // (mismos eventos para el Historial); gastar/ganar/consumo/
-// migración son nuevos. Sin desplegar: bankAddress vacío y
-// bankActive=false hasta la activación 0.232 confirmada.
+// migración son nuevos.
 export const BANK_SELECTORS = {
   buyPackage: "0x8734af1a", // buyPackage(uint8,uint256,address)
   sellGold: "0xbde7f64f", // sellGold(uint256,uint256)
@@ -653,6 +684,24 @@ export const BANK_SELECTORS = {
   migrationClaimed: "0x809c06ce", // migrationClaimed(address)
   migrationRemaining: "0xd59d3d75", // migrationRemaining(address)
   walletGoldLocked: "0x05f15f06", // walletGoldLocked(address)
+  packageCount: "0xee0ebe0c", // packageCount()
+  packages: "0xc216212a", // packages(uint256)
+  spotPriceWei: "0x6de1311d",
+  pricingReserveEth: "0xe3bf9017",
+  pricingReserveGold: "0x4b8dbfe5",
+  coverageBps: "0x48ebfe9c",
+  liquidityAccumulatedEth: "0x9f11c4d7",
+  totalGoldBought: "0x10979986",
+  totalGoldSold: "0xe049b0e0",
+  totalGoldSpent: "0xc3059841",
+  totalGoldConsumed: "0x16111462",
+  totalSmelteryCredited: "0xa1dd36d7",
+  totalEarnedCredited: "0xeb97d623",
+  totalMigrationClaimed: "0x7b483be3",
+  totalWalletGoldMigrated: "0x1601998b",
+  liquidityBps: "0xc9f62af2",
+  treasuryBps: "0x4dc10ea1",
+  founderBps: "0xfc1037f1",
 } as const;
 
 /** Categorías de gasto del Banco (spendGold) y de consumo

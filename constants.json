@@ -3091,5 +3091,68 @@
     },
     "banco_ui": "pestañas COMPRAR / VENDER / HISTORIAL (BUY / SELL / HISTORY); hasta activarse operan sobre la V7 con desglose oro en juego vs GGOLD en wallet y aviso de contrato pendiente de despliegue",
     "integracion_dormida": "gold-config.ts/economy.ts/gold.ts (saldo, gasto, migración, topics), api/gold.js (bankStatus + verifyBankTx falla cerrado bank_not_deployed, calldata operator), server del Space GOLD_BANK, docs EN/ES"
+  },
+  "actualizacion_0_232": {
+    "version": "0.232",
+    "orden_usuario": "2026-12-22 «Sí, despliega el contrato Banco» (desplegado y verificado en cadena por el agente principal)",
+    "anuncio": {
+      "titulo": "v0.232 — Banco activo: un solo saldo",
+      "cuerpo": "Comprar, vender e historial en cadena. Reclama tu migración.",
+      "vigencia_horas": 24,
+      "fecha": "2026-12-22",
+      "hora": "10:22"
+    },
+    "contrato_banco": {
+      "nombre": "GhorzunBank",
+      "estado": "DESPLEGADO y ACTIVO",
+      "desplegado": true,
+      "activo": true,
+      "direccion": "0x05bc28b14225596a0B80205f1A9EcFd1926bB20A",
+      "tx": "0xeac0653fd7f5e703ed253ff4b2f707c30582faf2062409e9ff2bcf64d2038cce",
+      "bloque": 75137431,
+      "gas": 5138006,
+      "spot_eth_por_oro": 0.00509,
+      "reservas_heredadas": {
+        "eth_virtuales": 502.718,
+        "oro": 98691
+      },
+      "token_wallet_legacy": "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF",
+      "roles": "owner/tesorería/fundador/operator como la V7",
+      "snapshot_migracion": {
+        "cap_oro": 10000,
+        "ventana_dias": 90
+      },
+      "siembra_inicial": {
+        "eth": 0.01,
+        "tx": "0x5f8f6a54bc90738c5c1cd10ba7fd1be73d4c47613f4e9bcdfdaeb567610892b4",
+        "nota": "la liquidez crece con cada compra: 60%"
+      },
+      "migracion_registrada": {
+        "wallet": "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a",
+        "oro_en_juego": 16,
+        "wallet_ggold": 0,
+        "tx": "0xb7faf2adb35c4c5922b8a775ca2aa5bd3943144d83443acca4053c493d30b577",
+        "bloque": 75137482,
+        "reclamo": "Banco, pestaña COMPRAR: claimMigration acredita los 16 al saldo único, una sola vez"
+      },
+      "saldo": "un solo saldo de oro en cadena custodiado por el contrato",
+      "comprar": "paquetes bank:<i> 20/110/240, curva flotante y descuentos, reparto 60/30/10, oro acreditado al saldo del Banco",
+      "vender": "desde el saldo, ETH menos 30% a tesorería (recibes 70%), topes 240/día jugador y 240/día global",
+      "gastar": "spendGold tienda hasta 5 ítems/firma, mejoras/nivel 5 y premium debitan el saldo con una firma; el gasto quema",
+      "ganar": {
+        "fundicion": "creditSmeltery desde 1, topes 12/día jugador y 240 global",
+        "misiones_enemigos": "creditEarned 15/día jugador, 500 global",
+        "validacion": "servidor/operator con creditId idempotente, mismo saldo vendible"
+      },
+      "consumo": "debitConsumption upkeep nv5 y robo vía operator, topes 30/día jugador y 5000 global, debitId idempotente",
+      "historial": "eventos en cadena compra/venta/gasto/consumo/ganancia/fundición/migración + legacy V7/V6/V5, 10 por página",
+      "migracion_ggold_wallet": "migrateWalletGold: approve + entrega y bloqueo 1:1 en el Banco, sin doble gasto"
+    },
+    "legacy": {
+      "economia_v7": "0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E",
+      "estado": "legacy; compras y logs V7 solo anteriores al bloque del Banco 75137431"
+    },
+    "banco_ui": "pestañas COMPRAR / VENDER / HISTORIAL (BUY / SELL / HISTORY) sobre el contrato, encabezado con un solo saldo y aviso de Banco activo",
+    "integracion": "bankActive=true en cliente/servidor/docs/constants; gastar/ganar/consumir contra el saldo del Banco"
   }
 }

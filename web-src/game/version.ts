@@ -358,7 +358,29 @@
 // desplegar es normal: +0,001 => 0.223, anuncio 24 h exacto
 // «v0.223 — Contrato Banco listo» / «Un solo saldo de oro en
 // cadena, pendiente de despliegue.»
-export const GAME_VERSION = "0.223";
+// La ronda del Banco activo (2026-12-22, orden del usuario
+// «Sí, despliega el contrato Banco», desplegado y verificado
+// en cadena por el agente principal): GhorzunBank
+// 0x05bc28b14225596a0B80205f1A9EcFd1926bB20A (tx
+// 0xeac0653fd7f5e703ed253ff4b2f707c30582faf2062409e9ff2bcf64d2038cce,
+// bloque 75137431, gas 5138006), spot 0,00509, reservas
+// heredadas de la V7, token wallet legacy
+// 0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF, roles como la
+// V7, snapshot cap 10.000 y ventana 90 días. Siembra
+// inicial 0,01 ETH desde tesorería (tx
+// 0x5f8f6a54bc90738c5c1cd10ba7fd1be73d4c47613f4e9bcdfdaeb567610892b4;
+// la liquidez crece con cada compra: 60%). Migración
+// registrada para 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a:
+// 16 de oro en juego (wallet GGOLD 0), tx
+// 0xb7faf2adb35c4c5922b8a775ca2aa5bd3943144d83443acca4053c493d30b577,
+// bloque 75137482. bankActive=true en cliente/servidor:
+// Banco Comprar/Vender/Historial sobre el contrato, un solo
+// saldo, gastar/ganar/consumir contra el saldo del Banco,
+// /docs EN/ES y constants.json actualizados, V7 legacy. Es
+// GRANDE: +0,01 desde 0.223 => 0.232, anuncio 24 h exacto
+// «v0.232 — Banco activo: un solo saldo» / «Comprar, vender
+// e historial en cadena. Reclama tu migración.»
+export const GAME_VERSION = "0.232";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
