@@ -888,7 +888,7 @@ global.fetch = async (url, opts = {}) => {
       logs: [{
         address: GOLD_CONFIG.bankAddress,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
-        data: "0x" + word(20n * 10n ** 18n) + word(0n) + word(5n),
+        data: "0x" + word(20n * 10n ** 18n) + word(0n) + word(5n) + intentRes.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
     };
     const burnIntent = await handleAction(USER, {
@@ -927,7 +927,7 @@ global.fetch = async (url, opts = {}) => {
       logs: [{
         address: GOLD_CONFIG.bankAddress,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
-        data: "0x" + word(10n * 10n ** 18n) + word(2n) + word(1n),
+        data: "0x" + word(10n * 10n ** 18n) + word(2n) + word(1n) + accelIntent.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
     };
     const accelBurn = await handleAction(USER, {
@@ -971,7 +971,7 @@ global.fetch = async (url, opts = {}) => {
       logs: [{
         address: GOLD_CONFIG.bankAddress,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
-        data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n),
+        data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n) + accel257.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
     };
     const accel257Burn = await handleAction(USER, {
@@ -993,7 +993,7 @@ global.fetch = async (url, opts = {}) => {
     const item257 = await handleAction(USER, {
       action: "burnIntent", kind: "burnItem", amount: 10,
       onChainAmount: 0,
-      descriptor: { type: "buyItem", itemId: "escudo_hueso", qty: 1 },
+      descriptor: { type: "buyItem", itemId: "kit_reparacion", qty: 1 },
     });
     assert.equal(item257.intent.status, "issued");
     assert.equal(item257.intent.onChainAmount, 10);
@@ -1024,6 +1024,7 @@ global.fetch = async (url, opts = {}) => {
         },
       ],
     };
+    db.balances[USER].economy.pendingBurnItem = 50;
     db.balances[USER].economy.pendingBurnUpgrade = 7;
     const multi = await handleAction(USER, {
       action: "verifyEconomyTx", txHash: HASH_MULTI,
@@ -1608,7 +1609,7 @@ global.fetch = async (url, opts = {}) => {
     // saldo real del Banco (15) aunque el ledger off-chain
     // no tenga cobertura y la pista del cliente sea 0.
     for (const [descriptor, amount] of [
-      [{ type: "buyItem", itemId: "escudo_hueso", qty: 1 }, 10],
+      [{ type: "buyItem", itemId: "kit_reparacion", qty: 1 }, 10],
       [{ type: "accelerateDig", cell: 3 }, 9],
       [{ type: "reviveGold", orcId: 1 }, 3],
       [{ type: "rerollCandidates" }, 2],
@@ -1645,7 +1646,7 @@ global.fetch = async (url, opts = {}) => {
     // Sin saldo suficiente: error con motivo en claro.
     assert.throws(() => createBurnIntentDb(behindDb, USER, {
       kind: "burnItem", amount: 10, onChainAmount: 0,
-      descriptor: { type: "buyItem", itemId: "escudo_hueso", qty: 1 },
+      descriptor: { type: "buyItem", itemId: "kit_reparacion", qty: 1 },
     }, tS, { bankBalance: 5 }), /no tienes oro suficiente en el Banco/);
     // Rate buckets LRU (v0.255): con el mapa lleno se
     // expulsan claves viejas; un cliente nuevo no queda

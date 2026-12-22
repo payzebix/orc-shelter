@@ -113,6 +113,7 @@ let pendingServerSave: { wallet: string; state: string } | null = null;
 // de la partida local fresca podía ganar la carrera, crear su
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
+const serverSaveVersionByWallet: Record<string, number> = {};
 function saveHash(text: string): string {
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
@@ -120,10 +121,12 @@ function saveHash(text: string): string {
 }
 async function flushServerSave() {
   const pending = pendingServerSave;
-  pendingServerSave = null;
   if (!pending) return;
+  // v0.288: nunca enviar la partida de A con el token de B.
+  if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
+  pendingServerSave = null;
   const token = getWalletToken();
-  if (!token) return;
+  if (!token) { pendingServerSave = pending; return; }
   try {
     const res = await fetch("api/save", {
       method: "POST",
@@ -131,14 +134,19 @@ async function flushServerSave() {
         "content-type": "application/json",
         authorization: "Bearer " + token,
       },
-      body: JSON.stringify({ action: "save", state: pending.state }),
+      body: JSON.stringify({ action: "save", state: pending.state,
+        expectedVersion: serverSaveVersionByWallet[pending.wallet] }),
       keepalive: true,
     });
     if (res.status === 409) {
       // La BD tenía progreso y lo nuestro era vacío: se
       // recupera la buena en local sin pisar nada.
       const data = (await res.json().catch(() => null)) as
-        { state?: unknown } | null;
+        { state?: unknown; version?: unknown; wallet?: unknown } | null;
+      if (data && typeof data.wallet === "string" &&
+          data.wallet.toLowerCase() !== pending.wallet) return;
+      if (data && typeof data.version === "number")
+        serverSaveVersionByWallet[pending.wallet] = data.version;
       if (data && typeof data.state === "string") {
         const book = JSON.stringify({
           v: 2, saves: { [pending.wallet.toLowerCase()]: data.state },
@@ -155,7 +163,15 @@ async function flushServerSave() {
       }
       return;
     }
-    if (res.ok) lastSentSaveHash = saveHash(pending.state);
+    if (res.ok) {
+      lastSentSaveHash = saveHash(pending.state);
+      const data = (await res.json().catch(() => null)) as
+        { version?: unknown; wallet?: unknown } | null;
+      if (data && typeof data.version === "number" &&
+          (typeof data.wallet !== "string" ||
+           data.wallet.toLowerCase() === pending.wallet))
+        serverSaveVersionByWallet[pending.wallet] = data.version;
+    }
   } catch {
     // Sin red: la copia local queda y el próximo autoguardado
     // con cambios reintenta; nunca se pierde la partida.
@@ -189,18 +205,18 @@ async function loadServerSave(rawWallet: string): Promise<string | null> {
     });
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as
-      { state?: unknown } | null;
-    if (!data || typeof data.state !== "string") return null;
+      { state?: unknown; version?: unknown; wallet?: unknown } | null;
+    if (!data || typeof data.wallet !== "string" ||
+        data.wallet.toLowerCase() !== wallet) return null;
+    if (currentWalletAddress().toLowerCase() !== wallet) return null;
+    if (typeof data.version === "number")
+      serverSaveVersionByWallet[wallet] = data.version;
+    serverSaveGateWallet = wallet;
+    if (typeof data.state !== "string") return null;
     lastSentSaveHash = saveHash(data.state);
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
     return null;
-  } finally {
-    // La BD ya respondió (o falló la red): el autoguardado
-    // puede subir; si había progreso y lo local era fresh, la
-    // fusión ya dejó la buena y el servidor además rechaza un
-    // fresh sobre progreso en cualquier caso (v0.245).
-    serverSaveGateWallet = wallet;
   }
 }
 function loadSavedGame(): string | null {
@@ -249,7 +265,7 @@ import {
   buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
-  derived, displayGold, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
+  derived, displayGold, setUnifiedGold, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
   isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, playerLevelProgress, pxText,
   saveProgress, wouldOverwriteProgress,
   rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
@@ -614,6 +630,25 @@ export function App() {
   assigningRef.current = assigning;
   gameRef.current = game;
 
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+  useEffect(() => {
+    const onScroll = () => {
+      (window as unknown as { __ghorzunScrollingUntil?: number })
+        .__ghorzunScrollingUntil = performance.now() + 220;
+    };
+    document.addEventListener("scroll", onScroll, true);
+    return () => document.removeEventListener("scroll", onScroll, true);
+  }, []);
+  useEffect(() => {
+    if (!sheet) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSheet(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [sheet]);
   const updateSettings = useCallback((patch: Partial<Settings>) => {
     setSettingsState((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -1298,7 +1333,7 @@ export function App() {
     const sentSmeltery = g.goldPendingSmelteryMint ?? 0;
     try {
       const result = await syncGoldBalance({
-        clientBalance: g.resources.oro,
+        clientBalance: displayGold(g),
         pendingEarned: sentEarned,
         pendingSpent: sentSpent,
         pendingBurnItem: sentBurnItem,
@@ -1658,11 +1693,7 @@ export function App() {
                 : []),
               {
                 label: t(lang, "txBalanceAfter"),
-                value: `${fmtGoldAmount(Math.max(g.resources.oro, ggold) - price, lang)} ${t(lang, "txGoldUnit")}`,
-              },
-              {
-                label: t(lang, "txGgoldAfter"),
-                value: `${fmtGoldAmount(ggold - onChain, lang)} ${t(lang, "txGoldUnit")}`,
+                value: `${fmtGoldAmount(Math.max(displayGold(g), ggold) - price, lang)} ${t(lang, "txGoldUnit")}`,
               },
             ],
           });
@@ -2096,7 +2127,13 @@ export function App() {
       const s = structuredClone(gameRef.current);
       tick(s, dt, now);
       gameRef.current = s;
-      setGame(s);
+      // v0.288 scroll sin re-renders: mientras se desliza la
+      // cueva o un panel, la simulación avanza en el ref y el
+      // render se difiere hasta que el gesto termina.
+      const scrollingUntil = (window as unknown as {
+        __ghorzunScrollingUntil?: number;
+      }).__ghorzunScrollingUntil ?? 0;
+      if (performance.now() >= scrollingUntil) setGame(s);
       dirtyRef.current = true;
     }, 1000);
     return () => window.clearInterval(t);
@@ -2104,7 +2141,14 @@ export function App() {
 
   useEffect(() => {
     if (!sheet || paused) return;
-    const f = window.setInterval(() => setFrame((v) => (v + 1) % 4), 300);
+    const f = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const scrollingUntil = (window as unknown as {
+        __ghorzunScrollingUntil?: number;
+      }).__ghorzunScrollingUntil ?? 0;
+      if (performance.now() < scrollingUntil) return;
+      setFrame((v) => (v + 1) % 4);
+    }, 450);
     return () => window.clearInterval(f);
   }, [sheet, paused]);
 
@@ -2320,11 +2364,12 @@ export function App() {
     setWalkers((prev) => prev.filter((w) => w.id !== orcId));
   }, []);
   const onPerf = useCallback((info: PerfInfo) => {
+    const bucketed = { ...info, fps: Math.round(info.fps / 5) * 5 };
     setPerf((prev) =>
-      prev && prev.fps === info.fps && prev.canvasW === info.canvasW &&
-      prev.quality === info.quality
+      prev && prev.fps === bucketed.fps && prev.canvasW === bucketed.canvasW &&
+      prev.quality === bucketed.quality
         ? prev
-        : info,
+        : bucketed,
     );
   }, []);
 
@@ -2581,7 +2626,7 @@ export function App() {
   // las salas nv5 consumen oro y el saldo llegó a cero (rinden a
   // la mitad). Ver /docs.
   const ironLow = d.net.hierro < GOLD_LOW_PER_MIN;
-  const goldDry = d.goldUpkeep > 0 && game.resources.oro <= 0.01;
+  const goldDry = d.goldUpkeep > 0 && displayGold(game) <= 0.01;
   const healthAvg = game.orcs.length
     ? game.orcs.reduce((a, o) => a + (o.maxHealth > 0 ? (o.health / o.maxHealth) * 100 : 100), 0) / game.orcs.length
     : 100;
@@ -3422,12 +3467,7 @@ export function App() {
               onSold={(amount, economy) => {
                 if (economy) setGoldEconomy(economy);
                 update((state) => {
-                  state.resources.oro = Math.max(
-                    0, state.resources.oro - amount,
-                  );
-                  state.ggoldBalance = Math.max(
-                    0, (state.ggoldBalance ?? 0) - amount,
-                  );
+                  setUnifiedGold(state, displayGold(state) - amount);
                 });
               }}
               onBurned={(kind, amount, economy) => {
@@ -3449,8 +3489,7 @@ export function App() {
               }}
               onBankBalance={(value) => {
                 update((state) => {
-                  state.ggoldBalance = Math.max(0, value);
-                  state.resources.oro = Math.max(0, value);
+                  setUnifiedGold(state, value);
                 });
               }}
             />
@@ -4514,7 +4553,7 @@ function BuildSheet({
           {" · "}{Number.isFinite(eta) ? `~${Math.ceil(eta)} min` : "—"}
         </p>
         <button type="button" onClick={onAccelerateDig}
-          disabled={!alreadyPaid && game.resources.oro < gold}
+          disabled={!alreadyPaid && displayGold(game) < gold}
           aria-label={alreadyPaid
             ? (es ? "Completar la aceleración ya pagada" : "Complete the already paid speed-up")
             : (es ? `Acelerar con ${gold} de oro quemado en el Banco` : `Speed up for ${gold} gold burned in the Bank`)}
@@ -4664,7 +4703,7 @@ function BuildSheet({
             (game.cells.some((r) => r?.type === "fundicion") ||
               (game.digs ?? []).some((d) => d.type === "fundicion"));
           const afford = game.resources.hierro >= cost &&
-            game.resources.oro >= goldCost;
+            displayGold(game) >= goldCost;
           const infoOpen = infoType === type;
           return (
             <li
@@ -5304,7 +5343,7 @@ function RoomSheet({
                 </p>
               ))}
               {onTempleBlessing && (
-                <button type="button" className="px-btn px-btn-gold mt-2" disabled={game.resources.oro < 5 || burnBusy}
+                <button type="button" className="px-btn px-btn-gold mt-2" disabled={displayGold(game) < 5 || burnBusy}
                   onClick={onTempleBlessing}>
                   {lang === "en" ? "Blessing: +20 happiness for all (5 gold, burned in Bank)" : "Bendición: +20 felicidad a todos (5 oro, quemado en el Banco)"}
                 </button>
@@ -5455,7 +5494,7 @@ function RoomSheet({
           {room.level >= 5 && goldUpkeepPerMin(room) > 0 && !room.ruined && (
             <p className="flex flex-wrap items-center gap-1.5 text-xl leading-6">
               <PxIcon name="oro" size={18} />
-              {game.resources.oro <= 0.01 ? (
+              {displayGold(game) <= 0.01 ? (
                 <span className="font-pixel px-blink text-[9px] leading-4 text-[#ff6b7a]" role="alert">
                   {pxText(t(lang, "goldUpkeepBadge"))}
                 </span>
@@ -5649,7 +5688,7 @@ function RoomSheet({
 
       <button
         type="button"
-        disabled={maxed || room.ruined || burnBusy || game.resources.hierro < cost || game.resources.oro < upgradeGold}
+        disabled={maxed || room.ruined || burnBusy || game.resources.hierro < cost || displayGold(game) < upgradeGold}
         onClick={onUpgrade}
         aria-label={maxed ? t(lang, "maxLevelAria") : t(lang, "upgradeAria", { room: roomName(lang, room.type), level: room.level + 1, cost })}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
@@ -6104,7 +6143,7 @@ function CandidatesList({
       {candidates.length > 0 && onReroll && (
         <button
           type="button"
-          disabled={game.resources.oro < REROLL_CANDIDATES_GOLD_COST}
+          disabled={displayGold(game) < REROLL_CANDIDATES_GOLD_COST}
           onClick={onReroll}
           aria-label={t(lang, "rerollCandidatesAria", { n: REROLL_CANDIDATES_GOLD_COST })}
           className="px-btn font-pixel mb-2 flex w-full items-center justify-center gap-2 bg-[#8b2fc9] py-2.5 text-[9px] text-white"
@@ -6449,7 +6488,7 @@ function OrcSheet({
           )}
           <button
             type="button"
-            disabled={game.resources.oro < REVIVE_GOLD_COST}
+            disabled={displayGold(game) < REVIVE_GOLD_COST}
             onClick={onReviveGold}
             aria-label={t(lang, "reviveGoldAria", { name: orc.name, n: REVIVE_GOLD_COST })}
             className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#f2b83b] py-3 text-[10px] text-[#100c26]"
@@ -6592,7 +6631,7 @@ function OrcSheet({
           {orcLocked(orc, Date.now()) && (
             <button
               type="button"
-              disabled={game.resources.oro < FINISH_TRAIN_GOLD_COST}
+              disabled={displayGold(game) < FINISH_TRAIN_GOLD_COST}
               onClick={onFinishTrain}
               aria-label={t(lang, "finishTrainAria", { name: orc.name, n: FINISH_TRAIN_GOLD_COST })}
               className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#f2b83b] py-3 text-[10px] text-[#100c26]"
@@ -7057,16 +7096,12 @@ function BankActionsPanel({
           color: "#ffcd75",
         },
         {
-          label: t(lang, "txGgoldAfter"),
+          label: t(lang, "txBalanceAfter"),
           value: `${fmtGold((chain?.bankBalance ?? 0) - amount)} ${t(lang, "txGoldUnit")}`,
         },
         {
           label: t(lang, "txPendingAfter"),
           value: `${fmtGold(pending - amount)} ${t(lang, "txGoldUnit")}`,
-        },
-        {
-          label: t(lang, "txBalanceAfter"),
-          value: `${fmtGold(displayGold(game))} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -7202,11 +7237,7 @@ function BankActionsPanel({
         })(),
         {
           label: t(lang, "txBalanceAfter"),
-          value: `${fmtGold(Math.max(0, game.resources.oro - amount))} ${t(lang, "txGoldUnit")}`,
-        },
-        {
-          label: t(lang, "txGgoldAfter"),
-          value: `${fmtGold((chain?.bankBalance ?? 0) - amount)} ${t(lang, "txGoldUnit")}`,
+          value: `${fmtGold(Math.max(0, displayGold(game) - amount))} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -7256,12 +7287,8 @@ function BankActionsPanel({
           color: "#a7f070",
         },
         {
-          label: t(lang, "txGgoldAfter"),
-          value: `${fmtGold((chain?.bankBalance ?? 0) + migrationClaimable)} ${t(lang, "txGoldUnit")}`,
-        },
-        {
           label: t(lang, "txBalanceAfter"),
-          value: `${fmtGold(displayGold(game))} ${t(lang, "txGoldUnit")}`,
+          value: `${fmtGold(displayGold(game) + migrationClaimable)} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -7307,8 +7334,8 @@ function BankActionsPanel({
           color: "#a7f070",
         },
         {
-          label: t(lang, "txGgoldAfter"),
-          value: `${fmtGold((chain?.bankBalance ?? 0) + amount)} ${t(lang, "txGoldUnit")}`,
+          label: t(lang, "txBalanceAfter"),
+          value: `${fmtGold(displayGold(game) + amount)} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -7841,7 +7868,7 @@ function GoldShopSheet({
       })
       .catch(() => { if (alive) setBankBalance(null); });
     return () => { alive = false; };
-  }, [walletAddress, bankTab, game.resources.oro]);
+  }, [walletAddress, bankTab, displayGold(game)]);
 
   const fail = (message: string, hash?: string | null) => {
     setError(message);
@@ -8342,7 +8369,7 @@ function TiendaSheet({
       .catch(() => { if (alive) setGgold(null); });
     return () => { alive = false; };
   }, [confirmId, walletAddress]);
-  const gold = Math.floor(game.resources.oro);
+  const gold = displayGold(game);
   const q = query.trim().toLowerCase();
   const items = SHOP.filter((item) =>
     !item.armoryOnly && !item.labOnly &&
@@ -8486,16 +8513,6 @@ function TiendaSheet({
                     {t(lang, "txGoldUnit")}
                   </dd>
                 </div>
-                {ggold !== null && confirmOnChain !== null && (
-                  <div className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1">
-                    <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
-                      {t(lang, "txGgoldAfter")}
-                    </dt>
-                    <dd className="text-right text-xl leading-6 text-white">
-                      {fmtGoldAmount(ggold - confirmOnChain, lang)} {t(lang, "txGoldUnit")}
-                    </dd>
-                  </div>
-                )}
               </dl>
               {confirmMaxed && (
                 <p className="mt-2 text-center text-lg leading-5 text-[#ff6b7a]" role="alert">
@@ -8510,7 +8527,7 @@ function TiendaSheet({
                 type="button"
                 disabled={
                   burnBusy || confirmMaxed ||
-                  game.resources.oro < confirmPrice
+                  displayGold(game) < confirmPrice
                 }
                 onClick={() => {
                   void onBuy(confirmItem.id, qty).then((ok) => {
@@ -8795,7 +8812,7 @@ function ObjetivosSheet({
           <button
             type="button"
             disabled={
-              game.resources.oro < REROLL_MISSIONS_GOLD_COST[tab] ||
+              displayGold(game) < REROLL_MISSIONS_GOLD_COST[tab] ||
               activeMissions(game, tab, now).every((m) => m.claimed)
             }
             onClick={() => { setConfirmId(null); onRerollMissions(tab); }}
@@ -8886,6 +8903,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "15:44",
+    title: { es: "v0.288 — Auditoría completa corregida", en: "v0.288 — Full audit fixed" },
+    body: {
+      es: "Economía cerrada, estados recuperables y saldo único.",
+      en: "Closed economy, recoverable states and one balance.",
+    },
+  },
   {
     date: "2026-12-22", time: "15:25",
     title: { es: "v0.278 — Scroll fluido y paneles", en: "v0.278 — Smooth scrolling and panels" },

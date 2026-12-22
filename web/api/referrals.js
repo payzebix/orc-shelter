@@ -132,6 +132,7 @@ const MAX_CREDITED_PER_REFERRAL_DAY = 2000;
 // de un referidor y de cajas en todo el juego por día UTC.
 const MAX_CREDITED_PER_REFERRER_DAY = 10000;
 const MAX_WELCOMES_GLOBAL_DAY = 50;
+const MAX_CREDITED_GLOBAL_DAY = 50000; // v0.288: techo global del 5%
 // Allowance de hierro generado acreditable (C2/A4, v0.206):
 // prorrateado por tiempo sin suelo por llamada, acorde a la
 // producción+botín tardíos (~6337/h a nivel 26); los topes
@@ -544,9 +545,9 @@ function etagVariants(etag) {
   return stripped === etag ? [etag] : [etag, stripped];
 }
 
-async function blobWrite(db, etag) {
+async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
   const { token, storeId } = blobAuth();
-  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`;
+  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(pathname)}`;
   const headers = {
     authorization: `Bearer ${token}`,
     "x-api-version": "13",
@@ -596,9 +597,9 @@ function supabaseDocHeaders(cfg, extra = {}) {
     ...extra,
   };
 }
-async function supabaseDocRead(cfg) {
+async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&select=doc,version`,
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
     { headers: supabaseDocHeaders(cfg) },
   );
   if (res.status === 404 || res.status === 400) {
@@ -623,9 +624,9 @@ async function supabaseDocInsert(cfg, db) {
   const rows = await res.json().catch(() => []);
   return Array.isArray(rows) && rows.length ? rows[0] : null;
 }
-async function supabaseDocWrite(cfg, db, version) {
+async function supabaseDocWrite(cfg, db, version, key = DOC_KEY) {
   const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&version=eq.${encodeURIComponent(version)}`,
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&version=eq.${encodeURIComponent(version)}`,
     {
       method: "PATCH",
       headers: supabaseDocHeaders(cfg, { prefer: "return=representation" }),
@@ -665,8 +666,7 @@ async function blobRead(opts = {}) {
         docProbe = { ready: true, at: Date.now() };
         if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
         // Primera vez: importar el documento del Blob una vez.
-        let imported = null;
-        try { imported = await blobReadRaw(); } catch { imported = null; }
+        const imported = await blobReadRaw();
         const db = imported ? imported.db : emptyDb();
         const inserted = await supabaseDocInsert(cfg, db);
         if (inserted)
@@ -1550,10 +1550,15 @@ const actions = {
             (referrer.creditedGlobalToday || 0),
         );
       }
+      if (db.globalCreditedDayKey !== today) {
+        db.globalCreditedDayKey = today;
+        db.globalCreditedToday = 0;
+      }
       const cap = Math.min(
         Math.max(0, user.generatedAllowance || 0),
         Math.max(0, MAX_CREDITED_PER_REFERRAL_DAY - (user.creditedToday || 0)),
         globalRemaining,
+        Math.max(0, MAX_CREDITED_GLOBAL_DAY - (db.globalCreditedToday || 0)),
       );
       const credited = Math.min(delta, cap);
       user.generatedAllowance = round2(
@@ -1562,6 +1567,7 @@ const actions = {
       user.creditedToday = round2((user.creditedToday || 0) + credited);
       const earn = credited * REFERRAL_RATE;
       if (referrer && credited > 0) {
+        db.globalCreditedToday = round2((db.globalCreditedToday || 0) + credited);
         referrer.creditedGlobalToday = round2(
           (referrer.creditedGlobalToday || 0) + credited,
         );
@@ -1733,6 +1739,42 @@ const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
 // v0.243: el documento de gold se lee de Supabase
 // (ghorzun_docs) con caché de 30 s; Blob solo de respaldo.
 let goldDocCache = { db: null, at: 0 };
+async function mutateGoldDoc(mutator) {
+  const cfg = supabaseConfig();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let raw = null, etag = null, backend = "blob";
+    if (cfg) {
+      const { row, missing } = await supabaseDocRead(cfg, "gold");
+      if (missing || !row) throw new Error("gold_backend_unavailable");
+      raw = row.doc; etag = row.version; backend = "supabase";
+    } else {
+      const { token, storeId } = blobAuth();
+      if (!token || !storeId) throw new Error("gold_backend_unavailable");
+      const url = `https://${storeId}.private.blob.vercel-storage.com/${GOLD_BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
+      const res = await fetch(url, { headers: {
+        authorization: `Bearer ${token}`,
+        "cache-control": "no-cache", pragma: "no-cache",
+      } });
+      if (!res.ok) throw new Error("gold_backend_unavailable");
+      raw = JSON.parse(await res.text());
+      etag = res.headers.get("etag");
+    }
+    const before = JSON.stringify(raw);
+    const db = JSON.parse(before);
+    const result = mutator(db);
+    if (JSON.stringify(db) === before) return result;
+    let ok = false;
+    if (backend === "supabase") ok = await supabaseDocWrite(cfg, db, etag, "gold");
+    else {
+      for (const variant of etagVariants(etag)) {
+        if (await blobWrite(db, variant, GOLD_BLOB_PATHNAME)) { ok = true; break; }
+      }
+    }
+    if (ok) return result;
+    await new Promise((r) => setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)));
+  }
+  throw new Error("gold_conflict");
+}
 async function readGoldDoc() {
   // Fresco y fail-closed (v0.255): revocaciones de gold se
   // consultan siempre; con Supabase configurado un fallo no
@@ -1912,6 +1954,8 @@ module.exports = async (req, res) => {
     if (isRevoke) {
       // Revocar reporta éxito SOLO si se persistió (v0.220).
       try {
+        await mutateGoldDoc((db) =>
+          revokeSessionDb(db, session, body.all === true));
         const result = await mutateDb((db) =>
           revokeSessionDb(db, session, body.all === true),
         );
@@ -1945,7 +1989,7 @@ module.exports._test = {
   migrateLegacyDb, migrateLegacy, verifyLegacyProof,
   supabaseAction, etagVariants, maskedId, WELCOME_GRACE_MS,
   MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
-  MAX_CREDITED_PER_REFERRER_DAY, MAX_WELCOMES_GLOBAL_DAY,
+  MAX_CREDITED_PER_REFERRER_DAY, MAX_WELCOMES_GLOBAL_DAY, MAX_CREDITED_GLOBAL_DAY,
   welcomeAvailable, welcomesTodayFor, welcomesTodayGlobal,
   deliverPending, rateLimited, clientIp, persistentRateLimited,
   sessionRevoked, revokeSessionDb, GENERATED_RATE_PER_HOUR,

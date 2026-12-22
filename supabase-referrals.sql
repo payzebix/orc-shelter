@@ -749,3 +749,44 @@ grant execute on function public.ghorzun_migrate_legacy_blob(text, text, jsonb)
 -- Nombres visibles ya guardados: truncar a 24 (v0.255).
 update public.ghorzun_users set name = left(name, 24)
   where length(name) > 24;
+
+-- =====================================================================
+-- v0.288 (auditoría completa run-3): constraints, índices y
+-- privilegios mínimos. Idempotente; RE-PEGAR este archivo entero
+-- en Supabase para aplicarlo (el código solo no cambia la BD).
+-- =====================================================================
+alter table public.ghorzun_users
+  add constraint ghorzun_users_wallet_format
+  check (user_id ~ '^0x[0-9a-f]{40}$') not valid;
+alter table public.ghorzun_users
+  add constraint ghorzun_users_nonnegative
+  check (pending >= 0 and total_earned >= 0 and total_claimed >= 0
+    and generated_credited >= 0 and earned_for_referrer >= 0
+    and credited_today >= 0 and credited_global_today >= 0) not valid;
+alter table public.ghorzun_welcome
+  add constraint ghorzun_welcome_nonnegative
+  check (gold >= 0 and released >= 0 and released <= gold) not valid;
+alter table public.ghorzun_claims
+  add constraint ghorzun_claims_nonnegative check (amount >= 0) not valid;
+alter table public.ghorzun_saves
+  add constraint ghorzun_saves_wallet_format
+  check (wallet ~ '^0x[0-9a-f]{40}$') not valid;
+alter table public.ghorzun_saves
+  add constraint ghorzun_saves_bounds
+  check (version > 0 and level >= 1 and orcs >= 0 and rooms >= 0
+    and length(state) <= 2000000) not valid;
+alter table public.ghorzun_docs
+  add constraint ghorzun_docs_bounds
+  check (version > 0 and key in ('gold', 'social', 'referrals')) not valid;
+create index if not exists ghorzun_users_code_lower_idx
+  on public.ghorzun_users (lower(code));
+create index if not exists ghorzun_saves_wallet_lower_idx
+  on public.ghorzun_saves (lower(wallet));
+revoke all on table public.ghorzun_users, public.ghorzun_welcome,
+  public.ghorzun_claims, public.ghorzun_saves, public.ghorzun_docs,
+  public.ghorzun_migrated_legacy
+  from public, anon, authenticated;
+grant all on table public.ghorzun_users, public.ghorzun_welcome,
+  public.ghorzun_claims, public.ghorzun_saves, public.ghorzun_docs,
+  public.ghorzun_migrated_legacy
+  to service_role;

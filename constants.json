@@ -3223,5 +3223,32 @@
     "clan_comercio": "paneles redisenados: comercio con resumen, venta desde la mochila con rareza y neto tras comision, buscador/filtros/orden por precio y rareza visible; clan con estadisticas, mision semanal con barra, miembros ordenados, crear y unirse con buscador",
     "oro_unico": "un solo saldo visible en todo el juego: el del Banco en cadena con decimales, igual en barra superior, tienda y Banco; el espejo se mueve con cada gasto/credito y se sincroniza al abrir el Banco",
     "anuncio": "v0.278 — Scroll fluido y paneles / Clan, comercio y ficha del orco rediseñados."
+  },
+  "actualizacion_0_288": {
+    "version": "0.288 (grande, +0.01 desde 0.278; auditoria completa run-3)",
+    "anuncio_24h": [
+      "v0.288 — Auditoría completa corregida",
+      "Economía cerrada, estados recuperables y saldo único."
+    ],
+    "celdas": 210,
+    "pisos": 10,
+    "tipos_sala": 24,
+    "fondos_sala": 25,
+    "coste_construir_crecimiento": 1.045,
+    "mineral_por_piso": 0.25,
+    "tesoreria_oro_por_min_nivel": 5e-06,
+    "tesoreria_oro_tope_dia": 1,
+    "patrulla_botin_prob": 0.02,
+    "patrulla_botin_rango": [
+      10,
+      30
+    ],
+    "patrulla_tope_dia": 200,
+    "prision_captura": "0.08+0.02*nivel (max 0.18)",
+    "prision_capacidad": "2*nivel",
+    "expediciones_simultaneas_max": 2,
+    "armeria_tope_dia": 6,
+    "laboratorio_tope_dia": 8,
+    "banco_v2": "corregido y probado sin desplegar"
   }
 }

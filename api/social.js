@@ -128,7 +128,8 @@ function publicState(db, userId, now) {
     const missionKills = members.reduce((a, m) => a + m.weekKills, 0);
     clan = {
       id: c.id, name: c.name, tag: c.tag, members,
-      defensePct: Math.min(20, Math.max(0, members.length - 1)),
+      defensePct: Math.min(10, Math.max(0,
+        members.filter((m) => now - (m.joinedAt || now) >= 24 * 3600_000).length - 1)),
       mission: {
         week: weekKey(now), kills: missionKills,
         target: CLAN_MISSION_TARGET, iron: CLAN_MISSION_IRON,
@@ -196,14 +197,18 @@ const actions = {
     // visto (bajar el total no resetea la base), acotados por
     // tiempo servidor (2/hora) y tope semanal 25 por miembro.
     const high = Math.max(m.killsHighWater ?? m.killsBase, m.killsBase);
+    // v0.288: allowance fraccionario por tiempo servidor; el
+    // spam inmediato no concede el mínimo 1 de antes.
+    const hours = Math.max(0,
+      (now - (m.lastKillReportAt || m.joinedAt || now)) / 3_600_000);
+    m.killAllowance = Math.min(4, Math.max(0, m.killAllowance || 0) + hours * 2);
     if (total > high) {
-      const hours = Math.max(0,
-        (now - (m.lastKillReportAt || m.joinedAt || now)) / 3_600_000);
-      const allowed = Math.max(1, Math.floor(hours * 2));
+      const allowed = Math.floor(m.killAllowance);
       const add = Math.min(total - high, allowed,
         Math.max(0, 25 - (m.weekKills || 0)));
       m.weekKills = (m.weekKills || 0) + add;
       m.killsHighWater = high + add;
+      m.killAllowance = Math.max(0, m.killAllowance - add);
     }
     m.lastKillReportAt = now;
     if (cleanName(body.playerName, 24)) m.name = cleanName(body.playerName, 24);
@@ -684,8 +689,7 @@ async function blobRead(opts = {}) {
         docProbe = { ready: true, at: Date.now() };
         if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
         // Primera vez: importar el documento del Blob una vez.
-        let imported = null;
-        try { imported = await blobReadRaw(); } catch { imported = null; }
+        const imported = await blobReadRaw();
         const db = imported ? imported.db : emptyDb();
         const inserted = await supabaseDocInsert(cfg, db);
         if (inserted)
@@ -761,6 +765,10 @@ function pruneSocialDb(db, now) {
         (l.reservedUntil || 0) <= now && !l.paymentIntentId) {
       l.status = "open"; delete l.reservedBy; delete l.reservedUntil;
     }
+  }
+  for (const [id, clan] of Object.entries(db.clans || {})) {
+    const members = Object.values(db.members || {}).filter((m) => m.clanId === id).length;
+    if (members === 0 && now - (clan.createdAt || 0) > 7 * DAY) delete db.clans[id];
   }
   for (const [id, c] of Object.entries(db.claims || {})) {
     if (!c) { delete db.claims[id]; continue; }
@@ -858,6 +866,9 @@ async function releaseTradeEscrow(listing, toWallet, status) {
     if (!found) return { ok: false, error: "no_escrow" };
     const { eco } = found;
     const rec = eco.tradeEscrows[listing.id];
+    if (rec && rec.itemId === listing.itemId && rec.status === status &&
+        rec.releasedTo === toWallet)
+      return { ok: true, already: true };
     if (!rec || rec.status !== "escrowed" || rec.itemId !== listing.itemId)
       return { ok: false, error: "no_escrow" };
     const dest = goldEco(db, toWallet);
@@ -884,7 +895,10 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
         !intent.txHash)
       return { ok: false, error: "payment_not_verified" };
     if (intent.tradeSettledAt)
-      return { ok: false, error: "payment_already_used" };
+      return { ok: true, already: true,
+        fee: intent.tradeFee ?? round2(listing.priceGold * TRADE_FEE_RATE),
+        sellerGold: intent.tradeSellerGold ??
+          round2(listing.priceGold - round2(listing.priceGold * TRADE_FEE_RATE)) };
     const seller = goldEco(db, listing.seller);
     const buyerEco = goldEco(db, buyer);
     if (!seller || !buyerEco) return { ok: false, error: "no_ledger" };
@@ -895,6 +909,8 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
       Math.round(listing.priceGold * TRADE_FEE_RATE * 100) / 100);
     const sellerGold = round2(listing.priceGold - fee);
     intent.tradeSettledAt = Date.now();
+    intent.tradeFee = fee;
+    intent.tradeSellerGold = sellerGold;
     intent.status = "claimed";
     intent.claimedAt = intent.claimedAt || Date.now();
     rec.status = "sold";
@@ -902,18 +918,128 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
     rec.releasedAt = Date.now();
     buyerEco.eco.tradeInventory[listing.itemId] =
       (buyerEco.eco.tradeInventory[listing.itemId] || 0) + 1;
-    // Vendedor: 90% como derecho ganado (saldo libro sube ya;
-    // el mint al Banco sigue sujeto al cap earned diario).
-    seller.ledger.balance = round2((seller.ledger.balance || 0) + sellerGold);
-    seller.ledger.totalEarned = round2((seller.ledger.totalEarned || 0) + sellerGold);
+    // Vendedor (v0.288 anti wash-trading): máximo 15/día entra
+    // ya como ganado minteable; el resto queda pendiente y se
+    // libera al mismo ritmo en syncBalanceDb.
+    const day = new Date().toISOString().slice(0, 10);
+    if (seller.eco.tradeEarnedDay !== day) {
+      seller.eco.tradeEarnedDay = day;
+      seller.eco.tradeEarnedToday = 0;
+    }
+    const immediate = round2(Math.min(
+      sellerGold, Math.max(0, 15 - (seller.eco.tradeEarnedToday || 0))));
+    const pending = round2(sellerGold - immediate);
+    seller.eco.tradeEarnedToday = round2((seller.eco.tradeEarnedToday || 0) + immediate);
+    seller.eco.tradeEarnedPending = round2((seller.eco.tradeEarnedPending || 0) + pending);
+    seller.ledger.balance = round2((seller.ledger.balance || 0) + immediate);
+    seller.ledger.totalEarned = round2((seller.ledger.totalEarned || 0) + immediate);
     seller.eco.earnedEntitlement =
-      round2((seller.eco.earnedEntitlement || 0) + sellerGold);
+      round2((seller.eco.earnedEntitlement || 0) + immediate);
     seller.eco.tradeEarnedTotal =
       round2((seller.eco.tradeEarnedTotal || 0) + sellerGold);
     return { ok: true, fee, sellerGold };
   });
 }
+async function goldTradeState(listing) {
+  return mutateGoldDoc((db) => {
+    const seller = goldEco(db, listing.seller);
+    const escrow = seller?.eco.tradeEscrows?.[listing.id] || null;
+    const intents = Object.values(db.burnIntents || {}).filter((intent) =>
+      intent?.descriptor?.type === "trade" &&
+      intent.descriptor.listingId === listing.id);
+    const burned = intents.find((intent) =>
+      (intent.status === "burned" || intent.status === "claimed") && intent.txHash);
+    return { __noWrite: true, value: {
+      escrow: escrow ? { ...escrow } : null,
+      burnedIntent: burned ? {
+        id: burned.id, userId: burned.userId,
+        tradeSettledAt: burned.tradeSettledAt || null,
+        tradeSellerGold: burned.tradeSellerGold || null,
+        tradeFee: burned.tradeFee || null,
+      } : null,
+    } };
+  });
+}
+async function finalizeSoldListing(listing, buyer, sellerGold, fee, now) {
+  return mutateDb((db) => {
+    const l = db.listings[listing.id];
+    if (l) {
+      l.status = "sold"; l.soldAt = l.soldAt || now;
+      l.buyer = buyer; l.escrowed = true;
+    }
+    const itemClaim = `${buyer}:item:${listing.id}`;
+    if (!db.claims[itemClaim])
+      db.claims[itemClaim] = { id: itemClaim, userId: buyer, kind: "item",
+        itemId: listing.itemId, applied: false, createdAt: now };
+    const goldClaim = `${listing.seller}:gold:${listing.id}`;
+    if (!db.claims[goldClaim])
+      db.claims[goldClaim] = { id: goldClaim, userId: listing.seller,
+        kind: "trade_gold", gold: sellerGold, applied: false, createdAt: now };
+    return { ok: true, fee };
+  });
+}
+/** Recupera estados de comercio interrumpidos (v0.288). */
+async function reconcileTradeStates(now = Date.now()) {
+  let listings = [];
+  try {
+    const { db } = await blobRead();
+    listings = Object.values(db.listings || {}).filter((l) =>
+      ["escrow_pending", "cancelling", "settling"].includes(l.status));
+  } catch { return; }
+  for (const listing of listings) {
+    try {
+      const state = await goldTradeState(listing);
+      if (listing.status === "escrow_pending") {
+        if (state.escrow?.status === "escrowed") {
+          await mutateDb((db) => {
+            const l = db.listings[listing.id];
+            if (l?.status === "escrow_pending") { l.status = "open"; l.escrowed = true; }
+            return { ok: true };
+          });
+        } else if (!state.escrow && now - (listing.createdAt || 0) > 60_000) {
+          await mutateDb((db) => { delete db.listings[listing.id]; return { ok: true }; });
+        }
+        continue;
+      }
+      if (state.burnedIntent) {
+        const buyer = state.burnedIntent.userId;
+        const settled = await settleTradePayment(listing, buyer, state.burnedIntent.id);
+        if (settled.ok) {
+          await finalizeSoldListing(listing, buyer, settled.sellerGold, settled.fee, now);
+          continue;
+        }
+      }
+      if (listing.status === "cancelling") {
+        const rel = listing.escrowed
+          ? await releaseTradeEscrow(listing, listing.seller, "returned")
+          : { ok: false };
+        await mutateDb((db) => {
+          const l = db.listings[listing.id];
+          if (l?.status === "cancelling") { l.status = "cancelled"; l.cancelledAt = now; }
+          if (rel.ok) {
+            const cid = `${listing.seller}:return:${listing.id}`;
+            if (!db.claims[cid])
+              db.claims[cid] = { id: cid, userId: listing.seller, kind: "item",
+                itemId: listing.itemId, applied: false, createdAt: now };
+          }
+          return { ok: true };
+        });
+      } else if (listing.status === "settling" &&
+          now - (listing.createdAt || 0) > 10 * 60_000 && !state.burnedIntent) {
+        await mutateDb((db) => {
+          const l = db.listings[listing.id];
+          if (l?.status === "settling") {
+            l.status = "open"; delete l.buyer; delete l.paymentIntentId;
+            delete l.reservedBy; delete l.reservedUntil;
+          }
+          return { ok: true };
+        });
+      }
+    } catch { /* se reintenta en la próxima acción */ }
+  }
+}
 async function handleTradeAction(action, userId, body, now) {
+  await reconcileTradeStates(now);
   if (action === "listItem") {
     const itemId = String(body.itemId || "");
     const price = Math.round(Number(body.priceGold) || 0);
@@ -956,9 +1082,14 @@ async function handleTradeAction(action, userId, body, now) {
           (l.reservedUntil || 0) > now) return { error: "listing_reserved" };
       if (l.status !== "open" && l.status !== "reserved")
         return { error: "listing_gone" };
+      const activeReserves = Object.values(db.listings).filter((x) =>
+        x.status === "reserved" && x.reservedBy === userId &&
+        (x.reservedUntil || 0) > now && x.id !== l.id).length;
+      if (activeReserves >= 3) return { error: "too_many_reserves" };
       l.status = "reserved";
       l.reservedBy = userId;
-      l.reservedUntil = now + 10 * 60_000;
+      l.reservedUntil = now + 5 * 60_000;
+      if (body.paymentIntentId) l.paymentIntentId = String(body.paymentIntentId);
       return { listing: { id: l.id, itemId: l.itemId,
         priceGold: l.priceGold, seller: l.seller,
         reservedUntil: l.reservedUntil },
@@ -967,6 +1098,14 @@ async function handleTradeAction(action, userId, body, now) {
   }
   if (action === "cancelListing") {
     const listingId = String(body.listingId || "");
+    {
+      const { db } = await blobRead();
+      const existing = db.listings[listingId];
+      if (existing) {
+        const state = await goldTradeState(existing);
+        if (state.burnedIntent) return { error: "listing_settling" };
+      }
+    }
     const checked = await mutateDb((db) => {
       const l = db.listings[listingId];
       if (!l || !["open", "reserved"].includes(l.status))
@@ -1021,31 +1160,23 @@ async function handleTradeAction(action, userId, body, now) {
     const listing = checked.listing;
     const settled = await settleTradePayment(listing, userId, paymentIntentId);
     if (!settled.ok) {
+      const state = await goldTradeState(listing).catch(() => null);
+      if (state?.burnedIntent) return { error: "listing_settling" };
       await mutateDb((db) => {
         const l = db.listings[listingId];
         if (l && l.status === "settling") {
           l.status = "reserved"; l.reservedBy = userId;
-          l.reservedUntil = now + 10 * 60_000;
+          l.reservedUntil = now + 5 * 60_000;
           delete l.paymentIntentId; delete l.buyer;
         }
         return { ok: true };
       });
       return { error: settled.error || "payment_not_verified" };
     }
-    return mutateDb((db) => {
-      const l = db.listings[listingId];
-      if (l) { l.status = "sold"; l.soldAt = now; }
-      const itemClaim = `${userId}:item:${listingId}`;
-      db.claims[itemClaim] = { id: itemClaim, userId, kind: "item",
-        itemId: listing.itemId, applied: false, createdAt: now };
-      const goldClaim = `${listing.seller}:gold:${listingId}`;
-      db.claims[goldClaim] = { id: goldClaim, userId: listing.seller,
-        kind: "trade_gold", gold: settled.sellerGold,
-        applied: false, createdAt: now };
-      return { bought: { itemId: listing.itemId,
-        priceGold: listing.priceGold, fee: settled.fee },
-        ...publicState(db, userId, now) };
-    });
+    await finalizeSoldListing(listing, userId, settled.sellerGold, settled.fee, now);
+    return mutateDb((db) => ({ bought: { itemId: listing.itemId,
+      priceGold: listing.priceGold, fee: settled.fee },
+      ...publicState(db, userId, now) }));
   }
   return { error: "bad_action" };
 }
@@ -1311,10 +1442,13 @@ module.exports = async (req, res) => {
     if (rateLimited(`social-wallet:${userId}`, RATE_MAX_PER_WALLET * 2))
       return send(res, 429, { error: "rate_limited" });
     if (body.action === "revokeSession") {
+      // Registro único (v0.288): gold manda; social guarda copia.
+      await mutateGoldDoc((db) => revokeSessionDb(db, session, body.all === true));
       const result = await mutateDb((db) =>
         revokeSessionDb(db, session, body.all === true));
       return send(res, 200, { ok: true, ...result });
     }
+    if (body.action === "me") await reconcileTradeStates(Date.now());
     const result = ["listItem", "reserveListing", "cancelListing", "buyListing"]
       .includes(body.action)
       ? await handleTradeAction(body.action, userId, body, Date.now())
@@ -1326,4 +1460,4 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: String(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction };
+module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction, reconcileTradeStates, settleTradePayment };

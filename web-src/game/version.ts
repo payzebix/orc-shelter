@@ -525,7 +525,23 @@
 // Es grande: +0,01 => 0.278, anuncio 24 h exacto
 // «v0.278 — Scroll fluido y paneles» / «Clan, comercio y ficha
 // del orco rediseñados.»
-export const GAME_VERSION = "0.278";
+// La ronda de auditoría completa run-3 (2026-12-22, orden del
+// usuario «Corrige críticos, altos y medios»): doble
+// crédito/débito concurrente cerrado con lease de vuelo, quema
+// ligada a intención/categoría/refId, oro inicial no
+// convertible, caja/cofre con EV justo, tesorería/patrulla/
+// prisión/expediciones/armería/laboratorio con límites, jefes
+// de piso sin perder la sala pagada, kills de clan no
+// forjables, comercio con recuperación de estados, sueño que
+// vuelve al puesto, madre no atrapada, estados ocupados
+// respetados, revocación única, guardado con expected-version,
+// split-brain fail-closed, saldo de oro único, scroll sin
+// re-renders, docs/constants coherentes e i18n completo.
+// Banco V2 corregido y probado sin desplegar.
+// Es GRANDE: +0,01 => 0.288, anuncio 24 h exacto
+// «v0.288 — Auditoría completa corregida» / «Economía cerrada,
+// estados recuperables y saldo único.»
+export const GAME_VERSION = "0.288";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

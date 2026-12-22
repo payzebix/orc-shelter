@@ -2854,6 +2854,25 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     ledger.lastSyncAt = nowMs;
   }
   const eco = ensureEconomy(ledger);
+  // Comercio (v0.288): el exceso sobre 15/día queda pendiente y
+  // se libera como máximo el tope diario en cada sync.
+  {
+    const day = utcDayKey(nowMs);
+    if (eco.tradeEarnedDay !== day) {
+      eco.tradeEarnedDay = day;
+      eco.tradeEarnedToday = 0;
+    }
+    const pendingTrade = Math.max(0, eco.tradeEarnedPending || 0);
+    const release = round2(Math.min(
+      pendingTrade, Math.max(0, 15 - (eco.tradeEarnedToday || 0)),
+    ));
+    if (release > 0) {
+      eco.tradeEarnedPending = round2(pendingTrade - release);
+      eco.tradeEarnedToday = round2((eco.tradeEarnedToday || 0) + release);
+      eco.earnedEntitlement = round2((eco.earnedEntitlement || 0) + release);
+      ledger.balance = round2(ledger.balance + release);
+    }
+  }
   // Oro ganado con allowance acumulativo (sin suelo por llamada).
   const earnDayKey = utcDayKey(nowMs);
   db.globalCaps = db.globalCaps && typeof db.globalCaps === "object"
@@ -3633,8 +3652,9 @@ async function blobRead(opts = {}) {
         docProbe = { ready: true, at: Date.now() };
         if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
         // Primera vez: importar el documento del Blob una vez.
-        let imported = null;
-        try { imported = await blobReadRaw(); } catch { imported = null; }
+        // v0.288 fail-closed: un fallo transitorio del Blob NO
+        // inserta un documento vacío que tape el estado real.
+        const imported = await blobReadRaw();
         const db = imported ? imported.db : emptyDb();
         const inserted = await supabaseDocInsert(cfg, db);
         if (inserted)
@@ -3978,7 +3998,10 @@ function consumeBurnIntentCoverageDb(db, userId, intent) {
   const remainder = round2(Math.max(
     0, (intent.amount || 0) - (intent.onChainAmount || 0),
   ));
-  if (!(remainder > 0)) return 0;
+  if (!(remainder > 0)) {
+    intent.coverageFromStart = intent.coverageFromStart || 0;
+    return 0;
+  }
   if (intent.coverageConsumed) return intent.coverageConsumed;
   const ledger = db.balances[userId];
   if (!ledger) throw new Error("sync_required");
@@ -4025,6 +4048,12 @@ function consumeBurnIntentCoverageDb(db, userId, intent) {
     (eco.intentCoverageConsumed || 0) + remainder,
   );
   intent.coverageConsumed = remainder;
+  intent.coverageFromStart = round2(fromStart);
+  intent.coverageBreakdown = {
+    startCredit: round2(fromStart), earned: round2(fromEarned),
+    smeltery: round2(fromSmeltery),
+    migration: round2(Math.max(0, remainder - fromStart - fromEarned - fromSmeltery)),
+  };
   return remainder;
 }
 function tradeInventoryOf(eco) {
@@ -4403,8 +4432,16 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           const ledger = db.balances[userId];
           if (!ledger) return null;
           const eco = ensureEconomy(ledger);
-          if (eco.earnedCreditInFlight && eco.earnedCreditInFlight.rawTx)
-            return { ...eco.earnedCreditInFlight };
+          const claimToken = crypto.randomUUID();
+          const claimUntil = Date.now() + 120_000;
+          if (eco.earnedCreditInFlight) {
+            const existing = eco.earnedCreditInFlight;
+            if (existing.rawTx) return { ...existing };
+            if ((existing.claimUntil || 0) > Date.now()) return null;
+            existing.claimToken = claimToken;
+            existing.claimUntil = claimUntil;
+            return { ...existing };
+          }
           const uncredited = round2(Math.max(
             0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0) -
               reservedBurnCoverage(db, userId),
@@ -4414,6 +4451,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           eco.earnedCreditInFlight = {
             id: crypto.randomUUID(), amount: reserved,
             txHash: null, rawTx: null, createdAt: Date.now(),
+            claimToken, claimUntil,
           };
           return { ...eco.earnedCreditInFlight };
         });
@@ -4426,13 +4464,17 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             }, deps);
             flight = { ...flight, ...prepared };
             earnedFlight = flight;
-            await mutateDb((db) => {
+            const persisted = await mutateDb((db) => {
               const eco = ensureEconomy(db.balances[userId]);
               if (eco.earnedCreditInFlight &&
-                  eco.earnedCreditInFlight.id === flight.id)
+                  eco.earnedCreditInFlight.id === flight.id &&
+                  eco.earnedCreditInFlight.claimToken === flight.claimToken) {
                 eco.earnedCreditInFlight = flight;
-              return { persisted: true };
+                return true;
+              }
+              return false;
             });
+            if (!persisted) throw new Error("flight_claim_lost");
           }
           const done = await broadcastBankOperatorTx(flight, (receipt) =>
             verifyBankEventReceipt(
@@ -4525,7 +4567,15 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           eco.consumptionInFlight && typeof eco.consumptionInFlight === "object"
             ? eco.consumptionInFlight : {};
         const existing = eco.consumptionInFlight[key];
-        if (existing && existing.rawTx) return { ...existing };
+        const claimToken = crypto.randomUUID();
+        const claimUntil = Date.now() + 120_000;
+        if (existing) {
+          if (existing.rawTx) return { ...existing };
+          if ((existing.claimUntil || 0) > Date.now()) return null;
+          existing.claimToken = claimToken;
+          existing.claimUntil = claimUntil;
+          return { ...existing };
+        }
         const burnLeft = (eco.pendingBurnItem || 0) +
           (eco.pendingBurnUpgrade || 0);
         const reserved = round2(Math.min(amount, burnLeft));
@@ -4533,6 +4583,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         eco.consumptionInFlight[key] = {
           id: crypto.randomUUID(), amount: reserved, category,
           txHash: null, rawTx: null, createdAt: Date.now(),
+          claimToken, claimUntil,
         };
         return { ...eco.consumptionInFlight[key] };
       });
@@ -4547,14 +4598,18 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         }, deps);
         flight = { ...flight, ...prepared };
         consumptionFlight = flight;
-        await mutateDb((db) => {
+        const persisted = await mutateDb((db) => {
           const eco = ensureEconomy(db.balances[userId]);
           if (eco.consumptionInFlight &&
               eco.consumptionInFlight[key] &&
-              eco.consumptionInFlight[key].id === flight.id)
+              eco.consumptionInFlight[key].id === flight.id &&
+              eco.consumptionInFlight[key].claimToken === flight.claimToken) {
             eco.consumptionInFlight[key] = flight;
-          return { persisted: true };
+            return true;
+          }
+          return false;
         });
+        if (!persisted) throw new Error("flight_claim_lost");
       }
       await broadcastBankOperatorTx(flight, (receipt) =>
         verifyBankEventReceipt(
@@ -4801,7 +4856,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             // tienda con intención reclamada acredita el
             // inventario servidor que escrow el comercio.
             if (intent.descriptor.type === "buyItem" &&
-                TRADEABLE_ITEMS.has(intent.descriptor.itemId)) {
+                TRADEABLE_ITEMS.has(intent.descriptor.itemId) &&
+                !((intent.coverageFromStart || 0) > 0.001)) {
+              // v0.288: si pagó startCredit (aunque sea parte),
+              // el ítem se entrega para usar pero sin procedencia
+              // comerciable: no se convierte en oro vendible.
               const inv = tradeInventoryOf(eco);
               inv[intent.descriptor.itemId] =
                 (inv[intent.descriptor.itemId] || 0) +
@@ -5442,6 +5501,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // la V7 activa (token nuevo) y en las economías legacy.
     const amounts = {};
     const legacyAmounts = {};
+    const bankSpends = [];
     for (const log of receipt.logs || []) {
       if (!log || !Array.isArray(log.topics)) continue;
       const topic = lower(log.topics[0]);
@@ -5454,9 +5514,16 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           receiptBlock >= BANK_DEPLOY_BLOCK);
       let kind = null;
       if (isBankLog && topic === BANK_EVENT_TOPICS.gasto) {
-        // GoldSpent: categoría word1 (0 ítem, 1 mejora,
-        // 2 premium); premium paga intenciones burnItem.
+        // GoldSpent: amount, category, itemCount, refId, balanceAfter.
         const category = Number(wordOf(log, 1));
+        const refWord = String(log.data || "0x").replace(/^0x/, "")
+          .slice(3 * 64, 4 * 64).toLowerCase();
+        bankSpends.push({
+          amount: Number(wordOf(log, 0)) / 1e18,
+          category,
+          itemCount: Number(wordOf(log, 2)),
+          refId: refWord,
+        });
         kind = category === 1 ? "burnUpgrade" : "burnItem";
       }
       else if (isBankLog && topic === BANK_EVENT_TOPICS.retiro)
@@ -5558,22 +5625,27 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           throw new Error("burn_intent_mismatch: intención no válida o ya usada");
         if (intent.expiresAt < now)
           throw new Error("burn_intent_expired: intención caducada");
-        if (blockTs && (blockTs < intent.createdAt - 5 * 60_000 ||
+        if (blockTs && (blockTs < intent.createdAt - 1000 ||
             blockTs > intent.expiresAt))
           throw new Error("burn_intent_mismatch: quema fuera de la ventana de la intención");
-        // Acelerar (v0.256): la quema es premium (burnItem en
-        // cadena) pero las intenciones de la v0.255 se crearon
-        // burnUpgrade y nunca verificaban: se pagaba y no se
-        // entregaba. Para ese descriptor se acepta la quema
-        // premium/mejora ya hecha, sin cobrar otra vez.
-        const burned = intent.descriptor &&
-            intent.descriptor.type === "accelerateDig"
-          ? (amounts.burnItem || 0) + (amounts.burnUpgrade || 0)
-          : amounts[intent.kind] || 0;
-        if (Math.abs(burned - intent.onChainAmount) > 0.011)
-          throw new Error(
-            "burn_intent_mismatch: la quema no coincide con la intención",
-          );
+        // v0.288: quema ligada a intención + categoría + refId.
+        // Una quema premium del mismo importe ya no paga un
+        // ítem/comercio, ni una anterior a la intención.
+        if ((intent.onChainAmount || 0) > 0.001) {
+          const expectedCategory = intent.descriptor?.type === "buyItem" ? 0
+            : intent.descriptor?.type === "build" ||
+                intent.descriptor?.type === "upgrade" ? 1 : 2;
+          const expectedRef = String(intent.id).replace(/-/g, "").toLowerCase()
+            .padStart(64, "0");
+          const matching = bankSpends.filter((spend) =>
+            spend.category === expectedCategory && spend.refId === expectedRef);
+          const burned = matching.reduce((sum, spend) => sum + spend.amount, 0);
+          if (matching.length !== 1 ||
+              Math.abs(burned - intent.onChainAmount) > 0.001)
+            throw new Error(
+              "burn_intent_mismatch: la quema no coincide con la intención",
+            );
+        }
       }
       db.economyTxs[txHash] = {
         userId, kind: primary.kind, amount: primary.amount, at: now,
@@ -5627,10 +5699,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         }
         for (const { kind, amount } of isLegacyBurnConsume ? [] : events) {
           if (kind === "burnItem" || kind === "burnUpgrade") {
-            const isIntentBurn = intent && (intent.kind === kind ||
-              (intent.descriptor &&
-                intent.descriptor.type === "accelerateDig" &&
-                (kind === "burnItem" || kind === "burnUpgrade")));
+            const isIntentBurn = intent && intent.kind === kind;
             if (!isIntentBurn) {
               // Sin intención: solo salda cola vieja hasta el
               // importe quemado; nunca entrega una compra.
@@ -5939,7 +6008,7 @@ module.exports._test = {
   clientIp,
   persistentRateLimited,
   sessionRevoked,
-  revokeSessionDb,
+  revokeSessionDb, consumeBurnIntentCoverageDb, createBurnIntentDb,
   createBurnIntentDb,
   sanitizeBurnDescriptor,
   operatorPrivateKey,

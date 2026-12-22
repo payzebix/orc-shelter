@@ -1731,6 +1731,20 @@ const EXACT_EN: Record<string, string> = {
 };
 
 type Rule = [RegExp, (m: RegExpMatchArray) => string];
+const busyEn = (text: string) => text
+  .replace("está caído", "is down")
+  .replace("está en la enfermería curándose", "is healing in the infirmary")
+  .replace("está embarazada o cuidando a su bebé", "is pregnant or caring for her baby")
+  .replace("está bloqueado entrenando o estudiando", "is locked training or studying")
+  .replace("está excavando", "is digging")
+  .replace("está de expedición", "is on an expedition")
+  .replace("está durmiendo", "is sleeping")
+  .replace("está de break", "is on a break")
+  .replace("está defendiendo una sala", "is defending a room")
+  .replace("está de visita en el templo", "is visiting the temple")
+  .replace("está patrullando", "is patrolling")
+  .replace("está coqueteando o en el dormitorio con su pareja", "is flirting or in a dormitory with their partner")
+  .replace("tiene una sala asignada", "has an assigned room");
 const RULES_EN: Rule[] = [
   [/^La Fundición requiere jugador nivel (\d+) \(tienes (\d+)\)\.$/,
     (m) => `The Gold Smeltery requires player LV ${m[1]} (you are LV ${m[2]}).`],
@@ -2135,6 +2149,92 @@ const RULES_EN: Rule[] = [
     (m) => `${m[1] === "diarias" ? "Daily" : "Weekly"} quests re-rolled for ${m[2]} gold.`],
   [/^¡Misiones (diarias|semanales) nuevas! \(-(\d+) de oro\)$/,
     (m) => `New ${m[1] === "diarias" ? "daily" : "weekly"} quests! (-${m[2]} gold)`],
+
+  // v0.288: mensajes nuevos/antes sin traducir (auditoría i18n).
+  [/^(.+) está embarazada: no puede trabajar hasta dar a luz y cuidar a su bebé en la guardería\.$/,
+    (m) => `${m[1]} is pregnant: she cannot work until she gives birth and cares for her baby in the nursery.`],
+  [/^(.+) está cuidando a su bebé en la guardería: volverá a su puesto cuando tenga edad adecuada\.$/,
+    (m) => `${m[1]} is caring for her baby in the nursery: she will return to her post when it is old enough.`],
+  [/^La tesorería genera (\d+) de oro de interés\.$/,
+    (m) => `The treasury earns ${m[1]} gold in interest.`],
+  [/^El jefe del piso (\d+) se retira por ahora\. La sala sigue pendiente: reagrupa a tus orcos y vuelve a por él\.$/,
+    (m) => `The floor ${m[1]} boss retreats for now. The room stays pending: regroup your orcs and go after it again.`],
+  [/^Ya hay una sala esperando a su jefe de piso: derróbalo antes de abrir otro piso\.$/,
+    () => "A room is already waiting for its floor boss: defeat it before opening another floor."],
+  [/^Primero abre el piso (\d+) y derrota a su jefe guardián antes de construir más en ese piso\.$/,
+    (m) => `First open floor ${m[1]} and defeat its guardian boss before building more on that floor.`],
+  [/^El jefe de este piso guarda esa celda: derróbalo primero\.$/,
+    () => "This floor's boss guards that cell: defeat it first."],
+  [/^La armería necesita un orco trabajando para fabricar\.$/,
+    () => "The armory needs a working orc to craft."],
+  [/^La armería ya está fabricando una pieza\.$/,
+    () => "The armory is already crafting a piece."],
+  [/^La armería ya fabricó (\d+) piezas hoy\.$/,
+    (m) => `The armory already crafted ${m[1]} pieces today.`],
+  [/^Fabricando… listo en ~(\d+) min\.$/,
+    (m) => `Crafting… ready in ~${m[1]} min.`],
+  [/^El laboratorio necesita un orco trabajando para producir pociones\.$/,
+    () => "The laboratory needs a working orc to produce potions."],
+  [/^Poción producida y guardada en el inventario\.$/,
+    () => "Potion produced and stored in your inventory."],
+  [/^Necesitas una armería\.$/, () => "You need an armory."],
+  [/^Necesitas un laboratorio\.$/, () => "You need a laboratory."],
+  [/^Necesitas un templo\.$/, () => "You need a temple."],
+  [/^Necesitas una tesorería\.$/, () => "You need a treasury."],
+  [/^Necesitas una prisión para convertir prisioneros\.$/,
+    () => "You need a prison to convert prisoners."],
+  [/^No hay prisioneros\.$/, () => "There are no prisoners."],
+  [/^Máximo (\d+) expediciones a la vez\.$/,
+    (m) => `Maximum ${m[1]} expeditions at once.`],
+  [/^Faltan provisiones: la expedición necesita (\d+) de comida\.$/,
+    (m) => `Not enough provisions: the expedition needs ${m[1]} food.`],
+  [/^Expedición nivel (\d+) en marcha \((\d+) min\)\.$/,
+    (m) => `Level ${m[1]} expedition under way (${m[2]} min).`],
+  [/^Expedición no válida\.$/, () => "Invalid expedition."],
+  [/^Elige al menos un orco para la expedición\.$/,
+    () => "Choose at least one orc for the expedition."],
+  [/^Máximo (\d+) orcos por expedición\.$/,
+    (m) => `Maximum ${m[1]} orcs per expedition.`],
+  [/^(.+) no puede salir de expedición ahora: (.+)\.$/,
+    (m) => `${m[1]} cannot go on an expedition now: ${busyEn(m[2] ?? "")}.`],
+  [/^(.+) no puede excavar ahora: (.+)\.$/,
+    (m) => `${m[1]} cannot dig now: ${busyEn(m[2] ?? "")}.`],
+  [/^(.+) (.+): no se puede desterrar ahora\.$/,
+    (m) => `${m[1]} ${busyEn(m[2] ?? "")}: cannot be banished now.`],
+  [/^(.+) está demasiado herido para una expedición \(mínimo 40% de vida\)\.$/,
+    (m) => `${m[1]} is too wounded for an expedition (minimum 40% health).`],
+  [/^La bendición anterior aún hace efecto: espera una hora\.$/,
+    () => "The previous blessing is still active: wait one hour."],
+  [/^La bendición cuesta (\d+) de oro\.$/,
+    (m) => `The blessing costs ${m[1]} gold.`],
+  [/^No se puede demoler la guardería con una madre o un bebé dentro\.$/,
+    () => "Cannot demolish the nursery with a mother or baby inside."],
+  [/^El embarazo no se puede forzar: rara vez dos orcos se coquetean, van al dormitorio y puede que ella quede embarazada o puede que no\.$/,
+    () => "Pregnancy cannot be forced: rarely two orcs flirt, go to a dormitory, and she may or may not become pregnant."],
+  [/^(.+) está de visita en el templo\.$/,
+    (m) => `${m[1]} is visiting the temple.`],
+  [/^(.+) está defendiendo una sala\.$/,
+    (m) => `${m[1]} is defending a room.`],
+  [/^(.+) está de expedición( y volverá cuando termine)?\.$/,
+    (m) => `${m[1]} is on an expedition${m[2] ? " and will return when it ends" : ""}.`],
+  [/^(.+) está excavando: termina o cancela la excavación primero\.$/,
+    (m) => `${m[1]} is digging: finish or cancel the dig first.`],
+  [/^(.+) está de break: despiértalo o espera a que vuelva a su puesto\.$/,
+    (m) => `${m[1]} is on a break: wake them or wait until they return to their post.`],
+  [/^(.+) está caído(?:: (.+))?\.$/,
+    (m) => `${m[1]} is down${m[2] ? `: ${m[2].replace("revívelo con una poción de salud antes de desterrarlo", "revive them with a health potion before banishing them").replace("revívelo con una poción de salud primero", "revive them with a health potion first").replace("solo una poción de salud puede revivirlo", "only a health potion can revive them").replace("usa una poción de salud en su ficha para revivirlo primero", "use a health potion on their card to revive them first")}` : ""}.`],
+  [/^(.+) fue desterrado\.$/, (m) => `${m[1]} was banished.`],
+  [/^Faltan (\d+) de oro\.$/, (m) => `You need ${m[1]} more gold.`],
+  [/^Faltan (\d+) de hierro\.$/, (m) => `You need ${m[1]} more iron.`],
+  [/^Faltan recursos: (\d+) hierro y (\d+) minerales\.$/,
+    (m) => `Missing resources: ${m[1]} iron and ${m[2]} minerals.`],
+  [/^(\d+) de hierro depositado y protegido\.$/,
+    (m) => `${m[1]} iron deposited and protected.`],
+  [/^(\d+) de hierro retirado\.$/, (m) => `${m[1]} iron withdrawn.`],
+  [/^Solo hay (\d+) de hierro guardado\.$/,
+    (m) => `Only ${m[1]} iron is stored.`],
+  [/^Solo tienes (\d+) de hierro suelto\.$/,
+    (m) => `You only have ${m[1]} loose iron.`],
 ];
 
 /** Traduce un texto del motor (toast, registro, aviso) al idioma dado. */

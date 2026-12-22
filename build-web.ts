@@ -268,6 +268,7 @@ let pendingServerSave: { wallet: string; state: string } | null = null;
 // de la partida local fresca podía ganar la carrera, crear su
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
+const serverSaveVersionByWallet: Record<string, number> = {};
 function saveHash(text: string): string {
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
@@ -275,10 +276,12 @@ function saveHash(text: string): string {
 }
 async function flushServerSave() {
   const pending = pendingServerSave;
-  pendingServerSave = null;
   if (!pending) return;
+  // v0.288: nunca enviar la partida de A con el token de B.
+  if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
+  pendingServerSave = null;
   const token = getWalletToken();
-  if (!token) return;
+  if (!token) { pendingServerSave = pending; return; }
   try {
     const res = await fetch("api/save", {
       method: "POST",
@@ -286,14 +289,19 @@ async function flushServerSave() {
         "content-type": "application/json",
         authorization: "Bearer " + token,
       },
-      body: JSON.stringify({ action: "save", state: pending.state }),
+      body: JSON.stringify({ action: "save", state: pending.state,
+        expectedVersion: serverSaveVersionByWallet[pending.wallet] }),
       keepalive: true,
     });
     if (res.status === 409) {
       // La BD tenía progreso y lo nuestro era vacío: se
       // recupera la buena en local sin pisar nada.
       const data = (await res.json().catch(() => null)) as
-        { state?: unknown } | null;
+        { state?: unknown; version?: unknown; wallet?: unknown } | null;
+      if (data && typeof data.wallet === "string" &&
+          data.wallet.toLowerCase() !== pending.wallet) return;
+      if (data && typeof data.version === "number")
+        serverSaveVersionByWallet[pending.wallet] = data.version;
       if (data && typeof data.state === "string") {
         const book = JSON.stringify({
           v: 2, saves: { [pending.wallet.toLowerCase()]: data.state },
@@ -310,7 +318,15 @@ async function flushServerSave() {
       }
       return;
     }
-    if (res.ok) lastSentSaveHash = saveHash(pending.state);
+    if (res.ok) {
+      lastSentSaveHash = saveHash(pending.state);
+      const data = (await res.json().catch(() => null)) as
+        { version?: unknown; wallet?: unknown } | null;
+      if (data && typeof data.version === "number" &&
+          (typeof data.wallet !== "string" ||
+           data.wallet.toLowerCase() === pending.wallet))
+        serverSaveVersionByWallet[pending.wallet] = data.version;
+    }
   } catch {
     // Sin red: la copia local queda y el próximo autoguardado
     // con cambios reintenta; nunca se pierde la partida.
@@ -344,18 +360,18 @@ async function loadServerSave(rawWallet: string): Promise<string | null> {
     });
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as
-      { state?: unknown } | null;
-    if (!data || typeof data.state !== "string") return null;
+      { state?: unknown; version?: unknown; wallet?: unknown } | null;
+    if (!data || typeof data.wallet !== "string" ||
+        data.wallet.toLowerCase() !== wallet) return null;
+    if (currentWalletAddress().toLowerCase() !== wallet) return null;
+    if (typeof data.version === "number")
+      serverSaveVersionByWallet[wallet] = data.version;
+    serverSaveGateWallet = wallet;
+    if (typeof data.state !== "string") return null;
     lastSentSaveHash = saveHash(data.state);
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
     return null;
-  } finally {
-    // La BD ya respondió (o falló la red): el autoguardado
-    // puede subir; si había progreso y lo local era fresh, la
-    // fusión ya dejó la buena y el servidor además rechaza un
-    // fresh sobre progreso en cualquier caso (v0.245).
-    serverSaveGateWallet = wallet;
   }
 }
 function loadSavedGame(): string | null {
@@ -599,10 +615,10 @@ createRoot(rootEl).render(
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#100c26"/><rect x="3" y="4" width="10" height="9" fill="#38b764"/><rect x="2" y="5" width="1" height="3" fill="#38b764"/><rect x="13" y="5" width="1" height="3" fill="#38b764"/><rect x="5" y="7" width="2" height="2" fill="#0b0820"/><rect x="9" y="7" width="2" height="2" fill="#0b0820"/><rect x="5" y="11" width="1" height="2" fill="#f4f4f4"/><rect x="10" y="11" width="1" height="2" fill="#f4f4f4"/></svg>`,
     );
   const html = `<!doctype html>
-<html lang="es">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#100c26" />
     <meta name="description" content="Ghorzun: gestiona un refugio subterráneo de orcos en pixel art neo-retro 16-bit. Construye salas, asigna oficios, comercia en la tienda y el mercado. La partida se guarda en tu navegador." />
@@ -786,8 +802,8 @@ function docsBody(lang: Lang): string {
       `<b>Game version ${GAME_VERSION}.</b> The current version is shown at the end of Settings (gear icon). Every normal update adds +0.001 and every big update +0.01. If your phone is running an older version and a new one is out, an <b>\u201cUpdate available!\u201d</b> banner pops up with the new version and yours: tap <b>UPDATE</b> and the game saves your progress and reloads already updated, losing nothing; the X dismisses it for that session. It checks on open (with short retries), every 5 minutes, when you return to the game, when the page is restored from the phone's back-forward cache and when the network comes back — also over the sign-in screen — and never shows if you are already on the latest version.`,
       `<b>Versión del juego ${GAME_VERSION}.</b> La versión actual se ve al final de Configuración (icono del engranaje). Cada actualización normal sube +0,001 y cada una grande +0,01. Si tu teléfono tiene cargada una versión antigua y ya salió una nueva, aparece un banner emergente <b>«¡Actualización disponible!»</b> con la versión nueva y la tuya: toca <b>ACTUALIZAR</b> y el juego guarda tu partida y se recarga ya actualizado, sin perder nada; la X lo cierra por esa sesión. Se comprueba al abrir (con reintentos cortos), cada 5 minutos, al volver al juego, al restaurarse la página desde la caché del teléfono y al recuperar la red, también sobre la pantalla de inicio de sesión, y no sale si ya estás en la última versión.`)),
     p(T(lang,
-      `<b>Security (v0.220, Cloudflare audit: high and medium findings fixed).</b> Sessions: the server issues the login nonce and dates (challenge), the signed domain must be on the server allow-list (never Origin/Referer), the token lives in sessionStorage and disconnecting revokes every session. Legacy migration: no new entitlement is created from an unburned old-token balance — claiming in the Bank first burns the old GGOLD and the server verifies that consumption; a drop in your old-token balance debits the unminted entitlement, on-chain claimed amounts are reconciled on every sync, and in-game spending never nets against entitlement still claimable on-chain. Smeltery: without a verified build burn (or a pre-v0.220 account with history) claims are capped at 1/day per wallet and 12/day shared across unverified wallets, so fabricated wallets cannot drain the 240/day global cap; earned gold no longer starts with an instant allowance. Burn intents carry server-side prices and coverage, and delivery happens only after the server confirms the claim. Welcome-box caps (3/referrer/day, 50/day global) hold under concurrency. The deployed V6/V5 contracts are immutable and were not modified: since <b>v0.232 the Bank contract is live with one balance</b> (buy/sell/spend/earn/consume/history on-chain, migration claimed once and wallet GGOLD handed over and locked, 240/day sell caps), deployed at the owner's express order; the V7/V6 economies stay legacy.`,
-      `<b>Seguridad (v0.220, auditoría Cloudflare: altos y medios corregidos).</b> Sesiones: el servidor emite el nonce y las fechas de login (challenge), el dominio firmado debe estar en la allow-list del servidor (nunca Origin/Referer), el token vive en sessionStorage y desconectar revoca todas las sesiones. Migración legacy: ya no se crea derecho nuevo desde un saldo del token viejo sin quemar: reclamar en el Banco quema primero el GGOLD viejo y el servidor verifica ese consumo; si tu saldo viejo baja, el derecho sin mintear se debita en la misma medida, lo reclamado en cadena se reconcilia en cada sincronización y el gasto en juego nunca netea contra derecho aún reclamable en cadena. Fundición: sin quema verificada de construirla (o cuenta anterior a v0.220 con historial) el reclamo se capa a 1/día por wallet y 12/día compartidos entre wallets no verificadas, así las wallets fabricadas no agotan el global de 240/día; el oro ganado ya no nace con allowance instantáneo. Las intenciones de quema llevan precio y cobertura del servidor, y la entrega ocurre solo tras confirmar el reclamo en el servidor. Los topes de caja de bienvenida (3/referidor/día, 50/día global) aguantan concurrencia. Los contratos V6/V5 desplegados son inmutables y no se modificaron: desde la <b>v0.232 el contrato Banco está activo con un solo saldo</b> (comprar/vender/gastar/ganar/consumir/historial en cadena, migración reclamada una vez y GGOLD en wallet entregado y bloqueado, topes de venta 240/día), desplegado por orden expresa del dueño; las economías V7/V6 quedan legacy.`)),
+      `<b>Security (v0.288, full audit fixed).</b> Concurrent gold credit/debit uses a single flight lease, burns are bound to intent/category/refId, starting gold cannot become sellable through trade, box/chest prizes are fair-value, treasury/patrol/prison/expeditions/armory/laboratory are capped, floor bosses never lose the paid room, clan kills cannot be forged by spam, trade states recover, saves use expected-version, split-brain imports fail closed, and one Bank balance is shown everywhere. Legacy contracts stay paused/legacy; Bank V2 is corrected and tested but not deployed. <b>Security (v0.220, Cloudflare audit: high and medium findings fixed).</b> Sessions: the server issues the login nonce and dates (challenge), the signed domain must be on the server allow-list (never Origin/Referer), the token lives in sessionStorage and disconnecting revokes every session. Legacy migration: no new entitlement is created from an unburned old-token balance — claiming in the Bank first burns the old GGOLD and the server verifies that consumption; a drop in your old-token balance debits the unminted entitlement, on-chain claimed amounts are reconciled on every sync, and in-game spending never nets against entitlement still claimable on-chain. Smeltery: without a verified build burn (or a pre-v0.220 account with history) claims are capped at 1/day per wallet and 12/day shared across unverified wallets, so fabricated wallets cannot drain the 240/day global cap; earned gold no longer starts with an instant allowance. Burn intents carry server-side prices and coverage, and delivery happens only after the server confirms the claim. Welcome-box caps (3/referrer/day, 50/day global) hold under concurrency. The deployed V6/V5 contracts are immutable and were not modified: since <b>v0.232 the Bank contract is live with one balance</b> (buy/sell/spend/earn/consume/history on-chain, migration claimed once and wallet GGOLD handed over and locked, 240/day sell caps), deployed at the owner's express order; the V7/V6 economies stay legacy.`,
+      `<b>Seguridad (v0.288, auditoría completa corregida).</b> Crédito/débito concurrente con lease único, quema ligada a intención/categoría/refId, oro inicial no convertible por comercio, caja/cofre con valor justo, tesorería/patrulla/prisión/expediciones/armería/laboratorio con límites, jefes de piso sin perder la sala pagada, kills de clan no forjables, comercio recuperable, guardado con expected-version, split-brain fail-closed y un solo saldo del Banco en todas partes. Los legacy quedan pausados/legacy; Banco V2 corregido y probado sin desplegar. <b>Seguridad (v0.220, auditoría Cloudflare: altos y medios corregidos).</b> Sesiones: el servidor emite el nonce y las fechas de login (challenge), el dominio firmado debe estar en la allow-list del servidor (nunca Origin/Referer), el token vive en sessionStorage y desconectar revoca todas las sesiones. Migración legacy: ya no se crea derecho nuevo desde un saldo del token viejo sin quemar: reclamar en el Banco quema primero el GGOLD viejo y el servidor verifica ese consumo; si tu saldo viejo baja, el derecho sin mintear se debita en la misma medida, lo reclamado en cadena se reconcilia en cada sincronización y el gasto en juego nunca netea contra derecho aún reclamable en cadena. Fundición: sin quema verificada de construirla (o cuenta anterior a v0.220 con historial) el reclamo se capa a 1/día por wallet y 12/día compartidos entre wallets no verificadas, así las wallets fabricadas no agotan el global de 240/día; el oro ganado ya no nace con allowance instantáneo. Las intenciones de quema llevan precio y cobertura del servidor, y la entrega ocurre solo tras confirmar el reclamo en el servidor. Los topes de caja de bienvenida (3/referidor/día, 50/día global) aguantan concurrencia. Los contratos V6/V5 desplegados son inmutables y no se modificaron: desde la <b>v0.232 el contrato Banco está activo con un solo saldo</b> (comprar/vender/gastar/ganar/consumir/historial en cadena, migración reclamada una vez y GGOLD en wallet entregado y bloqueado, topes de venta 240/día), desplegado por orden expresa del dueño; las economías V7/V6 quedan legacy.`)),
   ].join(""));
 
   // -------------------------------------------------------- recursos
@@ -1403,7 +1419,7 @@ function docsBody(lang: Lang): string {
         "Toca el <b>botón de ojo</b> arriba a la derecha: se oculta toda la barra superior y quedan solo chips compactos en una esquina —el <b>hierro con su +/min</b>, el <b>oro</b> y la <b>vida (%)</b>— y el tablero gana casi todo el alto; toca el ojo de nuevo para que vuelva la barra completa. La elección se guarda. El hierro se muestra en <b>rojo</b> cuando tu generación neta de hierro es casi nada —<b>menos de 0,25/min</b>; el oro solo se pone en rojo si las salas nv5 lo consumen y el saldo llega a cero (mitad de rendimiento) (menos de 15/hora; bajado el 2026-12-21 desde 1/min, cuando estaba rojo casi toda la partida temprana)— y en <b>verde</b> con 0,25/min o más. En pantallas pequeñas la barra completa muestra solo el icono y la cantidad de cada recurso; <b>deja presionado</b> cualquier recurso para ver su generado/consumido/neto por minuto y por hora (la tarjeta se cierra a los 10 segundos o al tocar cualquier otra cosa).")],
     [T(lang, "Why does every room look different now?", "¿Por qué cada sala se ve distinta ahora?"),
      T(lang, "Every room type has its own <b>complete detailed pixel-art background</b> (13 backgrounds, side cross-section, warm torch/forge light against indigo shadows): Kitchen with stove and pots, Distillery with glowing stills, Generator with coils, Dormitory with bunk beds, Mine with tunnel and cart, glowing Forge, Workshop bench, Radio console, glowing Mushroom Farm, Training weights, Library shelves, Infirmary beds and Storage crates; unexcavated rock has its own too. The animated orcs work on top over the open floor. Since 2026-12-21 the full scene is drawn <b>uncropped and unsmoothed</b> (sharp pixel art, no side cropping on wide screens) over a darkened, blurred backdrop of the same image. Empty rooms go dark over the same background and ruined rooms show rubble and cracks until rebuilt. Each background weighs about 38 KB and only the ones for rooms you own are downloaded.",
-        "Cada tipo de sala tiene su <b>fondo completo en pixel art detallado</b> (13 fondos, corte transversal lateral, luz cálida de antorcha/forja contra sombras índigo): Cocina con fogón y ollas, Alquimia con alambiques brillantes, Generador con bobinas, Dormitorio con literas, Mina con túnel y vagoneta, Forja incandescente, banco del Taller, consola de Radio, Granja de hongos luminosos, pesas de Entrenamiento, estanterías de Biblioteca, camas de Enfermería y cajas del Almacén; la roca sin excavar también tiene el suyo. Los orcos animados trabajan encima sobre el suelo libre. Desde el 2026-12-21 la escena completa se dibuja <b>sin recorte y sin suavizado</b> (pixel art nítido, sin recorte de laterales en pantallas anchas) sobre un telón oscurecido y difuminado de la misma imagen. Las salas vacías se apagan sobre el mismo fondo y las arruinadas muestran escombros y grietas hasta reconstruirlas. Cada fondo pesa unos 38 KB y solo se descargan los de las salas que tienes.")],
+        "Cada tipo de sala tiene su <b>fondo completo en pixel art detallado</b> (25 fondos, corte transversal lateral, luz cálida de antorcha/forja contra sombras índigo): Cocina con fogón y ollas, Alquimia con alambiques brillantes, Generador con bobinas, Dormitorio con literas, Mina con túnel y vagoneta, Forja incandescente, banco del Taller, consola de Radio, Granja de hongos luminosos, pesas de Entrenamiento, estanterías de Biblioteca, camas de Enfermería y cajas del Almacén; la roca sin excavar también tiene el suyo. Los orcos animados trabajan encima sobre el suelo libre. Desde el 2026-12-21 la escena completa se dibuja <b>sin recorte y sin suavizado</b> (pixel art nítido, sin recorte de laterales en pantallas anchas) sobre un telón oscurecido y difuminado de la misma imagen. Las salas vacías se apagan sobre el mismo fondo y las arruinadas muestran escombros y grietas hasta reconstruirlas. Cada fondo pesa unos 38 KB y solo se descargan los de las salas que tienes.")],
     [T(lang, "What is the number on the NEWS button? How long do announcements last?", "¿Qué es el número en el botón ANUNCIOS? ¿Cuánto duran los anuncios?"),
      T(lang, "It is how many <b>new announcements you have not read yet</b>. Opening NEWS marks them all read and the badge disappears. Each announcement is short (3–4 lines with the essentials) and stays for <b>24 hours</b> from its date and time, then disappears from the list on its own — NEWS is for recent updates, not a permanent archive.",
         "Es la cantidad de <b>anuncios nuevos que aún no has leído</b>. Al abrir ANUNCIOS se marcan todos como leídos y la insignia desaparece. Cada anuncio es corto (3-4 líneas con lo esencial) y se queda <b>24 horas</b> desde su fecha y hora y luego desaparece solo de la lista: ANUNCIOS es para novedades recientes, no un archivo permanente.")],
@@ -1513,7 +1529,7 @@ function docsBody(lang: Lang): string {
   const ecoAfterMint = simulateSmelteryMint(ecoAfterBurn, 3);
   const economySec = sec("gold-economy", T(lang,
     "Gold economy: Buy/Sell/History, Bank live (v0.232, testnet)",
-    "Economía del oro: Comprar/Vender/Historial en V7, contrato Banco listo (v0.223, testnet)"), [
+    "Economía del oro: Comprar/Vender/Historial en el Banco (v0.288, testnet)"), [
     p(T(lang,
       `Design (2026-12-21): gold is an <b>ERC-20 token (Ghorzun Gold, GGOLD, 18 decimals, 1 token = 1 gold coin)</b> with a <b>gold/ETH liquidity pool</b> on <b>Base Sepolia testnet</b> (chainId ${eco.chainId}; no real money, no mainnet) and a <b>floating price</b> that moves with package purchases. Since <b>v0.221</b> the live contracts are the <b>new GGOLD token</b> at <a href="${goldCfg.explorerUrl}/address/${ecoV7.tokenAddress}"><b>${ecoV7.tokenAddress}</b></a> (tx <a href="${goldCfg.explorerUrl}/tx/${ecoV7.tokenDeployTx}">${ecoV7.tokenDeployTx}</a>, block <b>${ecoV7.tokenDeployBlock}</b>, supply cap 10,000,000) + <b>GhorzunGoldEconomyV7</b> at <a href="${goldCfg.explorerUrl}/address/${ecoV7.economyAddress}"><b>${ecoV7.economyAddress}</b></a> (tx <a href="${goldCfg.explorerUrl}/tx/${ecoV7.economyDeployTx}">${ecoV7.economyDeployTx}</a>, block <b>${ecoV7.economyDeployBlock}</b>, seeded with <b>2 ETH real liquidity</b>; setMinter tx <a href="${goldCfg.explorerUrl}/tx/${ecoV7.setMinterTx}">${ecoV7.setMinterTx}</a>, block <b>${ecoV7.setMinterBlock}</b>, minter verified). <b>Bank open: buy and sell are open now</b>; selling charges <b>30% to treasury, you receive 70%</b>. Claim your registered 1:1 migration in the BUY tab by handing over the old gold (66.1 GGOLD registered for the player wallet, block <b>${ecoV7.migrationRegisterBlock}</b>). The V6 economy and the first V7 deployed that day stay legacy/abandoned with no double right. The Bank shows only what you need to operate: <b>BUY</b> (packages at the exact quote with discount, plus migration claim), <b>SELL</b> (gold to ETH with gross/fee/net breakdown, plus any pending burn from before v0.186) and <b>HISTORY</b> (10 transactions per page, on the new token plus legacy).`,
       `Diseño (2026-12-21): el oro es un <b>token ERC-20 (Ghorzun Gold, GGOLD, 18 decimales, 1 token = 1 moneda de oro)</b> con <b>pool de liquidez oro/ETH</b> en <b>Base Sepolia testnet</b> (chainId ${eco.chainId}; sin dinero real ni mainnet) y <b>precio flotante</b> que se mueve según las compras de paquetes. Desde la <b>v0.221</b> los contratos activos son el <b>token GGOLD nuevo</b> en <a href="${goldCfg.explorerUrl}/address/${ecoV7.tokenAddress}"><b>${ecoV7.tokenAddress}</b></a> (tx <a href="${goldCfg.explorerUrl}/tx/${ecoV7.tokenDeployTx}">${ecoV7.tokenDeployTx}</a>, bloque <b>${ecoV7.tokenDeployBlock}</b>, cap de supply 10.000.000) + <b>GhorzunGoldEconomyV7</b> en <a href="${goldCfg.explorerUrl}/address/${ecoV7.economyAddress}"><b>${ecoV7.economyAddress}</b></a> (tx <a href="${goldCfg.explorerUrl}/tx/${ecoV7.economyDeployTx}">${ecoV7.economyDeployTx}</a>, bloque <b>${ecoV7.economyDeployBlock}</b>, setMinter tx <a href="${goldCfg.explorerUrl}/tx/${ecoV7.setMinterTx}">${ecoV7.setMinterTx}</a>, bloque <b>${ecoV7.setMinterBlock}</b>, minter verificado). <b>Banco abierto: comprar y vender están abiertos ya</b>; vender cobra <b>30% a tesorería, recibes el 70%</b>. Reclama tu migración 1:1 registrada en la pestaña COMPRAR entregando el oro anterior (66,1 GGOLD registrados para la wallet del jugador, bloque <b>${ecoV7.migrationRegisterBlock}</b>). La economía V6 y la primera V7 desplegada ese día quedan legacy/abandonadas sin doble derecho. El Banco muestra solo lo necesario para operar: <b>COMPRAR</b> (paquetes a la cotización exacta con descuento, más el reclamo de migración), <b>VENDER</b> (oro a ETH con desglose bruto/comisión/neto, más la quema pendiente anterior a la v0.186) e <b>HISTORIAL</b> (10 transacciones por página, sobre el token nuevo más el legacy).`)),

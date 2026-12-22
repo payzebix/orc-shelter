@@ -286,7 +286,7 @@ export function Shelter({
             c.imageSmoothingEnabled = true;
             c.imageSmoothingQuality = "high";
             try {
-              c.filter = "blur(6px) brightness(0.45)";
+              c.filter = "brightness(0.45)";
             } catch {
               // Sin filtro: el velo oscuro de abajo hace el papel.
             }
@@ -343,7 +343,7 @@ export function Shelter({
         for (let y = bandTop + 6; y < bandTop + bandH; y += 14) c.fillRect(shaftX, y, 12, 3);
       }
       staticRef.current.set(key, off);
-      while (staticRef.current.size > 6) {
+      while (staticRef.current.size > 12) {
         const oldest = staticRef.current.keys().next().value;
         if (oldest === undefined) break;
         staticRef.current.delete(oldest);
@@ -2048,6 +2048,8 @@ export function Shelter({
         const top = e.currentTarget.scrollTop;
         scrollRef.current = top;
         scrollUntilRef.current = performance.now() + 160;
+        (window as unknown as { __ghorzunScrollingUntil?: number })
+          .__ghorzunScrollingUntil = performance.now() + 220;
         // Solo re-render cuando cambia la fila visible: con
         // overscan de 3 filas no se paga un render por píxel
         // ni se ven huecos al deslizar rápido con inercia.

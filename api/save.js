@@ -665,30 +665,33 @@ async function loadSave(wallet) {
         // si ahí hay progreso de esta wallet, gana el respaldo
         // y el próximo autoguardado lo sube a la BD.
         return { state: row.state, backend: "supabase",
+          version: Number(row.version || 1),
           updatedAt: row.updated_at || null };
       }
-      // Sin fila: importar una vez desde el respaldo Blob.
-      try {
-        const { db } = await blobDocRead(BLOB_PATHNAME);
-        const entry = blobSaveEntry(db, wallet);
-        if (entry) {
-          const progress = saveProgress(entry.state);
-          if (progress) await supabaseSaveUpsert(
-            cfg, wallet, entry.state, progress, 1).catch(() => false);
-          return { state: entry.state, backend: "supabase",
-            updatedAt: entry.updatedAt || null };
-        }
-      } catch { /* sin respaldo: partida nueva legítima */ }
-      return { state: null, backend: "supabase", updatedAt: null };
+      // Sin fila: importar una vez desde Blob. v0.288
+      // fail-closed: 404 es ausencia definitiva; otro fallo
+      // no se disfraza de partida nueva.
+      const { db } = await blobDocRead(BLOB_PATHNAME);
+      const entry = blobSaveEntry(db, wallet);
+      if (entry) {
+        const progress = saveProgress(entry.state);
+        if (progress) await supabaseSaveUpsert(
+          cfg, wallet, entry.state, progress, 1).catch(() => false);
+        return { state: entry.state, backend: "supabase",
+          version: Number(entry.version || 1),
+          updatedAt: entry.updatedAt || null };
+      }
+      return { state: null, backend: "supabase", version: 0, updatedAt: null };
     }
   }
   const { db } = await blobDocRead(BLOB_PATHNAME);
   const entry = blobSaveEntry(db, wallet);
   return { state: entry ? entry.state : null, backend: "blob",
+    version: entry ? Number(entry.version || 1) : 0,
     updatedAt: entry ? entry.updatedAt || null : null };
 }
 
-async function storeSave(wallet, state, progress) {
+async function storeSave(wallet, state, progress, expectedVersion = null) {
   const cfg = supabaseConfig();
   if (cfg) {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -701,13 +704,18 @@ async function storeSave(wallet, state, progress) {
       // `row` es la mejor entre TODAS las variantes de caso:
       // un fresh nunca pisa progreso exista en el caso que sea,
       // ni crea fila nueva si ya hay progreso (v0.245).
+      const currentVersion = row ? Number(row.version || 1) : 0;
+      if (expectedVersion !== null && expectedVersion !== undefined &&
+          Number(expectedVersion) !== currentVersion && row?.state !== state)
+        return { conflict: true, state: row?.state || null,
+          version: currentVersion, backend: "supabase" };
       if (row && wouldOverwriteProgress(row.state, state))
-        return { blocked: true, state: row.state, backend: "supabase" };
+        return { blocked: true, state: row.state, version: currentVersion, backend: "supabase" };
       const duplicates = (rows || []).slice(1);
       const needsHeal = !!row &&
         (String(row.wallet || "") !== wallet || duplicates.length > 0);
       if (row && row.state === state && !needsHeal)
-        return { unchanged: true, backend: "supabase" };
+        return { unchanged: true, version: currentVersion, backend: "supabase" };
       const version = row ? Number(row.version || 1) + 1 : 1;
       if (await supabaseSaveUpsert(
         cfg, wallet, state, progress, version, row, duplicates))
@@ -721,22 +729,27 @@ async function storeSave(wallet, state, progress) {
     const doc = db && typeof db === "object" ? db : { saves: {} };
     if (!doc.saves || typeof doc.saves !== "object") doc.saves = {};
     const entry = blobSaveEntry(doc, wallet);
+    const currentVersion = entry ? Number(entry.version || 1) : 0;
+    if (expectedVersion !== null && expectedVersion !== undefined &&
+        Number(expectedVersion) !== currentVersion && entry?.state !== state)
+      return { conflict: true, state: entry?.state || null,
+        version: currentVersion, backend: "blob" };
     if (entry && wouldOverwriteProgress(entry.state, state))
-      return { blocked: true, state: entry.state, backend: "blob" };
+      return { blocked: true, state: entry.state, version: currentVersion, backend: "blob" };
     if (entry && entry.state === state)
-      return { unchanged: true, backend: "blob" };
+      return { unchanged: true, version: currentVersion, backend: "blob" };
     for (const k of Object.keys(doc.saves)) {
       if (k !== wallet && k.toLowerCase() === wallet) delete doc.saves[k];
     }
+    const version = entry ? Number(entry.version || 1) + 1 : 1;
     doc.saves[wallet] = {
-      state, updatedAt: new Date().toISOString(),
-      version: entry ? Number(entry.version || 1) + 1 : 1,
+      state, updatedAt: new Date().toISOString(), version,
     };
     const variants = etag
       ? [etag, etag.replace(/^W\//, "").replace(/^"|"$/g, "")]
       : [null];
     for (const variant of [...new Set(variants)]) {
-      if (await blobSavesWrite(doc, variant)) return { backend: "blob" };
+      if (await blobSavesWrite(doc, variant)) return { backend: "blob", version };
     }
   }
   throw new Error("save_conflict");
@@ -832,11 +845,20 @@ module.exports = async (req, res) => {
         });
       }
     }
-    const result = await storeSave(wallet, state, progress);
+    const expectedVersion = Number.isInteger(body.expectedVersion)
+      ? body.expectedVersion : null;
+    const result = await storeSave(wallet, state, progress, expectedVersion);
+    if (result.conflict)
+      return send(res, 409, {
+        ok: false, error: "save_conflict",
+        wallet, state: result.state, version: result.version,
+        backend: result.backend,
+      });
     if (result.blocked)
       return send(res, 409, {
         ok: false, error: "fresh_overwrite_blocked",
-        wallet, state: result.state, backend: result.backend,
+        wallet, state: result.state, version: result.version,
+        backend: result.backend,
       });
     return send(res, 200, { ok: true, wallet, ...result });
   } catch (error) {

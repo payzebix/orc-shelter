@@ -232,3 +232,19 @@ validadas, verificación visual en retrato móvil).
 - Pruebas: forge 59/59, api/gold.test.js y api/referrals.test.js con regresiones de
   cada exploit, tests/engine-0.183.test.ts con simulaciones. /docs EN/ES y
   constants.json (actualizacion_0_183) actualizados.
+
+## v0.288 — Auditoría completa corregida (2026-12-22)
+
+Economía cerrada, estados recuperables y saldo único: lease único
+de crédito/débito concurrente, quema ligada a intención/categoría/
+refId, oro inicial no convertible por comercio, caja/cofre con EV
+justo, tesorería/patrulla/prisión/expediciones/armería/laboratorio
+con límites y trabajadores, jefes de piso sin perder la sala
+pagada, kills de clan no forjables, comercio con reconciliación de
+estados, sueño que vuelve al puesto, madre no atrapada, estados
+ocupados respetados, revocación única en el registro de oro,
+guardado con expected-version, split-brain fail-closed, un solo
+saldo del Banco, scroll sin re-renders, docs/constants coherentes
+e i18n completo. Banco V2 corregido y probado sin desplegar.
+Legacy V5/V6/V7 pausados (sellPaused en V6 y ambos V7); retiros
+legacy con timelock de 7 días. Re-pegar supabase-referrals.sql.

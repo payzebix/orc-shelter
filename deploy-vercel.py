@@ -14,12 +14,11 @@ def api(method, path, body=None):
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read().decode() or '{}')
 
+# v0.288: proyecto fijado por nombre exacto, sin crear otro si
+# la lectura falla (evita desplegar a un proyecto nuevo vacío).
 s, proj = api('GET', '/v9/projects/orc-shelter')
-if s != 200:
-    s, proj = api('POST', '/v10/projects', {'name': 'orc-shelter', 'framework': None})
-    print('create project', s, proj.get('id'), proj.get('name'))
-else:
-    print('project exists', proj.get('id'))
+assert s == 200 and proj.get('name') == 'orc-shelter', f'proyecto orc-shelter no legible: {s}'
+print('project exists', proj.get('id'))
 pid = proj['id']
 
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
@@ -27,6 +26,9 @@ docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encodin
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
+# v0.288 auditoria completa corregida: version fijada y
+# cabeceras de seguridad; el principal redespliega y sube a GitHub.
+assert json.loads(version_json).get('version') == '0.288', f'version.json no es 0.288: {version_json}'
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
 # web/api/). Necesita el store privado de Vercel Blob
@@ -107,6 +109,13 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-store, no-cache, must-revalidate'},
     ]}, {
+    'source': '/(.*)',
+    'headers': [
+        {'key': 'X-Content-Type-Options', 'value': 'nosniff'},
+        {'key': 'Referrer-Policy', 'value': 'strict-origin-when-cross-origin'},
+        {'key': 'X-Frame-Options', 'value': 'SAMEORIGIN'},
+        {'key': 'Content-Security-Policy', 'value': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https:; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"},
+    ]}, {
     'source': '/',
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
@@ -131,6 +140,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
+assert s in (200, 201) and out.get('id'), f'despliegue rechazado: {s} {out.get("error", "")}'
 dep = out['id']
 for i in range(40):
     s, d = api('GET', '/v13/deployments/' + dep)
@@ -139,5 +149,9 @@ for i in range(40):
         print('FINAL', json.dumps({'id': d.get('id'), 'readyState': d.get('readyState'), 'alias': d.get('alias')}, indent=1))
         break
     time.sleep(3)
-api('PATCH', f'/v9/projects/{pid}', {'ssoProtection': None})
+else:
+    raise SystemExit('despliegue sin estado final tras 40 sondeos')
+assert d.get('readyState') == 'READY', f"despliegue no READY: {d.get('readyState')}"
+s, _ = api('PATCH', f'/v9/projects/{pid}', {'ssoProtection': None})
+assert s == 200, f'no se pudo desactivar ssoProtection: {s}'
 print('ssoProtection disabled')

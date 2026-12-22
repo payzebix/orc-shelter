@@ -112,8 +112,10 @@ const socialDoc = () => docs["ghorzun/social.json"].db;
   assert.equal(r.bought.fee, 24);
   // Vendedor 90% como derecho ganado; comprador recibe ítem
   // en inventario servidor; escrow vendido.
-  assert.equal(goldDoc().balances[SELLER].economy.earnedEntitlement, 216);
-  assert.equal(goldDoc().balances[SELLER].balance, 216);
+  // v0.288 anti wash-trading: 15/día inmediato, resto pendiente.
+  assert.equal(goldDoc().balances[SELLER].economy.earnedEntitlement, 15);
+  assert.equal(goldDoc().balances[SELLER].balance, 15);
+  assert.equal(goldDoc().balances[SELLER].economy.tradeEarnedPending, 201);
   assert.equal(
     goldDoc().balances[BUYER].economy.tradeInventory.hacha_hierro, 1);
   assert.equal(socialDoc().listings[listingId].status, "sold");
@@ -122,7 +124,7 @@ const socialDoc = () => docs["ghorzun/social.json"].db;
   r = await handleTradeAction("buyListing", ALT,
     { listingId, paymentIntentId: "intent-1" }, now);
   assert.ok(r.error);
-  assert.equal(goldDoc().balances[SELLER].economy.earnedEntitlement, 216);
+  assert.equal(goldDoc().balances[SELLER].economy.earnedEntitlement, 15);
 
   // Cancelar listing legacy sin escrow no devuelve ítem.
   socialDoc().listings["lst_legacy00000000"] = {
