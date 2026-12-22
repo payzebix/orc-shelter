@@ -281,7 +281,36 @@
 // reescribir el Blob, migración legacy atómica y topes
 // welcome concurrentes. Contrato V7 creado y probado SIN
 // desplegar. Es GRANDE: +0,01 => 0.220.
-export const GAME_VERSION = "0.220";
+// La ronda del V7 activo con token nuevo (2026-12-22,
+// órdenes del usuario «Sí, despliega el contrato V7» +
+// «ya hazlo con la v7» + «Token nuevo y V7 activo ya»): la
+// primera economía V7 desplegada
+// (0x143B20b02b410bEc9a37AdbbC1eFBCFD8D9a5f45, bloque
+// 75098043, proposeMinter bloque 75098047 con timelock hasta
+// el 2026-12-29T12:11:18Z) queda abandonada y se activa de
+// una vez con token GGOLD nuevo
+// 0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF (tx
+// 0x04a7b0388cab6fd6e1be9f867e697700d79281ea2018d1a03023f4e9a47b4c1f,
+// bloque 75098390) + GhorzunGoldEconomyV7 ACTIVA
+// 0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E (tx
+// 0x8cfc8287932ea2083fb522ae617da64120e6caca09aa88739e92fb1a8b957981,
+// bloque 75098395), legacy = token anterior
+// 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3, setMinter tx
+// 0x763529359ff073f9446a3733e35cbda7e68e587cd315e5a86581ee60113dd4ea
+// bloque 75098399 verificado. Spot 0,00509, comisión de
+// retiro 3000 bps, reservas heredadas 502,718 ETH virtuales
+// / 98.691 oro. Migración registrada para
+// 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a por sus 66,1
+// GGOLD actuales (tx
+// 0xe87724e19fb0d10ee364768e3dfcdd7e66103b4b7ffac4cbeec6f20187de6124,
+// bloque 75098424): reclamar exige entregar el legacy
+// (approve + claimMigration, el contrato lo bloquea). La
+// economía V6 queda legacy/abandonada; Banco abierto ya con
+// V7: depositar, retirar 30% a tesorería, quemar, mint de
+// Fundición e historial sobre token/economía nuevos en
+// cliente, servidor, api/gold.js, /docs EN/ES y
+// constants.json. Es normal: +0,001 => 0.221.
+export const GAME_VERSION = "0.221";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -2301,13 +2301,13 @@
     "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
   },
   "anuncio_24h_vigente": {
-    "version": "0.208",
+    "version": "0.221",
     "fecha": "2026-12-22",
-    "hora": "01:26",
-    "titulo_es": "v0.208 — Banco abierto con el V6",
-    "cuerpo_es": "Token nuevo: reclama tu migración. Retirar cobra 30% a tesorería.",
-    "titulo_en": "v0.208 — Bank open with V6",
-    "cuerpo_en": "New token: claim your migration. Withdrawing charges 30% to treasury.",
+    "hora": "08:11",
+    "titulo_es": "v0.221 — V7 activo con token nuevo",
+    "cuerpo_es": "Reclama tu migración entregando el oro anterior.",
+    "titulo_en": "v0.221 — V7 live with a new token",
+    "cuerpo_en": "Claim your migration by handing over your old gold.",
     "ttl_horas": 24
   },
   "fundicion_0_157": {
@@ -2963,6 +2963,77 @@
       "horas_para_tocar_tope": "~12 h con 1 orco, ~3 h con 4 orcos",
       "payback": "al tope nv5: 120 de oro invertidos / 12 al dia = 10 dias; en sesiones reales nv1: ~34 dias solo para recuperar los 30 de construirla",
       "global": "240/dia = 20 fundiciones maxeadas al tope; tambien aplicado en cadena por el contrato V6"
+    }
+  },
+  "actualizacion_0_221": {
+    "version": "0.221",
+    "orden_usuario": "2026-12-22: «Sí, despliega el contrato V7» + «ya hazlo con la v7» + «Token nuevo y V7 activo ya»",
+    "anuncio": {
+      "titulo": "v0.221 — V7 activo con token nuevo",
+      "cuerpo": "Reclama tu migración entregando el oro anterior.",
+      "vigencia_horas": 24
+    },
+    "primera_v7_abandonada": {
+      "direccion": "0x143B20b02b410bEc9a37AdbbC1eFBCFD8D9a5f45",
+      "tx": "0x62a8a01953eb1717bb0a86a9185e61e96532f24804e7cc22c0448de52671ca46",
+      "bloque": 75098043,
+      "gas": 4650160,
+      "liquidez_sembrada_eth": 1,
+      "propose_minter_tx": "0x8aa43ae699e9a41e0cb851e9e7b51a490bbe7ae850f53ca3e38a3c3d05fcd6b3",
+      "propose_minter_bloque": 75098047,
+      "timelock_vence": "2026-12-29T12:11:18Z",
+      "estado": "abandonada al activar de una vez con token nuevo"
+    },
+    "token_ggold_nuevo": {
+      "direccion": "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF",
+      "tx": "0x04a7b0388cab6fd6e1be9f867e697700d79281ea2018d1a03023f4e9a47b4c1f",
+      "bloque": 75098390
+    },
+    "economia_v7_activa": {
+      "direccion": "0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E",
+      "tx": "0x8cfc8287932ea2083fb522ae617da64120e6caca09aa88739e92fb1a8b957981",
+      "bloque": 75098395,
+      "legacy": "0x41D6a14D05D0673734c64859335bD8095Bc0f5e3",
+      "reservas_heredadas": {
+        "eth_virtuales": 502.718,
+        "oro": 98691
+      },
+      "spot_eth_por_oro": 0.00509,
+      "comision_retiro_bps": 3000,
+      "jugador_pct": 70,
+      "tope_global_venta_dia": 240,
+      "snapshot_migracion": {
+        "cap_oro": 10000,
+        "ventana_dias": 90,
+        "deadline": "2027-03-22T12:12:27Z"
+      },
+      "set_minter": {
+        "tx": "0x763529359ff073f9446a3733e35cbda7e68e587cd315e5a86581ee60113dd4ea",
+        "bloque": 75098399,
+        "minter_verificado": "economia V7"
+      }
+    },
+    "migracion_registrada": {
+      "wallet": "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a",
+      "oro": 66.1,
+      "tx": "0xe87724e19fb0d10ee364768e3dfcdd7e66103b4b7ffac4cbeec6f20187de6124",
+      "bloque": 75098424,
+      "reclamo": "Banco, pestaña DEPOSITAR: approve del token anterior a la V7 + claimMigration; el contrato entrega/bloquea el legacy y mintea el nuevo"
+    },
+    "banco": {
+      "depositar_abierto": true,
+      "retirar_abierto": true,
+      "paquetes": "v7:<indice>",
+      "desglose_retiro_visible": [
+        "bruto",
+        "comision 30% a tesoreria",
+        "neto 70%"
+      ],
+      "quemar_fundicion_historial_migracion": "token/economia nuevos V7"
+    },
+    "legacy": {
+      "economia_v6": "0x70899A514ecCcc6F6a735c079a53F69C524E4988",
+      "estado": "legacy/abandonada; compras v6 solo anteriores a la activacion, logs legacy tras el corte no pagan"
     }
   }
 }

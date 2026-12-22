@@ -1,5 +1,7 @@
 // Pruebas de verificación de pago ETH y sesión por wallet.
-// v0.208: token nuevo + V6 activa, Banco abierto, paquetes
+// v0.221: token nuevo + V7 activo, Banco abierto, paquetes
+// v7, migración 66,1 entregando el legacy, V6 legacy con
+// corte al activar. v0.208: token nuevo + V6 activa, Banco abierto, paquetes
 // v6, migración 319,1 convertida una sola vez sin doble
 // derecho y retiro 30/70.
 // v0.206: sesiones v2 dominio+nonce+24 h+revocación, depósito
@@ -24,6 +26,7 @@ const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
   assertTxFresh, syncBalanceDb, verifyV4Tx, v4PackageIndex,
   verifyV5Tx, v5PackageIndex, verifyV6Tx, v6PackageIndex,
+  verifyV7Tx, v7PackageIndex, V6_PACKAGE_CREDIT_CUTOFF_MS,
   V4_CREDIT_CUTOFF_MS, V5_DEPLOYED,
   verifyOnChain, LEGACY_CREDIT_CUTOFF_MS, mutateDb, rateLimited,
   V5_PACKAGE_CREDIT_CUTOFF_MS, rpc, clientIp,
@@ -73,6 +76,23 @@ assert.equal(GOLD_CONFIG.v6SeededLiquidityEth, 2);
 assert.equal(GOLD_CONFIG.v6MigrationGold, 319.1);
 assert.equal(GOLD_CONFIG.v6MigrationRegisterBlock, 74976457);
 assert.equal(GOLD_CONFIG.economyAddressV6Abandoned, "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA");
+// V7 ACTIVO con token nuevo (v0.221).
+assert.equal(v7PackageIndex("v7:2"), 2);
+assert.equal(v7PackageIndex("v6:2"), null);
+assert.equal(GOLD_CONFIG.v7Active, true);
+assert.equal(GOLD_CONFIG.tokenAddressV7, "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF");
+assert.equal(GOLD_CONFIG.economyAddressV7, "0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E");
+assert.equal(GOLD_CONFIG.tokenV7DeployBlock, 75098390);
+assert.equal(GOLD_CONFIG.economyV7DeployBlock, 75098395);
+assert.equal(GOLD_CONFIG.legacyTokenAddressV7, "0x41D6a14D05D0673734c64859335bD8095Bc0f5e3");
+assert.equal(GOLD_CONFIG.setMinterV7Block, 75098399);
+assert.equal(GOLD_CONFIG.v7MinterActivated, true);
+assert.equal(GOLD_CONFIG.v7MigrationGold, 66.1);
+assert.equal(GOLD_CONFIG.v7MigrationRegisterBlock, 75098424);
+assert.equal(GOLD_CONFIG.v7SpotPriceEthPerGold, 0.00509);
+assert.equal(GOLD_CONFIG.v7WithdrawFeeBps, 3000);
+assert.equal(GOLD_CONFIG.v7SellDailyCapGlobalGold, 240);
+assert.equal(GOLD_CONFIG.economyAddressV7Abandoned, "0x143B20b02b410bEc9a37AdbbC1eFBCFD8D9a5f45");
 assert.equal(v5PackageIndex("v4:2"), null);
 assert.equal(GOLD_CONFIG.founderWallet, "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924");
 assert.equal(v4PackageIndex("v4:1"), 1);
@@ -431,12 +451,16 @@ global.fetch = async (url, opts = {}) => {
       }),
       /wrong_amount/,
     );
-    // v0.208: Banco abierto con el token nuevo; intención
-    // v6 aceptada y paquete legacy v5 rechazado.
+    // v0.221: Banco abierto con el token nuevo V7; intención
+    // v7 aceptada y paquetes legacy v6/v5 rechazados.
     const intent = await handleAction(USER, {
-      action: "intent", packageId: "v6:2",
+      action: "intent", packageId: "v7:2",
     });
     assert.equal(intent.intent, true);
+    await assert.rejects(
+      handleAction(USER, { action: "intent", packageId: "v6:2" }),
+      /bad_package/,
+    );
     await assert.rejects(
       handleAction(USER, { action: "intent", packageId: "v5:2" }),
       /bad_package/,
@@ -623,7 +647,7 @@ global.fetch = async (url, opts = {}) => {
       HASH_V5, v5Pkg, USER, V5_PACKAGE_CREDIT_CUTOFF_MS - 300_000,
     );
     assert.equal(honored.goldTotal, 110);
-    // Posterior al corte: legacy cerrada, depositar va por V6.
+    // Posterior al corte: legacy cerrada, depositar va por V7.
     mockBlockSec = Math.floor(V5_PACKAGE_CREDIT_CUTOFF_MS / 1000) + 60;
     await assert.rejects(
       verifyOnChain(
@@ -631,8 +655,9 @@ global.fetch = async (url, opts = {}) => {
       ),
       /legacy_route_closed/,
     );
-    // Compra V6 sobre el token nuevo: mismo evento exacto,
-    // destino V6 activo; la V6 abandonada no acredita.
+    // Compra V6 legacy: mismo evento exacto, destino V6;
+    // la V6 abandonada no acredita y tras la activación V7
+    // ya no acredita compras nuevas.
     const V6 = GOLD_CONFIG.economyAddressV6;
     const v6Log = { ...v5Log, address: V6 };
     const v6Tx = { ...v5Tx, to: V6 };
@@ -647,14 +672,50 @@ global.fetch = async (url, opts = {}) => {
     );
     assert.throws(
       () => verifyV6Tx({
-        tx: { ...v6Tx, to: GOLD_CONFIG.economyAddressV6Abandoned },
+        tx: { ...v6Tx, to: GOLD_CONFIG.economyAddressV7Abandoned },
         receipt: v6Receipt, pkg: v6Pkg, buyerAddress: PLAYER,
       }),
       /wrong_destination/,
     );
-    mockTx = v6Tx; mockReceipt = v6Receipt; mockBlockSec = null;
-    const honoredV6 = await verifyOnChain("0x" + "45".repeat(32), v6Pkg, USER);
+    mockTx = v6Tx; mockReceipt = v6Receipt;
+    mockBlockSec = Math.floor(V6_PACKAGE_CREDIT_CUTOFF_MS / 1000) - 600;
+    const honoredV6 = await verifyOnChain(
+      "0x" + "45".repeat(32), v6Pkg, USER,
+      V6_PACKAGE_CREDIT_CUTOFF_MS - 300_000,
+    );
     assert.equal(honoredV6.goldTotal, 110);
+    mockBlockSec = Math.floor(V6_PACKAGE_CREDIT_CUTOFF_MS / 1000) + 60;
+    await assert.rejects(
+      verifyOnChain(
+        "0x" + "45".repeat(32), v6Pkg, USER,
+        V6_PACKAGE_CREDIT_CUTOFF_MS + 120_000,
+      ),
+      /legacy_route_closed/,
+    );
+    // Compra V7 sobre el token nuevo: mismo evento exacto,
+    // destino V7 activo; la primera V7 abandonada no acredita.
+    const V7 = GOLD_CONFIG.economyAddressV7;
+    const v7Log = { ...v5Log, address: V7 };
+    const v7Tx = { ...v5Tx, to: V7 };
+    const v7Receipt = { status: "0x1", to: V7, blockNumber: "0x10", logs: [v7Log] };
+    const v7Pkg = {
+      id: "v7:1", gold: 110, eth: 0, contractIndex: 1, v7: true,
+      discountBps: 909,
+    };
+    assert.equal(
+      verifyV7Tx({ tx: v7Tx, receipt: v7Receipt, pkg: v7Pkg, buyerAddress: PLAYER }).goldTotal,
+      110,
+    );
+    assert.throws(
+      () => verifyV7Tx({
+        tx: { ...v7Tx, to: GOLD_CONFIG.economyAddressV7Abandoned },
+        receipt: v7Receipt, pkg: v7Pkg, buyerAddress: PLAYER,
+      }),
+      /wrong_destination/,
+    );
+    mockTx = v7Tx; mockReceipt = v7Receipt; mockBlockSec = null;
+    const honoredV7 = await verifyOnChain("0x" + "46".repeat(32), v7Pkg, USER);
+    assert.equal(honoredV7.goldTotal, 110);
     // Logs legacy V5 anteriores al corte v0.220 se honran;
     // posteriores ya no pagan (regresión más abajo).
     mockBlockSec = Math.floor(LEGACY_LOG_CUTOFF_MS / 1000) - 3600;
@@ -795,7 +856,7 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(burnOld.economy.pendingBurnItem, 0);
     assert.equal(burnOld.economy.burnedOnChain, 192.97);
-    // Intención de quema del servidor (ruta actual V6): paga
+    // Intención de quema del servidor (ruta actual V7): paga
     // la compra y NO salda la cola vieja.
     mockBlockSec = null;
     db.balances[USER].economy.pendingBurnItem = 50;
@@ -806,11 +867,11 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(intentRes.intent.status, "issued");
     const HASH_BURN_INTENT = "0x" + "68".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.economyAddressV6, value: "0x0", input: "0x6fafc052" };
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.economyAddressV7, value: "0x0", input: "0x6fafc052" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.economyAddressV6, blockNumber: "0x10",
+      status: "0x1", to: GOLD_CONFIG.economyAddressV7, blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.economyAddressV6,
+        address: GOLD_CONFIG.economyAddressV7,
         topics: [
           "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928",
           topicAddr(PLAYER),
@@ -831,10 +892,10 @@ global.fetch = async (url, opts = {}) => {
     // Todos los logs: quema item + upgrade en una tx se agregan.
     const HASH_MULTI = "0x" + "69".repeat(32);
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.economyAddressV6, blockNumber: "0x10",
+      status: "0x1", to: GOLD_CONFIG.economyAddressV7, blockNumber: "0x10",
       logs: [
         {
-          address: GOLD_CONFIG.economyAddressV6,
+          address: GOLD_CONFIG.economyAddressV7,
           topics: [
             "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928",
             topicAddr(PLAYER),
@@ -842,7 +903,7 @@ global.fetch = async (url, opts = {}) => {
           data: "0x" + word(5n * 10n ** 18n),
         },
         {
-          address: GOLD_CONFIG.economyAddressV6,
+          address: GOLD_CONFIG.economyAddressV7,
           topics: [
             "0x477fe202426d048cf4f1aabd9a49a4a35b9ca16eb78675ede09409002e0c339d",
             topicAddr(PLAYER),
@@ -1215,7 +1276,7 @@ global.fetch = async (url, opts = {}) => {
           status: "0x1", blockNumber: "0x100",
           transactionHash: MINT_HASH,
           logs: [{
-            address: GOLD_CONFIG.economyAddressV6,
+            address: GOLD_CONFIG.economyAddressV7,
             topics: [
               "0x57d2340f8ce345f35336c52d6d8171c4d91d678ecaec46faf1ccbb5fa1ee0c00",
               topicAddr(lastMintPlayer),
@@ -1425,7 +1486,7 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(cut, true);
   }
 
-  console.log("OK gold.test.js v0.220: auditoría Cloudflare altos/medios (challenge+allow-list sesión, Fundición Sybil 1/12, legacy sin doble gasto, neteo/claimed reconciliado, burn intent precio/cobertura, dispatch Set, buckets con tope); v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  console.log("OK gold.test.js v0.221: V7 activo con token nuevo (paquetes v7, migración entregando el legacy, V6 legacy con corte, mint/quema en V7); v0.220: auditoría Cloudflare altos/medios (challenge+allow-list sesión, Fundición Sybil 1/12, legacy sin doble gasto, neteo/claimed reconciliado, burn intent precio/cobertura, dispatch Set, buckets con tope); v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

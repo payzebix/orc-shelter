@@ -129,7 +129,7 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  burnGoldOnChain, burnLegacyGoldOnChain, cancelBurnIntent,
+  burnGoldOnChain, cancelBurnIntent,
   claimBurnIntent,
   claimMigrationOnChain, clearPendingBurnDelivery,
   clearPendingBurnVerify, clearPendingGoldPurchase,
@@ -5535,37 +5535,18 @@ function BankActionsPanel({
     setClaimBusy(true);
     setBurnMsg(null);
     try {
-      // Quemar el legacy primero (v0.220): el mismo oro no se
-      // reclama nuevo y se vende viejo. Si el legacy en
-      // wallet no cubre lo que falta por quemar, no se reclama
-      // nada. Si un intento anterior ya quemó el legacy y el
-      // claim falló, el servidor lo recuerda
-      // (legacyBurnedVerified) y el reintento no lo exige otra
-      // vez: nadie queda atrapado tras quemar.
-      const burnedVerified = economy?.legacyBurnedVerified ?? 0;
-      const claimedOnChain = chain?.migrationClaimedOnChain ?? 0;
-      const burnedRemaining = Math.max(
-        0, burnedVerified - Math.min(burnedVerified, claimedOnChain),
-      );
-      const needBurn = Math.max(0, migrationClaimable - burnedRemaining);
+      // Reclamar exige entregar el legacy (v0.221 V7): el
+      // contrato hace transferFrom del token anterior y lo
+      // bloquea mientras mintea el nuevo. Si el legacy en
+      // wallet no cubre el reclamo, no se reclama nada.
       const legacyHeld = chain?.playerLegacyGgold ?? 0;
-      if (legacyHeld + 0.001 < needBurn) {
+      if (legacyHeld + 0.001 < migrationClaimable) {
         setBurnMsg(t(lang, "econClaimMigrationLegacyShort", {
-          n: fmtGold(needBurn), held: fmtGold(legacyHeld),
+          n: fmtGold(migrationClaimable), held: fmtGold(legacyHeld),
         }));
         return;
       }
-      if (needBurn > 0.000001) {
-        const legacyHash = await burnLegacyGoldOnChain(
-          needBurn, walletAddress,
-        );
-        await waitForReceipt(legacyHash);
-        const legacyEconomy = await verifyEconomyTx(legacyHash, {
-          legacyBurn: true,
-        });
-        if (legacyEconomy) onSold(0, legacyEconomy);
-      }
-      const hash = await claimMigrationOnChain(migrationClaimable);
+      const hash = await claimMigrationOnChain(migrationClaimable, walletAddress);
       await waitForReceipt(hash);
       const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
       if (serverEconomy) onSold(0, serverEconomy);
@@ -5724,10 +5705,10 @@ function BankActionsPanel({
   );
 }
 
-// Historial del Banco (v0.196; v0.208 sobre el token
-// nuevo): 10 transacciones por página con paginación.
+// Historial del Banco (v0.196; v0.221 sobre el token
+// nuevo V7): 10 transacciones por página con paginación.
 // Depósitos, gastos, retiros y migración reales de la
-// cadena (V6 activa + legacy) fusionados con las compras
+// cadena (V7 activa + legacy V6/V5) fusionados con las compras
 // antiguas del servidor, sin duplicar por hash.
 function BankHistory({
   lang, walletAddress, purchases, historyError, historyBusy,
@@ -7022,6 +7003,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "08:11",
+    title: { es: "v0.221 — V7 activo con token nuevo", en: "v0.221 — V7 live with a new token" },
+    body: {
+      es: "Reclama tu migración entregando el oro anterior.",
+      en: "Claim your migration by handing over your old gold.",
+    },
+  },
   {
     date: "2026-12-22", time: "08:01",
     title: { es: "v0.220 — Auditoría de seguridad corregida", en: "v0.220 — Security audit fixed" },

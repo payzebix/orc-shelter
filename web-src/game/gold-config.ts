@@ -1,4 +1,31 @@
-// Ghorzun — configuración de la tienda de oro (v0.208: token
+// Ghorzun — configuración de la tienda de oro (v0.221:
+// V7 ACTIVO con token nuevo, órdenes del usuario 2026-12-22
+// «ya hazlo con la v7» + «Token nuevo y V7 activo ya»,
+// desplegado y verificado en cadena por el agente principal:
+// token GGOLD nuevo 0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF
+// (tx 0x04a7b0388cab6fd6e1be9f867e697700d79281ea2018d1a03023f4e9a47b4c1f,
+// bloque 75098390) + GhorzunGoldEconomyV7 ACTIVA
+// 0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E (tx
+// 0x8cfc8287932ea2083fb522ae617da64120e6caca09aa88739e92fb1a8b957981,
+// bloque 75098395), legacy = token anterior
+// 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3, setMinter tx
+// 0x763529359ff073f9446a3733e35cbda7e68e587cd315e5a86581ee60113dd4ea
+// bloque 75098399 con minter verificado = economía V7. Spot
+// 0,00509 ETH/oro, comisión de retiro 3000 bps (30% a
+// tesorería, 70% al jugador), reservas heredadas del V6
+// (502,718 ETH virtuales / 98.691 oro). Migración registrada
+// para 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a por sus
+// 66,1 GGOLD actuales (tx
+// 0xe87724e19fb0d10ee364768e3dfcdd7e66103b4b7ffac4cbeec6f20187de6124,
+// bloque 75098424): reclamar exige entregar el legacy
+// (approve del token anterior a la V7 + claimMigration; el
+// contrato lo bloquea para siempre). La primera V7
+// desplegada (0x143B…f45, bloque 75098043, proposeMinter
+// bloque 75098047, timelock hasta 2026-12-29T12:11:18Z) y la
+// economía V6 quedan legacy/abandonadas. Banco ABIERTO ya
+// con V7: depositar, retirar, quemar, mint de Fundición e
+// historial sobre token/economía nuevos.
+// Historial v0.208: token
 // GGOLD NUEVO 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3
 // (tx 0x2547766aca79a70dc14c36f1339a1dcaaf25e125333a54c3de7072ef813f7b70,
 // bloque 74976398) + economía V6 ACTIVA
@@ -247,9 +274,61 @@ export const GOLD_PURCHASE_CONFIG = {
   v6FounderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924" as string,
   v6OperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb" as string,
   v6PackageCount: 3,
-  /** Banco ABIERTO (v0.208): depositar y retirar abiertos
-   *  ya sobre el token nuevo; retirar cobra 30% a tesorería
-   *  con desglose visible antes de confirmar. */
+  /** V7 ACTIVO con token nuevo (v0.221, 2026-12-22, órdenes
+   *  del usuario «ya hazlo con la v7» + «Token nuevo y V7
+   *  activo ya», desplegado y verificado en cadena): token
+   *  GGOLD nuevo + GhorzunGoldEconomyV7 con legacy = token
+   *  anterior, setMinter verificado. Banco abierto ya con
+   *  V7; reclamar la migración exige entregar el legacy
+   *  (approve + claimMigration). La primera V7 desplegada
+   *  (0x143B…f45) y la economía V6 quedan abandonadas. */
+  v7Deployed: true,
+  v7Active: true,
+  v7TokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF" as string,
+  v7TokenDeployTx: "0x04a7b0388cab6fd6e1be9f867e697700d79281ea2018d1a03023f4e9a47b4c1f" as string,
+  v7TokenDeployBlock: 75098390,
+  v7EconomyAddress: "0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E" as string,
+  v7EconomyDeployTx: "0x8cfc8287932ea2083fb522ae617da64120e6caca09aa88739e92fb1a8b957981" as string,
+  v7EconomyDeployBlock: 75098395,
+  v7LegacyTokenAddress: "0x41D6a14D05D0673734c64859335bD8095Bc0f5e3" as string,
+  v7SetMinterTx: "0x763529359ff073f9446a3733e35cbda7e68e587cd315e5a86581ee60113dd4ea" as string,
+  v7SetMinterBlock: 75098399,
+  v7MinterActivated: true,
+  v7MigrationWallet: "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a" as string,
+  v7MigrationGold: 66.1,
+  v7MigrationRegisterTx: "0xe87724e19fb0d10ee364768e3dfcdd7e66103b4b7ffac4cbeec6f20187de6124" as string,
+  v7MigrationRegisterBlock: 75098424,
+  v7PricingReserveEth: 502.718,
+  v7PricingReserveGold: 98_691,
+  v7SpotPriceEthPerGold: 0.00509,
+  v7WithdrawFeeBps: 3_000,
+  v7SellDailyCapGlobalGold: 240,
+  /** Snapshot de migración verificado en cadena: cap total
+   *  10.000 oro, ventana de 90 días (deadline
+   *  2027-03-22T12:12:27Z). */
+  v7MigrationSnapshotCapGold: 10_000,
+  v7MigrationWindowDays: 90,
+  v7MigrationDeadline: "2027-03-22T12:12:27Z" as string,
+  v7OwnerWallet: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77" as string,
+  v7TreasuryWallet: "0x07084Fdd2C98C5EE8acB436A7f2e15442283310a" as string,
+  v7FounderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924" as string,
+  v7OperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb" as string,
+  v7PackageCount: 3,
+  /** Primera V7 desplegada el mismo día (confirmación «Sí,
+   *  despliega el contrato V7»): ABANDONADA al activar de una
+   *  vez con token nuevo, no se usa para nada. */
+  v7AbandonedEconomyAddress: "0x143B20b02b410bEc9a37AdbbC1eFBCFD8D9a5f45" as string,
+  v7AbandonedEconomyDeployTx: "0x62a8a01953eb1717bb0a86a9185e61e96532f24804e7cc22c0448de52671ca46" as string,
+  v7AbandonedEconomyDeployBlock: 75098043,
+  v7AbandonedEconomyDeployGas: 4650160,
+  v7AbandonedSeededLiquidityEth: 1,
+  v7AbandonedProposeMinterTx: "0x8aa43ae699e9a41e0cb851e9e7b51a490bbe7ae850f53ca3e38a3c3d05fcd6b3" as string,
+  v7AbandonedProposeMinterBlock: 75098047,
+  v7AbandonedMinterTimelockEndsAt: "2026-12-29T12:11:18Z" as string,
+  /** Banco ABIERTO (v0.221 con V7; v0.208 con V6):
+   *  depositar y retirar abiertos ya sobre el token nuevo;
+   *  retirar cobra 30% a tesorería con desglose visible
+   *  antes de confirmar. */
   bankDepositPausedUntilV6: false,
   bankWithdrawPausedUntilV6: false,
   withdrawFeeBps: 3_000,
@@ -290,16 +369,17 @@ export function explorerTxUrl(txHash: string): string {
   return `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`;
 }
 
-/** Contrato de cobro activo: la economía V6 sobre el token
- *  nuevo (v0.208). El V5 y la V6 abandonada son legacy. */
+/** Contrato de cobro activo: la economía V7 sobre el token
+ *  nuevo (v0.221). La V6, el V5 y la primera V7 abandonada
+ *  son legacy. */
 export function activeGoldContract(): string {
-  return GOLD_PURCHASE_CONFIG.v6EconomyAddress;
+  return GOLD_PURCHASE_CONFIG.v7EconomyAddress;
 }
 
-/** Token GGOLD activo: el nuevo (v0.208). El anterior queda
- *  como legacy pausado, convertido a migración 1:1. */
+/** Token GGOLD activo: el nuevo (v0.221). El anterior queda
+ *  como legacy: se entrega al reclamar la migración. */
 export function activeGoldToken(): string {
-  return GOLD_PURCHASE_CONFIG.v6TokenAddress;
+  return GOLD_PURCHASE_CONFIG.v7TokenAddress;
 }
 
 /** Selector de buyGold(uint8,address) del contrato V3
@@ -404,6 +484,20 @@ export const V6_SELECTORS = {
   withdrawFeeBps: "0x4082fa9b", // WITHDRAW_FEE_BPS()
 } as const;
 
+// ------------------------------------------------------------ V7
+// Selectores de la economía V7 activa (v0.221): misma
+// interfaz que la V6 (eventos idénticos) más legacyLocked /
+// totalLegacyLocked / migrationDeadline /
+// migrationSnapshotCap del reclamo entregando el legacy.
+export const V7_SELECTORS = {
+  ...V6_SELECTORS,
+  legacyLocked: "0x4f0139c8", // legacyLocked(address)
+  totalLegacyLocked: "0x75438575", // totalLegacyLocked()
+  migrationDeadline: "0x83924de0", // migrationDeadline()
+  migrationSnapshotCap: "0x4a08c73f", // migrationSnapshotCap()
+  reduceMigrationEntitlement: "0x75c28f60", // reduceMigrationEntitlement(address,uint256)
+} as const;
+
 export const GGOLD_SELECTORS = {
   balanceOf: "0x70a08231", // balanceOf(address)
   allowance: "0xdd62ed3e", // allowance(address,address)
@@ -420,7 +514,7 @@ const addressWord = (address: string): string =>
   address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
 
 /** Calldata de buyPackage(paquete, maxCostWei, referidor)
- *  del V6 activo: el tope es la cotización exacta mostrada; si el
+ *  del V7 activo: el tope es la cotización exacta mostrada; si el
  *  precio se mueve por encima, el contrato revierte y no se
  *  cobra nada. Referidor inválido o propio = sin referido. */
 export function buyPackageCalldata(
@@ -433,14 +527,14 @@ export function buyPackageCalldata(
     ? referrer
     : "0x" + "0".repeat(40);
   return (
-    V6_SELECTORS.buyPackage +
+    V7_SELECTORS.buyPackage +
     word256(BigInt(index)) +
     word256(ethAmountWei(pkg)) +
     addressWord(ref)
   );
 }
 
-/** Calldata de approve(V6, cantidad) en el token GGOLD nuevo. */
+/** Calldata de approve(V7, cantidad) en el token GGOLD nuevo. */
 export function approveCalldata(amountWei: bigint): string {
   return (
     GGOLD_SELECTORS.approve +
@@ -449,13 +543,13 @@ export function approveCalldata(amountWei: bigint): string {
   );
 }
 
-/** Calldata de burnForItem/burnForUpgrade(cantidadWei) V6. */
+/** Calldata de burnForItem/burnForUpgrade(cantidadWei) V7. */
 export function burnCalldata(
   kind: "item" | "upgrade",
   amountWei: bigint,
 ): string {
   return (
-    (kind === "item" ? V6_SELECTORS.burnForItem : V6_SELECTORS.burnForUpgrade) +
+    (kind === "item" ? V7_SELECTORS.burnForItem : V7_SELECTORS.burnForUpgrade) +
     word256(amountWei)
   );
 }
@@ -467,13 +561,25 @@ export function sellGoldCalldata(
   amountWei: bigint,
   minEthOutWei: bigint,
 ): string {
-  return V6_SELECTORS.sellGold + word256(amountWei) + word256(minEthOutWei);
+  return V7_SELECTORS.sellGold + word256(amountWei) + word256(minEthOutWei);
 }
 
-/** Calldata de claimMigration(cantidadWei): mintea solo
- *  hasta el derecho de migración registrado en cadena. */
+/** Calldata de claimMigration(cantidadWei) V7: mintea solo
+ *  hasta el derecho registrado y EXIGE entregar el legacy
+ *  equivalente (approve previo del token anterior a la V7;
+ *  el contrato hace transferFrom y lo bloquea). */
 export function claimMigrationCalldata(amountWei: bigint): string {
-  return V6_SELECTORS.claimMigration + word256(amountWei);
+  return V7_SELECTORS.claimMigration + word256(amountWei);
+}
+
+/** Calldata de approve(V7, cantidad) en el token legacy
+ *  (anterior): paso previo a claimMigration. */
+export function approveLegacyCalldata(amountWei: bigint): string {
+  return (
+    GGOLD_SELECTORS.approve +
+    addressWord(activeGoldContract()) +
+    word256(amountWei)
+  );
 }
 
 /** Oro del juego (decimal) a wei del token (18 decimales),

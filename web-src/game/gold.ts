@@ -1,5 +1,22 @@
 // Ghorzun — cliente del Banco de oro en ETH Sepolia
-// (v0.210: reclamar en la Fundición mintea de verdad en la
+// (v0.221: V7 ACTIVO con token nuevo, órdenes del usuario
+// «ya hazlo con la v7» + «Token nuevo y V7 activo ya»:
+// token GGOLD nuevo 0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF
+// bloque 75098390 + GhorzunGoldEconomyV7 ACTIVA
+// 0x62DF74d3BcF0944C3F3e4fd99b618aBa2dB66F4E bloque
+// 75098395, legacy = token anterior
+// 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3, setMinter
+// bloque 75098399 verificado, spot 0,00509, comisión de
+// retiro 3000 bps. Migración registrada para
+// 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a por sus 66,1
+// GGOLD (bloque 75098424): reclamar exige entregar el
+// legacy (approve del token anterior a la V7 +
+// claimMigration; el contrato lo bloquea). La primera V7
+// (0x143B…f45) y la economía V6 quedan legacy/abandonadas.
+// Banco abierto ya con V7: depositar (paquetes v7:<i>),
+// retirar 30% a tesorería, quemar, mint de Fundición e
+// historial sobre token/economía nuevos.
+// v0.210: reclamar en la Fundición mintea de verdad en la
 // misma petición —el servidor firma mintSmeltery con la clave
 // del operator de su variable de entorno, espera confirmación
 // y devuelve el hash; idempotente por smelteryClaimId—.
@@ -71,8 +88,9 @@ import {
   sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
-  GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG, V6_SELECTORS,
-  activeGoldContract, activeGoldToken, approveCalldata, burnCalldata,
+  GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG, V7_SELECTORS,
+  activeGoldContract, activeGoldToken, approveCalldata,
+  approveLegacyCalldata, burnCalldata,
   buyPackageCalldata, claimMigrationCalldata, ethAmountWei,
   explorerTxUrl, goldToWei, sellGoldCalldata,
   weiToGold, type GoldPackage,
@@ -314,22 +332,22 @@ const uintArg = (n: number): string => n.toString(16).padStart(64, "0");
 const addressArg = (address: string): string =>
   address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
 
-/** Paquetes y cotización exacta leídos de la V6 activa
- *  (v0.208): packages(i) da (oro, descuentoBps, activo) y
+/** Paquetes y cotización exacta leídos de la V7 activa
+ *  (v0.221): packages(i) da (oro, descuentoBps, activo) y
  *  quotePackage(i) el coste exacto en wei con el descuento de
  *  paquete grande, el reparto 60/30/10 y el precio resultante.
- *  Lanza si la lectura falla: con la V6 activa no se vende a
+ *  Lanza si la lectura falla: con la V7 activa no se vende a
  *  precios locales que podrían estar viejos. */
 export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
   const contract = activeGoldContract();
   if (!contract) return null;
   const count = Number(
-    await ethCallWord(contract, V6_SELECTORS.packageCount),
+    await ethCallWord(contract, V7_SELECTORS.packageCount),
   );
   const packages: GoldPackage[] = [];
   for (let index = 0; index < Math.min(count, 256); index++) {
     const pkgHex = await rpc<string>("eth_call", [
-      { to: contract, data: V6_SELECTORS.packages + uintArg(index) },
+      { to: contract, data: V7_SELECTORS.packages + uintArg(index) },
       "latest",
     ]);
     const pkgWords = String(pkgHex || "0x").replace(/^0x/, "");
@@ -339,7 +357,7 @@ export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
     const goldWei = pkgWord(0);
     const discountBps = Number(pkgWord(1));
     const quoteHex = await rpc<string>("eth_call", [
-      { to: contract, data: V6_SELECTORS.quotePackage + uintArg(index) },
+      { to: contract, data: V7_SELECTORS.quotePackage + uintArg(index) },
       "latest",
     ]);
     const hex = String(quoteHex || "0x").replace(/^0x/, "");
@@ -347,7 +365,7 @@ export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
       BigInt("0x" + (hex.slice(i * 64, i * 64 + 64) || "0"));
     const costWei = word(1);
     packages.push({
-      id: `v6:${index}`,
+      id: `v7:${index}`,
       gold: weiToGold(goldWei),
       eth: Number(costWei) / 1e18,
       // Bonus equivalente del descuento: 909 bps ≈ +10% de oro,
@@ -367,7 +385,7 @@ export async function fetchContractPackages(): Promise<GoldPackage[] | null> {
   return packages;
 }
 
-/** Estado real de la economía V6 activa en cadena (v0.208). */
+/** Estado real de la economía V7 activa en cadena (v0.221). */
 export interface EconomyChainState {
   spotEthPerGold: number;
   reserveEth: number;
@@ -384,11 +402,11 @@ export interface EconomyChainState {
   burned: number;
   sold: number;
   splitBps: [number, number, number];
-  /** GGOLD nuevo del jugador y allowance a la V6 (oro decimal). */
+  /** GGOLD nuevo del jugador y allowance a la V7 (oro decimal). */
   playerGgold: number;
   playerAllowance: number;
-  /** GGOLD del token anterior (legacy pausado, ya convertido
-   *  a derecho de migración 1:1 sin doble derecho). */
+  /** GGOLD del token anterior (legacy: se entrega al
+   *  reclamar la migración en la V7). */
   playerLegacyGgold: number;
   /** Derecho de migración registrado EN CADENA y reclamado. */
   migrationEntitlementOnChain: number;
@@ -404,9 +422,9 @@ export interface EconomyChainState {
 export async function fetchEconomyChainState(
   walletAddress: string,
 ): Promise<EconomyChainState> {
-  const v5 = GOLD_PURCHASE_CONFIG.v6EconomyAddress;
-  const token = GOLD_PURCHASE_CONFIG.v6TokenAddress;
-  const legacyToken = GOLD_PURCHASE_CONFIG.v5TokenAddress;
+  const v5 = GOLD_PURCHASE_CONFIG.v7EconomyAddress;
+  const token = GOLD_PURCHASE_CONFIG.v7TokenAddress;
+  const legacyToken = GOLD_PURCHASE_CONFIG.v7LegacyTokenAddress;
   const read = (to: string, data: string) => ethCallWord(to, data);
   const zero = Promise.resolve(0n);
   const [
@@ -417,24 +435,24 @@ export async function fetchEconomyChainState(
     playerLegacyGgold, migEntitlement, migClaimed, migRegistered,
     contractEthHex,
   ] = await Promise.all([
-    read(v5, V6_SELECTORS.spotPriceWei),
-    read(v5, V6_SELECTORS.pricingReserveEth),
-    read(v5, V6_SELECTORS.pricingReserveGold),
+    read(v5, V7_SELECTORS.spotPriceWei),
+    read(v5, V7_SELECTORS.pricingReserveEth),
+    read(v5, V7_SELECTORS.pricingReserveGold),
     read(token, GGOLD_SELECTORS.totalSupply),
     read(token, GGOLD_SELECTORS.maxSupply),
     read(token, GGOLD_SELECTORS.totalMinted),
     read(token, GGOLD_SELECTORS.totalBurned),
-    read(v5, V6_SELECTORS.liquidityAccumulatedEth),
-    read(v5, V6_SELECTORS.totalPackageGoldMinted),
-    read(v5, V6_SELECTORS.totalSmelteryGoldMinted),
-    read(v5, V6_SELECTORS.totalEarnedGoldMinted),
-    read(v5, V6_SELECTORS.totalMigrationGoldMinted),
-    read(v5, V6_SELECTORS.totalGoldBurned),
-    read(v5, V6_SELECTORS.totalGoldSold),
-    read(v5, V6_SELECTORS.coverageBps),
-    read(v5, V6_SELECTORS.liquidityBps),
-    read(v5, V6_SELECTORS.treasuryBps),
-    read(v5, V6_SELECTORS.founderBps),
+    read(v5, V7_SELECTORS.liquidityAccumulatedEth),
+    read(v5, V7_SELECTORS.totalPackageGoldMinted),
+    read(v5, V7_SELECTORS.totalSmelteryGoldMinted),
+    read(v5, V7_SELECTORS.totalEarnedGoldMinted),
+    read(v5, V7_SELECTORS.totalMigrationGoldMinted),
+    read(v5, V7_SELECTORS.totalGoldBurned),
+    read(v5, V7_SELECTORS.totalGoldSold),
+    read(v5, V7_SELECTORS.coverageBps),
+    read(v5, V7_SELECTORS.liquidityBps),
+    read(v5, V7_SELECTORS.treasuryBps),
+    read(v5, V7_SELECTORS.founderBps),
     walletAddress
       ? read(token, GGOLD_SELECTORS.balanceOf + addressArg(walletAddress))
       : zero,
@@ -453,13 +471,13 @@ export async function fetchEconomyChainState(
         ).catch(() => 0n)
       : zero,
     walletAddress
-      ? read(v5, V6_SELECTORS.migrationEntitlement + addressArg(walletAddress))
+      ? read(v5, V7_SELECTORS.migrationEntitlement + addressArg(walletAddress))
       : zero,
     walletAddress
-      ? read(v5, V6_SELECTORS.migrationClaimed + addressArg(walletAddress))
+      ? read(v5, V7_SELECTORS.migrationClaimed + addressArg(walletAddress))
       : zero,
     walletAddress
-      ? read(v5, V6_SELECTORS.migrationRegistered + addressArg(walletAddress))
+      ? read(v5, V7_SELECTORS.migrationRegistered + addressArg(walletAddress))
       : zero,
     rpc<string>("eth_getBalance", [v5, "latest"]).catch(() => "0x0"),
   ]);
@@ -500,19 +518,19 @@ export async function fetchGgoldBalance(
   walletAddress: string,
 ): Promise<number> {
   const wei = await ethCallWord(
-    GOLD_PURCHASE_CONFIG.v6TokenAddress,
+    GOLD_PURCHASE_CONFIG.v7TokenAddress,
     GGOLD_SELECTORS.balanceOf + addressArg(walletAddress),
   );
   return weiToGold(wei);
 }
 
-/** Cotización neta exacta de retiro de la V6 (quoteSell):
+/** Cotización neta exacta de retiro de la V7 (quoteSell):
  *  ETH que recibiría el jugador ahora por quemar
  *  `goldAmount`, ya cobrado el 30% a tesorería. */
 export async function quoteSellGold(goldAmount: number): Promise<number> {
   const wei = await ethCallWord(
-    GOLD_PURCHASE_CONFIG.v6EconomyAddress,
-    V6_SELECTORS.quoteSell + goldToWei(goldAmount).toString(16).padStart(64, "0"),
+    GOLD_PURCHASE_CONFIG.v7EconomyAddress,
+    V7_SELECTORS.quoteSell + goldToWei(goldAmount).toString(16).padStart(64, "0"),
   );
   return Number(wei) / 1e18;
 }
@@ -526,17 +544,17 @@ export interface WithdrawQuoteOnChain {
   netEth: number;
 }
 
-/** Desglose exacto de retiro de la V6 (quoteSellDetailed,
- *  v0.208): bruto, comisión del 30% a tesorería y neto,
+/** Desglose exacto de retiro de la V7 (quoteSellDetailed,
+ *  v0.221): bruto, comisión del 30% a tesorería y neto,
  *  leídos de la cadena para mostrarlos antes de confirmar. */
 export async function quoteSellDetailedGold(
   goldAmount: number,
 ): Promise<WithdrawQuoteOnChain> {
   const hex = await rpc<string>("eth_call", [
     {
-      to: GOLD_PURCHASE_CONFIG.v6EconomyAddress,
+      to: GOLD_PURCHASE_CONFIG.v7EconomyAddress,
       data:
-        V6_SELECTORS.quoteSellDetailed +
+        V7_SELECTORS.quoteSellDetailed +
         goldToWei(goldAmount).toString(16).padStart(64, "0"),
     },
     "latest",
@@ -559,8 +577,8 @@ async function signEconomyTx(to: string, data: string): Promise<string> {
   }
 }
 
-/** Aprueba el gasto exacto a la V6 si falta allowance. */
-async function ensureV6Allowance(
+/** Aprueba el gasto exacto a la V7 si falta allowance. */
+async function ensureV7Allowance(
   amountWei: bigint,
   walletAddress: string,
 ): Promise<void> {
@@ -577,7 +595,7 @@ async function ensureV6Allowance(
   }
 }
 
-/** Retira GGOLD nuevo al pool V6 (v0.208): approve exacto
+/** Retira GGOLD nuevo al pool V7 (v0.221): approve exacto
  *  si falta allowance y sellGold con minNetOut = neto exacto
  *  de quoteSellDetailed leído ahora (30% a tesorería; si el
  *  precio se mueve, revierte y no se quema nada). Devuelve
@@ -592,7 +610,7 @@ export async function sellGoldOnChain(
   const quote = await quoteSellDetailedGold(goldAmount);
   const minNetOutWei = BigInt(Math.round(quote.netEth * 1e18));
   if (minNetOutWei <= 0n) throw new Error("bad_sell_quote");
-  await ensureV6Allowance(amountWei, walletAddress);
+  await ensureV7Allowance(amountWei, walletAddress);
   const hash = await signEconomyTx(
     activeGoldContract(),
     sellGoldCalldata(amountWei, minNetOutWei),
@@ -603,19 +621,37 @@ export async function sellGoldOnChain(
   };
 }
 
-/** Reclama migración 1:1 registrada EN CADENA en la V6
- *  nueva (v0.208, p. ej. los 319,1 del jugador):
- *  claimMigration mintea solo hasta el derecho registrado,
- *  ni un wei más. Devuelve el hash. */
+/** Reclama migración 1:1 registrada EN CADENA en la V7
+ *  (v0.221, p. ej. los 66,1 del jugador): reclamar EXIGE
+ *  entregar el legacy equivalente — approve exacto del
+ *  token anterior a la V7 si falta allowance y
+ *  claimMigration, que hace transferFrom y bloquea el
+ *  legacy para siempre mientras mintea el nuevo solo hasta
+ *  el derecho registrado, ni un wei más. Devuelve el hash
+ *  del claim. */
 export async function claimMigrationOnChain(
   goldAmount: number,
+  walletAddress: string,
 ): Promise<string> {
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_claim_amount");
+  const legacyToken = GOLD_PURCHASE_CONFIG.v7LegacyTokenAddress;
+  const allowance = await ethCallWord(
+    legacyToken,
+    GGOLD_SELECTORS.allowance +
+      addressArg(walletAddress) +
+      addressArg(activeGoldContract()),
+  );
+  if (allowance < amountWei) {
+    const approveHash = await signEconomyTx(
+      legacyToken, approveLegacyCalldata(amountWei),
+    );
+    await waitForReceipt(approveHash, 120_000, 1);
+  }
   return signEconomyTx(activeGoldContract(), claimMigrationCalldata(amountWei));
 }
 
-/** Quema en cadena sobre el token nuevo (v0.208 V6; v0.186 también de una vez al
+/** Quema en cadena sobre el token nuevo (v0.221 V7; v0.186 también de una vez al
  *  comprar): approve exacto si falta allowance y
  *  burnForItem/burnForUpgrade. Devuelve el hash de la quema;
  *  el llamador espera el recibo y lo registra en el servidor
@@ -627,11 +663,11 @@ export async function burnGoldOnChain(
 ): Promise<string> {
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_burn_amount");
-  await ensureV6Allowance(amountWei, walletAddress);
+  await ensureV7Allowance(amountWei, walletAddress);
   return signEconomyTx(activeGoldContract(), burnCalldata(kind, amountWei));
 }
 
-/** Firma buyPackage en la V6 activa (v0.208): mintea el
+/** Firma buyPackage en la V7 activa (v0.221): mintea el
  *  oro al comprador con descuento de paquete grande y reparte
  *  60/30/10 (5% al referidor desde tesorería). maxCostWei es
  *  la cotización exacta mostrada. Devuelve el hash. */
@@ -833,37 +869,6 @@ export async function verifyEconomyTx(
     ...(opts?.legacyBurn ? { legacyBurn: true } : {}),
   });
   return parseEconomy(data.economy);
-}
-
-/** Quema GGOLD legacy en la economía V5 (v0.220): paso
- *  obligatorio antes de reclamar la migración en el Banco,
- *  para que el mismo oro no se reclame nuevo y se venda
- *  viejo. Approve exacto al contrato V5 + burnForItem.
- *  Devuelve el hash; el llamador espera el recibo y registra
- *  la quema en el servidor como consumo legacy verificado. */
-export async function burnLegacyGoldOnChain(
-  goldAmount: number,
-  walletAddress: string,
-): Promise<string> {
-  const amountWei = goldToWei(goldAmount);
-  if (amountWei <= 0n) throw new Error("bad_burn_amount");
-  const legacyToken = GOLD_PURCHASE_CONFIG.v5TokenAddress;
-  const legacyEconomy = GOLD_PURCHASE_CONFIG.v5EconomyAddress;
-  const allowance = await ethCallWord(
-    legacyToken,
-    GGOLD_SELECTORS.allowance +
-      addressArg(walletAddress) +
-      addressArg(legacyEconomy),
-  );
-  if (allowance < amountWei) {
-    const approveData =
-      GGOLD_SELECTORS.approve +
-      addressArg(legacyEconomy) +
-      amountWei.toString(16).padStart(64, "0");
-    const approveHash = await signEconomyTx(legacyToken, approveData);
-    await waitForReceipt(approveHash, 120_000, 1);
-  }
-  return signEconomyTx(legacyEconomy, burnCalldata("item", amountWei));
 }
 
 // ------------------------------------------------- intención de quema
@@ -1179,13 +1184,13 @@ export async function syncGoldBalance(args: {
 }
 
 // ------------------------------------------------------------ Banco
-// Historial del Banco (v0.196; v0.208 sobre el token
-// nuevo): transacciones reales leídas de la cadena
+// Historial del Banco (v0.196; v0.221 sobre el token
+// nuevo V7): transacciones reales leídas de la cadena
 // (eth_getLogs por tramos, el RPC público limita el rango)
-// de la economía V6 activa —depósitos, gastos (quema por
+// de la economía V7 activa —depósitos, gastos (quema por
 // ítems/mejoras/mantenimiento/robo), retiros con su 30% y
-// reclamo de migración— más las de la economía anterior
-// legacy para no perder el historial previo. Las compras
+// reclamo de migración— más las de las economías anteriores
+// legacy (V6 y V5) para no perder el historial previo. Las compras
 // antiguas anteriores vienen del servidor y se fusionan en
 // la UI deduplicando por hash.
 
@@ -1200,8 +1205,8 @@ export interface BankTransaction {
   /** ETH pagado (compra) o neto recibido (retiro); null en gastos. */
   eth: number | null;
   /** Retiro: cotización bruta y comisión a tesorería (ETH).
-   *  En retiros V5 históricos la comisión real fue 1%; en V6
-   *  será 30% y el evento la trae explícita. */
+   *  En retiros V5 históricos la comisión real fue 1%; en
+   *  V6/V7 es 30% y el evento la trae explícita. */
   grossEth?: number | null;
   feeEth?: number | null;
   txHash: string;
@@ -1217,18 +1222,19 @@ const BANK_TOPICS: Record<string, BankTxKind> = {
   // GoldSold(address,uint256,uint256,uint256) V5 (comisión 1%)
   "0x90e95ce8f311b71e262a84727f7d03aea76594213202e4c1d47d281f001db71a": "retiro",
   // GoldSold(address,uint256,uint256,uint256,uint256,uint256)
-  // V6: bruto, comisión 30% a tesorería y neto explícitos.
+  // V6/V7: bruto, comisión 30% a tesorería y neto explícitos.
   "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2": "retiro",
   // GoldBurnedForItem(address,uint256)
   "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928": "gasto_item",
   // GoldBurnedForUpgrade(address,uint256)
   "0x477fe202426d048cf4f1aabd9a49a4a35b9ca16eb78675ede09409002e0c339d": "gasto_mejora",
   // MigrationClaimed(address,uint256,uint256): reclamo de la
-  // migración 1:1 en el token nuevo (v0.208).
+  // migración 1:1 en el token nuevo (v0.221 V7 entregando el
+  // legacy; v0.208 V6).
   "0xdc119af32a8db82f48d6cf3d8347399c4253fb47b8313c43afd4af6243b4a54c": "migracion",
   // SmelteryGoldMinted(address,uint256,uint256,uint256): mint
   // de la Fundición al reclamar (v0.210), firmado por el
-  // operator en la economía V6 activa.
+  // operator en la economía activa (V7 desde v0.221).
   "0x57d2340f8ce345f35336c52d6d8171c4d91d678ecaec46faf1ccbb5fa1ee0c00": "fundicion",
   // GoldBurnedForUpkeep / GoldBurnedForSteal(address,uint256)
   "0x4c32dfcd5a149658cf4cce2cf786b22c38c2df730cff9c890c6a218f1ccd9bdd": "gasto_otro",
@@ -1272,9 +1278,9 @@ async function bankLogsRange(
   }
 }
 
-/** Todas las transacciones del Banco de esta wallet: la V6
- *  activa sobre el token nuevo más la economía anterior
- *  legacy, de la más reciente a la más antigua. */
+/** Todas las transacciones del Banco de esta wallet: la V7
+ *  activa sobre el token nuevo más las economías anteriores
+ *  legacy (V6 y V5), de la más reciente a la más antigua. */
 export async function fetchBankTransactions(
   walletAddress: string,
 ): Promise<BankTransaction[]> {
@@ -1284,9 +1290,10 @@ export async function fetchBankTransactions(
   const latestHex = await rpc<string>("eth_blockNumber", []);
   const latest = Number(BigInt(latestHex || "0x0"));
   const CHUNK = 45_000;
-  // V6 activa (token nuevo) + economía anterior legacy: el
-  // historial no se pierde al cambiar de token.
+  // V7 activa (token nuevo) + economías anteriores legacy
+  // (V6 y V5): el historial no se pierde al cambiar de token.
   const sources: [string, number][] = [
+    [GOLD_PURCHASE_CONFIG.v7EconomyAddress, GOLD_PURCHASE_CONFIG.v7EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v6EconomyAddress, GOLD_PURCHASE_CONFIG.v6EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v5EconomyAddress, GOLD_PURCHASE_CONFIG.v5EconomyDeployBlock],
   ];
@@ -1311,7 +1318,7 @@ export async function fetchBankTransactions(
     const word = (i: number) =>
       BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
     const topic = (log.topics?.[0] ?? "").toLowerCase();
-    const isV6Sell =
+    const isV6Sell = // V6/V7: mismo evento con desglose 30%
       topic ===
       "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2";
     const netEth = kind === "retiro"
