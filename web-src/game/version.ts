@@ -415,7 +415,23 @@
 // Es normal: +0,001 => 0.244, anuncio 24 h exacto
 // «v0.244 — Restauración de partida» / «Progreso recuperado
 // para cuentas afectadas.»
-export const GAME_VERSION = "0.244";
+// La ronda de carga por wallet corregida (2026-12-22, capturas
+// del usuario: seguía nivel 1 tras la restauración): había DOS
+// filas para la misma wallet —la restaurada nivel 26 con clave
+// checksum y una fresca nivel 1 en minúsculas que el cliente
+// recreaba y cargaba— y la constante de restauración en
+// checksum nunca igualaba la wallet normalizada. Wallet en
+// minúsculas en TODO (cliente, /api/save, gold, referrals,
+// social y clave local); /api/save busca case-insensitive,
+// elige la fila con progreso entre duplicadas, rechaza guardar
+// fresh sobre progreso en cualquier caso y al guardar renombra
+// la clave a minúsculas borrando la duplicada; al cargar, la
+// partida con progreso de la BD gana siempre a la local fresca
+// y el autoguardado no sube nada hasta resolver la carga de la
+// BD. Es normal: +0,001 => 0.245, anuncio 24 h exacto
+// «v0.245 — Carga por wallet corregida» / «Tu progreso de la
+// BD manda sobre el guardado local.»
+export const GAME_VERSION = "0.245";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

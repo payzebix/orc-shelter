@@ -306,7 +306,7 @@ const GOLD_CONFIG = {
   setMinterV6Tx: "0x59dbe6d66e2d8297a9e4ad635c3d4937dc3c76c10a6617435cb364ae2bb7b9c3",
   setMinterV6Block: 74976448,
   v6MinterActivated: true,
-  v6MigrationWallet: "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a",
+  v6MigrationWallet: "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a",
   v6MigrationGold: 319.1,
   v6MigrationRegisterTx: "0x9df8179946d6972976621e2f782229dcf9a5995b5a20b3ea009607b96ef43b19",
   v6MigrationRegisterBlock: 74976457,
@@ -345,7 +345,7 @@ const GOLD_CONFIG = {
   setMinterV7Tx: "0x763529359ff073f9446a3733e35cbda7e68e587cd315e5a86581ee60113dd4ea",
   setMinterV7Block: 75098399,
   v7MinterActivated: true,
-  v7MigrationWallet: "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a",
+  v7MigrationWallet: "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a",
   v7MigrationGold: 66.1,
   v7MigrationRegisterTx: "0xe87724e19fb0d10ee364768e3dfcdd7e66103b4b7ffac4cbeec6f20187de6124",
   v7MigrationRegisterBlock: 75098424,
@@ -401,7 +401,7 @@ const GOLD_CONFIG = {
   bankSpotPriceEthPerGold: 0.00509,
   bankPricingReserveEth: 502.718,
   bankPricingReserveGold: 98691,
-  bankMigrationWallet: "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a",
+  bankMigrationWallet: "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a",
   bankMigrationGold: 16,
   bankMigrationRegisterTx: "0xb7faf2adb35c4c5922b8a775ca2aa5bd3943144d83443acca4053c493d30b577",
   bankMigrationRegisterBlock: 75137482,
@@ -2505,6 +2505,18 @@ function normalizeDb(db) {
     "globalCaps", "rateLimits", "smelteryClaims",
   ]) {
     db[key] = db[key] && typeof db[key] === "object" ? db[key] : {};
+  }
+  // v0.245: claves de wallet siempre en minúsculas. Una clave
+  // checksum heredada se renombra; si ya existe la de
+  // minúsculas (la que crea la sesión) manda esa y la otra se
+  // descarta para no duplicar saldos.
+  for (const map of [db.balances, db.sessionEpochs]) {
+    for (const key of Object.keys(map)) {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(key) || key === key.toLowerCase())
+        continue;
+      if (!(key.toLowerCase() in map)) map[key.toLowerCase()] = map[key];
+      delete map[key];
+    }
   }
   return db;
 }

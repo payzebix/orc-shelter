@@ -770,11 +770,29 @@ async function supabaseGet(cfg, path) {
  *  null si aún no existe. Lanza con err.missing si las tablas
  *  aún no existen. */
 async function supabaseUserRow(cfg, userId) {
+  // v0.245: búsqueda sin importar mayúsculas; si la fila quedó
+  // con clave checksum se renombra a minúsculas (si no existe
+  // ya la de minúsculas) para que el RPC la encuentre.
+  const key = String(userId).toLowerCase();
   const rows = await supabaseGet(
     cfg,
-    `ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id,created_at,referred_by`,
+    `ghorzun_users?user_id=ilike.${encodeURIComponent(key)}&select=user_id,created_at,referred_by`,
   );
-  return rows[0] || null;
+  const exact = rows.find((r) => r.user_id === key);
+  if (exact) return exact;
+  const other = rows.find(
+    (r) => String(r.user_id || "").toLowerCase() === key);
+  if (!other) return null;
+  try {
+    await supabaseWrite(
+      cfg, "PATCH",
+      `ghorzun_users?user_id=eq.${encodeURIComponent(other.user_id)}`,
+      { user_id: key },
+    );
+    return { ...other, user_id: key };
+  } catch {
+    return other;
+  }
 }
 
 /** Escritura PostgREST (POST/PATCH/DELETE) para la migración
@@ -937,7 +955,7 @@ async function supabaseAction(userId, action, body) {
       try {
         const rows = await supabaseGet(
           cfg,
-          `ghorzun_users?user_id=eq.${encodeURIComponent(userId)}&select=gold_reported,gold_reported_at`,
+          `ghorzun_users?user_id=ilike.${encodeURIComponent(userId)}&select=gold_reported,gold_reported_at`,
         );
         const r = rows[0];
         const total = Number(body.goldGeneratedTotal);
@@ -1128,6 +1146,21 @@ function normalizeDb(db) {
     "sessionRevocations", "sessionEpochs", "rateLimits", "sessionFirstSeen",
   ]) {
     db[key] = db[key] && typeof db[key] === "object" ? db[key] : {};
+  }
+  // v0.245: claves de wallet siempre en minúsculas (renombra
+  // una checksum heredada; si ya existe la de minúsculas manda
+  // esa). El referredBy guardado también se normaliza.
+  for (const map of [db.users, db.sessionEpochs, db.sessionFirstSeen]) {
+    for (const key of Object.keys(map)) {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(key) || key === key.toLowerCase())
+        continue;
+      if (!(key.toLowerCase() in map)) map[key.toLowerCase()] = map[key];
+      delete map[key];
+    }
+  }
+  for (const user of Object.values(db.users)) {
+    if (user && typeof user.referredBy === "string")
+      user.referredBy = user.referredBy.toLowerCase();
   }
   return db;
 }

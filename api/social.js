@@ -48,6 +48,32 @@ function normalizeDb(db) {
       if (db[k] && typeof db[k] === "object") out[k] = db[k];
     }
   }
+  // v0.245: wallets siempre en minúsculas (miembros, vendedor/
+  // comprador de anuncios, reclamos y fundador de clan); una
+  // clave checksum heredada se renombra y si ya existe la de
+  // minúsculas manda esa.
+  const lowerWallet = (v) =>
+    typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v)
+      ? v.toLowerCase() : v;
+  for (const map of [out.members, out.sessionEpochs, out.sessionFirstSeen]) {
+    for (const key of Object.keys(map)) {
+      const lower = lowerWallet(key);
+      if (lower === key) continue;
+      if (!(lower in map)) map[lower] = map[key];
+      delete map[key];
+    }
+  }
+  for (const listing of Object.values(out.listings)) {
+    if (!listing) continue;
+    listing.seller = lowerWallet(listing.seller);
+    if (listing.buyer) listing.buyer = lowerWallet(listing.buyer);
+  }
+  for (const claim of Object.values(out.claims)) {
+    if (claim) claim.userId = lowerWallet(claim.userId);
+  }
+  for (const clan of Object.values(out.clans)) {
+    if (clan) clan.founder = lowerWallet(clan.founder);
+  }
   return out;
 }
 function maskedId(userId) {

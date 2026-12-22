@@ -197,7 +197,10 @@ function saveSession(session: WalletSession | null) {
 /** Dirección de la sesión actual, para ligar el reclamo
  *  legacy a esta wallet y no a otra del mismo navegador. */
 export function currentWalletAddress(): string {
-  return currentSession?.address ?? storedWalletSession()?.address ?? "";
+  // v0.245: la wallet es SIEMPRE minúsculas en todo el cliente
+  // (clave local, BD, gold, referrals, social).
+  return (currentSession?.address ??
+    storedWalletSession()?.address ?? "").toLowerCase();
 }
 
 /** Token de sesión para los backends propios, o null. */

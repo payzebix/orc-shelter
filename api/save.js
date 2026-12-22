@@ -20,6 +20,12 @@
 // persiste; con progreso real nunca se repite. Ningún otro
 // jugador se toca. La misma partida la genera
 // restore244.ts / restore-0x8981.ts (script contra Supabase).
+// v0.245: la wallet va en minúsculas en todo y la búsqueda es
+// case-insensitive (ilike): si existen dos filas de la misma
+// wallet en distinto caso (la restaurada checksum nivel 26 y
+// una fresca en minúsculas nivel 1), carga la de progreso, un
+// autoguardado fresh se rechaza y al guardar la clave queda en
+// minúsculas borrando la duplicada.
 // Protección v0.243: una partida vacía recién creada NUNCA
 // pisa una guardada con progreso (409 fresh_overwrite_blocked
 // con la partida buena para recuperarla); guardar sin cambios
@@ -324,8 +330,12 @@ function wouldOverwriteProgress(existing, incoming) {
 // ------------------------------------------------------------------
 // Restauración v0.244 (solo 0x8981…5a0a, una sola vez)
 // ------------------------------------------------------------------
+// v0.245: SIEMPRE en minúsculas. La constante en checksum
+// nunca igualaba la wallet normalizada de la sesión y la
+// restauración no se aplicaba; la fila restaurada además se
+// insertó con clave checksum y la búsqueda exacta no la veía.
 const RESTORE_244_WALLET =
-  "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a";
+  "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a";
 // Partida generada por restore244.ts (determinista); las
 // marcas de tiempo se refrescan al aplicarla.
 const RESTORE_244_STATE = "{\"version\":1,\"resources\":{\"comida\":850,\"agua\":850,\"energia\":800,\"oro\":16,\"hierro\":4000,\"minerales\":850},\"cells\":[{\"type\":\"cocina\",\"level\":5,\"invested\":550,\"hp\":460,\"investedGold\":10},{\"type\":\"destileria\",\"level\":5,\"invested\":550,\"hp\":460,\"investedGold\":10},{\"type\":\"generador\",\"level\":5,\"invested\":660,\"hp\":460,\"investedGold\":12},{\"type\":\"dormitorio\",\"level\":5,\"invested\":495,\"hp\":460,\"investedGold\":9},{\"type\":\"taller\",\"level\":5,\"invested\":825,\"hp\":460,\"investedGold\":15},{\"type\":\"radio\",\"level\":4,\"invested\":880,\"hp\":340},{\"type\":\"granja\",\"level\":5,\"invested\":440,\"hp\":460,\"investedGold\":8},{\"type\":\"mina\",\"level\":5,\"invested\":1375,\"hp\":460,\"investedGold\":25},{\"type\":\"entrenamiento\",\"level\":4,\"invested\":660,\"hp\":340},{\"type\":\"forja\",\"level\":5,\"invested\":935,\"hp\":460,\"investedGold\":17},{\"type\":\"biblioteca\",\"level\":4,\"invested\":660,\"hp\":340},{\"type\":\"enfermeria\",\"level\":5,\"invested\":880,\"hp\":460,\"investedGold\":16},{\"type\":\"almacen\",\"level\":5,\"invested\":385,\"hp\":460,\"investedGold\":7},{\"type\":\"dormitorio\",\"level\":5,\"invested\":495,\"hp\":460,\"investedGold\":9},{\"type\":\"cocina\",\"level\":4,\"invested\":440,\"hp\":340},{\"type\":\"destileria\",\"level\":4,\"invested\":440,\"hp\":340},{\"type\":\"generador\",\"level\":4,\"invested\":528,\"hp\":340},{\"type\":\"dormitorio\",\"level\":5,\"invested\":495,\"hp\":460,\"investedGold\":9},{\"type\":\"almacen\",\"level\":5,\"invested\":385,\"hp\":460,\"investedGold\":7},{\"type\":\"fundicion\",\"level\":5,\"invested\":2200,\"hp\":460,\"investedGold\":120},{\"type\":\"estar\",\"level\":3,\"invested\":363,\"hp\":240},{\"type\":\"torre\",\"level\":3,\"invested\":462,\"hp\":240},{\"type\":\"armeria\",\"level\":3,\"invested\":594,\"hp\":240},{\"type\":\"invernadero\",\"level\":3,\"invested\":429,\"hp\":240},{\"type\":\"laboratorio\",\"level\":3,\"invested\":660,\"hp\":240},{\"type\":\"tesoreria\",\"level\":3,\"invested\":726,\"hp\":240},{\"type\":\"ascensor\",\"level\":3,\"invested\":627,\"hp\":240},{\"type\":\"cerveceria\",\"level\":3,\"invested\":462,\"hp\":240},{\"type\":\"guarderia\",\"level\":2,\"invested\":352,\"hp\":160},{\"type\":\"templo\",\"level\":2,\"invested\":374,\"hp\":160},{\"type\":\"prision\",\"level\":2,\"invested\":330,\"hp\":160},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],\"orcs\":[{\"id\":1,\"name\":\"Ghorza\",\"level\":32,\"xp\":730,\"health\":348,\"maxHealth\":348,\"happiness\":91,\"stats\":{\"FUE\":6,\"AGI\":18,\"INT\":6,\"CAR\":11,\"SUE\":5,\"EFI\":8},\"room\":0,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":0,\"hair\":0,\"train\":0,\"fatigue\":2,\"sleepiness\":21,\"workProgress\":0.7164500276558101},{\"id\":2,\"name\":\"Brakk\",\"level\":30,\"xp\":1269,\"health\":332,\"maxHealth\":332,\"happiness\":89,\"stats\":{\"FUE\":5,\"AGI\":18,\"INT\":11,\"CAR\":6,\"SUE\":8,\"EFI\":2},\"room\":0,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":1,\"hair\":1,\"train\":0,\"fatigue\":2,\"sleepiness\":7,\"workProgress\":0.6194760897196829},{\"id\":3,\"name\":\"Urzog\",\"level\":29,\"xp\":551,\"health\":324,\"maxHealth\":324,\"happiness\":88,\"stats\":{\"FUE\":6,\"AGI\":18,\"INT\":6,\"CAR\":8,\"SUE\":5,\"EFI\":3},\"room\":0,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":2,\"hair\":2,\"train\":0,\"fatigue\":16,\"sleepiness\":28,\"workProgress\":0.30494887894019485},{\"id\":4,\"name\":\"Mokna\",\"level\":28,\"xp\":1525,\"health\":316,\"maxHealth\":316,\"happiness\":94,\"stats\":{\"FUE\":11,\"AGI\":18,\"INT\":7,\"CAR\":9,\"SUE\":5,\"EFI\":6},\"room\":0,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":0,\"hair\":3,\"train\":0,\"fatigue\":16,\"sleepiness\":24,\"workProgress\":0.21812153537757695},{\"id\":5,\"name\":\"Thokk\",\"level\":12,\"xp\":379,\"health\":188,\"maxHealth\":188,\"happiness\":85,\"stats\":{\"FUE\":6,\"AGI\":5,\"INT\":14,\"CAR\":9,\"SUE\":5,\"EFI\":2},\"room\":1,\"equip\":{},\"skin\":1,\"hair\":0,\"train\":0,\"fatigue\":1,\"sleepiness\":1,\"workProgress\":0.44070534291677177},{\"id\":6,\"name\":\"Zarga\",\"level\":18,\"xp\":393,\"health\":236,\"maxHealth\":236,\"happiness\":94,\"stats\":{\"FUE\":9,\"AGI\":7,\"INT\":17,\"CAR\":11,\"SUE\":6,\"EFI\":2},\"room\":1,\"equip\":{\"INT\":\"cetro_arcano\"},\"skin\":2,\"hair\":1,\"train\":0,\"fatigue\":19,\"sleepiness\":26,\"workProgress\":0.09432085463777184},{\"id\":7,\"name\":\"Grubnak\",\"level\":13,\"xp\":343,\"health\":196,\"maxHealth\":196,\"happiness\":83,\"stats\":{\"FUE\":6,\"AGI\":6,\"INT\":12,\"CAR\":11,\"SUE\":6,\"EFI\":9},\"room\":1,\"equip\":{},\"skin\":0,\"hair\":2,\"train\":0,\"fatigue\":3,\"sleepiness\":20,\"workProgress\":0.591848147334531},{\"id\":8,\"name\":\"Shagra\",\"level\":24,\"xp\":1245,\"health\":284,\"maxHealth\":284,\"happiness\":92,\"stats\":{\"FUE\":6,\"AGI\":11,\"INT\":18,\"CAR\":11,\"SUE\":5,\"EFI\":9},\"room\":1,\"equip\":{\"INT\":\"cetro_arcano\"},\"skin\":1,\"hair\":3,\"train\":0,\"fatigue\":11,\"sleepiness\":29,\"workProgress\":0.3125793649815023},{\"id\":9,\"name\":\"Durotan\",\"level\":12,\"xp\":463,\"health\":188,\"maxHealth\":188,\"happiness\":87,\"stats\":{\"FUE\":14,\"AGI\":5,\"INT\":11,\"CAR\":6,\"SUE\":8,\"EFI\":8},\"room\":2,\"equip\":{},\"skin\":2,\"hair\":0,\"train\":0,\"fatigue\":23,\"sleepiness\":3,\"workProgress\":0.07211811258457601},{\"id\":10,\"name\":\"Morgra\",\"level\":18,\"xp\":606,\"health\":236,\"maxHealth\":236,\"happiness\":93,\"stats\":{\"FUE\":16,\"AGI\":11,\"INT\":7,\"CAR\":11,\"SUE\":8,\"EFI\":2},\"room\":2,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":0,\"hair\":1,\"train\":0,\"fatigue\":20,\"sleepiness\":18,\"workProgress\":0.2286868104711175},{\"id\":11,\"name\":\"Karguk\",\"level\":19,\"xp\":952,\"health\":244,\"maxHealth\":244,\"happiness\":82,\"stats\":{\"FUE\":14,\"AGI\":10,\"INT\":11,\"CAR\":9,\"SUE\":9,\"EFI\":6},\"room\":2,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":1,\"hair\":2,\"train\":0,\"fatigue\":12,\"sleepiness\":21,\"workProgress\":0.28753195446915925},{\"id\":12,\"name\":\"Yubba\",\"level\":25,\"xp\":950,\"health\":292,\"maxHealth\":292,\"happiness\":93,\"stats\":{\"FUE\":18,\"AGI\":7,\"INT\":8,\"CAR\":9,\"SUE\":6,\"EFI\":2},\"room\":2,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":2,\"hair\":3,\"train\":0,\"fatigue\":9,\"sleepiness\":2,\"workProgress\":0.6672411162871867},{\"id\":13,\"name\":\"Snaga\",\"level\":15,\"xp\":377,\"health\":212,\"maxHealth\":212,\"happiness\":86,\"stats\":{\"FUE\":7,\"AGI\":6,\"INT\":14,\"CAR\":10,\"SUE\":10,\"EFI\":3},\"room\":4,\"equip\":{},\"skin\":0,\"hair\":0,\"train\":0,\"fatigue\":9,\"sleepiness\":4,\"workProgress\":0.6419774047099054},{\"id\":14,\"name\":\"Ruknar\",\"level\":12,\"xp\":257,\"health\":188,\"maxHealth\":188,\"happiness\":89,\"stats\":{\"FUE\":6,\"AGI\":5,\"INT\":14,\"CAR\":8,\"SUE\":5,\"EFI\":3},\"room\":4,\"equip\":{},\"skin\":1,\"hair\":1,\"train\":0,\"fatigue\":1,\"sleepiness\":1,\"workProgress\":0.7203235132619739},{\"id\":15,\"name\":\"Olga\",\"level\":16,\"xp\":600,\"health\":220,\"maxHealth\":220,\"happiness\":82,\"stats\":{\"FUE\":9,\"AGI\":11,\"INT\":15,\"CAR\":7,\"SUE\":10,\"EFI\":7},\"room\":4,\"equip\":{},\"skin\":2,\"hair\":2,\"train\":0,\"fatigue\":17,\"sleepiness\":1,\"workProgress\":0.20552479731850326},{\"id\":16,\"name\":\"Varguk\",\"level\":17,\"xp\":307,\"health\":228,\"maxHealth\":228,\"happiness\":85,\"stats\":{\"FUE\":6,\"AGI\":5,\"INT\":15,\"CAR\":6,\"SUE\":6,\"EFI\":8},\"room\":4,\"equip\":{},\"skin\":0,\"hair\":3,\"train\":0,\"fatigue\":18,\"sleepiness\":5,\"workProgress\":0.08762773289345205},{\"id\":17,\"name\":\"Nazgrel\",\"level\":13,\"xp\":400,\"health\":196,\"maxHealth\":196,\"happiness\":91,\"stats\":{\"FUE\":8,\"AGI\":5,\"INT\":9,\"CAR\":12,\"SUE\":10,\"EFI\":6},\"room\":5,\"equip\":{},\"skin\":1,\"hair\":0,\"train\":0,\"fatigue\":12,\"sleepiness\":24,\"workProgress\":0.1268671730067581},{\"id\":18,\"name\":\"Burzum\",\"level\":18,\"xp\":453,\"health\":236,\"maxHealth\":236,\"happiness\":86,\"stats\":{\"FUE\":11,\"AGI\":6,\"INT\":8,\"CAR\":17,\"SUE\":11,\"EFI\":8},\"room\":5,\"equip\":{\"CAR\":\"manto_jefe\"},\"skin\":2,\"hair\":1,\"train\":0,\"fatigue\":23,\"sleepiness\":7,\"workProgress\":0.9438088913448155},{\"id\":19,\"name\":\"Lagduf\",\"level\":12,\"xp\":289,\"health\":188,\"maxHealth\":188,\"happiness\":90,\"stats\":{\"FUE\":9,\"AGI\":13,\"INT\":10,\"CAR\":7,\"SUE\":10,\"EFI\":3},\"room\":6,\"equip\":{},\"skin\":0,\"hair\":2,\"train\":0,\"fatigue\":17,\"sleepiness\":27,\"workProgress\":0.3170788446441293},{\"id\":20,\"name\":\"Mauhur\",\"level\":19,\"xp\":854,\"health\":244,\"maxHealth\":244,\"happiness\":90,\"stats\":{\"FUE\":10,\"AGI\":16,\"INT\":11,\"CAR\":5,\"SUE\":6,\"EFI\":5},\"room\":6,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":1,\"hair\":3,\"train\":0,\"fatigue\":8,\"sleepiness\":7,\"workProgress\":0.9284606529399753},{\"id\":21,\"name\":\"Ugluk\",\"level\":13,\"xp\":455,\"health\":196,\"maxHealth\":196,\"happiness\":95,\"stats\":{\"FUE\":8,\"AGI\":12,\"INT\":6,\"CAR\":6,\"SUE\":10,\"EFI\":4},\"room\":6,\"equip\":{},\"skin\":2,\"hair\":0,\"train\":0,\"fatigue\":18,\"sleepiness\":1,\"workProgress\":0.6596981608308852},{\"id\":22,\"name\":\"Sharku\",\"level\":26,\"xp\":1239,\"health\":300,\"maxHealth\":300,\"happiness\":85,\"stats\":{\"FUE\":18,\"AGI\":9,\"INT\":11,\"CAR\":10,\"SUE\":9,\"EFI\":8},\"room\":7,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":0,\"hair\":1,\"train\":0,\"fatigue\":1,\"sleepiness\":20,\"workProgress\":0.355475737946108},{\"id\":23,\"name\":\"Gorbag\",\"level\":15,\"xp\":594,\"health\":212,\"maxHealth\":212,\"happiness\":91,\"stats\":{\"FUE\":13,\"AGI\":7,\"INT\":11,\"CAR\":5,\"SUE\":5,\"EFI\":6},\"room\":7,\"equip\":{},\"skin\":1,\"hair\":2,\"train\":0,\"fatigue\":24,\"sleepiness\":24,\"workProgress\":0.17077952506951988},{\"id\":24,\"name\":\"Radbug\",\"level\":14,\"xp\":247,\"health\":204,\"maxHealth\":204,\"happiness\":86,\"stats\":{\"FUE\":13,\"AGI\":9,\"INT\":9,\"CAR\":11,\"SUE\":10,\"EFI\":4},\"room\":7,\"equip\":{},\"skin\":2,\"hair\":3,\"train\":0,\"fatigue\":15,\"sleepiness\":16,\"workProgress\":0.10320110293105245},{\"id\":25,\"name\":\"Torgra\",\"level\":14,\"xp\":570,\"health\":204,\"maxHealth\":204,\"happiness\":93,\"stats\":{\"FUE\":14,\"AGI\":6,\"INT\":7,\"CAR\":6,\"SUE\":10,\"EFI\":6},\"room\":7,\"equip\":{},\"skin\":0,\"hair\":0,\"train\":0,\"fatigue\":18,\"sleepiness\":2,\"workProgress\":0.3337578228674829},{\"id\":26,\"name\":\"Wulfak\",\"level\":23,\"xp\":359,\"health\":276,\"maxHealth\":276,\"happiness\":94,\"stats\":{\"FUE\":17,\"AGI\":7,\"INT\":9,\"CAR\":5,\"SUE\":6,\"EFI\":5},\"room\":9,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":1,\"hair\":1,\"train\":0,\"fatigue\":11,\"sleepiness\":23,\"workProgress\":0.11784319789148867},{\"id\":27,\"name\":\"Zogzog\",\"level\":18,\"xp\":827,\"health\":236,\"maxHealth\":236,\"happiness\":87,\"stats\":{\"FUE\":14,\"AGI\":9,\"INT\":11,\"CAR\":11,\"SUE\":10,\"EFI\":9},\"room\":9,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":2,\"hair\":2,\"train\":0,\"fatigue\":13,\"sleepiness\":24,\"workProgress\":0.8870218119118363},{\"id\":28,\"name\":\"Branka\",\"level\":14,\"xp\":470,\"health\":204,\"maxHealth\":204,\"happiness\":93,\"stats\":{\"FUE\":14,\"AGI\":10,\"INT\":7,\"CAR\":5,\"SUE\":6,\"EFI\":9},\"room\":9,\"equip\":{},\"skin\":0,\"hair\":3,\"train\":0,\"fatigue\":4,\"sleepiness\":1,\"workProgress\":0.2365235686302185},{\"id\":29,\"name\":\"Krimpa\",\"level\":24,\"xp\":1200,\"health\":284,\"maxHealth\":284,\"happiness\":89,\"stats\":{\"FUE\":18,\"AGI\":5,\"INT\":9,\"CAR\":10,\"SUE\":10,\"EFI\":4},\"room\":9,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":1,\"hair\":0,\"train\":0,\"fatigue\":19,\"sleepiness\":0,\"workProgress\":0.9984117976855487},{\"id\":30,\"name\":\"Dregor\",\"level\":19,\"xp\":591,\"health\":244,\"maxHealth\":244,\"happiness\":84,\"stats\":{\"FUE\":8,\"AGI\":5,\"INT\":10,\"CAR\":17,\"SUE\":11,\"EFI\":6},\"room\":11,\"equip\":{\"CAR\":\"manto_jefe\"},\"skin\":2,\"hair\":1,\"train\":0,\"fatigue\":22,\"sleepiness\":17,\"workProgress\":0.8972905513364822},{\"id\":31,\"name\":\"Hulda\",\"level\":25,\"xp\":1233,\"health\":292,\"maxHealth\":292,\"happiness\":85,\"stats\":{\"FUE\":11,\"AGI\":9,\"INT\":6,\"CAR\":18,\"SUE\":8,\"EFI\":3},\"room\":11,\"equip\":{\"CAR\":\"manto_jefe\"},\"skin\":0,\"hair\":2,\"train\":0,\"fatigue\":23,\"sleepiness\":1,\"workProgress\":0.19874559389427304},{\"id\":32,\"name\":\"Skabrat\",\"level\":16,\"xp\":247,\"health\":220,\"maxHealth\":220,\"happiness\":93,\"stats\":{\"FUE\":8,\"AGI\":10,\"INT\":6,\"CAR\":13,\"SUE\":5,\"EFI\":7},\"room\":11,\"equip\":{},\"skin\":1,\"hair\":3,\"train\":0,\"fatigue\":9,\"sleepiness\":24,\"workProgress\":0.9158098523039371},{\"id\":33,\"name\":\"Morvain\",\"level\":22,\"xp\":1055,\"health\":268,\"maxHealth\":268,\"happiness\":86,\"stats\":{\"FUE\":11,\"AGI\":17,\"INT\":7,\"CAR\":9,\"SUE\":8,\"EFI\":2},\"room\":14,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":2,\"hair\":0,\"train\":0,\"fatigue\":19,\"sleepiness\":14,\"workProgress\":0.45457339053973556},{\"id\":34,\"name\":\"Ghazka\",\"level\":12,\"xp\":369,\"health\":188,\"maxHealth\":188,\"happiness\":88,\"stats\":{\"FUE\":9,\"AGI\":13,\"INT\":11,\"CAR\":7,\"SUE\":6,\"EFI\":8},\"room\":14,\"equip\":{},\"skin\":0,\"hair\":1,\"train\":0,\"fatigue\":17,\"sleepiness\":3,\"workProgress\":0.9009826660621911},{\"id\":35,\"name\":\"Urzula\",\"level\":14,\"xp\":226,\"health\":204,\"maxHealth\":204,\"happiness\":93,\"stats\":{\"FUE\":11,\"AGI\":13,\"INT\":10,\"CAR\":11,\"SUE\":11,\"EFI\":3},\"room\":14,\"equip\":{},\"skin\":1,\"hair\":2,\"train\":0,\"fatigue\":9,\"sleepiness\":4,\"workProgress\":0.33397456584498286},{\"id\":36,\"name\":\"Bolgash\",\"level\":24,\"xp\":1009,\"health\":284,\"maxHealth\":284,\"happiness\":87,\"stats\":{\"FUE\":5,\"AGI\":11,\"INT\":16,\"CAR\":8,\"SUE\":7,\"EFI\":8},\"room\":15,\"equip\":{\"INT\":\"cetro_arcano\"},\"skin\":2,\"hair\":3,\"train\":0,\"fatigue\":22,\"sleepiness\":23,\"workProgress\":0.8928727791644633},{\"id\":37,\"name\":\"Snorri\",\"level\":26,\"xp\":1486,\"health\":300,\"maxHealth\":300,\"happiness\":83,\"stats\":{\"FUE\":7,\"AGI\":11,\"INT\":18,\"CAR\":7,\"SUE\":8,\"EFI\":6},\"room\":15,\"equip\":{\"INT\":\"cetro_arcano\"},\"skin\":0,\"hair\":0,\"train\":0,\"fatigue\":19,\"sleepiness\":17,\"workProgress\":0.026465400820598006},{\"id\":38,\"name\":\"Yagmur\",\"level\":14,\"xp\":428,\"health\":204,\"maxHealth\":204,\"happiness\":90,\"stats\":{\"FUE\":11,\"AGI\":6,\"INT\":14,\"CAR\":11,\"SUE\":8,\"EFI\":9},\"room\":15,\"equip\":{},\"skin\":1,\"hair\":1,\"train\":0,\"fatigue\":14,\"sleepiness\":27,\"workProgress\":0.21560489176772535},{\"id\":39,\"name\":\"Krogar\",\"level\":15,\"xp\":435,\"health\":212,\"maxHealth\":212,\"happiness\":93,\"stats\":{\"FUE\":16,\"AGI\":5,\"INT\":9,\"CAR\":8,\"SUE\":9,\"EFI\":3},\"room\":16,\"equip\":{},\"skin\":2,\"hair\":2,\"train\":0,\"fatigue\":24,\"sleepiness\":1,\"workProgress\":0.03654983430169523},{\"id\":40,\"name\":\"Vexna\",\"level\":13,\"xp\":375,\"health\":196,\"maxHealth\":196,\"happiness\":90,\"stats\":{\"FUE\":14,\"AGI\":9,\"INT\":7,\"CAR\":7,\"SUE\":9,\"EFI\":4},\"room\":16,\"equip\":{},\"skin\":0,\"hair\":3,\"train\":0,\"fatigue\":14,\"sleepiness\":12,\"workProgress\":0.9366384642198682},{\"id\":41,\"name\":\"Dumag\",\"level\":14,\"xp\":196,\"health\":204,\"maxHealth\":204,\"happiness\":89,\"stats\":{\"FUE\":13,\"AGI\":10,\"INT\":9,\"CAR\":10,\"SUE\":11,\"EFI\":2},\"room\":16,\"equip\":{},\"skin\":1,\"hair\":0,\"train\":0,\"fatigue\":23,\"sleepiness\":14,\"workProgress\":0.28665064624510705},{\"id\":42,\"name\":\"Ragash\",\"level\":20,\"xp\":628,\"health\":252,\"maxHealth\":252,\"happiness\":90,\"stats\":{\"FUE\":8,\"AGI\":8,\"INT\":18,\"CAR\":9,\"SUE\":7,\"EFI\":6},\"room\":19,\"equip\":{\"INT\":\"cetro_arcano\"},\"skin\":2,\"hair\":1,\"train\":0,\"fatigue\":6,\"sleepiness\":25,\"workProgress\":0.41131955990567803},{\"id\":43,\"name\":\"Olbrum\",\"level\":20,\"xp\":484,\"health\":252,\"maxHealth\":252,\"happiness\":92,\"stats\":{\"FUE\":5,\"AGI\":5,\"INT\":17,\"CAR\":9,\"SUE\":6,\"EFI\":7},\"room\":19,\"equip\":{\"INT\":\"cetro_arcano\"},\"skin\":0,\"hair\":2,\"train\":0,\"fatigue\":13,\"sleepiness\":17,\"workProgress\":0.40074792597442865},{\"id\":44,\"name\":\"Zimra\",\"level\":17,\"xp\":424,\"health\":228,\"maxHealth\":228,\"happiness\":90,\"stats\":{\"FUE\":11,\"AGI\":9,\"INT\":16,\"CAR\":9,\"SUE\":8,\"EFI\":6},\"room\":19,\"equip\":{},\"skin\":1,\"hair\":3,\"train\":0,\"fatigue\":3,\"sleepiness\":15,\"workProgress\":0.8069338258355856},{\"id\":45,\"name\":\"Thraka\",\"level\":14,\"xp\":589,\"health\":204,\"maxHealth\":204,\"happiness\":90,\"stats\":{\"FUE\":5,\"AGI\":6,\"INT\":13,\"CAR\":9,\"SUE\":9,\"EFI\":4},\"room\":19,\"equip\":{},\"skin\":2,\"hair\":0,\"train\":0,\"fatigue\":1,\"sleepiness\":15,\"workProgress\":0.585282888263464},{\"id\":46,\"name\":\"Gulda\",\"level\":23,\"xp\":428,\"health\":276,\"maxHealth\":276,\"happiness\":91,\"stats\":{\"FUE\":10,\"AGI\":5,\"INT\":9,\"CAR\":18,\"SUE\":9,\"EFI\":7},\"room\":20,\"equip\":{\"CAR\":\"manto_jefe\"},\"skin\":0,\"hair\":1,\"train\":0,\"fatigue\":6,\"sleepiness\":25,\"workProgress\":0.5934322108514607},{\"id\":47,\"name\":\"Mozgrok\",\"level\":12,\"xp\":197,\"health\":188,\"maxHealth\":188,\"happiness\":93,\"stats\":{\"FUE\":6,\"AGI\":11,\"INT\":7,\"CAR\":13,\"SUE\":5,\"EFI\":4},\"room\":20,\"equip\":{},\"skin\":1,\"hair\":2,\"train\":0,\"fatigue\":13,\"sleepiness\":27,\"workProgress\":0.5103486343286932},{\"id\":48,\"name\":\"Harza\",\"level\":26,\"xp\":826,\"health\":300,\"maxHealth\":300,\"happiness\":94,\"stats\":{\"FUE\":5,\"AGI\":8,\"INT\":5,\"CAR\":18,\"SUE\":10,\"EFI\":2},\"room\":21,\"equip\":{\"CAR\":\"manto_jefe\"},\"skin\":2,\"hair\":3,\"train\":0,\"fatigue\":19,\"sleepiness\":4,\"workProgress\":0.9248732621781528},{\"id\":49,\"name\":\"Korgath\",\"level\":26,\"xp\":1571,\"health\":300,\"maxHealth\":300,\"happiness\":82,\"stats\":{\"FUE\":6,\"AGI\":10,\"INT\":5,\"CAR\":18,\"SUE\":11,\"EFI\":4},\"room\":21,\"equip\":{\"CAR\":\"manto_jefe\"},\"skin\":0,\"hair\":0,\"train\":0,\"fatigue\":6,\"sleepiness\":24,\"workProgress\":0.7756649968214333},{\"id\":50,\"name\":\"Muzgash\",\"level\":15,\"xp\":243,\"health\":212,\"maxHealth\":212,\"happiness\":89,\"stats\":{\"FUE\":8,\"AGI\":8,\"INT\":11,\"CAR\":16,\"SUE\":11,\"EFI\":5},\"room\":21,\"equip\":{},\"skin\":1,\"hair\":1,\"train\":0,\"fatigue\":11,\"sleepiness\":7,\"workProgress\":0.7704290424007922},{\"id\":51,\"name\":\"Roknar\",\"level\":20,\"xp\":802,\"health\":252,\"maxHealth\":252,\"happiness\":95,\"stats\":{\"FUE\":15,\"AGI\":7,\"INT\":10,\"CAR\":8,\"SUE\":9,\"EFI\":2},\"room\":22,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":2,\"hair\":2,\"train\":0,\"fatigue\":8,\"sleepiness\":24,\"workProgress\":0.4856880910228938},{\"id\":52,\"name\":\"Shulka\",\"level\":22,\"xp\":1064,\"health\":268,\"maxHealth\":268,\"happiness\":91,\"stats\":{\"FUE\":15,\"AGI\":11,\"INT\":9,\"CAR\":8,\"SUE\":5,\"EFI\":3},\"room\":22,\"equip\":{\"FUE\":\"hacha_guerra\"},\"skin\":0,\"hair\":3,\"train\":0,\"fatigue\":19,\"sleepiness\":4,\"workProgress\":0.7277730209752917},{\"id\":53,\"name\":\"Targok\",\"level\":15,\"xp\":419,\"health\":212,\"maxHealth\":212,\"happiness\":92,\"stats\":{\"FUE\":7,\"AGI\":14,\"INT\":7,\"CAR\":8,\"SUE\":10,\"EFI\":8},\"room\":23,\"equip\":{},\"skin\":1,\"hair\":0,\"train\":0,\"fatigue\":1,\"sleepiness\":2,\"workProgress\":0.0491882860660553},{\"id\":54,\"name\":\"Urzanna\",\"level\":19,\"xp\":467,\"health\":244,\"maxHealth\":244,\"happiness\":87,\"stats\":{\"FUE\":6,\"AGI\":17,\"INT\":5,\"CAR\":7,\"SUE\":7,\"EFI\":5},\"room\":23,\"equip\":{\"AGI\":\"botas_viento\"},\"skin\":2,\"hair\":1,\"train\":0,\"fatigue\":13,\"sleepiness\":25,\"workProgress\":0.26862573460675776},{\"id\":55,\"name\":\"Vorgath\",\"level\":13,\"xp\":374,\"health\":196,\"maxHealth\":196,\"happiness\":88,\"stats\":{\"FUE\":7,\"AGI\":5,\"INT\":12,\"CAR\":8,\"SUE\":9,\"EFI\":2},\"room\":24,\"equip\":{},\"skin\":0,\"hair\":2,\"train\":0,\"fatigue\":17,\"sleepiness\":29,\"workProgress\":0.3994973006192595},{\"id\":56,\"name\":\"Zulmira\",\"level\":17,\"xp\":666,\"health\":228,\"maxHealth\":228,\"happiness\":95,\"stats\":{\"FUE\":11,\"AGI\":10,\"INT\":13,\"CAR\":8,\"SUE\":11,\"EFI\":7},\"room\":24,\"equip\":{},\"skin\":1,\"hair\":3,\"train\":0,\"fatigue\":3,\"sleepiness\":19,\"workProgress\":0.7472369645256549},{\"id\":57,\"name\":\"Brakka\",\"level\":8,\"xp\":286,\"health\":156,\"maxHealth\":156,\"happiness\":92,\"stats\":{\"FUE\":10,\"AGI\":6,\"INT\":5,\"CAR\":11,\"SUE\":6,\"EFI\":6},\"room\":25,\"equip\":{},\"skin\":2,\"hair\":0,\"train\":0,\"fatigue\":23,\"sleepiness\":27,\"workProgress\":0.9405604577623308},{\"id\":58,\"name\":\"Ghorbash\",\"level\":11,\"xp\":163,\"health\":180,\"maxHealth\":180,\"happiness\":90,\"stats\":{\"FUE\":5,\"AGI\":13,\"INT\":5,\"CAR\":11,\"SUE\":9,\"EFI\":9},\"room\":26,\"equip\":{},\"skin\":0,\"hair\":1,\"train\":0,\"fatigue\":20,\"sleepiness\":5,\"workProgress\":0.6802427200600505},{\"id\":59,\"name\":\"Moktar\",\"level\":8,\"xp\":329,\"health\":156,\"maxHealth\":156,\"happiness\":95,\"stats\":{\"FUE\":11,\"AGI\":11,\"INT\":9,\"CAR\":12,\"SUE\":7,\"EFI\":3},\"room\":27,\"equip\":{},\"skin\":1,\"hair\":2,\"train\":0,\"fatigue\":11,\"sleepiness\":0,\"workProgress\":0.8294003829360008},{\"id\":60,\"name\":\"Nazgulla\",\"level\":11,\"xp\":519,\"health\":180,\"maxHealth\":180,\"happiness\":89,\"stats\":{\"FUE\":8,\"AGI\":7,\"INT\":7,\"CAR\":13,\"SUE\":5,\"EFI\":9},\"room\":27,\"equip\":{},\"skin\":2,\"hair\":3,\"train\":0,\"fatigue\":7,\"sleepiness\":28,\"workProgress\":0.17552411532960832},{\"id\":61,\"name\":\"Rukmira\",\"level\":12,\"xp\":558,\"health\":188,\"maxHealth\":188,\"happiness\":90,\"stats\":{\"FUE\":6,\"AGI\":11,\"INT\":6,\"CAR\":15,\"SUE\":7,\"EFI\":8},\"room\":28,\"equip\":{},\"skin\":0,\"hair\":0,\"train\":0,\"fatigue\":1,\"sleepiness\":23,\"workProgress\":0.8564560513477772},{\"id\":62,\"name\":\"Thulgar\",\"level\":8,\"xp\":260,\"health\":156,\"maxHealth\":156,\"happiness\":92,\"stats\":{\"FUE\":5,\"AGI\":9,\"INT\":8,\"CAR\":11,\"SUE\":9,\"EFI\":2},\"room\":29,\"equip\":{},\"skin\":1,\"hair\":1,\"train\":0,\"fatigue\":9,\"sleepiness\":3,\"workProgress\":0.9617192030418664},{\"id\":63,\"name\":\"Zagmok\",\"level\":11,\"xp\":563,\"health\":180,\"maxHealth\":180,\"happiness\":94,\"stats\":{\"FUE\":11,\"AGI\":7,\"INT\":9,\"CAR\":9,\"SUE\":6,\"EFI\":5},\"room\":30,\"equip\":{},\"skin\":2,\"hair\":2,\"train\":0,\"fatigue\":15,\"sleepiness\":28,\"workProgress\":0.6005330418702215},{\"id\":64,\"name\":\"Orco 64\",\"level\":9,\"xp\":282,\"health\":164,\"maxHealth\":164,\"happiness\":94,\"stats\":{\"FUE\":14,\"AGI\":5,\"INT\":11,\"CAR\":5,\"SUE\":8,\"EFI\":2},\"room\":30,\"equip\":{},\"skin\":0,\"hair\":3,\"train\":0,\"fatigue\":8,\"sleepiness\":11,\"workProgress\":0.7418799183797091}],\"inventory\":{\"pocion_salud\":8,\"pocion_mayor\":4,\"kit_reparacion\":2,\"festin_tribu\":2},\"upgrades\":{\"antorchas_eternas\":2,\"estandarte_clan\":2,\"cristales_luz\":2,\"decoracion_cueva\":3,\"almacen_reforzado\":2,\"sala_trofeos\":2},\"counters\":{\"produced\":{\"comida\":42000,\"agua\":38000,\"energia\":52000,\"oro\":140,\"hierro\":68000,\"minerales\":24000},\"builtTypes\":[\"cocina\",\"destileria\",\"generador\",\"dormitorio\",\"taller\",\"radio\",\"granja\",\"mina\",\"entrenamiento\",\"forja\",\"biblioteca\",\"enfermeria\",\"almacen\",\"fundicion\",\"estar\",\"torre\",\"armeria\",\"invernadero\",\"laboratorio\",\"tesoreria\",\"ascensor\",\"cerveceria\",\"guarderia\",\"templo\",\"prision\"],\"soldUnits\":4200,\"incidentsWon\":280,\"equipped\":28,\"recruited\":58,\"built\":27,\"upgraded\":93,\"banished\":3,\"goldEarned\":54000,\"trained\":210,\"healed\":18000,\"elitesWon\":64,\"bossesWon\":18,\"digsDone\":27,\"expeditionsDone\":0,\"floorBossesWon\":1},\"objectivesClaimed\":[\"granja\",\"pop8\",\"comida300\",\"forja\",\"mina\",\"minerales100\",\"sala3\",\"vender100\",\"incidente1\",\"equipar1\",\"pop14\",\"agua1000\",\"radio\",\"pop20\",\"sala5\",\"incidente5\",\"orco10\",\"fundicion\"],\"peakOrcs\":64,\"peakRooms\":31,\"peakRoomLevelSum\":124,\"equippedItemIds\":[\"botas_viento\",\"cetro_arcano\",\"hacha_guerra\",\"manto_jefe\"],\"incident\":null,\"nextIncidentAt\":1797954405136,\"radioProgress\":0,\"radioReadyWarned\":false,\"candidates\":[],\"digs\":[],\"expeditions\":[],\"floorsCleared\":[1],\"pendingFloorRoom\":null,\"ownerUserId\":\"0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a\",\"walletAddress\":\"0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a\",\"levelFloor\":26,\"goldGeneratedTotal\":0,\"goldPendingEarned\":0,\"goldPendingSpent\":0,\"goldLedgerSynced\":true,\"goldBurnedTotal\":900,\"goldSmelteryMintedTotal\":120,\"goldPendingBurnItem\":0,\"goldPendingBurnUpgrade\":0,\"goldPendingConsumptionUpkeep\":0,\"goldPendingConsumptionSteal\":0,\"goldPendingSmelteryMint\":0,\"ggoldBalance\":16,\"fundicionDay\":{\"day\":\"2026-12-22\",\"produced\":0},\"restoreV244At\":1797953505136,\"nextOrcId\":65,\"lastSeen\":1797953505136,\"startedAt\":1797737505136,\"log\":[\"Partida restaurada: progreso recuperado. ¡A trabajar!\"]}";
@@ -336,6 +346,8 @@ function isWipedSave(progress) {
 }
 function restoreStateNow(nowMs = Date.now()) {
   const parsed = JSON.parse(RESTORE_244_STATE);
+  parsed.ownerUserId = RESTORE_244_WALLET;
+  parsed.walletAddress = RESTORE_244_WALLET;
   parsed.lastSeen = nowMs;
   parsed.nextIncidentAt = nowMs + 15 * 60_000;
   parsed.restoreV244At = nowMs;
@@ -408,9 +420,25 @@ function supabaseMissing(status, detail) {
   return (status === 404 || status === 400) &&
     /ghorzun_saves|ghorzun_docs|PGRST|42P01/.test(detail || "");
 }
+/** Puntuación de progreso de una fila (v0.245): entre filas
+ *  duplicadas de la misma wallet gana la de más progreso. */
+function saveRowScore(row) {
+  const progress = row ? saveProgress(row.state) : null;
+  if (progress) return progress.score;
+  return (Number(row?.level) || 1) * 100_000 +
+    (Number(row?.orcs) || 0) * 1_000 + (Number(row?.rooms) || 0) * 100;
+}
+/** TODAS las filas de la wallet sin importar mayúsculas
+ *  (v0.245): la restaurada quedó con clave checksum
+ *  (0x8981…5a0a nivel 26) y el cliente recreó otra fresca en
+ *  minúsculas (nivel 1); buscar con eq solo veía la fresca.
+ *  ilike + filtro exacto en minúsculas, ordenadas por progreso:
+ *  la primera es la buena y el resto son duplicadas a limpiar
+ *  al guardar. */
 async function supabaseSaveRow(cfg, wallet) {
+  const key = String(wallet).toLowerCase();
   const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(wallet)}&select=state,level,orcs,rooms,fresh,version,updated_at`,
+    `${cfg.url}/rest/v1/ghorzun_saves?wallet=ilike.${encodeURIComponent(key)}&select=wallet,state,level,orcs,rooms,fresh,version,updated_at`,
     { headers: supabaseHeaders(cfg) },
   );
   if (!res.ok) {
@@ -418,19 +446,38 @@ async function supabaseSaveRow(cfg, wallet) {
     if (supabaseMissing(res.status, detail)) return { missing: true };
     throw new Error(`supabase_save_read_${res.status}`);
   }
-  const rows = await res.json().catch(() => []);
-  return { row: Array.isArray(rows) && rows.length ? rows[0] : null };
+  const all = await res.json().catch(() => []);
+  const rows = (Array.isArray(all) ? all : [])
+    .filter((r) => r && String(r.wallet || "").toLowerCase() === key)
+    .sort((a, b) => saveRowScore(b) - saveRowScore(a) ||
+      (String(a.wallet) === key ? -1 : 1));
+  return { row: rows[0] || null, rows };
 }
-async function supabaseSaveUpsert(cfg, wallet, state, progress, version) {
+async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existing, duplicates) {
+  const key = String(wallet).toLowerCase();
   const payload = {
-    wallet, state,
+    wallet: key, state,
     level: progress.level, orcs: progress.orcs, rooms: progress.rooms,
     fresh: progress.fresh, version,
     updated_at: new Date().toISOString(),
   };
   if (version > 1) {
+    // Primero se borran las duplicadas peores de la misma
+    // wallet (v0.245): si la buena lleva clave checksum y la
+    // duplicada ya está en minúsculas, borrar DESPUÉS de
+    // renombrar se llevaría también la buena. Luego se parchea
+    // la fila buena tal como esté guardada y el payload la
+    // renombra a minúsculas: queda una sola fila.
+    const storedKey = existing && existing.wallet ? String(existing.wallet) : key;
+    for (const dup of duplicates || []) {
+      if (!dup || !dup.wallet || String(dup.wallet) === storedKey) continue;
+      await fetch(
+        `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(String(dup.wallet))}`,
+        { method: "DELETE", headers: supabaseHeaders(cfg) },
+      ).catch(() => undefined);
+    }
     const res = await fetch(
-      `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(wallet)}&version=eq.${version - 1}`,
+      `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(storedKey)}&version=eq.${version - 1}`,
       {
         method: "PATCH",
         headers: supabaseHeaders(cfg, { prefer: "return=representation" }),
@@ -501,11 +548,15 @@ async function blobSavesWrite(db, etag) {
 }
 function blobSaveEntry(db, wallet) {
   const saves = db && typeof db.saves === "object" ? db.saves : {};
-  for (const [key, value] of Object.entries(saves)) {
-    if (key.toLowerCase() === wallet && value && typeof value.state === "string")
-      return value;
+  const key = String(wallet).toLowerCase();
+  let best = null;
+  for (const [k, value] of Object.entries(saves)) {
+    if (k.toLowerCase() !== key || !value ||
+        typeof value.state !== "string") continue;
+    // Entre variantes de caso gana la de más progreso (v0.245).
+    if (!best || saveRowScore(value) > saveRowScore(best)) best = value;
   }
-  return null;
+  return best;
 }
 
 // Challenge + revocación desde el documento de gold (Supabase
@@ -573,8 +624,27 @@ async function loadSave(wallet) {
       savesProbe = { ready: false, at: Date.now() };
     } else {
       savesProbe = { ready: true, at: Date.now() };
-      if (row) return { state: row.state, backend: "supabase",
-        updatedAt: row.updated_at || null };
+      if (row) {
+        // La de la BD con progreso manda siempre (v0.245). Solo
+        // si la mejor fila es fresca (wallet afectada) se mira
+        // el respaldo Blob sin gastar cuota en cada carga:
+        // si ahí hay progreso de esta wallet, gana el respaldo
+        // y el próximo autoguardado lo sube a la BD.
+        const rowProgress = saveProgress(row.state);
+        if (wallet === RESTORE_244_WALLET &&
+            (!rowProgress || rowProgress.fresh)) {
+          try {
+            const { db } = await blobDocRead(BLOB_PATHNAME);
+            const entry = blobSaveEntry(db, wallet);
+            const entryProgress = entry ? saveProgress(entry.state) : null;
+            if (entry && entryProgress && !entryProgress.fresh)
+              return { state: entry.state, backend: "blob",
+                updatedAt: entry.updatedAt || null };
+          } catch { /* sin respaldo: manda la fila fresca */ }
+        }
+        return { state: row.state, backend: "supabase",
+          updatedAt: row.updated_at || null };
+      }
       // Sin fila: importar una vez desde el respaldo Blob.
       try {
         const { db } = await blobDocRead(BLOB_PATHNAME);
@@ -601,18 +671,25 @@ async function storeSave(wallet, state, progress) {
   if (cfg && !(savesProbe.ready === false &&
       Date.now() - savesProbe.at < 60_000)) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const { row, missing } = await supabaseSaveRow(cfg, wallet);
+      const { row, rows, missing } = await supabaseSaveRow(cfg, wallet);
       if (missing) {
         savesProbe = { ready: false, at: Date.now() };
         break;
       }
       savesProbe = { ready: true, at: Date.now() };
+      // `row` es la mejor entre TODAS las variantes de caso:
+      // un fresh nunca pisa progreso exista en el caso que sea,
+      // ni crea fila nueva si ya hay progreso (v0.245).
       if (row && wouldOverwriteProgress(row.state, state))
         return { blocked: true, state: row.state, backend: "supabase" };
-      if (row && row.state === state)
+      const duplicates = (rows || []).slice(1);
+      const needsHeal = !!row &&
+        (String(row.wallet || "") !== wallet || duplicates.length > 0);
+      if (row && row.state === state && !needsHeal)
         return { unchanged: true, backend: "supabase" };
       const version = row ? Number(row.version || 1) + 1 : 1;
-      if (await supabaseSaveUpsert(cfg, wallet, state, progress, version))
+      if (await supabaseSaveUpsert(
+        cfg, wallet, state, progress, version, row, duplicates))
         return { backend: "supabase", version };
     }
     if (savesProbe.ready) throw new Error("save_conflict");
@@ -627,6 +704,9 @@ async function storeSave(wallet, state, progress) {
       return { blocked: true, state: entry.state, backend: "blob" };
     if (entry && entry.state === state)
       return { unchanged: true, backend: "blob" };
+    for (const k of Object.keys(doc.saves)) {
+      if (k !== wallet && k.toLowerCase() === wallet) delete doc.saves[k];
+    }
     doc.saves[wallet] = {
       state, updatedAt: new Date().toISOString(),
       version: entry ? Number(entry.version || 1) + 1 : 1,
@@ -737,4 +817,5 @@ module.exports = async (req, res) => {
 module.exports._test = {
   saveProgress, wouldOverwriteProgress, verifyWalletToken, sessionGateOk,
   isWipedSave, restoreStateNow, RESTORE_244_WALLET,
+  supabaseSaveRow, supabaseSaveUpsert, loadSave, storeSave, blobSaveEntry,
 };

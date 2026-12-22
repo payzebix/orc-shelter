@@ -263,6 +263,11 @@ function mergeSaveBooks(
 let lastSentSaveHash = "";
 let saveSyncTimer: number | undefined = undefined;
 let pendingServerSave: { wallet: string; state: string } | null = null;
+// v0.245: ningún autoguardado sube a la BD hasta que la carga
+// de la BD de esta wallet se resolvió. Antes el autoguardado
+// de la partida local fresca podía ganar la carrera, crear su
+// fila en minúsculas y tapar la restaurada con clave checksum.
+let serverSaveGateWallet = "";
 function saveHash(text: string): string {
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
@@ -291,7 +296,7 @@ async function flushServerSave() {
         { state?: unknown } | null;
       if (data && typeof data.state === "string") {
         const book = JSON.stringify({
-          v: 2, saves: { [pending.wallet]: data.state },
+          v: 2, saves: { [pending.wallet.toLowerCase()]: data.state },
         });
         try {
           const current = window.localStorage.getItem(SAVE_KEY);
@@ -314,16 +319,18 @@ async function flushServerSave() {
 function scheduleServerSave(bookJson: string) {
   try {
     const parsed = JSON.parse(bookJson) as { saves?: Record<string, string> };
-    const wallet = currentWalletAddress();
+    const wallet = currentWalletAddress().toLowerCase();
     const own = wallet ? parsed.saves?.[wallet] : undefined;
     if (!wallet || !own) return;
+    if (serverSaveGateWallet !== wallet) return;
     if (saveHash(own) === lastSentSaveHash) return;
     pendingServerSave = { wallet, state: own };
     window.clearTimeout(saveSyncTimer);
     saveSyncTimer = window.setTimeout(() => void flushServerSave(), 2500);
   } catch { /* libro ilegible: no se sube nada */ }
 }
-async function loadServerSave(wallet: string): Promise<string | null> {
+async function loadServerSave(rawWallet: string): Promise<string | null> {
+  const wallet = rawWallet.toLowerCase();
   const token = getWalletToken();
   if (!token || !wallet) return null;
   try {
@@ -343,6 +350,12 @@ async function loadServerSave(wallet: string): Promise<string | null> {
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
     return null;
+  } finally {
+    // La BD ya respondió (o falló la red): el autoguardado
+    // puede subir; si había progreso y lo local era fresh, la
+    // fusión ya dejó la buena y el servidor además rechaza un
+    // fresh sobre progreso en cualquier caso (v0.245).
+    serverSaveGateWallet = wallet;
   }
 }
 function loadSavedGame(): string | null {
