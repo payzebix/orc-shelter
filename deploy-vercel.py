@@ -36,7 +36,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # desplegar (ahora idempotente: drop constraint if exists).
 # v0.312 (rendimiento): tick sin clon, lienzo 30 fps en
 # tactil, guardado en idle y RPC del Banco por lotes.
-assert json.loads(version_json).get('version') == '0.312', f'version.json no es 0.312: {version_json}'
+# v0.313 (oro sin perdidas): saldo unico completo (el oro
+# ganado acreditado en fracciones ya no baja solo), historial
+# con movimientos fuera de cadena y upkeep en el log.
+assert json.loads(version_json).get('version') == '0.313', f'version.json no es 0.313: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

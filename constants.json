@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.312",
+  "version": "0.313",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -3982,6 +3982,20 @@
       "lienzo": "30 fps en táctil, bandas estáticas por bloques de 4 filas, telones cacheados",
       "guardado": "cada 15 s en tiempo idle, nunca en pleno scroll; respaldo 1/min",
       "banco_rpc": "lotes JSON-RPC (22 lecturas en 1 POST, paquetes en 3 POST) con caché 15 s"
+    }
+  },
+  "actualizacion_0_313": {
+    "version": "0.313",
+    "anuncio_24h": {
+      "titulo": "v0.313 — Oro sin pérdidas",
+      "cuerpo": "Cada gasto de oro queda registrado."
+    },
+    "oro": {
+      "causa": "lo ganado se acredita en fracciones por allowance 1,25/h y solo entra al Banco al juntar 1 entero; la cifra visible era cadena + pendiente neto y bajaba sola en cada sync (cuenta nueva: +3 -> 2,63 -> 2,57 sin gastar, sin salas nv5)",
+      "saldo_unico": "Banco en cadena + oro inicial disponible + ganado acreditado sin entrar al Banco + ganado pendiente de acreditar - gastado pendiente - quema/consumo sin liquidar",
+      "historial": "movimientos fuera de cadena agregados por día (oro inicial, ganado pendiente del Banco, upkeep/robo/gasto liquidado sin evento en cadena) + filas pendientes vivas; al entrar en cadena se retira el movimiento para no duplicar",
+      "log_tribu": "upkeep nv5 acumulado y anotado cada 0,10 de oro; importe en excavación de Fundición, acelerar, bendición del templo y compra en mercado",
+      "upkeep": "capado al saldo disponible, nunca consume más oro del que hay"
     }
   }
 }

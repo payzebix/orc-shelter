@@ -173,8 +173,44 @@ export interface GoldEconomyServerState {
   consumptionDebited: number;
 }
 
+/** Movimiento de oro fuera de cadena (v0.313): oro inicial,
+ *  ganado acreditado aún sin entrar al Banco y gasto/consumo
+ *  liquidado contra oro inicial o derecho sin mintear.
+ *  Importe con signo; agregado por día en el servidor. */
+export interface GoldMovement {
+  kind: "start" | "earned" | "upkeep" | "steal"
+    | "spend_item" | "spend_upgrade" | "spend_other";
+  amount: number;
+  at: number;
+}
+
+function parseGoldMovements(raw: unknown): GoldMovement[] {
+  if (!Array.isArray(raw)) return [];
+  const kinds = new Set([
+    "start", "earned", "upkeep", "steal",
+    "spend_item", "spend_upgrade", "spend_other",
+  ]);
+  return raw.flatMap((m) => {
+    if (!m || typeof m !== "object") return [];
+    const r = m as Record<string, unknown>;
+    const amount = Number(r.amount) || 0;
+    return typeof r.kind === "string" && kinds.has(r.kind) && amount
+      ? [{
+          kind: r.kind as GoldMovement["kind"],
+          amount,
+          at: Number(r.at) || 0,
+        }]
+      : [];
+  });
+}
+
 export interface GoldHistory {
   purchases: GoldPurchase[];
+  /** Movimientos fuera de cadena para el historial (v0.313). */
+  movements: GoldMovement[];
+  /** Componentes del saldo único conocidos (v0.313). */
+  startCreditAvailable: number;
+  earnedUncredited: number;
   economy: GoldEconomyServerState | null;
   /** Saldo autoritativo del servidor (libro mayor v0.134) o
    *  null si la cuenta aún no hizo su primera sincronización. */
@@ -1096,6 +1132,9 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
   const purchases = parsePurchases(data.purchases);
   return {
     purchases,
+    movements: parseGoldMovements(data.goldMovements),
+    startCreditAvailable: Number(data.startCreditAvailable) || 0,
+    earnedUncredited: Number(data.earnedUncredited) || 0,
     economy: parseEconomy(data.economy),
     balance: typeof data.balance === "number" ? data.balance : null,
     serverNow,
@@ -1433,6 +1472,14 @@ export interface GoldSyncResult {
   /** Consumo automático liquidado en esta sync (neteado o
    *  debitado del Banco por el operator). */
   consumptionSettled: number;
+  /** Oro ganado acreditado aún sin entrar al Banco (v0.313):
+   *  parte del saldo visible; sin sumarlo la cifra bajaba
+   *  sola en cada sync al acreditarse en fracciones. */
+  earnedUncredited: number;
+  /** Oro inicial no redimible disponible (v0.313). */
+  startCreditAvailable: number;
+  /** Movimientos fuera de cadena (v0.313) para el historial. */
+  movements: GoldMovement[];
   /** Crédito de oro ganado al Banco en esta sync, si lo hubo. */
   earnedCredit: { amount: number; txHash: string } | null;
   economy: GoldEconomyServerState | null;
@@ -1501,6 +1548,9 @@ export async function syncGoldBalance(args: {
     bankBalance:
       typeof data.bankBalance === "number" ? data.bankBalance : null,
     consumptionSettled: Number(data.consumptionSettled) || 0,
+    earnedUncredited: Number(data.earnedUncredited) || 0,
+    startCreditAvailable: Number(data.startCreditAvailable) || 0,
+    movements: parseGoldMovements(data.goldMovements),
     earnedCredit: (() => {
       const c = data.earnedCredit as Record<string, unknown> | null;
       return c && typeof c === "object" &&

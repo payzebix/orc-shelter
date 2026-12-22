@@ -624,7 +624,22 @@
 // peticiones redundantes y RPC del Banco por lotes.
 // Es normal: +0,001 => 0.312, anuncio 24 h exacto
 // «v0.312 — Rendimiento» / «El juego ya no se queda pegado.»
-export const GAME_VERSION = "0.312";
+// La ronda del oro que bajaba solo (2026-12-22, cuenta nueva
+// nivel 1 sin salas nv5: +3 de objetivo y el saldo quedó en
+// 2,63 y luego 2,57 sin gastar): lo ganado se acredita en
+// fracciones por allowance (1,25/h) y solo entra al Banco al
+// juntar 1 entero; la cifra visible era cadena + pendiente
+// neto, así que cada fracción acreditada salía del pendiente
+// y no aparecía en ningún sitio, y el oro inicial no se veía
+// nunca. Saldo único completo (Banco + oro inicial + ganado
+// acreditado sin entrar al Banco + pendiente - gasto/quema
+// sin liquidar), movimientos fuera de cadena en el historial
+// del Banco, upkeep nv5 registrado en el log de la tribu y
+// capado al saldo, y log con importe en excavación de
+// Fundición, acelerar, bendición del templo y mercado.
+// Es normal: +0,001 => 0.313, anuncio 24 h exacto
+// «v0.313 — Oro sin pérdidas» / «Cada gasto de oro queda registrado.»
+export const GAME_VERSION = "0.313";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

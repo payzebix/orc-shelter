@@ -2741,6 +2741,63 @@ function unmintedEntitlement(eco) {
   };
 }
 
+/** Movimientos de oro fuera de cadena (v0.313): el historial
+ *  del Banco solo leía eventos en cadena, así que el oro
+ *  inicial, lo ganado acreditado en fracciones (aún sin
+ *  entrar al Banco) y el gasto/consumo liquidado contra oro
+ *  inicial o derecho sin mintear no aparecían en ningún
+ *  sitio: el saldo bajaba «solo» en cada sync. Se registran
+ *  agregados por día UTC y categoría (tope 120 entradas);
+ *  lo que luego entra en cadena (ganancia acreditada al
+ *  Banco) se retira de aquí para no duplicarlo con el
+ *  evento en cadena. Importe con signo. */
+function recordGoldMovement(ledger, kind, amount, nowMs) {
+  const amt = round2(amount);
+  if (!ledger || !amt) return;
+  if (!Array.isArray(ledger.goldMovements)) ledger.goldMovements = [];
+  const day = utcDayKey(nowMs);
+  const existing = ledger.goldMovements.find(
+    (m) => m && m.kind === kind && m.day === day,
+  );
+  if (existing) {
+    existing.amount = round2(existing.amount + amt);
+    existing.at = nowMs;
+    if (!existing.amount)
+      ledger.goldMovements = ledger.goldMovements.filter(
+        (m) => m !== existing,
+      );
+  } else {
+    ledger.goldMovements.push({ kind, amount: amt, at: nowMs, day });
+  }
+  if (ledger.goldMovements.length > 120)
+    ledger.goldMovements = ledger.goldMovements.slice(-120);
+}
+function reduceGoldMovements(ledger, kind, amount) {
+  if (!ledger || !Array.isArray(ledger.goldMovements)) return;
+  let left = round2(Math.max(0, amount));
+  for (const m of ledger.goldMovements) {
+    if (left <= 0) break;
+    if (!m || m.kind !== kind || !(m.amount > 0)) continue;
+    const cut = Math.min(m.amount, left);
+    m.amount = round2(m.amount - cut);
+    left = round2(left - cut);
+  }
+  ledger.goldMovements = ledger.goldMovements.filter(
+    (m) => m && m.amount !== 0,
+  );
+}
+function publicGoldMovements(ledger) {
+  if (!ledger || !Array.isArray(ledger.goldMovements)) return [];
+  return ledger.goldMovements
+    .filter((m) => m && typeof m.kind === "string" && m.amount)
+    .map((m) => ({
+      kind: m.kind,
+      amount: round2(m.amount),
+      at: Number(m.at) || 0,
+    }))
+    .sort((a, b) => b.at - a.at);
+}
+
 /** Sincroniza el libro mayor (v0.183, C2/C3). Pura sobre db
  *  para poder probarla; `ggoldBalance` es el balanceOf real
  *  leído por RPC (null si no se pudo leer).
@@ -2846,6 +2903,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       },
     };
     db.balances[userId] = ledger;
+    recordGoldMovement(ledger, "start", START_GOLD, nowMs);
     // Primera sync tras ventas/quemas ya registradas (v0.220):
     // se reproducen los economyTxs previos para que vender o
     // quemar el paquete antes de la primera sync no fabrique
@@ -2912,6 +2970,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       eco.tradeEarnedToday = round2((eco.tradeEarnedToday || 0) + release);
       eco.earnedEntitlement = round2((eco.earnedEntitlement || 0) + release);
       ledger.balance = round2(ledger.balance + release);
+      recordGoldMovement(ledger, "earned", release, nowMs);
     }
   }
   // Oro ganado con allowance acumulativo (sin suelo por llamada).
@@ -2971,6 +3030,8 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   ledger.balance = round2(ledger.balance + creditedEarned);
   ledger.totalEarned = round2((ledger.totalEarned || 0) + creditedEarned);
   eco.earnedEntitlement = round2((eco.earnedEntitlement || 0) + creditedEarned);
+  if (creditedEarned > 0)
+    recordGoldMovement(ledger, "earned", creditedEarned, nowMs);
   // Fundición validada contra estado verificable (v0.206):
   // el snapshot autodeclarado ya no basta para acreditar el
   // tope diario de golpe. Se exige plausibilidad (jugador
@@ -3531,10 +3592,59 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     steal: round2(consumptionCandidateTotal - consumptionCandidateUpkeep),
     total: consumptionCandidateTotal,
   };
+  // Gasto/consumo liquidado fuera de cadena (v0.313): la
+  // parte cubierta por oro inicial o neteada contra derecho
+  // sin mintear nunca genera evento en cadena; se registra
+  // en el historial repartida por categoría según lo
+  // reportado (upkeep/robo/ítem/mejora). Lo pendiente de
+  // quemar/debitar lo muestra el cliente desde las colas y
+  // al liquidarse en cadena aparece su evento real.
+  {
+    const settledOffChain = round2(startConsumed + netted);
+    if (settledOffChain > 0) {
+      // Pesos desde lo reportado en bruto: lo escalado a
+      // burnableSpent es 0 cuando el oro inicial cubre todo
+      // el gasto, y la categoría se perdía (v0.313).
+      const rawBurnItem = Math.max(0, Number(body.pendingBurnItem) || 0);
+      const rawBurnUpgrade = Math.max(
+        0, Number(body.pendingBurnUpgrade) || 0);
+      const weights = [
+        ["upkeep", reportedConsumptionUpkeep],
+        ["steal", reportedConsumptionSteal],
+        ["spend_item", Math.max(
+          0, rawBurnItem - reportedConsumptionSteal)],
+        ["spend_upgrade", Math.max(
+          0, rawBurnUpgrade - reportedConsumptionUpkeep)],
+      ];
+      const totalWeight = weights.reduce((a, [, w]) => a + w, 0);
+      if (totalWeight > 0) {
+        let assigned = 0;
+        weights.forEach(([kind, w], i) => {
+          const part = i === weights.length - 1
+            ? round2(settledOffChain - assigned)
+            : round2(settledOffChain * (w / totalWeight));
+          assigned = round2(assigned + part);
+          if (part > 0)
+            recordGoldMovement(ledger, kind, -part, nowMs);
+        });
+      } else {
+        recordGoldMovement(
+          ledger, "spend_other", -settledOffChain, nowMs);
+      }
+    }
+  }
   return {
     balance: ledger.balance,
     initial,
     creditedEarned,
+    // Componentes del saldo único (v0.313): sin ellos la
+    // cifra visible bajaba sola al acreditarse lo ganado en
+    // fracciones y el oro inicial no se veía nunca.
+    startCreditAvailable: round2(Math.max(
+      0, (eco.startCredit || 0) -
+        reservedStartCredit(db, userId, null, eco.startCredit || 0),
+    )),
+    goldMovements: publicGoldMovements(ledger),
     appliedSpent,
     acceptedSmelteryMint,
     bankBalance,
@@ -5014,6 +5124,8 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
               eco.earnedMinted = round2(
                 (eco.earnedMinted || 0) + flight.amount,
               );
+              reduceGoldMovements(
+                db.balances[userId], "earned", flight.amount);
               eco.earnedCreditInFlight = null;
               db.economyTxs = db.economyTxs &&
                 typeof db.economyTxs === "object" ? db.economyTxs : {};
@@ -5220,13 +5332,27 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
 
   if (!earnedCredit && !(consumptionSettledExtra > 0)) return null;
   const { db } = await blobRead();
+  const ledgerAfter = db.balances[userId];
+  const ecoAfter = ledgerAfter ? ensureEconomy(ledgerAfter) : {};
   return {
     earnedCredit,
     consumptionSettled: round2(
       (syncResult.consumptionSettled || 0) + consumptionSettledExtra,
     ),
     bankBalance,
-    economy: publicEconomy(db.balances[userId]),
+    economy: publicEconomy(ledgerAfter),
+    // Lo acreditado al Banco ya está en bankBalance: no se
+    // suma otra vez como pendiente (v0.313).
+    earnedUncredited: round2(Math.max(
+      0, (syncResult.earnedUncredited || 0) -
+        (earnedCredit ? earnedCredit.amount : 0),
+    )),
+    startCreditAvailable: round2(Math.max(
+      0, (ecoAfter.startCredit || 0) -
+        reservedStartCredit(
+          db, userId, null, ecoAfter.startCredit || 0),
+    )),
+    goldMovements: publicGoldMovements(ledgerAfter),
   };
 }
 
@@ -5513,10 +5639,24 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const { db } = await blobRead({ cached: true });
     const now = Date.now();
     const ledger = db.balances[userId];
+    const ecoHist = ledger ? ensureEconomy(ledger) : null;
     return {
       purchases: userPurchases(db, userId),
       balance: ledger ? ledger.balance : null,
       economy: publicEconomy(ledger),
+      goldMovements: publicGoldMovements(ledger),
+      startCreditAvailable: ecoHist ? round2(Math.max(
+        0, (ecoHist.startCredit || 0) -
+          reservedStartCredit(db, userId, null, ecoHist.startCredit || 0),
+      )) : 0,
+      earnedUncredited: ecoHist ? round2(Math.max(
+        0, (ecoHist.earnedEntitlement || 0) -
+          (ecoHist.earnedMinted || 0) -
+          (ecoHist.earnedCreditInFlight &&
+            typeof ecoHist.earnedCreditInFlight.amount === "number"
+            ? ecoHist.earnedCreditInFlight.amount : 0) -
+          reservedBurnCoverage(db, userId),
+      )) : 0,
       ...clockFields(now),
     };
   }
@@ -6634,6 +6774,9 @@ module.exports._test = {
   tradeSyncProgress,
   tradeSyncLifetimeValueCap,
   reservedStartCredit,
+  recordGoldMovement,
+  reduceGoldMovements,
+  publicGoldMovements,
   pruneGoldDb,
   consumeBurnIntentCoverageDb,
 };

@@ -1534,6 +1534,19 @@ export interface GameState {
    *  sincronización (v0.232; antes GGOLD en wallet v0.183).
    *  Gastar/vender lo baja en la misma cantidad confirmada. */
   ggoldBalance?: number;
+  /** Componentes del saldo único conocidos del servidor
+   *  (v0.313): oro inicial no redimible que queda y oro
+   *  ganado ya acreditado pero aún sin entrar al Banco
+   *  (se acredita en fracciones por allowance y solo pasa
+   *  al Banco al juntar 1 entero). Sin sumarlos, la cifra
+   *  visible bajaba sola en cada sync: lo acreditado salía
+   *  del pendiente y no aparecía en ningún sitio (cuenta
+   *  nueva: +3 de objetivo -> 2,63 -> 2,57 sin gastar). */
+  goldStartCreditKnown?: number;
+  goldEarnedUncreditedKnown?: number;
+  /** Upkeep nv5 acumulado sin registrar en el log (v0.313):
+   *  se anota en el registro de la tribu al juntar 0,10. */
+  goldUpkeepLogAcc?: number;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -1759,6 +1772,23 @@ export function refundGold(s: GameState, amount: number) {
   // vendible. El saldo local sube y el servidor lo recorta a
   // GGOLD + derecho sin mintear - quema pendiente al
   // sincronizar; solo se cancela quema/gasto pendiente.
+}
+
+/** Registra el upkeep de salas nv5 en el log de la tribu
+ *  (v0.313): es fraccionario por tick, así que se acumula y
+ *  se anota al juntar 0,10 de oro. Ningún consumo de oro
+ *  queda sin registro. */
+export function noteGoldUpkeep(s: GameState, amount: number) {
+  if (!(amount > 0)) return;
+  s.goldUpkeepLogAcc = (s.goldUpkeepLogAcc ?? 0) + amount;
+  if (s.goldUpkeepLogAcc >= 0.1) {
+    const total = Math.round(s.goldUpkeepLogAcc * 100) / 100;
+    s.goldUpkeepLogAcc = 0;
+    logEvent(
+      s,
+      `Mantenimiento de salas nivel 5: -${total.toFixed(2)} de oro.`,
+    );
+  }
 }
 
 /** Quema pendiente total (ítems + mejoras/upkeep/robo). */
@@ -4084,7 +4114,11 @@ export function tick(s: GameState, dt: number, now: number) {
     recordFundicionGold(s, fundicionGold, now);
   }
   if (goldBefore > 0.01 && d.goldUpkeep > 0) {
-    burnGold(s, d.goldUpkeep * min, "upgrade", 0, "upkeep"); // upkeep: consumo del Banco (v0.232)
+    // Nunca se consume más oro del que hay (v0.313) y queda
+    // registrado en el log de la tribu y en el historial.
+    const upkeep = Math.min(goldBefore, d.goldUpkeep * min);
+    burnGold(s, upkeep, "upgrade", 0, "upkeep"); // upkeep: consumo del Banco (v0.232)
+    noteGoldUpkeep(s, upkeep);
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
@@ -5143,7 +5177,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       recordFundicionGold(s, fundicionGoldStep, simStart);
     }
     if (goldBeforeStep > 0.01 && d.goldUpkeep > 0) {
-      burnGold(s, d.goldUpkeep * step * OFFLINE_RATE, "upgrade", 0, "upkeep");
+      const upkeep = Math.min(
+        goldBeforeStep, d.goldUpkeep * step * OFFLINE_RATE,
+      );
+      burnGold(s, upkeep, "upgrade", 0, "upkeep");
+      noteGoldUpkeep(s, upkeep);
     }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
     addEarnedIron(s, d.prod.hierro * step * OFFLINE_RATE);
@@ -5577,7 +5615,9 @@ export function startDig(
     orc.returnRoom = null;
   }
   const eta = Math.ceil(digEtaMin(s, job));
-  logEvent(s, `Excavando ${ROOMS[type].name} en el piso ${floor + 1} con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (-${cost} hierro, ~${eta} min).`);
+  logEvent(s, goldCost > 0
+    ? `Excavando ${ROOMS[type].name} en el piso ${floor + 1} con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (-${cost} hierro y -${goldCost} oro, ~${eta} min).`
+    : `Excavando ${ROOMS[type].name} en el piso ${floor + 1} con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (-${cost} hierro, ~${eta} min).`);
   return { ok: true, msg: `Excavando ${ROOMS[type].name}: ~${eta} min con ${diggers.length} orco${diggers.length > 1 ? "s" : ""}.` };
 }
 
@@ -5683,7 +5723,9 @@ export function cancelDig(s: GameState, cell: number): ActionResult {
   const refund = Math.floor(job.ironCost / 2);
   s.resources.hierro += refund;
   if (job.goldCost > 0) refundGold(s, Math.floor(job.goldCost / 2));
-  logEvent(s, `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro (mitad de lo pagado).`);
+  logEvent(s, job.goldCost > 0
+    ? `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro y +${Math.floor(job.goldCost / 2)} de oro (mitad de lo pagado).`
+    : `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro (mitad de lo pagado).`);
   return { ok: true, msg: `Excavación cancelada: +${refund} de hierro.` };
 }
 
@@ -5714,6 +5756,10 @@ export function accelerateDig(
     return { ok: false, msg: `Faltan ${gold - Math.floor(displayGold(s))} de oro para acelerar (cuesta ${gold} de oro, que se quema en el Banco).` };
   }
   burnGold(s, alreadyPaid ? paidTotal : gold, "item", paidOnChain);
+  logEvent(
+    s,
+    `Excavación de ${ROOMS[job.type].name} acelerada (-${alreadyPaid ? paidTotal : gold} de oro).`,
+  );
   job.progress = job.total;
   completeDig(s, job, now);
   return { ok: true, msg: `Excavación acelerada (-${alreadyPaid ? paidTotal : gold} de oro quemado en el Banco).` };
@@ -8044,7 +8090,7 @@ export function templeBlessing(s: GameState, paidOnChain = 0, now: number = Date
   burnGold(s, cost, "item", paidOnChain);
   s.templeBlessingUntil = now + TEMPLE_BLESSING_COOLDOWN_MS;
   for (const o of s.orcs) if (!o.down) o.happiness = clamp(o.happiness + 20, 0, 100);
-  logEvent(s, "Bendición del templo: +20 de felicidad para toda la tribu.");
+  logEvent(s, `Bendición del templo: +20 de felicidad para toda la tribu (-${cost} de oro).`);
   return { ok: true, msg: "Toda la tribu gana +20 de felicidad." };
 }
 

@@ -386,7 +386,7 @@ import {
   verifyGoldPurchase, waitForReceipt,
   type BankTransaction, type BurnDescriptor,
   type EconomyChainState, type GoldEconomyServerState,
-  type GoldPurchase,
+  type GoldMovement, type GoldPurchase,
 } from "./game/gold";
 import {
   BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, ethAmountWei,
@@ -846,6 +846,8 @@ export function App() {
   // Tienda de oro en ETH Sepolia (v0.123, testnet): historial verificado
   // por el servidor (/api/gold) y su error/carga para la tienda.
   const [goldPurchases, setGoldPurchases] = useState<GoldPurchase[] | null>(null);
+  // Movimientos de oro fuera de cadena (v0.313) para el historial.
+  const [goldMovements, setGoldMovements] = useState<GoldMovement[]>([]);
   const [goldEconomy, setGoldEconomy] =
     useState<GoldEconomyServerState | null>(null);
   const goldEconomyRef = useRef<GoldEconomyServerState | null>(null);
@@ -1713,6 +1715,7 @@ export function App() {
         },
       });
       if (result.economy) setGoldEconomy(result.economy);
+      setGoldMovements(result.movements);
       setGoldServerOffsetMs(result.serverNow - Date.now());
       update((state) => {
         // Cambios durante la petición se conservan encima del
@@ -1754,13 +1757,30 @@ export function App() {
         const bankBal = result.bankBalance ??
           result.economy?.bankBalance ?? result.ggoldBalance ??
           result.economy?.ggoldBalance;
+        // Componentes conocidos del servidor (v0.313).
+        state.goldStartCreditKnown = result.startCreditAvailable;
+        state.goldEarnedUncreditedKnown = result.earnedUncredited;
         if (typeof bankBal === "number") {
-          // Cadena + pendiente neto total (v0.301): lo ganado
-          // sin acreditar sigue visible y lo gastado sin
-          // debitar ya resta; sin rebote entre syncs.
+          // Saldo único completo (v0.313): Banco en cadena +
+          // oro inicial disponible + ganado acreditado aún
+          // sin entrar al Banco + ganado pendiente de
+          // acreditar - gastado pendiente - quema/consumo
+          // pendiente de liquidar. Antes solo era cadena +
+          // pendiente neto: lo acreditado en fracciones por
+          // allowance (1,25/h) salía del pendiente y no
+          // entraba al Banco hasta juntar 1 entero, así que
+          // la cifra bajaba sola en cada sync (cuenta nueva:
+          // +3 de objetivo -> 2,63 -> 2,57 sin gastar) y el
+          // oro inicial no se veía nunca.
+          const pendingBurn =
+            (state.goldPendingBurnItem ?? 0) +
+            (state.goldPendingBurnUpgrade ?? 0);
           const unified = Math.max(0, bankBal +
+            result.startCreditAvailable +
+            result.earnedUncredited +
             (state.goldPendingEarned ?? 0) -
-            (state.goldPendingSpent ?? 0));
+            (state.goldPendingSpent ?? 0) -
+            pendingBurn);
           state.ggoldBalance = unified;
           state.resources.oro = unified;
         }
@@ -2376,6 +2396,11 @@ export function App() {
       }
       const history = await fetchGoldHistory();
       if (history.economy) setGoldEconomy(history.economy);
+      setGoldMovements(history.movements);
+      update((state) => {
+        state.goldStartCreditKnown = history.startCreditAvailable;
+        state.goldEarnedUncreditedKnown = history.earnedUncredited;
+      });
       setGoldServerOffsetMs(history.serverNow - Date.now());
       setGoldHistoryError(null);
       applyGoldPurchases(history.purchases);
@@ -2384,7 +2409,7 @@ export function App() {
     } finally {
       setGoldHistoryBusy(false);
     }
-  }, [applyGoldPurchases]);
+  }, [applyGoldPurchases, update]);
 
   // Al entrar (partida cargada): historial de compras y crédito
   // de cualquier compra verificada sin aplicar, una vez por cuenta.
@@ -3941,6 +3966,7 @@ export function App() {
               onConnectWallet={() => void onConnectWallet()}
               onSwitchChain={() => void onSwitchChain()}
               purchases={goldPurchases}
+              movements={goldMovements}
               serverOffsetMs={goldServerOffsetMs}
               historyError={goldHistoryError}
               historyBusy={goldHistoryBusy}
@@ -3973,15 +3999,20 @@ export function App() {
               }}
               onBankBalance={(value) => {
                 update((state) => {
-                  // v0.301: el saldo de cadena no incluye lo
-                  // ganado aún sin acreditar ni descuenta lo
-                  // gastado sin debitar; pisar el visible con el
-                  // de cadena hacía rebotar la cifra al abrir el
-                  // Banco. Se muestra cadena + pendiente neto,
-                  // igual que tras la sync del libro mayor.
+                  // v0.313: el saldo de cadena no incluye el
+                  // oro inicial, lo ganado acreditado aún sin
+                  // entrar al Banco ni lo pendiente de
+                  // acreditar, ni descuenta lo gastado/quemado
+                  // sin liquidar; pisar el visible con el de
+                  // cadena hacía bajar la cifra al abrir el
+                  // Banco. Misma fórmula que tras la sync.
                   setUnifiedGold(state, Math.max(0, value +
+                    (state.goldStartCreditKnown ?? 0) +
+                    (state.goldEarnedUncreditedKnown ?? 0) +
                     (state.goldPendingEarned ?? 0) -
-                    (state.goldPendingSpent ?? 0)));
+                    (state.goldPendingSpent ?? 0) -
+                    (state.goldPendingBurnItem ?? 0) -
+                    (state.goldPendingBurnUpgrade ?? 0)));
                 });
               }}
             />
@@ -4786,6 +4817,10 @@ function SocialSheet({
                       const next = await buyTradeListing(l.id, intent.id);
                       onGame((s) => {
                         burnGold(s, listing.priceGold, "item", listing.priceGold);
+                        s.log = [
+                          `Compra en el mercado: ${listing.itemId} (-${listing.priceGold} de oro).`,
+                          ...s.log,
+                        ].slice(0, 30);
                         return { ok: true, msg: es ? "Compra hecha: oro quemado en el Banco." : "Bought: gold burned in the Bank." };
                       });
                       return next;
@@ -8073,11 +8108,14 @@ function BankActionsPanel({
 // V7/V6/V5) fusionados con las compras antiguas del
 // servidor, sin duplicar por hash.
 function BankHistory({
-  lang, walletAddress, purchases, historyError, historyBusy,
+  lang, walletAddress, purchases, movements, game,
+  historyError, historyBusy,
 }: {
   lang: Lang;
   walletAddress: string;
   purchases: GoldPurchase[] | null;
+  movements: GoldMovement[];
+  game: GameState;
   historyError: string | null;
   historyBusy: boolean;
 }) {
@@ -8121,7 +8159,61 @@ function BankHistory({
       blockNumber: 0,
       logIndex: 0,
     }));
-  const all = [...(chainTxs ?? []), ...legacy].sort(
+  // Movimientos fuera de cadena (v0.313): oro inicial, ganado
+  // acreditado aún sin entrar al Banco y gasto/consumo
+  // liquidado sin evento en cadena. Sin hash: no son tx.
+  type HistoryRow = BankTransaction & {
+    labelKey?: string;
+    signed?: number;
+  };
+  const movementRows: HistoryRow[] = movements.map((m) => ({
+    kind: m.kind === "earned" || m.kind === "start"
+      ? "ganancia" as const
+      : m.kind === "upkeep" || m.kind === "steal"
+        ? "consumo" as const
+        : m.kind === "spend_item"
+          ? "gasto_item" as const
+          : m.kind === "spend_upgrade"
+            ? "gasto_mejora" as const
+            : "gasto_otro" as const,
+    gold: Math.abs(m.amount),
+    signed: m.amount,
+    eth: null,
+    txHash: "",
+    at: m.at,
+    blockNumber: 0,
+    logIndex: 0,
+    labelKey: m.kind === "start"
+      ? "bankTxStart"
+      : m.kind === "earned"
+        ? "bankTxEarnedPending"
+        : m.kind === "upkeep"
+          ? "bankTxUpkeep"
+          : m.kind === "steal"
+            ? "bankTxSteal"
+            : undefined,
+  }));
+  // Pendientes vivos de la partida (v0.313): lo ganado aún
+  // sin acreditar y el gasto/consumo aún sin liquidar también
+  // se ven, para que ningún oro desaparezca sin registro.
+  const pendingRows: HistoryRow[] = [];
+  const pendingEarned = game.goldPendingEarned ?? 0;
+  if (pendingEarned > 0.001) pendingRows.push({
+    kind: "ganancia", gold: pendingEarned, signed: pendingEarned,
+    eth: null, txHash: "", at: Date.now(), blockNumber: 0,
+    logIndex: 0, labelKey: "bankTxPendingEarned",
+  });
+  const pendingSpend =
+    (game.goldPendingBurnItem ?? 0) +
+    (game.goldPendingBurnUpgrade ?? 0);
+  if (pendingSpend > 0.001) pendingRows.push({
+    kind: "gasto_otro", gold: pendingSpend, signed: -pendingSpend,
+    eth: null, txHash: "", at: Date.now(), blockNumber: 0,
+    logIndex: 0, labelKey: "bankTxPendingSpend",
+  });
+  const all: HistoryRow[] = [
+    ...pendingRows, ...(chainTxs ?? []), ...legacy, ...movementRows,
+  ].sort(
     (a, b) => b.at - a.at || b.blockNumber - a.blockNumber,
   );
   const PAGE_SIZE = 10;
@@ -8175,12 +8267,14 @@ function BankHistory({
           <ul className="mt-1.5 space-y-1.5">
             {rows.map((tx) => (
               <li
-                key={`${tx.txHash}-${tx.kind}-${tx.logIndex}`}
+                key={`${tx.txHash}-${tx.kind}-${tx.logIndex}-${tx.at}-${tx.labelKey ?? ""}`}
                 className="border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
               >
                 <div className="flex items-center gap-2">
                   <span className="font-pixel shrink-0 text-[8px] leading-4" style={{ color: kindColor(tx.kind) }}>
-                    {pxText(kindLabel(tx.kind).toUpperCase())}
+                    {pxText((tx.labelKey
+                      ? t(lang, tx.labelKey as Parameters<typeof t>[1])
+                      : kindLabel(tx.kind)).toUpperCase())}
                   </span>
                   {tx.at > 0 && (
                     <span className="shrink-0 text-[#cdbcf5]">
@@ -8190,6 +8284,7 @@ function BankHistory({
                       )}
                     </span>
                   )}
+                  {tx.txHash ? (
                   <a
                     href={explorerTxUrl(tx.txHash)}
                     target="_blank"
@@ -8201,11 +8296,18 @@ function BankHistory({
                   >
                     {shortAddress(tx.txHash)}
                   </a>
+                  ) : null}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2">
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <PxIcon name="oro" size={16} />
-                    {t(lang, "bankGoldLine", { gold: fmtGold(tx.gold) })}
+                    {t(lang, "bankGoldLine", {
+                      gold: `${tx.signed !== undefined
+                        ? tx.signed < 0 ? "-" : "+"
+                        : tx.kind === "compra" || tx.kind === "migracion" ||
+                            tx.kind === "fundicion" || tx.kind === "ganancia"
+                          ? "+" : "-"}${fmtGold(tx.gold)}`,
+                    })}
                   </span>
                   {tx.eth !== null && (
                     <span className="whitespace-nowrap text-[#cdbcf5]">
@@ -8262,7 +8364,7 @@ function BankHistory({
 function GoldShopSheet({
   game, lang, walletAddress, chainId, referrerAddress,
   onConnectWallet, onSwitchChain,
-  purchases, serverOffsetMs, historyError, historyBusy,
+  purchases, movements, serverOffsetMs, historyError, historyBusy,
   onPurchases, onRefreshHistory, economy, onBurned, onSold,
   onRequestTxConfirm, onBankBalance,
 }: {
@@ -8274,6 +8376,7 @@ function GoldShopSheet({
   onConnectWallet: () => void;
   onSwitchChain: () => void;
   purchases: GoldPurchase[] | null;
+  movements: GoldMovement[];
   /** Desfase reloj servidor − teléfono: día UTC y cuenta atrás. */
   serverOffsetMs: number;
   historyError: string | null;
@@ -8861,6 +8964,8 @@ function GoldShopSheet({
             lang={lang}
             walletAddress={walletAddress}
             purchases={purchases}
+            movements={movements}
+            game={game}
             historyError={historyError}
             historyBusy={historyBusy}
           />
@@ -9430,6 +9535,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "18:55",
+    title: { es: "v0.313 — Oro sin pérdidas", en: "v0.313 — No lost gold" },
+    body: {
+      es: "Cada gasto de oro queda registrado.",
+      en: "Every gold spend is recorded.",
+    },
+  },
   {
     date: "2026-12-22", time: "18:31",
     title: { es: "v0.312 — Rendimiento", en: "v0.312 — Performance" },
