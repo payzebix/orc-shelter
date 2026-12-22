@@ -3777,6 +3777,10 @@ const TRADEABLE_ITEMS = new Set([
   "hacha_montana", "cetro_estrella", "botas_vacio", "manto_rey",
   "pocion_salud", "pocion_mayor", "festin_tribu", "kit_reparacion",
   "antena_imant", "caja_comida", "caja_agua",
+  // Pociones del laboratorio (v0.289): se venden en comercio
+  // igual que el resto de consumibles de la mochila.
+  "pocion_vigor", "pocion_alegria", "pocion_produccion",
+  "elixir_guardia",
 ]);
 function sanitizeBurnDescriptor(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -4064,6 +4068,192 @@ function tradeInventoryOf(eco) {
     eco.tradeEquipped && typeof eco.tradeEquipped === "object"
       ? eco.tradeEquipped : {};
   return eco.tradeInventory;
+}
+
+// ------------------------------------------------------------
+// Sincronización del inventario comerciable (v0.289).
+// Antes solo la tienda acreditaba procedencia en servidor
+// (claimBurnIntent buyItem): lo ganado en armería,
+// laboratorio, caja de bienvenida, cajas sorpresa/cofre o
+// botín —y todo lo anterior a v0.255— existía en la mochila
+// local pero no en el servidor, y venderlo en CLAN Y
+// COMERCIO salía «item_not_in_server_inventory».
+// Ahora el cliente sincroniza su mochila + equipo puesto al
+// cargar y cada vez que gana un ítem; el servidor acredita
+// solo el déficit (local - servidor, contando escrows de
+// ventas abiertas) con límites anti-abuso:
+//  - Migración legacy UNA sola vez por wallet: topes por
+//    ítem según rareza, 120 ítems y 1200 de valor en total.
+//    Con la mochila vacía no se quema la migración (una
+//    partida restaurada después aún puede migrar).
+//  - Después, ganancias nuevas: máx. 20 ítems y 220 de
+//    valor al día (armería 6/día + laboratorio 8/día +
+//    bienvenida/cajas/botín caben), máx. 8 del mismo ítem,
+//    épico máx. 2/día y legendario 1/día (armería nv5);
+//    mítico nunca: solo tienda/comercio, que ya acreditan
+//    procedencia verificada al comprar.
+// El excedente servidor > local no se debita aquí (una
+// entrega de comercio aún sin aplicar a la partida parece
+// excedente); equipar/usar debita con inventoryConsume.
+const TRADE_ITEM_META = {
+  // [valor en oro, tope migración por ítem, clase]
+  hacha_tosca: [4, 12, "comun"], amuleto_hueso: [4, 12, "comun"],
+  botas_cuero: [4, 12, "comun"], collar_dientes: [4, 12, "comun"],
+  colmillo_roto: [4, 12, "comun"], guantes_remendados: [4, 12, "comun"],
+  hacha_hierro: [8, 12, "poco_comun"], amuleto_chaman: [8, 12, "poco_comun"],
+  botas_rapidas: [8, 12, "poco_comun"], collar_jefe: [8, 12, "poco_comun"],
+  colmillo_suerte: [7, 12, "poco_comun"], guantes_obrero: [8, 12, "poco_comun"],
+  escudo_hueso: [10, 8, "raro"], tambor_guerra: [8, 8, "raro"],
+  hacha_reforzada: [12, 8, "raro"], cetro_cristal: [12, 8, "raro"],
+  botas_sombra: [12, 8, "raro"], manto_piel: [12, 8, "raro"],
+  hacha_guerra: [18, 6, "epico"], cetro_arcano: [18, 6, "epico"],
+  botas_viento: [18, 6, "epico"], manto_jefe: [18, 6, "epico"],
+  hacha_ancestral: [42, 4, "legendario"], cetro_vacio: [42, 4, "legendario"],
+  botas_tormenta: [42, 4, "legendario"], corona_jefe: [42, 4, "legendario"],
+  guantes_titan: [42, 4, "legendario"], colmillo_dragon: [42, 4, "legendario"],
+  hacha_montana: [95, 2, "mitico"], cetro_estrella: [95, 2, "mitico"],
+  botas_vacio: [95, 2, "mitico"], manto_rey: [95, 2, "mitico"],
+  pocion_salud: [2, 30, "consumible"], pocion_mayor: [4, 30, "consumible"],
+  pocion_vigor: [3, 30, "consumible"], pocion_alegria: [3, 30, "consumible"],
+  pocion_produccion: [5, 30, "consumible"],
+  elixir_guardia: [5, 30, "consumible"],
+  festin_tribu: [8, 30, "consumible"], kit_reparacion: [10, 30, "consumible"],
+  antena_imant: [15, 30, "consumible"],
+  caja_comida: [3, 30, "consumible"], caja_agua: [3, 30, "consumible"],
+};
+const TRADE_MIGRATION_MAX_ITEMS = 120;
+const TRADE_MIGRATION_MAX_VALUE = 1200;
+const TRADE_SYNC_DAILY_MAX_ITEMS = 20;
+const TRADE_SYNC_DAILY_MAX_VALUE = 220;
+const TRADE_SYNC_DAILY_MAX_PER_ITEM = 8;
+const TRADE_SYNC_DAILY_MAX_BY_CLASS = { epico: 2, legendario: 1, mitico: 0 };
+
+function cleanItemCounts(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [itemId, qty] of Object.entries(raw)) {
+    if (!TRADEABLE_ITEMS.has(itemId)) continue;
+    const n = Math.floor(Number(qty) || 0);
+    if (n > 0) out[itemId] = Math.min(n, 999);
+  }
+  return out;
+}
+
+/** Acredita en el inventario servidor el déficit de la
+ *  mochila local (v0.289). Devuelve lo acreditado y el
+ *  inventario resultante; idempotente si no hay déficit. */
+function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
+  const ledger = db.balances[userId];
+  if (!ledger)
+    throw new Error(
+      "sync_required: tu partida aún se está sincronizando; espera unos segundos e inténtalo de nuevo",
+    );
+  const eco = ensureEconomy(ledger);
+  const inv = tradeInventoryOf(eco);
+  eco.tradeEscrows = eco.tradeEscrows && typeof eco.tradeEscrows === "object"
+    ? eco.tradeEscrows : {};
+  const bag = cleanItemCounts(body && body.inventory);
+  const worn = cleanItemCounts(body && body.equipped);
+  const localTotal = {};
+  for (const itemId of TRADEABLE_ITEMS) {
+    const n = (bag[itemId] || 0) + (worn[itemId] || 0);
+    if (n > 0) localTotal[itemId] = n;
+  }
+  const escrowed = {};
+  for (const rec of Object.values(eco.tradeEscrows)) {
+    if (rec && rec.status === "escrowed" && TRADEABLE_ITEMS.has(rec.itemId))
+      escrowed[rec.itemId] = (escrowed[rec.itemId] || 0) + 1;
+  }
+  const migrating = !eco.tradeInventoryMigratedAt;
+  const day = utcDayKey(nowMs);
+  if (eco.tradeSyncDay !== day) {
+    eco.tradeSyncDay = day;
+    eco.tradeSyncToday = {};
+    eco.tradeSyncTodayItems = 0;
+    eco.tradeSyncTodayValue = 0;
+  }
+  eco.tradeSyncToday = eco.tradeSyncToday && typeof eco.tradeSyncToday === "object"
+    ? eco.tradeSyncToday : {};
+  let itemsLeft = migrating
+    ? TRADE_MIGRATION_MAX_ITEMS
+    : Math.max(0, TRADE_SYNC_DAILY_MAX_ITEMS - (eco.tradeSyncTodayItems || 0));
+  let valueLeft = migrating
+    ? TRADE_MIGRATION_MAX_VALUE
+    : Math.max(0, TRADE_SYNC_DAILY_MAX_VALUE - (eco.tradeSyncTodayValue || 0));
+  const credited = {};
+  let creditedItems = 0;
+  let creditedValue = 0;
+  // Primero lo de menos valor: si los topes cortan, el jugador
+  // conserva vendible lo común y no pierde lo básico por un
+  // mítico declarado al principio.
+  const deficits = Object.entries(localTotal)
+    .map(([itemId, local]) => ({
+      itemId,
+      deficit: local - ((inv[itemId] || 0) +
+        (eco.tradeEquipped[itemId] || 0) + (escrowed[itemId] || 0)),
+    }))
+    .filter((d) => d.deficit > 0)
+    .sort((a, b) =>
+      (TRADE_ITEM_META[a.itemId]?.[0] || 0) -
+      (TRADE_ITEM_META[b.itemId]?.[0] || 0));
+  for (const { itemId, deficit } of deficits) {
+    const meta = TRADE_ITEM_META[itemId];
+    if (!meta || itemsLeft <= 0 || valueLeft <= 0) continue;
+    const [value, migrationCap, klass] = meta;
+    let cap = deficit;
+    if (migrating) {
+      cap = Math.min(cap, migrationCap);
+    } else {
+      cap = Math.min(cap, TRADE_SYNC_DAILY_MAX_PER_ITEM -
+        (eco.tradeSyncToday[itemId] || 0));
+      const classCap = TRADE_SYNC_DAILY_MAX_BY_CLASS[klass];
+      if (classCap !== undefined) {
+        const classToday = Object.entries(eco.tradeSyncToday)
+          .filter(([id]) => TRADE_ITEM_META[id]?.[2] === klass)
+          .reduce((sum, [, n]) => sum + (Number(n) || 0), 0);
+        cap = Math.min(cap, classCap - classToday);
+      }
+    }
+    cap = Math.min(cap, itemsLeft, Math.floor(valueLeft / value));
+    if (cap <= 0) continue;
+    // Lo puesto se acredita como puesto y el resto a la
+    // mochila: vender exige mochila, equipar ya lo tiene.
+    const wornDeficit = Math.max(0,
+      (worn[itemId] || 0) - (eco.tradeEquipped[itemId] || 0));
+    const toWorn = Math.min(cap, wornDeficit);
+    const toBag = cap - toWorn;
+    if (toWorn > 0)
+      eco.tradeEquipped[itemId] = (eco.tradeEquipped[itemId] || 0) + toWorn;
+    if (toBag > 0) inv[itemId] = (inv[itemId] || 0) + toBag;
+    credited[itemId] = cap;
+    creditedItems += cap;
+    creditedValue += cap * value;
+    itemsLeft -= cap;
+    valueLeft -= cap * value;
+    if (!migrating) {
+      eco.tradeSyncToday[itemId] = (eco.tradeSyncToday[itemId] || 0) + cap;
+      eco.tradeSyncTodayItems = (eco.tradeSyncTodayItems || 0) + cap;
+      eco.tradeSyncTodayValue = (eco.tradeSyncTodayValue || 0) + cap * value;
+    }
+  }
+  const localItems = Object.values(localTotal)
+    .reduce((sum, n) => sum + n, 0);
+  let migratedNow = false;
+  if (migrating && localItems > 0) {
+    eco.tradeInventoryMigratedAt = nowMs;
+    eco.tradeInventoryMigrationItems = creditedItems;
+    eco.tradeInventoryMigrationValue = creditedValue;
+    migratedNow = true;
+  }
+  eco.tradeInventorySyncedAt = nowMs;
+  return {
+    inventory: { ...inv },
+    equipped: { ...eco.tradeEquipped },
+    credited,
+    creditedItems,
+    migrated: migratedNow,
+    migrationDone: Boolean(eco.tradeInventoryMigratedAt),
+  };
 }
 
 function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
@@ -4743,6 +4933,7 @@ const GOLD_ACTIONS = new Set([
   "revokeSession", "burnIntent", "burnIntentStatus", "burnIntents",
   "claimBurnIntent", "cancelBurnIntent", "history", "intent",
   "inventoryConsume", "inventoryRelease", "tradeInventory",
+  "syncTradeInventory",
   "syncBalance", "confirmApplied", "verify", "verifyEconomyTx",
   "bankStatus", "verifyBankTx",
 ]);
@@ -4880,6 +5071,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       }
       return { intent: publicBurnIntent(intent), ...clockFields(now) };
     });
+  }
+  if (action === "syncTradeInventory") {
+    // Sincroniza mochila + equipo con el servidor (v0.289):
+    // migración legacy una vez y ganancias nuevas con topes.
+    const now = Date.now();
+    return mutateDb((db) => ({
+      ...syncTradeInventoryDb(db, userId, body, now),
+      ...clockFields(now),
+    }));
   }
   if (action === "tradeInventory") {
     const { db } = await blobRead({ cached: true });
@@ -6042,4 +6242,6 @@ module.exports._test = {
   bankCreditSmelteryCalldata,
   bankCreditEarnedCalldata,
   bankDebitConsumptionCalldata,
+  syncTradeInventoryDb,
+  TRADEABLE_ITEMS,
 };

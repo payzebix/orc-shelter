@@ -1075,6 +1075,29 @@ export async function inventoryRelease(
     { itemId, ...(consumeId ? { consumeId } : {}) });
   return { released: data.released === true, legacy: data.legacy === true };
 }
+/** Sincroniza la mochila + equipo puesto con el servidor
+ *  (v0.289): la primera vez migra los ítems legacy que ya
+ *  tenías (una sola vez, con topes) y después acredita lo
+ *  ganado en armería, laboratorio, bienvenida, cajas o
+ *  botín para poder venderlo en comercio. La tienda ya
+ *  acreditaba al comprar; esto cubre el resto. */
+export async function syncTradeInventory(
+  inventory: Record<string, number>,
+  equipped: Record<string, number>,
+): Promise<{
+  inventory: Record<string, number>;
+  equipped: Record<string, number>;
+  creditedItems: number;
+  migrated: boolean;
+}> {
+  const data = await callGoldApi("syncTradeInventory", { inventory, equipped });
+  return {
+    inventory: (data.inventory ?? {}) as Record<string, number>,
+    equipped: (data.equipped ?? {}) as Record<string, number>,
+    creditedItems: Number(data.creditedItems) || 0,
+    migrated: data.migrated === true,
+  };
+}
 export async function fetchTradeInventory(): Promise<{
   inventory: Record<string, number>; equipped: Record<string, number>;
 }> {

@@ -469,9 +469,17 @@ button:focus-visible {
   height: 2.25rem;
   padding-inline: 12px;
   gap: 7px;
+  overflow: visible;
 }
 .hud-chip-compact .hud-icon { width: 22px; }
-.hud-chip-compact .hud-value { font-size: 12px; }
+/* Oro completo con decimales en la barra oculta (v0.289):
+   hay espacio de sobra; nunca «31,...» cortado. */
+.hud-chip-compact .hud-value {
+  font-size: 12px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
 .hud-avatar img {
   width: clamp(32px, 4.4cqw, 44px);
   height: auto;
@@ -567,6 +575,11 @@ button:focus-visible {
   .hud-chip {
     flex: 1 1 22%;
     max-width: none;
+  }
+  .hud-chip-compact {
+    flex: 0 0 auto;
+    max-width: none;
+    padding-inline: 8px;
   }
   .nav-btn {
     flex: 1 1 calc(25% - 6px);

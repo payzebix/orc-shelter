@@ -161,6 +161,25 @@ class GameAudio {
         this.noiseBurst(now, 0.6, 0.20, "bandpass", 300, 2400);
         this.noiseBurst(now + 0.15, 0.4, 0.12, "highpass", 2600);
         break;
+      case "escorpion":
+        // Clics de pinza de cristal: chasquidos agudos.
+        for (let i = 0; i < 4; i++) {
+          this.noiseBurst(now + i * 0.09, 0.04, 0.12, "highpass", 5200);
+          this.tone(now + i * 0.09, 3100, 0.05, "sine", 0.05, dest, 2100);
+        }
+        break;
+      case "babosa":
+        // Burbujeo ácido grave y húmedo.
+        [180, 140, 210, 120].forEach((f, i) =>
+          this.tone(now + i * 0.13, f, 0.16, "sine", 0.14, dest, f * 0.6));
+        this.noiseBurst(now, 0.5, 0.07, "lowpass", 700, 240);
+        break;
+      case "espectro":
+        // Lamento espectral que sube y se apaga.
+        this.tone(now, 620, 0.7, "sine", 0.12, dest, 1180);
+        this.tone(now + 0.08, 930, 0.6, "triangle", 0.07, dest, 470);
+        this.noiseBurst(now, 0.6, 0.05, "bandpass", 1600, 700);
+        break;
       default:
         this.tone(now, 220, 0.2, "sawtooth", 0.10, dest, 160);
     }
@@ -213,6 +232,20 @@ class GameAudio {
       case "troll":
         this.tone(now, 58 * deep + 20, 0.6, "sine", 0.3, dest, 36);
         this.noiseBurst(now, 0.45, 0.2, "lowpass", 420, 90);
+        break;
+      case "escorpion":
+        for (let i = 0; i < 6; i++) this.noiseBurst(now + i * 0.05, 0.04, 0.14, "highpass", 5600);
+        this.tone(now + 0.1, 2600 * deep, 0.3, "sine", 0.09, dest, 1200);
+        break;
+      case "babosa":
+        this.noiseBurst(now, 0.6, 0.18, "bandpass", 500 * deep, 1800);
+        [220, 160, 260].forEach((f, i) =>
+          this.tone(now + i * 0.12, f * deep, 0.18, "sine", 0.13, dest, f * 0.5));
+        break;
+      case "espectro":
+        this.tone(now, 880 * deep, 0.8, "sine", 0.14, dest, 320);
+        this.tone(now + 0.05, 1320 * deep, 0.6, "triangle", 0.07, dest, 520);
+        this.noiseBurst(now, 0.7, 0.08, "bandpass", 2200, 600);
         break;
       default:
         this.tone(now, 220 * deep, 0.25, "sawtooth", 0.12, dest, 140);

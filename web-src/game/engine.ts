@@ -982,7 +982,10 @@ export const CANDIDATE_TTL_MS = 6 * 60 * 60_000;
 export const MAX_CANDIDATES = 5;
 
 export type EnemyType =
-  | "incendio" | "aranas" | "rata" | "goblin" | "saqueador" | "murcielago" | "troll";
+  | "incendio" | "aranas" | "rata" | "goblin" | "saqueador" | "murcielago" | "troll"
+  // 3 enemigos nuevos (v0.289), cada uno NV1/NV2/NV3 con su
+  // ataque especial distinto por nivel.
+  | "escorpion" | "babosa" | "espectro";
 /** "invasion" solo aparece en partidas guardadas anteriores. */
 export type IncidentType = EnemyType | "invasion";
 export interface Incident {
@@ -1057,6 +1060,13 @@ export const ENEMIES: Record<EnemyType, EnemyDef> = {
   saqueador:  { name: "¡Orco saqueador!",       hp: 165, attack: 1.35, reward: 150, deadlineSec: 90,  minRooms: 8,  minPop: 10, weight: 2 },
   murcielago: { name: "¡Murciélago gigante!",   hp: 98,  attack: 0.99, reward: 110, deadlineSec: 80,  minRooms: 8,  minPop: 8,  weight: 2 },
   troll:      { name: "¡Troll de las cavernas!",hp: 299, attack: 2.07, reward: 320, deadlineSec: 120, minRooms: 10, minPop: 12, weight: 1 },
+  // Nuevos (v0.289): escorpión de cristal (pinza/veneno),
+  // babosa ácida (tanque que corroe la sala) y espectro de la
+  // mina (tardío, drena y aterroriza). Botín acorde a su
+  // dureza, como el resto: el factor de botín los acota igual.
+  escorpion:  { name: "¡Escorpión de cristal!", hp: 110, attack: 0.90, reward: 95,  deadlineSec: 80,  minRooms: 4,  minPop: 6,  weight: 2 },
+  babosa:     { name: "¡Babosa ácida!",         hp: 150, attack: 0.72, reward: 130, deadlineSec: 95,  minRooms: 6,  minPop: 8,  weight: 2 },
+  espectro:   { name: "¡Espectro de la mina!",  hp: 180, attack: 1.50, reward: 260, deadlineSec: 100, minRooms: 12, minPop: 14, weight: 1 },
 };
 export const INCIDENT_NAMES: Record<IncidentType, string> = {
   incendio: ENEMIES.incendio.name,
@@ -1066,6 +1076,9 @@ export const INCIDENT_NAMES: Record<IncidentType, string> = {
   saqueador: ENEMIES.saqueador.name,
   murcielago: ENEMIES.murcielago.name,
   troll: ENEMIES.troll.name,
+  escorpion: ENEMIES.escorpion.name,
+  babosa: ENEMIES.babosa.name,
+  espectro: ENEMIES.espectro.name,
   invasion: ENEMIES.goblin.name,
 };
 export function enemyOf(inc: Incident): EnemyType {
@@ -1212,6 +1225,21 @@ export const ENEMY_ATTACKS: Record<EnemyType, Record<EnemyLevel, EnemyAttackDef>
     1: { name: { es: "Garrotazo", en: "Club smash" }, desc: { es: "Golpe pesado al 130% a un defensor.", en: "Heavy 130% hit on one defender." } },
     2: { name: { es: "Golpe sísmico", en: "Seismic slam" }, desc: { es: "Golpe, aturde al defensor 2 s y daña la sala al 30% del golpe.", en: "Hit, stuns the defender 2 s and damages the room at 30% of the hit." } },
     3: { name: { es: "Terremoto", en: "Earthquake" }, desc: { es: "Todos los defensores de la sala al 50% y daño a sala objetivo y vecinas al 100% del área.", en: "All defenders in the room at 50% and target + neighbor room damage at 100% of the area hit." } },
+  },
+  escorpion: {
+    1: { name: { es: "Pinzazo", en: "Pincer snap" }, desc: { es: "La pinza agarra a un defensor: golpe al 120% y lo aturde 0,7 s.", en: "The pincer grabs one defender: 120% hit and stuns them for 0.7 s." } },
+    2: { name: { es: "Aguijón venenoso", en: "Venom sting" }, desc: { es: "Golpe + veneno de cristal: 60% del golpe extra en 4 s sobre un defensor.", en: "Hit + crystal venom: extra 60% of the hit over 4 s on one defender." } },
+    3: { name: { es: "Cola de cristal", en: "Crystal tail" }, desc: { es: "La cola barre la sala: todos los defensores al 35% y veneno del 30% en 3 s, además del área de jefe.", en: "The tail sweeps the room: all defenders at 35% plus 30% venom over 3 s, on top of the boss area." } },
+  },
+  babosa: {
+    1: { name: { es: "Escupitajo ácido", en: "Acid spit" }, desc: { es: "Golpe a un defensor y el ácido corroe la sala al 20% del golpe.", en: "Hit on one defender and the acid corrodes the room at 20% of the hit." } },
+    2: { name: { es: "Charco ácido", en: "Acid pool" }, desc: { es: "Todos los defensores de la sala al 35% y daño a la sala al 30% del golpe.", en: "All defenders in the room at 35% and room damage at 30% of the hit." } },
+    3: { name: { es: "Lluvia ácida", en: "Acid rain" }, desc: { es: "Defensores de la sala y vecinas al 35% y el área de jefe corroe al 150%.", en: "Defenders in the room and neighbors at 35%, boss area corrodes at 150%." } },
+  },
+  espectro: {
+    1: { name: { es: "Toque helado", en: "Chilling touch" }, desc: { es: "Golpe y el frío espectral aturde al defensor 1,2 s.", en: "Hit and the spectral chill stuns the defender for 1.2 s." } },
+    2: { name: { es: "Drenaje de alma", en: "Soul drain" }, desc: { es: "Golpe al 130% y se cura todo el daño hecho.", en: "130% hit and heals itself for all the damage dealt." } },
+    3: { name: { es: "Grito espectral", en: "Spectral scream" }, desc: { es: "Todos los defensores de la sala al 40% y aturdidos 0,8 s, además del área de jefe.", en: "All defenders in the room at 40% and stunned for 0.8 s, on top of the boss area." } },
   },
 };
 
@@ -4321,7 +4349,21 @@ export function tick(s: GameState, dt: number, now: number) {
       const hp = Math.round(def.hp * scale * lvl.hpMult);
       // El enemigo entra caminando y baja/sube por las escaleras
       // hasta la sala: el combate (y el plazo) empieza al llegar.
-      const arriveMs = 1500 + Math.floor(cell / GRID_COLS) * 500 + (cell % GRID_COLS) * 130 + roomLevelOf(s, "torre") * 4000; // v0.268: enemigos más rápidos
+      // v0.289: enemigos notablemente más rápidos al caminar
+      // (antes 1500 + 500/fila: bajar 10 pisos tardaba ~7 s).
+      // Cada tipo tiene su ritmo: voladores y escurridizos
+      // corren, los pesados avanzan lento pero sin arrastrarse.
+      // La torre sigue dando aviso anticipado. El daño y el
+      // plazo de combate no cambian: solo llega antes.
+      const walkSpeed: Record<EnemyType, number> = {
+        incendio: 1.15, aranas: 1.35, rata: 1.5, goblin: 1.3,
+        saqueador: 1.1, murcielago: 1.7, troll: 0.8,
+        escorpion: 1.25, babosa: 0.75, espectro: 1.6,
+      };
+      const arriveMs = Math.max(600, Math.round(
+        (700 + Math.floor(cell / GRID_COLS) * 240 + (cell % GRID_COLS) * 70 +
+          roomLevelOf(s, "torre") * 3000) / walkSpeed[type],
+      ));
       s.incident = {
         type, cell, hp, maxHp: hp, level,
         phase: "arriving",
@@ -4637,6 +4679,43 @@ export function tick(s: GameState, dt: number, now: number) {
           } else if (enemy === "troll" && level === 3) {
             areaMult = 2;
             for (const o of defenders) hitOrc(o, baseDmg * 0.5);
+          } else if (enemy === "escorpion" && level === 1) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg * 1.2);
+            applyStun(target, 0.7, "aturdido");
+          } else if (enemy === "escorpion" && level === 2) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg);
+            applyDot(target, 0.6, 4, "veneno");
+          } else if (enemy === "escorpion" && level === 3) {
+            for (const o of defenders) {
+              hitOrc(o, baseDmg * 0.35);
+              applyDot(o, 0.3, 3, "veneno");
+            }
+          } else if (enemy === "babosa" && level === 1) {
+            hitOrc(pickDefender(), baseDmg);
+            damageRoom(inc.cell, baseDmg * 0.2, lvl.roomCapFrac);
+          } else if (enemy === "babosa" && level === 2) {
+            for (const o of defenders) hitOrc(o, baseDmg * 0.35);
+            damageRoom(inc.cell, baseDmg * 0.3, lvl.roomCapFrac);
+          } else if (enemy === "babosa" && level === 3) {
+            areaMult = 1.5;
+            for (const o of [...defenders, ...neighborDefenders])
+              hitOrc(o, baseDmg * 0.35);
+          } else if (enemy === "espectro" && level === 1) {
+            const target = pickDefender();
+            hitOrc(target, baseDmg);
+            applyStun(target, 1.2, "aturdido");
+          } else if (enemy === "espectro" && level === 2) {
+            const target = pickDefender();
+            const before = target.health;
+            hitOrc(target, baseDmg * 1.3);
+            healed += Math.max(0, before - target.health);
+          } else if (enemy === "espectro" && level === 3) {
+            for (const o of defenders) {
+              hitOrc(o, baseDmg * 0.4);
+              applyStun(o, 0.8, "aturdido");
+            }
           } else {
             hitOrc(pickDefender(), baseDmg);
           }
@@ -4656,8 +4735,8 @@ export function tick(s: GameState, dt: number, now: number) {
             if (!nRoom || nRoom.ruined) continue;
             const nDef = defendersIn(cell);
             if (nDef.length) {
-              // Infierno ya hirió a los defensores vecinos: no repetir.
-              if (special && enemy === "incendio") continue;
+              // Infierno/Lluvia ácida ya hirieron a los vecinos.
+              if (special && (enemy === "incendio" || enemy === "babosa")) continue;
               const idx = (inc.enemyTargetIdx ?? 0) % nDef.length;
               inc.enemyTargetIdx = (inc.enemyTargetIdx ?? 0) + 1;
               const target = nDef[idx]!;

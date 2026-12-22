@@ -642,6 +642,7 @@ const STR: Record<Lang, Record<string, string>> = {
     trainBlockedLine: "{name} (lv {level}) needs level {req} to raise {stat} (now {cur}). No charge.",
     trainGateLine: "{stat} {cur} · needs orc level {req}",
     incidentArriving: "{incident} IS COMING TO {room} — GET READY",
+    incidentArrivesIn: "ARRIVES IN {time}",
     qualityHigh: "HIGH",
     qualityMedium: "MEDIUM",
     qualityLow: "LOW",
@@ -1292,6 +1293,7 @@ const STR: Record<Lang, Record<string, string>> = {
     trainBlockedLine: "{name} (nv {level}) requiere nivel {req} para subir {stat} (ahora {cur}). Sin cobro.",
     trainGateLine: "{stat} {cur} · requiere nivel {req}",
     incidentArriving: "{incident} VIENE HACIA {room} — PREPARATE",
+    incidentArrivesIn: "LLEGA EN {time}",
     qualityHigh: "ALTA",
     qualityMedium: "MEDIA",
     qualityLow: "BAJA",
@@ -1613,6 +1615,9 @@ const INCIDENT_I18N: Record<IncidentType, Record<Lang, string>> = {
   saqueador: { en: "ORC RAIDER!", es: "¡ORCO SAQUEADOR!" },
   murcielago: { en: "GIANT BAT!", es: "¡MURCIELAGO GIGANTE!" },
   troll: { en: "CAVERN TROLL!", es: "¡TROLL DE LAS CAVERNAS!" },
+  escorpion: { en: "CRYSTAL SCORPION!", es: "¡ESCORPION DE CRISTAL!" },
+  babosa: { en: "ACID SLUG!", es: "¡BABOSA ACIDA!" },
+  espectro: { en: "MINE SPECTER!", es: "¡ESPECTRO DE LA MINA!" },
   invasion: { en: "GOBLIN RAIDER!", es: "¡GOBLIN SAQUEADOR!" },
 };
 export function incidentName(
@@ -1842,6 +1847,8 @@ const RULES_EN: Rule[] = [
         "Incendio": "Fire!", "Arañas de cueva": "Cave spiders!",
         "Rata de cueva": "Cave rat!", "Goblin saqueador": "Goblin raider!",
         "Murciélago gigante": "Giant bat!", "Troll de las cavernas": "Cavern troll!",
+        "Escorpión de cristal": "Crystal scorpion!", "Babosa ácida": "Acid slug!",
+        "Espectro de la mina": "Mine specter!",
         "Invasión": "Invasion!",
       };
       const inc = ENEMY_ES_TO_EN[m[1] ?? ""] ?? `${m[1]}!`;
@@ -1854,6 +1861,8 @@ const RULES_EN: Rule[] = [
         "Incendio": "Fire", "Arañas de cueva": "Cave spiders",
         "Rata de cueva": "Cave rat", "Goblin saqueador": "Goblin raider",
         "Murciélago gigante": "Giant bat", "Troll de las cavernas": "Cavern troll",
+        "Escorpión de cristal": "Crystal scorpion", "Babosa ácida": "Acid slug",
+        "Espectro de la mina": "Mine specter",
       };
       const tag = m[2] === " NV3 JEFE" ? " LV3 BOSS" : m[2] === " NV2" ? " LV2" : "";
       return `Enemy defeated: ${ENEMY_ES_TO_EN[m[1] ?? ""] ?? m[1]}${tag}. Loot: +${m[3]} iron.`;
@@ -2051,6 +2060,8 @@ const RULES_EN: Rule[] = [
         "Incendio": "Fire", "Arañas de cueva": "Cave spiders",
         "Rata de cueva": "Cave rat", "Goblin saqueador": "Goblin raider",
         "Murciélago gigante": "Giant bat", "Troll de las cavernas": "Cavern troll",
+        "Escorpión de cristal": "Crystal scorpion", "Babosa ácida": "Acid slug",
+        "Espectro de la mina": "Mine specter",
       };
       const tag = m[2] === " NV3 JEFE" ? " LV3 BOSS" : m[2] === " NV2" ? " LV2" : "";
       const inc = `${ENEMY_ES_TO_EN[m[1] ?? ""] ?? m[1]}${tag}!`;
@@ -2101,6 +2112,8 @@ const RULES_EN: Rule[] = [
         "Incendio": "Fire", "Arañas de cueva": "Cave spiders",
         "Rata de cueva": "Cave rat", "Goblin saqueador": "Goblin raider",
         "Murciélago gigante": "Giant bat", "Troll de las cavernas": "Cavern troll",
+        "Escorpión de cristal": "Crystal scorpion", "Babosa ácida": "Acid slug",
+        "Espectro de la mina": "Mine specter",
       };
       const tag = m[2] === " NV3 JEFE" ? " LV3 BOSS" : m[2] === " NV2" ? " LV2" : "";
       return `Enemy defeated: ${ENEMY_ES_TO_EN[m[1] ?? ""] ?? m[1]}${tag}. Loot: +${m[3]} iron and +${m[4]} gold.`;

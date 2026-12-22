@@ -3550,36 +3550,103 @@ function drawEnemy(c: Ctx, type: EnemyType, frame: number, level: 1 | 2 | 3 = 1)
       break;
     }
     case "aranas": {
-      // Araña de cueva: abdomen marcado, 8 ojos, patas que se mueven.
+      // Araña de cueva (v0.289, aspecto mejorado): telaraña
+      // detrás, 8 patas articuladas que caminan en fases
+      // alternas, abdomen con marca de viuda, cefalotórax
+      // peludo, 8 ojos brillantes, pedipalpos y quelíceros
+      // con veneno que gotea al atacar.
       const dy = bob;
-      const legSwing = f % 2 === 0 ? 2 : -2;
+      // Telaraña de fondo: radios + anillos concéntricos
+      const webCx = 40 + lunge, webCy = 26 + dy;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.4;
+        limb(c, webCx, webCy,
+          webCx + Math.cos(a) * 26, webCy + Math.sin(a) * 20,
+          1, "rgba(207,250,254,0.35)");
+      }
+      for (const r of [8, 15, 22]) {
+        for (let i = 0; i < 8; i++) {
+          const a1 = (i / 8) * Math.PI * 2 + 0.4;
+          const a2 = ((i + 1) / 8) * Math.PI * 2 + 0.4;
+          limb(c,
+            webCx + Math.cos(a1) * r, webCy + Math.sin(a1) * r * 0.78,
+            webCx + Math.cos(a2) * r, webCy + Math.sin(a2) * r * 0.78,
+            1, "rgba(207,250,254,0.28)");
+        }
+      }
+      // Hilo del que cuelga, con balanceo
+      limb(c, 36 + lunge, 0, 35 + lunge + (f % 2 ? 1 : -1), 22 + dy,
+        1, "rgba(207,250,254,0.55)");
+      // Patas traseras (detrás del cuerpo): 4 por lado, cada
+      // una con fémur que sube y tibia que baja a la garra;
+      // caminan en fases alternas (pares opuestos).
+      const legPhase = [0, 1, 0, 1][f] ?? 0;
       for (let i = 0; i < 4; i++) {
-        const ly = 30 + dy + i * 5;
-        limb(c, 26 + lunge, ly, 8 + lunge, ly - 12 + (i % 2 ? legSwing : -legSwing), 4, "#2a1538");
-        limb(c, 8 + lunge, ly - 12 + (i % 2 ? legSwing : -legSwing), 3 + lunge, ly + 8, 3, "#3a1e4c");
-        limb(c, 40 + lunge, ly, 56 + lunge, ly - 12 + (i % 2 ? -legSwing : legSwing), 4, "#2a1538");
-        limb(c, 56 + lunge, ly - 12 + (i % 2 ? -legSwing : legSwing), 61 + lunge, ly + 8, 3, "#3a1e4c");
+        const hipY = 34 + dy + i * 4;
+        const liftL = (i % 2 === legPhase ? -3 : 1);
+        const liftR = (i % 2 === legPhase ? 1 : -3);
+        // Izquierda (hacia los orcos)
+        const kneeLx = 14 + lunge - i * 2, kneeLy = 18 + dy + i * 3 + liftL;
+        limb(c, 26 + lunge, hipY, kneeLx, kneeLy, 4, "#24102e");
+        limb(c, kneeLx, kneeLy, 4 + lunge + i * 2, 52 + liftL, 3, "#34184a");
+        R(c, 2 + lunge + i * 2, 51 + liftL, 5, 2, "#1a0e2e");
+        ell(c, kneeLx, kneeLy, 3, 3, "#46205c");
+        // Derecha
+        const kneeRx = 50 + lunge + i * 2, kneeRy = 18 + dy + i * 3 + liftR;
+        limb(c, 40 + lunge, hipY, kneeRx, kneeRy, 4, "#24102e");
+        limb(c, kneeRx, kneeRy, 60 + lunge - i * 2, 52 + liftR, 3, "#2c1440");
+        R(c, 57 + lunge - i * 2, 51 + liftR, 5, 2, "#1a0e2e");
+        ell(c, kneeRx, kneeRy, 3, 3, "#3a1e4c");
       }
-      // Abdomen grande con marca violeta
-      ell(c, 38 + lunge, 38 + dy, 16, 13, "#2a1538");
-      ell(c, 36 + lunge, 35 + dy, 14, 11, "#46205c");
-      ell(c, 32 + lunge, 30 + dy, 7, 5, "#6b2d8f");
-      tri(c, 33 + lunge, 28 + dy, 10, 12, "#c026d3");
-      ell(c, 38 + lunge, 40 + dy, 3, 4, "#e879f9");
-      // Cefalotórax y cabeza
-      ell(c, 22 + lunge, 36 + dy, 11, 10, "#3a1e4c");
-      ell(c, 20 + lunge, 33 + dy, 8, 7, "#53216e");
-      // 8 ojos rojos
-      const eyes: [number, number][] = [[15, 30], [20, 28], [25, 30], [17, 34], [23, 34], [14, 37], [26, 37], [20, 38]];
-      for (const [ex, ey] of eyes) {
-        R(c, ex + lunge, ey + dy, 3, 3, "#e03a2e");
-        R(c, ex + lunge, ey + dy, 1, 1, "#ffb3ba");
+      // Abdomen grande y peludo con marca de viuda magenta
+      ell(c, 40 + lunge, 38 + dy, 17, 14, "#1e0f2e");
+      ell(c, 38 + lunge, 35 + dy, 15, 12, "#3a1e4c");
+      ell(c, 36 + lunge, 32 + dy, 12, 9, "#53216e");
+      ell(c, 32 + lunge, 28 + dy, 6, 4, "#7a3fa3");
+      // Marca: reloj de arena de viuda + puntos
+      tri(c, 36 + lunge, 27 + dy, 9, 9, "#c026d3");
+      tri(c, 36 + lunge, 36 + dy, 9, 9, "#c026d3", false);
+      ell(c, 40 + lunge, 36 + dy, 2, 3, "#e879f9");
+      ell(c, 31 + lunge, 40 + dy, 2, 2, "#e879f9");
+      ell(c, 49 + lunge, 40 + dy, 2, 2, "#e879f9");
+      // Pelos del abdomen
+      for (let i = 0; i < 7; i++) {
+        const hx = 28 + lunge + i * 4;
+        limb(c, hx, 27 + dy + (i % 2) * 2, hx - 2, 21 + dy + (i % 2) * 2,
+          1, "#7a3fa3");
       }
-      // Quelíceros con veneno
-      tri(c, 12 + lunge, 42 + dy, 5, 9, "#2a1538");
-      tri(c, 22 + lunge, 42 + dy, 5, 9, "#2a1538");
-      R(c, 13 + lunge, 50 + dy, 2, 3, "#a7f070");
-      R(c, 23 + lunge, 50 + dy, 2, 3, "#a7f070");
+      // Cintura y cefalotórax
+      R(c, 27 + lunge, 36 + dy, 6, 6, "#24102e");
+      ell(c, 21 + lunge, 37 + dy, 12, 11, "#2c1440");
+      ell(c, 20 + lunge, 34 + dy, 10, 9, "#46205c");
+      ell(c, 17 + lunge, 31 + dy, 6, 4, "#6b2d8f");
+      for (let i = 0; i < 5; i++)
+        limb(c, 14 + lunge + i * 4, 28 + dy, 12 + lunge + i * 4, 23 + dy,
+          1, "#7a3fa3");
+      // Pedipalpos que tantean delante
+      const palp = f === 2 ? -2 : 1;
+      limb(c, 13 + lunge, 42 + dy, 6 + lunge, 46 + dy + palp, 3, "#34184a");
+      ell(c, 5 + lunge, 47 + dy + palp, 3, 3, "#53216e");
+      limb(c, 17 + lunge, 45 + dy, 11 + lunge, 50 + dy - palp, 3, "#2c1440");
+      ell(c, 10 + lunge, 51 + dy - palp, 3, 3, "#46205c");
+      // 8 ojos: dos grandes centrales y seis pequeños, con brillo
+      const eyes: [number, number, number][] = [
+        [15, 32, 4], [21, 32, 4], [11, 35, 3], [25, 35, 3],
+        [13, 29, 2], [23, 29, 2], [17, 27, 2], [20, 38, 2],
+      ];
+      for (const [ex, ey, es] of eyes) {
+        R(c, ex + lunge, ey + dy, es, es, "#1a0e04");
+        R(c, ex + lunge, ey + dy, es - 1, es - 1, "#ff3b30");
+        R(c, ex + lunge, ey + dy, 1, 1, "#ffe3e3");
+      }
+      // Quelíceros grandes con colmillos y veneno
+      tri(c, 10 + lunge, 40 + dy, 7, 10, "#24102e");
+      tri(c, 21 + lunge, 40 + dy, 7, 10, "#24102e");
+      tri(c, 12 + lunge, 44 + dy, 4, 8, BONE);
+      tri(c, 23 + lunge, 44 + dy, 4, 8, BONE);
+      const drip = [0, 2, 5, 2][f] ?? 0;
+      R(c, 13 + lunge, 51 + dy + drip, 2, 3, "#a7f070");
+      R(c, 24 + lunge, 51 + dy + (5 - drip), 2, 3, "#a7f070");
       break;
     }
     case "incendio": {
@@ -3611,6 +3678,140 @@ function drawEnemy(c: Ctx, type: EnemyType, frame: number, level: 1 | 2 | 3 = 1)
       R(c, 52 - flick * 2, 12 - bob, 3, 3, "#f28c28");
       R(c, 46, 26 - bob * 3, 2, 2, "#fff3b0");
       R(c, 16, 30 - bob * 2, 2, 2, "#ff9e3b");
+      break;
+    }
+    case "escorpion": {
+      // Escorpión de cristal (v0.289): caparazón turquesa con
+      // cristales, pinzas grandes y cola arqueada con aguijón.
+      const dy = bob;
+      const step = f % 2 === 0 ? 2 : -2;
+      // Patas articuladas
+      for (let i = 0; i < 3; i++) {
+        const lx = 26 + i * 8;
+        limb(c, lx + lunge, 44 + dy, lx - 4 + step, 54, 4, "#14586e");
+        limb(c, lx + 4 + lunge, 44 + dy, lx + 9 - step, 54, 4, "#0f4356");
+      }
+      // Cola arqueada sobre el lomo con aguijón de cristal
+      const tailSway = [0, 2, -3, 1][f] ?? 0;
+      limb(c, 48 + lunge, 36 + dy, 56 + lunge, 26 + dy, 6, "#1e8a7d");
+      limb(c, 56 + lunge, 26 + dy, 52 + tailSway + lunge, 15 + dy, 5, "#27a894");
+      limb(c, 52 + tailSway + lunge, 15 + dy, 44 + tailSway + lunge, 10 + dy, 5, "#1e8a7d");
+      ell(c, 42 + tailSway + lunge, 9 + dy, 6, 7, "#5ce1ff");
+      tri(c, 34 + tailSway + lunge, 4 + dy, 7, 10, "#a5f3fc", false);
+      R(c, 40 + tailSway + lunge, 12 + dy, 2, 3, "#e879f9");
+      // Cuerpo segmentado
+      ell(c, 36 + lunge, 40 + dy, 17, 11, "#14586e");
+      ell(c, 34 + lunge, 37 + dy, 15, 9, "#1e8a7d");
+      ell(c, 30 + lunge, 34 + dy, 9, 5, "#27a894");
+      for (let i = 0; i < 4; i++)
+        limb(c, 28 + lunge + i * 6, 31 + dy, 28 + lunge + i * 6, 44 + dy, 2, "#0f4356");
+      // Cristales del lomo
+      tri(c, 28 + lunge, 20 + dy, 7, 11, "#5ce1ff", false);
+      tri(c, 37 + lunge, 17 + dy, 8, 13, "#a5f3fc", false);
+      tri(c, 46 + lunge, 21 + dy, 6, 10, "#41a6f6", false);
+      R(c, 39 + lunge, 21 + dy, 2, 4, "#ffffff");
+      // Cabeza con ojos brillantes
+      ell(c, 18 + lunge, 38 + dy, 9, 8, "#1e8a7d");
+      ell(c, 16 + lunge, 36 + dy, 7, 6, "#27a894");
+      R(c, 12 + lunge, 33 + dy, 4, 4, "#1a0e04");
+      R(c, 13 + lunge, 34 + dy, 2, 2, "#5ce1ff");
+      R(c, 19 + lunge, 32 + dy, 3, 3, "#1a0e04");
+      R(c, 20 + lunge, 33 + dy, 2, 2, "#e879f9");
+      // Pinzas: la delantera se cierra al golpear (frame 2)
+      const pinch = f === 2 ? 3 : 0;
+      limb(c, 16 + lunge, 42 + dy, 7 + lunge, 40 + dy, 6, "#14586e");
+      ell(c, 7 + lunge, 38 + dy, 7, 6, "#1e8a7d");
+      tri(c, 0 + lunge, 30 + dy + pinch, 8, 9, "#27a894", false);
+      tri(c, 1 + lunge, 42 + dy - pinch, 8, 8, "#1e8a7d");
+      R(c, 3 + lunge, 36 + dy, 3, 3, "#a5f3fc");
+      limb(c, 20 + lunge, 46 + dy, 13 + lunge, 50, 5, "#0f4356");
+      ell(c, 12 + lunge, 50, 5, 4, "#14586e");
+      tri(c, 5, 46, 7, 7, "#1e8a7d", false);
+      break;
+    }
+    case "babosa": {
+      // Babosa ácida (v0.289): masa verde translúcida que se
+      // arrastra, ojos en tallos y burbujas de ácido.
+      const dy = bob;
+      const squash = f === 2 ? 2 : 0;
+      // Charco ácido bajo el cuerpo
+      ell(c, 32 + lunge, 52, 24, 4, "rgba(120,220,60,0.45)");
+      ell(c, 22 + lunge, 53, 8, 2, "rgba(200,255,120,0.6)");
+      ell(c, 44 + lunge, 53, 6, 2, "rgba(200,255,120,0.5)");
+      // Cuerpo gelatinoso
+      ell(c, 36 + lunge, 42 + dy + squash, 20, 12 - squash, "#2e7d32");
+      ell(c, 33 + lunge, 38 + dy + squash, 17, 11 - squash, "#43a047");
+      ell(c, 28 + lunge, 34 + dy + squash, 10, 6, "#66bb6a");
+      ell(c, 24 + lunge, 31 + dy + squash, 5, 3, "#a5d6a7");
+      // Cola que se estira al avanzar
+      tri(c, 48 + lunge, 40 + dy, 14, 10, "#2e7d32");
+      ell(c, 56 + lunge, 46 + dy, 5, 4, "#43a047");
+      // Burbujas de ácido dentro
+      const bub = [0, -2, -4, -2][f] ?? 0;
+      ell(c, 30 + lunge, 42 + dy + bub, 3, 3, "#c6ff7a");
+      ell(c, 40 + lunge, 45 + dy - bub, 2, 2, "#e8ffa8");
+      ell(c, 24 + lunge, 46 + dy + bub, 2, 2, "#c6ff7a");
+      ell(c, 46 + lunge, 38 + dy + bub, 2, 2, "#a7f070");
+      // Cabeza y boca que escupe
+      ell(c, 16 + lunge, 40 + dy + squash, 9, 8, "#43a047");
+      ell(c, 14 + lunge, 38 + dy + squash, 7, 6, "#66bb6a");
+      ell(c, 9 + lunge, 44 + dy + squash, 4, f === 2 ? 4 : 2, "#1b4d1e");
+      if (f === 2) {
+        ell(c, 3 + lunge, 44 + dy, 3, 3, "#c6ff7a");
+        R(c, 0, 42 + dy, 3, 2, "#a7f070");
+      }
+      R(c, 12 + lunge, 48 + dy, 2, 4, "#a7f070");
+      // Ojos en tallos que se balancean
+      const sway = [0, 2, -2, 1][f] ?? 0;
+      limb(c, 14 + lunge, 34 + dy, 11 + sway + lunge, 20 + dy, 3, "#2e7d32");
+      limb(c, 20 + lunge, 33 + dy, 20 + sway + lunge, 18 + dy, 3, "#2e7d32");
+      ell(c, 11 + sway + lunge, 18 + dy, 5, 5, "#e8ffa8");
+      ell(c, 20 + sway + lunge, 16 + dy, 5, 5, "#e8ffa8");
+      R(c, 9 + sway + lunge, 17 + dy, 3, 3, "#1a0e04");
+      R(c, 18 + sway + lunge, 15 + dy, 3, 3, "#1a0e04");
+      R(c, 9 + sway + lunge, 17 + dy, 1, 1, "#ff3b30");
+      R(c, 18 + sway + lunge, 15 + dy, 1, 1, "#ff3b30");
+      break;
+    }
+    case "espectro": {
+      // Espectro de la mina (v0.289): fantasma cian translúcido
+      // con capucha, garras y cola que se desvanece.
+      const dy = bob;
+      const sway = [0, 2, -2, 1][f] ?? 0;
+      // Cola espectral ondulante
+      for (let i = 0; i < 5; i++) {
+        const ty = 38 + i * 4;
+        const tx = 32 + lunge + Math.sin(i * 1.2 + f) * 4;
+        ell(c, tx, ty + dy, 13 - i * 2, 5, i % 2 ? "rgba(92,225,255,0.35)" : "rgba(65,166,246,0.45)");
+      }
+      // Manto flotante
+      ell(c, 32 + lunge, 30 + dy, 16, 15, "rgba(43,127,212,0.75)");
+      ell(c, 30 + lunge, 27 + dy, 13, 13, "rgba(92,225,255,0.8)");
+      ell(c, 26 + lunge, 22 + dy, 7, 6, "rgba(207,250,254,0.9)");
+      // Pliegues del manto
+      limb(c, 24 + lunge, 26 + dy, 22 + sway + lunge, 42 + dy, 3, "rgba(26,42,94,0.55)");
+      limb(c, 36 + lunge, 26 + dy, 38 - sway + lunge, 42 + dy, 3, "rgba(26,42,94,0.55)");
+      // Brazos con garras hacia los orcos
+      const reach = f === 2 ? -4 : 0;
+      limb(c, 22 + lunge, 32 + dy, 10 + reach + lunge, 38 + dy, 6, "rgba(65,166,246,0.85)");
+      for (let i = 0; i < 3; i++)
+        tri(c, 2 + reach + lunge, 34 + dy + i * 4, 8, 4, "#cffafe");
+      limb(c, 43 + lunge, 32 + dy, 52 + lunge, 40 + dy, 6, "rgba(43,127,212,0.8)");
+      for (let i = 0; i < 3; i++)
+        tri(c, 52 + lunge, 38 + dy + i * 4, 7, 4, "#a5f3fc");
+      // Capucha y rostro oscuro
+      ell(c, 32 + lunge, 16 + dy, 12, 11, "rgba(26,42,94,0.9)");
+      ell(c, 31 + lunge, 17 + dy, 9, 9, "#0b0820");
+      tri(c, 24 + lunge, 4 + dy, 16, 10, "rgba(26,42,94,0.9)", false);
+      // Ojos brillantes y boca que grita
+      R(c, 25 + lunge, 15 + dy, 4, 5, "#5ce1ff");
+      R(c, 35 + lunge, 15 + dy, 4, 5, "#5ce1ff");
+      R(c, 26 + lunge, 16 + dy, 2, 2, "#ffffff");
+      R(c, 36 + lunge, 16 + dy, 2, 2, "#ffffff");
+      ell(c, 32 + lunge, 23 + dy, 3, f === 2 ? 5 : 3, "#5ce1ff");
+      // Cadena de minero rota
+      limb(c, 24 + lunge, 34 + dy, 30 + lunge, 40 + dy, 2, "#8a8aa3");
+      ell(c, 32 + lunge, 42 + dy, 3, 3, "#566c9e");
       break;
     }
   }
@@ -3652,22 +3853,57 @@ function drawEnemyTraits(
       break;
     }
     case "aranas": {
-      // NV2: más arañas del enjambre y gotas de veneno verdes;
-      // JEFE: corona, saco de huevos grande y ojos verdes brillantes.
-      for (const [x, y] of [[8, 46], [52, 44]] as const) {
-        ell(c, x, y + bob, 6, 4, "#2c1a3e");
-        for (let i = 0; i < 4; i++) limb(c, x - 5 + i * 3, y + 2, x - 8 + i * 5, y + 7, 2, "#1a0e2e");
-        R(c, x - 2, y - 2, 2, 2, "#a7f070");
-        R(c, x + 1, y - 2, 2, 2, "#a7f070");
+      // NV2 (v0.289): marca de viuda roja brillante, sacos de
+      // veneno verdes en los quelíceros, patas con anillos y
+      // dos crías en la telaraña. JEFE: corona, saco de huevos
+      // grande a la espalda, ojos verdes, telaraña dorada y
+      // enjambre de crías alrededor.
+      tri(c, 36 + lunge, 27 + bob, 9, 9, "#e03a2e");
+      tri(c, 36 + lunge, 36 + bob, 9, 9, "#e03a2e", false);
+      ell(c, 11 + lunge, 42 + bob, 4, 5, "#38b764");
+      ell(c, 25 + lunge, 42 + bob, 4, 5, "#38b764");
+      R(c, 13 + lunge, 50 + bob, 3, 5, "#a7f070");
+      R(c, 23 + lunge, 50 + bob, 3, 5, "#a7f070");
+      for (const [x, y] of [[7, 14], [55, 18]] as const) {
+        // Cría colgando de su hilo
+        limb(c, x, 0, x, y - 4 + bob, 1, "rgba(207,250,254,0.5)");
+        ell(c, x, y + bob, 5, 4, "#2c1a3e");
+        ell(c, x - 4, y + 1 + bob, 3, 3, "#3a1e4c");
+        for (let i = 0; i < 4; i++) {
+          limb(c, x - 3 + i * 2, y + 2 + bob, x - 7 + i * 4, y + 7 + bob, 1, "#1a0e2e");
+        }
+        R(c, x - 5, y + bob, 2, 2, "#a7f070");
+        R(c, x - 2, y + bob, 2, 2, "#a7f070");
       }
-      R(c, 26 + lunge, 42 + bob, 3, 5, "#38b764");
-      R(c, 38 + lunge, 42 + bob, 3, 5, "#38b764");
       if (boss) {
-        ell(c, 50, 30 + bob, 9, 10, "#e8e0c8");
-        ell(c, 47, 27 + bob, 3, 3, "#c9b896");
-        ell(c, 53, 34 + bob, 3, 3, "#c9b896");
-        crown(30 + lunge, 8 + bob, 18);
-        for (let i = 0; i < 4; i++) R(c, 22 + lunge + i * 5, 30 + bob, 3, 3, "#a7f070");
+        // Telaraña dorada tras el jefe
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2 + 0.4 + f * 0.05;
+          limb(c, 40 + lunge, 26 + bob,
+            40 + lunge + Math.cos(a) * 30, 26 + bob + Math.sin(a) * 23,
+            1, "rgba(255,205,59,0.45)");
+        }
+        // Saco de huevos grande con crías asomando
+        ell(c, 52 + lunge, 32 + bob, 10, 11, "#e8e0c8");
+        ell(c, 49 + lunge, 28 + bob, 4, 4, "#c9b896");
+        ell(c, 55 + lunge, 37 + bob, 4, 4, "#c9b896");
+        ell(c, 50 + lunge, 40 + bob, 3, 3, "#a89878");
+        R(c, 48 + lunge, 30 + bob, 2, 2, "#a7f070");
+        R(c, 54 + lunge, 34 + bob, 2, 2, "#a7f070");
+        // Ojos verdes brillantes
+        for (const [ex, ey] of [[15, 32], [21, 32], [11, 35], [25, 35]] as const) {
+          R(c, ex + lunge, ey + bob, 4, 4, "#a7f070");
+          R(c, ex + lunge, ey + bob, 1, 1, "#ffffff");
+        }
+        // Enjambre al suelo
+        for (const [x, y] of [[6, 50], [58, 50]] as const) {
+          ell(c, x, y, 6, 4, "#2c1a3e");
+          ell(c, x - 5, y - 1, 3, 3, "#3a1e4c");
+          for (let i = 0; i < 4; i++)
+            limb(c, x - 4 + i * 3, y + 2, x - 8 + i * 5, y + 6, 1, "#1a0e2e");
+          R(c, x - 6, y - 2, 2, 2, "#a7f070");
+        }
+        crown(24 + lunge, 12 + bob, 18);
       }
       break;
     }
@@ -3748,6 +3984,56 @@ function drawEnemyTraits(
         R(c, 28 + lunge, 36 + bob, 3, 8, glow);
         R(c, 34 + lunge, 36 + bob, 3, 8, glow);
         R(c, 28 + lunge, 39 + bob, 9, 3, glow);
+      }
+      break;
+    }
+    case "escorpion": {
+      // NV2: cristales magenta y pinzas con púas; JEFE: corona
+      // de cristal, aguijón dorado y cristales gigantes.
+      tri(c, 24 + lunge, 18 + bob, 7, 12, "#e879f9", false);
+      tri(c, 44 + lunge, 16 + bob, 7, 13, "#c026d3", false);
+      tri(c, 2 + lunge, 28 + bob, 6, 8, "#a5f3fc", false);
+      R(c, 12 + lunge, 33 + bob, 4, 4, "#ff2e2e");
+      if (boss) {
+        tri(c, 32 + lunge, 8 + bob, 10, 18, "#5ce1ff", false);
+        tri(c, 20 + lunge, 14 + bob, 8, 14, "#e879f9", false);
+        ell(c, 42 + lunge, 6 + bob, 6, 7, "#ffcd3b");
+        crown(24 + lunge, 12 + bob, 16);
+      }
+      break;
+    }
+    case "babosa": {
+      // NV2: burbujas grandes y chorros de ácido; JEFE: corona
+      // de burbujas, ojos rojos y charco enorme.
+      ell(c, 28 + lunge, 36 + bob, 5, 5, "#c6ff7a");
+      ell(c, 42 + lunge, 40 + bob, 4, 4, "#e8ffa8");
+      R(c, 8 + lunge, 48 + bob, 3, 6, "#a7f070");
+      R(c, 18 + lunge, 50 + bob, 3, 5, "#c6ff7a");
+      if (boss) {
+        ell(c, 32 + lunge, 53, 28, 4, "rgba(120,220,60,0.65)");
+        for (let i = 0; i < 5; i++)
+          ell(c, 20 + i * 6 + lunge, 24 + bob - (i % 2) * 3, 3, 3, "#c6ff7a");
+        R(c, 9 + lunge, 17 + bob, 3, 3, "#ff2e2e");
+        R(c, 18 + lunge, 15 + bob, 3, 3, "#ff2e2e");
+        crown(32 + lunge, 14 + bob, 18);
+      }
+      break;
+    }
+    case "espectro": {
+      // NV2: ojos magenta y garras largas; JEFE: corona, aura
+      // de almas y boca enorme.
+      R(c, 25 + lunge, 15 + bob, 4, 5, "#e879f9");
+      R(c, 35 + lunge, 15 + bob, 4, 5, "#e879f9");
+      for (let i = 0; i < 3; i++)
+        tri(c, 0 + lunge, 33 + bob + i * 5, 10, 4, "#e879f9");
+      if (boss) {
+        for (const [x, y] of [[8, 14], [54, 12], [50, 40]] as const) {
+          ell(c, x, y + bob, 5, 6, "rgba(92,225,255,0.65)");
+          R(c, x - 3, y - 1 + bob, 2, 2, "#0b0820");
+          R(c, x + 1, y - 1 + bob, 2, 2, "#0b0820");
+        }
+        ell(c, 32 + lunge, 23 + bob, 4, 6, "#e879f9");
+        crown(32 + lunge, 0 + bob, 16);
       }
       break;
     }

@@ -3250,5 +3250,17 @@
     "armeria_tope_dia": 6,
     "laboratorio_tope_dia": 8,
     "banco_v2": "corregido y probado sin desplegar"
+  },
+  "actualizacion_0_289": {
+    "version": "0.289 (normal, +0.001 desde 0.288; comercio corregido)",
+    "anuncio_24h": [
+      "v0.289 — Comercio corregido",
+      "Tus ítems se pueden vender sin errores."
+    ],
+    "comercio_sync": "inventario comerciable sincronizado con el servidor al cargar y al ganar items (tienda, armeria, laboratorio, bienvenida, cajas, botin); migracion legacy una sola vez con topes por rareza (120 items / 1200 valor); ganancias posteriores max 20 items/dia, 220 valor/dia, 8 por item, epico 2/dia, legendario 1/dia, mitico 0 (solo tienda/comercio); pociones del laboratorio comerciables; errores en lenguaje claro sin codigos tecnicos",
+    "barra_oculta": "oro completo con decimales sin cortar y boton de panel de usuario",
+    "enemigos_nuevos": "escorpion de cristal (4 salas/6 orcos), babosa acida (6/8), espectro de la mina (12/14); cada uno NV1/NV2/NV3 con ataque especial distinto por nivel",
+    "aranas": "aspecto mejorado: telarana, 8 patas articuladas animadas, marca de viuda, 8 ojos, veneno; variantes NV2/JEFE",
+    "enemigos_velocidad": "caminan notablemente mas rapido (700 + 240/piso + 70/columna, ritmo por tipo; torre +3000/nivel de aviso); cuenta regresiva visible desde que aparecen caminando (LLEGA EN)"
   }
 }

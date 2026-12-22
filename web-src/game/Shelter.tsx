@@ -1529,13 +1529,13 @@ export function Shelter({
           ex -= lunge;
         }
         if (inView(feet - cellH)) {
-          const frame = Math.floor(t / (arriving ? 105 : 190)) % 4; // llegada más rápida (v0.268)
+          const frame = Math.floor(t / (arriving ? 62 : 190)) % 4; // v0.289: patas a la velocidad de la llegada
           const eLevel = enemyLevelOf(inc);
           // Nivel 2 más grande; JEFE mucho más grande.
           const levelScale = eLevel === 3 ? 1.38 : eLevel === 2 ? 1.18 : 1;
-          const ew = cellW * (enemy === "troll" ? 0.42 : enemy === "murcielago" ? 0.40 : 0.35) * levelScale;
+          const ew = cellW * (enemy === "troll" || enemy === "babosa" ? 0.42 : enemy === "murcielago" || enemy === "escorpion" ? 0.40 : 0.35) * levelScale;
           const eh = (ew * 56) / 64;
-          const hover = enemy === "murcielago" ? Math.sin(t * 0.008) * cellH * 0.05 + cellH * 0.10 : 0;
+          const hover = enemy === "murcielago" || enemy === "espectro" ? Math.sin(t * 0.008) * cellH * 0.05 + cellH * 0.10 : 0;
           // Sombra y resplandor de peligro.
           ctx.globalAlpha = 0.45;
           ctx.fillStyle = "#000000";
@@ -1569,6 +1569,21 @@ export function Shelter({
           const recentHit = (g.combatFx ?? []).some(
             (fx) => Date.now() - fx.at < 160,
           );
+          if (arriving && !reducedMotion) {
+            // Estelas de velocidad y polvo: se nota que corre.
+            ctx.globalAlpha = 0.35;
+            ctx.strokeStyle = "#a8b8e8";
+            ctx.lineWidth = 2;
+            for (let i = 0; i < 3; i++) {
+              const ly = feet - eh * (0.25 + i * 0.25);
+              const off = ((t * 0.35 + i * 17) % 26);
+              ctx.beginPath();
+              ctx.moveTo(ex + (enemyFlip ? -ew * 0.4 - off : ew * 0.4 + off), ly);
+              ctx.lineTo(ex + (enemyFlip ? -ew * 0.4 - off - 16 : ew * 0.4 + off + 16), ly);
+              ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
+          }
           const img = enemySpriteCanvas(enemy, frame, eLevel);
           if (recentHit && !arriving) ctx.filter = "brightness(1.9) saturate(0.4)";
           if (enemyFlip) {
@@ -1589,6 +1604,7 @@ export function Shelter({
             const burstColor: Record<string, string> = {
               incendio: "#f2760a", aranas: "#a7f070", rata: "#e88bb0",
               goblin: "#ffcd3b", saqueador: "#a7f070", murcielago: "#c084fc", troll: "#5ce1ff",
+              escorpion: "#5ce1ff", babosa: "#a7f070", espectro: "#a5f3fc",
             };
             ctx.globalAlpha = 0.55 * (1 - k);
             ctx.strokeStyle = burstColor[enemy] ?? "#ffffff";
@@ -1658,6 +1674,28 @@ export function Shelter({
             bx + bw / 2, by + 8,
           );
           ctx.textAlign = "left";
+          if (arriving && inc.arriveStart && inc.arriveEnd) {
+            // Cuenta regresiva de llegada (v0.289): barra que se
+            // vacía desde que el enemigo aparece caminando, con
+            // los segundos que faltan para que empiece a atacar.
+            const total = Math.max(1, inc.arriveEnd - inc.arriveStart);
+            const leftMs = Math.max(0, inc.arriveEnd - Date.now());
+            const fracLeft = Math.min(1, leftMs / total);
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(bx - 2, by + 11, bw + 4, 8);
+            ctx.fillStyle = "#3a2c0d";
+            ctx.fillRect(bx, by + 12, bw, 6);
+            ctx.fillStyle = "#ffcd3b";
+            ctx.fillRect(bx, by + 12, bw * fracLeft, 6);
+            ctx.font = `${Math.max(7, Math.round(cellW * 0.04))}px "Press Start 2P", monospace`;
+            ctx.fillStyle = "#ffcd3b";
+            ctx.textAlign = "center";
+            ctx.fillText(
+              `${drawLang === "es" ? "LLEGA EN" : "ARRIVES IN"} ${Math.ceil(leftMs / 1000)}s`,
+              bx + bw / 2, by + 28,
+            );
+            ctx.textAlign = "left";
+          }
           // Daño flotante por golpe, color según el arma.
           const KIND_COLOR: Record<string, string> = {
             hacha: "#fff3b0", magia: "#e879f9", patada: "#ff9e3b",

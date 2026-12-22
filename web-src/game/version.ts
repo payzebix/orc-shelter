@@ -541,7 +541,25 @@
 // Es GRANDE: +0,01 => 0.288, anuncio 24 h exacto
 // «v0.288 — Auditoría completa corregida» / «Economía cerrada,
 // estados recuperables y saldo único.»
-export const GAME_VERSION = "0.288";
+// La ronda de comercio corregido (2026-12-22, captura del
+// usuario en la 0.288 vendiendo Botas rápidas x2:
+// «item_not_in_server_inventory»): el inventario comerciable
+// se sincroniza con el servidor al cargar y al ganar ítems
+// (tienda, armería, laboratorio, bienvenida, cajas y botín),
+// los ítems legacy existentes migran una sola vez con topes
+// anti-abuso por rareza/valor, las pociones del laboratorio
+// son comerciables y los errores de clan/comercio salen en
+// lenguaje claro sin códigos técnicos. Barra oculta con el
+// oro completo con decimales y botón de panel de usuario.
+// Misma ronda: 3 enemigos nuevos (escorpión de cristal,
+// babosa ácida, espectro de la mina) con NV1/NV2/NV3 y
+// ataque distinto por nivel, arañas con mejor aspecto,
+// enemigos que caminan notablemente más rápido y cuenta
+// regresiva visible desde que aparecen caminando.
+// Es normal: +0,001 => 0.289, anuncio 24 h exacto
+// «v0.289 — Comercio corregido» / «Tus ítems se pueden
+// vender sin errores.»
+export const GAME_VERSION = "0.289";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -42,6 +42,9 @@ const TRADEABLE_ITEMS = new Set([
   "hacha_montana", "cetro_estrella", "botas_vacio", "manto_rey",
   "pocion_salud", "pocion_mayor", "festin_tribu", "kit_reparacion",
   "antena_imant", "caja_comida", "caja_agua",
+  // Pociones del laboratorio (v0.289): comerciables.
+  "pocion_vigor", "pocion_alegria", "pocion_produccion",
+  "elixir_guardia",
 ]);
 function emptyDb() {
   return { listings: {}, clans: {}, members: {}, claims: {},
@@ -81,6 +84,45 @@ function normalizeDb(db) {
     if (clan) clan.founder = lowerWallet(clan.founder);
   }
   return out;
+}
+const CLEAR_ERRORS = {
+  item_not_in_server_inventory:
+    "Ese ítem aún no está sincronizado con el servidor. Espera unos segundos e inténtalo de nuevo.",
+  bad_item: "Ese ítem no se puede vender.",
+  bad_price: "El precio debe estar entre 1 y 240 de oro.",
+  too_many_listings: "Ya tienes 10 ítems a la venta. Cancela uno para vender otro.",
+  listing_cap: "El comercio está lleno ahora mismo. Inténtalo más tarde.",
+  listing_gone: "Esa venta ya no está disponible.",
+  own_listing: "No puedes comprar tu propio ítem.",
+  listing_reserved: "Otro jugador está comprando ese ítem ahora mismo.",
+  too_many_reserves: "Ya estás comprando varios ítems. Termina una compra primero.",
+  not_yours: "Esa venta no es tuya.",
+  listing_settling: "Esa venta se está completando. Espera unos segundos.",
+  payment_required: "Falta el pago en oro para completar la compra.",
+  payment_already_used: "Ese pago ya se usó en otra compra.",
+  payment_not_verified:
+    "El pago aún no se confirmó. Espera unos segundos e inténtalo de nuevo; no se te cobró dos veces.",
+  escrow_conflict: "Ese ítem ya está en una venta. Actualiza el comercio.",
+  no_escrow: "Esa venta ya no está disponible.",
+  no_ledger: "Tu partida aún se está sincronizando. Espera unos segundos.",
+  already_in_clan: "Ya estás en un clan. Sal del actual para unirte a otro.",
+  bad_clan_name: "El nombre del clan necesita al menos 3 letras y la etiqueta 2.",
+  clan_cap: "Hay demasiados clanes ahora mismo. Inténtalo más tarde.",
+  clan_name_taken: "Ya hay un clan con ese nombre.",
+  clan_gone: "Ese clan ya no existe.",
+  clan_full: "Ese clan está lleno.",
+  gold_backend_unavailable:
+    "El servidor de comercio no responde ahora. Inténtalo de nuevo en unos segundos.",
+  gold_conflict: "Hubo un choque de sincronización. Inténtalo de nuevo.",
+  rate_limited: "Demasiadas peticiones seguidas. Espera un minuto.",
+  session_revoked: "Tu sesión caducó. Vuelve a conectar tu wallet.",
+  bad_session_challenge: "Tu sesión caducó. Vuelve a conectar tu wallet.",
+  bad_action: "Esa acción no está disponible.",
+};
+function clearError(error) {
+  const code = String(error || "server_error").split(":")[0].trim();
+  const text = CLEAR_ERRORS[code];
+  return text ? `${code}: ${text}` : String(error || "server_error");
 }
 function maskedId(userId) {
   return userId ? `${userId.slice(0, 6)}…${userId.slice(-4)}` : "";
@@ -1454,10 +1496,11 @@ module.exports = async (req, res) => {
       ? await handleTradeAction(body.action, userId, body, Date.now())
       : await mutateDb((db) =>
           actions[body.action](db, userId, body, Date.now()));
-    if (result && result.error) return send(res, 400, result);
+    if (result && result.error)
+      return send(res, 400, { ...result, error: clearError(result.error) });
     return send(res, 200, { ok: true, ...result });
   } catch (error) {
-    return send(res, 500, { error: String(error.message || "server_error") });
+    return send(res, 500, { error: clearError(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction, reconcileTradeStates, settleTradePayment };
+module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction, reconcileTradeStates, settleTradePayment, clearError, TRADEABLE_ITEMS };

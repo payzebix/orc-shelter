@@ -26,9 +26,9 @@ docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encodin
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
-# v0.288 auditoria completa corregida: version fijada y
-# cabeceras de seguridad; el principal redespliega y sube a GitHub.
-assert json.loads(version_json).get('version') == '0.288', f'version.json no es 0.288: {version_json}'
+# v0.289 comercio corregido: version fijada y cabeceras de
+# seguridad; el principal redespliega y sube a GitHub.
+assert json.loads(version_json).get('version') == '0.289', f'version.json no es 0.289: {version_json}'
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
 # web/api/). Necesita el store privado de Vercel Blob

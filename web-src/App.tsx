@@ -327,7 +327,7 @@ import {
   loadPendingBurnVerifies, loadPendingGoldPurchase,
   payGoldPackage, quoteSellDetailedGold, registerGoldIntent,
   savePendingBurnDelivery, savePendingBurnVerify,
-  inventoryConsume, inventoryRelease,
+  inventoryConsume, inventoryRelease, syncTradeInventory,
   sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
   type BankTransaction, type BurnDescriptor,
@@ -383,6 +383,179 @@ function burnErrorText(lang: Lang, error: unknown): string {
   if (/burn_intent_duplicate/i.test(message))
     return t(lang, "burnDuplicate");
   return t(lang, "burnFailed");
+}
+
+/** Mochila + equipo puesto en conteos para sincronizar el
+ *  inventario comerciable con el servidor (v0.289). */
+function tradeInventoryCounts(game: GameState): {
+  inventory: Record<string, number>;
+  equipped: Record<string, number>;
+} {
+  const inventory: Record<string, number> = {};
+  for (const [itemId, n] of Object.entries(game.inventory)) {
+    if (n > 0) inventory[itemId] = Math.floor(n);
+  }
+  const equipped: Record<string, number> = {};
+  for (const orc of game.orcs) {
+    for (const itemId of Object.values(orc.equip)) {
+      if (itemId) equipped[itemId] = (equipped[itemId] ?? 0) + 1;
+    }
+  }
+  return { inventory, equipped };
+}
+
+/** Sincroniza el inventario comerciable (v0.289): migra los
+ *  ítems legacy una vez y acredita lo ganado en tienda,
+ *  armería, laboratorio, bienvenida, cajas o botín para que
+ *  vender en comercio no salga «item_not_in_server_inventory».
+ *  Silencioso: si falla (sin red/sesión) se reintenta al
+ *  cambiar el inventario o al vender. */
+async function syncTradeInventoryFor(game: GameState): Promise<boolean> {
+  try {
+    const { inventory, equipped } = tradeInventoryCounts(game);
+    await syncTradeInventory(inventory, equipped);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Debita un ítem en el servidor al equipar/usar (v0.289):
+ *  si el servidor aún no lo conoce (legacy o recién ganado),
+ *  sincroniza primero y reintenta, para que no quede una
+ *  copia vendible de un ítem ya usado/equipado. */
+async function consumeTradeItem(
+  game: GameState, itemId: string, equip: boolean,
+): Promise<void> {
+  const first = await inventoryConsume(itemId, equip).catch(() => null);
+  if (first?.consumed) return;
+  if (await syncTradeInventoryFor(game))
+    await inventoryConsume(itemId, equip).catch(() => undefined);
+}
+
+/** Error de clan/comercio en lenguaje claro (v0.289): nunca
+ *  se muestra el código técnico al jugador. */
+function socialErrorText(lang: Lang, error: unknown): string {
+  const es = lang === "es";
+  const message = error instanceof Error ? error.message : String(error);
+  const code = message.split(":")[0]?.trim() ?? "";
+  const known: Record<string, [string, string]> = {
+    item_not_in_server_inventory: [
+      "Ese ítem aún se está sincronizando. Espera unos segundos e inténtalo de nuevo.",
+      "That item is still syncing. Wait a few seconds and try again.",
+    ],
+    bad_item: ["Ese ítem no se puede vender.", "That item cannot be sold."],
+    bad_price: [
+      "El precio debe estar entre 1 y 240 de oro.",
+      "The price must be between 1 and 240 gold.",
+    ],
+    too_many_listings: [
+      "Ya tienes 10 ítems a la venta. Cancela uno para vender otro.",
+      "You already have 10 items for sale. Cancel one to sell another.",
+    ],
+    listing_cap: [
+      "El comercio está lleno ahora mismo. Inténtalo más tarde.",
+      "Trade is full right now. Try again later.",
+    ],
+    listing_gone: ["Esa venta ya no está disponible.", "That listing is no longer available."],
+    own_listing: ["No puedes comprar tu propio ítem.", "You cannot buy your own item."],
+    listing_reserved: [
+      "Otro jugador está comprando ese ítem ahora mismo.",
+      "Another player is buying that item right now.",
+    ],
+    too_many_reserves: [
+      "Ya estás comprando varios ítems. Termina una compra primero.",
+      "You are already buying several items. Finish one purchase first.",
+    ],
+    not_yours: ["Esa venta no es tuya.", "That listing is not yours."],
+    listing_settling: [
+      "Esa venta se está completando. Espera unos segundos.",
+      "That sale is being completed. Wait a few seconds.",
+    ],
+    payment_required: [
+      "Falta el pago en oro para completar la compra.",
+      "The gold payment is missing to complete the purchase.",
+    ],
+    payment_already_used: [
+      "Ese pago ya se usó en otra compra.",
+      "That payment was already used for another purchase.",
+    ],
+    payment_not_verified: [
+      "El pago aún no se confirmó. Espera unos segundos e inténtalo de nuevo; no se te cobró dos veces.",
+      "The payment is not confirmed yet. Wait a few seconds and try again; you were not charged twice.",
+    ],
+    escrow_conflict: [
+      "Ese ítem ya está en una venta. Actualiza el comercio.",
+      "That item is already in a sale. Refresh trade.",
+    ],
+    no_escrow: ["Esa venta ya no está disponible.", "That listing is no longer available."],
+    no_ledger: [
+      "Tu partida aún se está sincronizando. Espera unos segundos.",
+      "Your game is still syncing. Wait a few seconds.",
+    ],
+    already_in_clan: [
+      "Ya estás en un clan. Sal del actual para unirte a otro.",
+      "You are already in a clan. Leave it to join another.",
+    ],
+    bad_clan_name: [
+      "El nombre del clan necesita al menos 3 letras y la etiqueta 2.",
+      "The clan name needs at least 3 letters and the tag 2.",
+    ],
+    clan_cap: [
+      "Hay demasiados clanes ahora mismo. Inténtalo más tarde.",
+      "There are too many clans right now. Try again later.",
+    ],
+    clan_name_taken: ["Ya hay un clan con ese nombre.", "A clan with that name already exists."],
+    clan_gone: ["Ese clan ya no existe.", "That clan no longer exists."],
+    clan_full: ["Ese clan está lleno.", "That clan is full."],
+    no_session: [
+      "Conecta tu wallet para usar el comercio.",
+      "Connect your wallet to use trade.",
+    ],
+    timeout_20s: [
+      "El servidor tardó demasiado. Inténtalo de nuevo.",
+      "The server took too long. Try again.",
+    ],
+    network_error: [
+      "Sin conexión con el servidor. Revisa tu red e inténtalo de nuevo.",
+      "No connection to the server. Check your network and try again.",
+    ],
+    rate_limited: [
+      "Demasiadas peticiones seguidas. Espera un minuto.",
+      "Too many requests in a row. Wait a minute.",
+    ],
+    gold_backend_unavailable: [
+      "El servidor de comercio no responde ahora. Inténtalo de nuevo en unos segundos.",
+      "The trade server is not responding right now. Try again in a few seconds.",
+    ],
+    gold_conflict: [
+      "Hubo un choque de sincronización. Inténtalo de nuevo.",
+      "There was a sync clash. Try again.",
+    ],
+    session_revoked: [
+      "Tu sesión caducó. Vuelve a conectar tu wallet.",
+      "Your session expired. Reconnect your wallet.",
+    ],
+    bad_session_challenge: [
+      "Tu sesión caducó. Vuelve a conectar tu wallet.",
+      "Your session expired. Reconnect your wallet.",
+    ],
+  };
+  const hit = known[code];
+  if (hit) return es ? hit[0] : hit[1];
+  if (/burn_intent|insufficient_gold|signing_rejected/.test(message))
+    return burnErrorText(lang, error);
+  // Mensaje ya en lenguaje claro tras el código: se muestra
+  // solo el texto, nunca el código.
+  if (message.includes(": ")) {
+    const text = message.split(": ").slice(1).join(": ").trim();
+    if (text && !/^[a-z0-9_]+$/.test(text)) return text;
+  }
+  if (/^[a-z0-9_]+$/.test(message.trim()) || /^http_\d+$/.test(message.trim()))
+    return es
+      ? "No se pudo completar. Inténtalo de nuevo en unos segundos."
+      : "That could not be completed. Try again in a few seconds.";
+  return message;
 }
 
 /** Ventana emergente de confirmación de transacción (v0.186,
@@ -1195,6 +1368,35 @@ export function App() {
     referralsInitForRef.current = userId;
     void refreshReferrals();
   }, [authenticated, game, currentUserId, refreshReferrals]);
+
+  // Inventario comerciable sincronizado (v0.289): al cargar la
+  // partida (migración legacy una vez) y cada vez que cambia la
+  // mochila o el equipo puesto (tienda, armería, laboratorio,
+  // bienvenida, cajas, botín, entregas de comercio). Así todo
+  // ítem de la mochila se puede vender sin errores.
+  const tradeSyncSigRef = useRef("");
+  useEffect(() => {
+    if (!authenticated || !game) return;
+    if (!game.ownerUserId || game.ownerUserId !== currentUserId) return;
+    const counts = tradeInventoryCounts(game);
+    const sig = `${currentUserId}|${JSON.stringify(counts)}`;
+    if (tradeSyncSigRef.current === sig) return;
+    tradeSyncSigRef.current = sig;
+    const timer = window.setTimeout(() => {
+      void syncTradeInventoryFor(game).then((ok) => {
+        if (!ok && tradeSyncSigRef.current === sig) {
+          // Reintento diferido: la sync de oro puede crear el
+          // libro mayor justo después de cargar.
+          window.setTimeout(() => {
+            const g = gameRef.current;
+            if (g && tradeSyncSigRef.current === sig)
+              void syncTradeInventoryFor(g);
+          }, 15_000);
+        }
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [authenticated, game, currentUserId]);
 
   // Reporte del hierro generado cada minuto jugando (acredita el 5%
   // a quien refirió) y al abrir el panel de referidos.
@@ -2658,6 +2860,26 @@ export function App() {
              oro y vida %, sin rectángulos y con la misma división
              sutil, más el ojo como icono. El tablero gana el alto. */
           <div className="mx-auto flex max-w-[1600px] items-center justify-end px-2 py-0.5">
+            {/* Panel de usuario también en la barra oculta
+                (v0.289): hay espacio a la izquierda. */}
+            <button
+              type="button"
+              onClick={() => setSheet({ kind: "perfil" })}
+              aria-label={t(lang, "profileAria", { level: tribeLevel })}
+              className="hud-avatar relative mr-auto shrink-0"
+            >
+              <img
+                src={orcPortrait(chief?.skin ?? 0, chief?.hair ?? 2)}
+                alt=""
+                width={36}
+                height={36}
+                className="pixelated block rounded-full border-[3px] border-[#f2b83b] bg-[#241a4d]" style={{ boxShadow: "0 0 0 2px #0b0820, 0 0 10px rgba(242,184,59,0.45)" }}
+                draggable={false}
+              />
+              <span className="font-pixel absolute -bottom-1 -right-1 border-2 border-black bg-[#2b7fd4] px-1 py-px text-[8px] text-white" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.5)" }}>
+                {tribeLevel}
+              </span>
+            </button>
             <HudChip compact icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} rateAlways valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
             <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmtGoldAmount(displayGold(game), lang)} rate={d.net.oro} raw={displayGold(game)} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
             <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
@@ -2828,6 +3050,21 @@ export function App() {
                       {" — "}{pxText(enemyAttackName(
                         lang, enemyOf(game.incident), game.incident.level ?? 1,
                       ).toUpperCase())}!
+                    </span>
+                  )}
+                  {/* v0.289: la cuenta regresiva empieza al
+                      aparecer el enemigo, mientras camina hacia
+                      la sala: primero cuánto falta para que
+                      llegue y luego el tiempo total restante. */}
+                  {game.incident.phase === "arriving" && game.incident.arriveEnd && (
+                    <span className="text-[#ffcd3b]">
+                      {" · "}{pxText(t(lang, "incidentArrivesIn", {
+                        time: (() => {
+                          const left = Math.max(0, Math.ceil(
+                            (game.incident.arriveEnd! - Date.now()) / 1000));
+                          return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+                        })(),
+                      }))}
                     </span>
                   )}
                   <span className="text-[#ffd9de]">
@@ -3389,17 +3626,18 @@ export function App() {
                 const orc = game.orcs.find((o) => o.id === sheet.id);
                 const item = SHOP.find((i) => i.id === itemId);
                 const previous = orc && item?.stat ? orc.equip[item.stat] : null;
-                const consumed = await inventoryConsume(itemId, true)
-                  .catch(() => ({ consumed: false, legacy: true }));
-                void consumed;
+                await consumeTradeItem(game, itemId, true);
                 if (previous) void inventoryRelease(previous).catch(() => undefined);
                 update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" });
               })()}
-              onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
+              onPotion={() => void (async () => {
+                await consumeTradeItem(game, "pocion_salud", false);
+                update((s) => usePotion(s, sheet.id), { sfx: "potion" });
+              })()}
               onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "reviveGold", orcId: sheet.id } })}
               onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "finishTrain", orcId: sheet.id } })}
               onUseItem={(itemId) => void (async () => {
-                await inventoryConsume(itemId, false).catch(() => undefined);
+                await consumeTradeItem(game, itemId, false);
                 update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" });
               })()}
               onBreak={() => update((s) => {
@@ -3442,7 +3680,7 @@ export function App() {
                 );
               }}
               onUse={(id) => void (async () => {
-                await inventoryConsume(id, false).catch(() => undefined);
+                await consumeTradeItem(game, id, false);
                 update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" });
               })()}
             />
@@ -4012,12 +4250,8 @@ function SocialSheet({
     try {
       applyState(await fn());
     } catch (e) {
-      // Lenguaje claro (v0.257): sin códigos técnicos en
-      // gastos; el resto muestra el motivo tras el código.
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(/burn_intent|insufficient_gold|signing_rejected/.test(msg)
-        ? burnErrorText(lang, e)
-        : msg.includes(": ") ? msg.split(": ").slice(1).join(": ") : msg);
+      // Lenguaje claro (v0.289): nunca códigos técnicos.
+      setError(socialErrorText(lang, e));
     } finally {
       setBusy(false);
     }
@@ -4161,6 +4395,10 @@ function SocialSheet({
                 <button type="button" disabled={busy || !sellItem}
                   aria-label={es ? "Poner ítem a la venta" : "List item for sale"}
                   onClick={() => void run(async () => {
+                    // Sincronizar primero (v0.289): ítems legacy
+                    // o recién ganados quedan reconocidos por el
+                    // servidor antes de escrow la venta.
+                    await syncTradeInventoryFor(game);
                     const next = await listTradeItem(sellItem, sellPrice);
                     onGame((s) => {
                       if ((s.inventory[sellItem] ?? 0) > 0) s.inventory[sellItem]!--;
@@ -8903,6 +9141,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "15:56",
+    title: { es: "v0.289 — Comercio corregido", en: "v0.289 — Trade fixed" },
+    body: {
+      es: "Tus ítems se pueden vender sin errores.",
+      en: "Your items can be sold without errors.",
+    },
+  },
   {
     date: "2026-12-22", time: "15:44",
     title: { es: "v0.288 — Auditoría completa corregida", en: "v0.288 — Full audit fixed" },
