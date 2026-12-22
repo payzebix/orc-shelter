@@ -918,7 +918,7 @@ export function Shelter({
           // lentos, armería y cervecería vivos, resto medio.
           estar: 560, torre: 620, armeria: 260, invernadero: 420,
           laboratorio: 380, tesoreria: 460, guarderia: 440, templo: 600,
-          prision: 480, ascensor: 340, cerveceria: 320, fundicion: 300,
+          prision: 480, cerveceria: 320, fundicion: 300,
         };
         // Entrenamiento: ciclo de 8 (sentadillas + flexión con pesa),
         // alternando el ejercicio inicial entre orcos vecinos.

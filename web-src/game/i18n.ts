@@ -1415,7 +1415,6 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   guarderia: { name: "Nursery", desc: "Raises a young orc with stats inherited from your two highest-CAR orcs (once a day, costs food).", short: "NURSERY" },
   templo: { name: "Temple", desc: "Blessing for gold burned in the Bank: +20 happiness for every orc.", short: "TEMPLE" },
   prision: { name: "Prison", desc: "Captures raiders who come to steal (goblin or orc raider) when defeated: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
-  ascensor: { name: "Elevator", desc: "Moves orcs between floors much faster: trips take 60% less time.", short: "ELEVATOR" },
   cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water.", short: "BREWERY" },
   estar: { name: "Lounge", desc: "Orcs on break come here to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
   fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 6+ with at least 5 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
@@ -1429,7 +1428,7 @@ const ROOM_SHORT_ES: Record<RoomType, string> = {
   radio: "RADIO", almacen: "ALMACEN", mina: "MINA", fundicion: "FUNDICION", estar: "SALA ESTAR", torre: "VIGILANCIA", armeria: "ARMERIA",
   invernadero: "INVERNADERO", laboratorio: "LABORATORIO", tesoreria: "TESORERIA",
   guarderia: "GUARDERIA", templo: "TEMPLO", prision: "PRISION",
-  ascensor: "ASCENSOR", cerveceria: "CERVECERIA",
+  cerveceria: "CERVECERIA",
 };
 
 export function roomName(lang: Lang, type: RoomType): string {
@@ -1464,7 +1463,6 @@ const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
   guarderia: { es: "Cría un orco al día", en: "Raises one orc a day" },
   templo: { es: "Bendición: +20 felicidad", en: "Blessing: +20 happiness" },
   prision: { es: "Captura saqueadores", en: "Captures raiders" },
-  ascensor: { es: "Viajes entre pisos rápidos", en: "Fast trips between floors" },
   cerveceria: { es: "Felicidad y breaks cortos", en: "Happiness, shorter breaks" },
   estar: { es: "Descanso en el break", en: "Rest during breaks" },
   fundicion: { es: "Refina oro · solo una · nv15+", en: "Refines gold · one only · LV15+" },
@@ -2270,10 +2268,6 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["El prisionero pide agua", "Dale, no somos monstruos."],
       ["¿Se unirá a la tribu?", "Con tiempo, quizá."],
     ],
-    ascensor: [
-      ["Sube más rápido que yo", "Y sin cansarse, el listo."],
-      ["Cuidado con la cuerda", "Revisada esta mañana."],
-    ],
     cerveceria: [
       ["Esta tanda salió espumosa", "La mejor de la cueva."],
       ["Un trago y a trabajar", "Con moderación, eh."],
@@ -2401,10 +2395,6 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
     prision: [
       ["The prisoner asks for water", "Give him some, we're not monsters."],
       ["Will he join the tribe?", "With time, maybe."],
-    ],
-    ascensor: [
-      ["It climbs faster than me", "And never tires, clever thing."],
-      ["Mind the rope", "Checked it this morning."],
     ],
     cerveceria: [
       ["This batch came out foamy", "Best in the cave."],

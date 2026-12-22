@@ -3190,5 +3190,12 @@
     "blob": "lecturas gate cacheadas 5s, escritura solo si cambio, rate-limited no toca almacen, autosave debounce 2.5s + hash solo si cambio",
     "sql": "bloque v0.243 al final de supabase-referrals.sql (ghorzun_saves + ghorzun_docs, idempotente)",
     "anuncio": "v0.243 — Partidas sincronizadas / Tu partida se carga por wallet, sin empezar de cero."
+  },
+  "actualizacion_0_258": {
+    "version": "0.258",
+    "tipo": "normal (+0.001)",
+    "ascensor_eliminado": "la sala Ascensor ya no existe: fuera de EXCAVAR SALA, docs y constantes (sin factor de viaje rapido entre pisos)",
+    "reembolso": "una partida que ya lo tenga construido lo demuele automaticamente al cargar con reembolso del 75% del hierro invertido; excavacion o sala pendiente de Ascensor se cancelan con el mismo 75%",
+    "anuncio": "v0.258 — Ascensor eliminado / La sala Ascensor ya no existe; reembolso si la tenías."
   }
 }

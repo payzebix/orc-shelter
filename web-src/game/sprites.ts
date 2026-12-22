@@ -1125,13 +1125,6 @@ function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: 
       if (frame % 2 === 0) R(c, hx + 10, hy - 10, 2, 2, "#ffcd75");
       break;
     }
-    case "ascensor": {
-      // Palanca del operador.
-      limb(c, hx, hy + 4, hx + 4, hy - 9, 3, "#48596a");
-      ell(c, hx + 5, hy - 11, 3, 3, "#c22e3e");
-      ell(c, hx + 4, hy - 12, 1, 1, "#ffb3ba");
-      break;
-    }
     case "cerveceria": {
       // Jarra de cerveza de cueva con espuma.
       R(c, hx + 1, hy - 10, 8, 10, "#d98a2a");
@@ -1179,7 +1172,6 @@ const HAND_PATHS: Record<string, [number, number][]> = {
   guarderia: [[37, 23], [38, 21], [37, 23], [36, 25]],
   templo: [[36, 22], [39, 24], [36, 26], [34, 24]],
   prision: [[37, 24], [38, 22], [37, 25], [36, 23]],
-  ascensor: [[37, 26], [38, 20], [37, 26], [36, 30]],
   cerveceria: [[37, 24], [39, 19], [37, 24], [35, 26]],
   none: [[37, 14], [40, 20], [38, 28], [35, 21]],
 };
@@ -1364,13 +1356,6 @@ function drawOrc(
     R(c, 17 + lean, 25 + dy, 15, 2, "#48596a");
     ell(c, 20 + lean, 29 + dy, 2, 2, GOLD_L);
     R(c, 26 + lean, 33 + dy, 5, 4, "#1a1a28");
-  } else if (tool === "ascensor") {
-    // Chaleco de operador con botones dorados.
-    R(c, 17 + lean, 25 + dy, 15, 13, "#6b1e2e");
-    R(c, 17 + lean, 25 + dy, 15, 2, GOLD_D);
-    R(c, 23 + lean, 28 + dy, 2, 2, GOLD_L);
-    R(c, 23 + lean, 32 + dy, 2, 2, GOLD_L);
-    R(c, 23 + lean, 36 + dy, 2, 2, GOLD_L);
   } else if (tool === "cerveceria") {
     // Delantal cervecero con jarra bordada.
     R(c, 18 + lean, 27 + dy, 13, 12, "#6b4423");
@@ -1625,11 +1610,6 @@ function drawOrc(
     ell(c, 24 + lean, 6 + dy, 12, 5, "#2e2e3e");
     R(c, 12 + lean, 9 + dy, 24, 3, "#1a1a28");
     ell(c, 24 + lean, 5 + dy, 2, 2, GOLD_L);
-  } else if (!resting && tool === "ascensor") {
-    // Gorra de operador.
-    ell(c, 24 + lean, 6 + dy, 12, 5, "#6b1e2e");
-    R(c, 12 + lean, 9 + dy, 24, 2, GOLD_D);
-    ell(c, 24 + lean, 5 + dy, 2, 2, GOLD_L);
   } else if (!resting && tool === "cerveceria") {
     // Gorro cervecero con espuma.
     R(c, 15 + lean, 4 + dy, 18, 5, "#6b4423");
@@ -1831,7 +1811,6 @@ const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
   guarderia: { x: 50, y: 55, rgb: "255,179,217" },
   templo: { x: 50, y: 50, rgb: "216,185,138" },
   prision: { x: 50, y: 50, rgb: "138,138,168" },
-  ascensor: { x: 50, y: 50, rgb: "255,158,100" },
   cerveceria: { x: 40, y: 55, rgb: "255,170,90" },
 };
 
@@ -2176,7 +2155,7 @@ const TINTS: Record<RoomType, string> = {
   estar: "#4a2438",
   torre: "#2c3a5e", armeria: "#4a2c1e", invernadero: "#1e4a2e",
   laboratorio: "#2e5a4a", tesoreria: "#5a4a14", guarderia: "#5e2c4a",
-  templo: "#3a2c5e", prision: "#2e2e3e", ascensor: "#3e3a2c",
+  templo: "#3a2c5e", prision: "#2e2e3e",
   cerveceria: "#4a3414",
 };
 

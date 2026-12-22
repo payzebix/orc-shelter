@@ -35,14 +35,13 @@ import tesoreria from "../assets/rooms/tesoreria.webp";
 import guarderia from "../assets/rooms/guarderia.webp";
 import templo from "../assets/rooms/templo.webp";
 import prision from "../assets/rooms/prision.webp";
-import ascensor from "../assets/rooms/ascensor.webp";
 import cerveceria from "../assets/rooms/cerveceria.webp";
 import roca from "../assets/rooms/roca.webp";
 
 export const ROOM_BG_URL: Record<RoomType, string> = {
   cocina, destileria, generador, dormitorio, mina, forja, taller,
   radio, granja, entrenamiento, biblioteca, enfermeria, almacen, fundicion, estar,
-  torre, armeria, invernadero, laboratorio, tesoreria, guarderia, templo, prision, ascensor, cerveceria,
+  torre, armeria, invernadero, laboratorio, tesoreria, guarderia, templo, prision, cerveceria,
 };
 export const ROCK_BG_URL = roca;
 

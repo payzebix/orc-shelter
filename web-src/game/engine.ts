@@ -15,7 +15,7 @@ export type RoomType =
   | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "radio"
   | "almacen" | "mina" | "fundicion" | "estar"
   | "torre" | "armeria" | "invernadero" | "laboratorio" | "tesoreria"
-  | "guarderia" | "templo" | "prision" | "ascensor" | "cerveceria";
+  | "guarderia" | "templo" | "prision" | "cerveceria";
 
 export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE", "EFI"];
 export const STAT_NAMES: Record<Stat, string> = {
@@ -87,7 +87,6 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Cría un orco joven con stats heredados de tus dos orcos con más carisma (una vez al día, cuesta comida)." },
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Bendición por oro quemado en el Banco: +20 de felicidad a todos los orcos." },
   prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel." },
-  ascensor:      { name: "Ascensor",        stat: "AGI", prod: null,      base: 0,   cost: 190, energy: 2, wall: "#3e3a2c", frame: "#ff9e64", desc: "Mueve orcos entre pisos mucho más rápido: los viajes tardan un 60% menos." },
   cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
 };
@@ -100,7 +99,7 @@ export const BUILD_ORDER: RoomType[] = [
   "cocina", "destileria", "dormitorio", "generador", "taller", "radio",
   "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria",
   "estar", "torre", "armeria", "invernadero", "laboratorio",
-  "tesoreria", "guarderia", "templo", "prision", "ascensor", "cerveceria",
+  "tesoreria", "guarderia", "templo", "prision", "cerveceria",
   "almacen", "fundicion",
 ];
 
@@ -1703,7 +1702,88 @@ export function healOrc(s: GameState, orc: Orc, amount: number): number {
 /** Rellena campos nuevos en partidas guardadas anteriores (p. ej.
  *  minerales, añadido con la mina) para que no queden undefined. */
 export function ensureState(s: GameState): GameState {
-  travelFactor = Array.isArray(s.cells) && s.cells.some((r) => r?.type === "ascensor" && !r.ruined) ? 0.4 : 1;
+  // Ascensor eliminado (v0.258, orden del usuario: «es
+  // realmente inútil»): ya no existe como sala. Si una partida
+  // guardada lo tiene construido se demuele aquí, al cargar,
+  // con reembolso del 75% del hierro invertido (el mismo de
+  // demoler a mano); sus orcos quedan sin sala y la celda
+  // vuelve a roca excavable. Una excavación de Ascensor en
+  // curso se cancela devolviendo el 75% del hierro pagado, y
+  // un Ascensor pendiente de jefe de piso se descarta con el
+  // mismo reembolso. El coste base antiguo (190) solo estima
+  // lo invertido en partidas sin el registro `invested`.
+  if (Array.isArray(s.cells)) {
+    let refundTotal = 0;
+    let removed = 0;
+    s.cells.forEach((room, cell) => {
+      if (!room || (room.type as string) !== "ascensor") return;
+      let invested = room.invested !== undefined && room.invested > 0
+        ? room.invested
+        : Math.round(190 * PRICE_MULT);
+      if (!(room.invested !== undefined && room.invested > 0)) {
+        for (let lvl = 1; lvl < room.level; lvl++) {
+          invested += Math.round(
+            190 * PRICE_MULT * Math.pow(UPGRADE_COST_MULT, lvl - 1),
+          );
+        }
+      }
+      refundTotal += Math.floor(invested * 0.75);
+      removed++;
+      s.cells[cell] = null;
+      for (const orc of s.orcs ?? []) {
+        if (orc.room === cell) {
+          orc.room = null;
+          orc.arrivesAt = null;
+          orc.medical = null;
+          orc.train = 0;
+          orc.onBreak = false;
+          orc.breakUntil = null;
+          orc.returnRoom = null;
+        }
+        if (orc.returnRoom === cell) orc.returnRoom = null;
+      }
+      if (s.incident && s.incident.cell === cell) s.incident = null;
+    });
+    if (Array.isArray(s.digs)) {
+      const kept = [];
+      for (const dig of s.digs) {
+        if (dig && (dig.type as string) === "ascensor") {
+          refundTotal += Math.floor((dig.ironCost || 0) * 0.75);
+          removed++;
+          for (const orc of s.orcs ?? []) {
+            if (orc.digCell === dig.cell) orc.digCell = null;
+            if (orc.room === dig.cell && !s.cells[dig.cell]) {
+              orc.room = null;
+              orc.arrivesAt = null;
+            }
+          }
+        } else {
+          kept.push(dig);
+        }
+      }
+      s.digs = kept;
+    }
+    if (s.pendingFloorRoom &&
+        (s.pendingFloorRoom.type as string) === "ascensor") {
+      refundTotal += Math.floor((s.pendingFloorRoom.ironCost || 0) * 0.75);
+      removed++;
+      s.pendingFloorRoom = null;
+    }
+    if (s.counters && Array.isArray(s.counters.builtTypes)) {
+      s.counters.builtTypes = s.counters.builtTypes.filter(
+        (t) => (t as string) !== "ascensor",
+      );
+    }
+    if (removed > 0) {
+      s.resources.hierro = (s.resources.hierro ?? 0) + refundTotal;
+      logEvent(
+        s,
+        removed === 1
+          ? `El Ascensor ya no existe: demolido automáticamente, +${refundTotal} de hierro (75% de lo invertido).`
+          : `El Ascensor ya no existe: ${removed} demoliciones automáticas, +${refundTotal} de hierro (75% de lo invertido).`,
+      );
+    }
+  }
   if (s.levelFloor === undefined) {
     // Partida anterior a la curva nueva (2026-12-20): se conserva
     // el nivel que ya tenía con la fórmula vieja (10 puntos por
@@ -2095,9 +2175,8 @@ export function digRequiredLevel(s: GameState): number {
  *  lienzo (0,95 celdas/s en horizontal, 0,8 s por fila en la
  *  escalera de la derecha). Sin sala de origen entra desde la
  *  izquierda de la fila destino. */
-let travelFactor = 1;
 export function travelMs(fromCell: number | null, toCell: number): number {
-  return Math.round(travelMsRaw(fromCell, toCell) * travelFactor);
+  return travelMsRaw(fromCell, toCell);
 }
 function travelMsRaw(fromCell: number | null, toCell: number): number {
   const toCol = toCell % GRID_COLS;
@@ -2238,7 +2317,7 @@ export const WORK_CYCLE_SEC: Record<RoomType, number> = {
   biblioteca: 60, almacen: 60, fundicion: 120, estar: 90,
   torre: 120, armeria: 110, invernadero: 100, laboratorio: 130,
   tesoreria: 140, guarderia: 120, templo: 130, prision: 110,
-  ascensor: 90, cerveceria: 100,
+  cerveceria: 100,
 };
 
 /** Segundos que tarda este orco en completar un ciclo en esta
@@ -2635,7 +2714,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
     fundicion: 3, estar: 3, torre: 2, armeria: 3, invernadero: 2,
     laboratorio: 3, tesoreria: 3, guarderia: 3, templo: 3, prision: 2,
-    ascensor: 2, cerveceria: 3,
+    cerveceria: 3,
   };
   const poweredCells = new Set<number>();
   if (!starved) {

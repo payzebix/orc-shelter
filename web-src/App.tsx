@@ -5025,11 +5025,6 @@ function RoomSheet({
                 : `+${4 * room.level}s de aviso de invasión · los vigías atacan desde arriba`}
             </p>
           )}
-          {room.type === "ascensor" && (
-            <p className="text-xl leading-6 text-[#a7f070]">
-              {lang === "en" ? "Trips between floors take 60% less time" : "Los viajes entre pisos tardan un 60% menos"}
-            </p>
-          )}
           {room.type === "cerveceria" && (
             <p className="text-xl leading-6 text-[#a7f070]">
               {lang === "en" ? "Happiness for all · shorter breaks · uses food and water" : "Felicidad para todos · breaks más cortos · consume comida y agua"}
@@ -8275,6 +8270,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "14:06",
+    title: { es: "v0.258 — Ascensor eliminado", en: "v0.258 — Elevator removed" },
+    body: {
+      es: "La sala Ascensor ya no existe; reembolso si la tenías.",
+      en: "The Elevator room no longer exists; refund if you had it.",
+    },
+  },
   {
     date: "2026-12-22", time: "13:47",
     title: { es: "v0.257 — Aceleración corregida", en: "v0.257 — Speed-up fixed" },

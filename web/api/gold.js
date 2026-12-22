@@ -3743,7 +3743,7 @@ const ROOM_TYPES = new Set([
   "dormitorio", "entrenamiento", "biblioteca", "enfermeria", "radio",
   "almacen", "mina", "estar", "torre", "armeria", "invernadero",
   "laboratorio", "tesoreria", "guarderia", "templo", "prision",
-  "ascensor", "cerveceria", "fundicion",
+  "cerveceria", "fundicion",
 ]);
 const TRADEABLE_ITEMS = new Set([
   "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
@@ -3837,7 +3837,7 @@ const ROOM_LEVEL5_GOLD = {
   biblioteca: 15, enfermeria: 16, radio: 20, almacen: 7,
   mina: 25, estar: 11, torre: 14, armeria: 18, invernadero: 13,
   laboratorio: 20, tesoreria: 22, guarderia: 16, templo: 17,
-  prision: 15, ascensor: 19, cerveceria: 14, fundicion: 40,
+  prision: 15, cerveceria: 14, fundicion: 40,
 };
 const FUNDICION_UPGRADE_GOLD = { 1: 10, 2: 15, 3: 25, 4: 40 };
 // [precio base, precio máximo posible] por ítem (crecientes

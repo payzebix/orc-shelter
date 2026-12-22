@@ -480,7 +480,18 @@
 // Es normal: +0,001 => 0.257, anuncio 24 h exacto
 // «v0.257 — Aceleración corregida» / «Acelerar excavación
 // funciona con tu saldo del Banco.»
-export const GAME_VERSION = "0.257";
+// La ronda de quitar el Ascensor (2026-12-22, orden del
+// usuario «quita la sala ascensor es realmente inútil»): la
+// sala desaparece de EXCAVAR SALA, docs y constantes (sin
+// factor de viaje rápido) y una partida que ya la tenga
+// construida la demuele automáticamente al cargar con
+// reembolso del 75% del hierro invertido, sin romper la
+// partida (orcos liberados, excavación/pendiente canceladas
+// con el mismo reembolso).
+// Es normal: +0,001 => 0.258, anuncio 24 h exacto
+// «v0.258 — Ascensor eliminado» / «La sala Ascensor ya no
+// existe; reembolso si la tenías.»
+export const GAME_VERSION = "0.258";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
