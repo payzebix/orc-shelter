@@ -77,6 +77,10 @@ function mergeSaveBooks(
       const prevP = saveProgressOf(prev);
       const nextP = saveProgressOf(value);
       if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) return;
+      // v0.244: una partida mucho peor tampoco pisa la mucho
+      // mejor (la restaurada nivel 26 frente a la vacía ya
+      // jugada un rato, que ya no cuenta como «fresh»).
+      if (prevP && nextP && prevP.score > nextP.score + 50000) return;
       saves[k] = value;
     };
     if (validSave(current)) {
@@ -812,7 +816,14 @@ export function App() {
       const boundProgress = saveProgress(gameRef.current);
       const stored = saveBookRef.current[currentUserId];
       const storedProgress = stored ? saveProgress(stored) : null;
-      if (!(boundProgress?.fresh && storedProgress && !storedProgress.fresh))
+      // v0.244: también re-vincula si lo guardado es MUCHO
+      // mejor que lo vinculado (la partida restaurada nivel 26
+      // frente a la vacía ya jugada un rato, que ya no es
+      // «fresh»): seguir con la mala la autoguardaría encima.
+      const muchBetter = !!boundProgress && !!storedProgress &&
+        storedProgress.score > boundProgress.score + 50_000;
+      if (!((boundProgress?.fresh && storedProgress &&
+          !storedProgress.fresh) || muchBetter))
         return;
     }
     const saves = saveBookRef.current;
@@ -8026,6 +8037,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "11:26",
+    title: { es: "v0.244 — Restauración de partida", en: "v0.244 — Save restored" },
+    body: {
+      es: "Progreso recuperado para cuentas afectadas.",
+      en: "Progress recovered for affected accounts.",
+    },
+  },
   {
     date: "2026-12-22", time: "11:17",
     title: { es: "v0.243 — Partidas sincronizadas", en: "v0.243 — Saves in sync" },

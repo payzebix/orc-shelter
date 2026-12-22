@@ -232,6 +232,10 @@ function mergeSaveBooks(
       const prevP = saveProgressOf(prev);
       const nextP = saveProgressOf(value);
       if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) return;
+      // v0.244: una partida mucho peor tampoco pisa la mucho
+      // mejor (la restaurada nivel 26 frente a la vacía ya
+      // jugada un rato, que ya no cuenta como «fresh»).
+      if (prevP && nextP && prevP.score > nextP.score + 50000) return;
       saves[k] = value;
     };
     if (validSave(current)) {

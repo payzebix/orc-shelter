@@ -397,7 +397,25 @@
 // Es normal: +0,001 => 0.243, anuncio 24 h exacto
 // «v0.243 — Partidas sincronizadas» / «Tu partida se carga
 // por wallet, sin empezar de cero.»
-export const GAME_VERSION = "0.243";
+// La ronda de restauración de partida (2026-12-22, orden del
+// usuario «no volvió»): su wallet seguía en nivel 1 porque la
+// fila de ghorzun_saves ya era la partida vacía que pisó la
+// buena antes de la protección v0.243. Partida de
+// restauración equivalente a lo que tenía (nivel 26 con
+// levelFloor 26, 64 orcos con niveles/skills altos, salas
+// principales en niveles altos con Fundición nivel 5,
+// recursos abundantes y oro 16, su saldo real en el Banco)
+// que solo se aplica a esa wallet y solo si su partida está
+// borrada (vacía o casi), una sola vez: en /api/save al
+// cargar/guardar, en las acciones del Space y con el script
+// restore-0x8981.ts contra Supabase. Ningún otro jugador se
+// toca y no crea derecho de mint ni referidos retroactivos.
+// Además, un autoguardado mucho peor ya no pisa una partida
+// mucho mejor, aunque ya no cuente como vacía.
+// Es normal: +0,001 => 0.244, anuncio 24 h exacto
+// «v0.244 — Restauración de partida» / «Progreso recuperado
+// para cuentas afectadas.»
+export const GAME_VERSION = "0.244";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

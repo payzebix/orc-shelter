@@ -188,7 +188,13 @@ export function wouldOverwriteProgress(
   const prev = saveProgress(existing);
   if (!prev || prev.fresh) return false;
   const next = saveProgress(incoming);
-  return !next || next.fresh;
+  if (!next || next.fresh) return true;
+  // v0.244: tampoco pisa una partida MUCHO mejor (la
+  // restaurada nivel 26 frente al autoguardado de la vacía ya
+  // jugada un rato, que ya no cuenta como «fresh»). El nivel
+  // nunca baja en juego normal, así que un salto de score así
+  // solo puede ser una partida vieja/borrada tapando la buena.
+  return prev.score > next.score + 50_000;
 }
 export const FLOOR_ROWS = 3;
 export const FLOOR_COUNT = GRID_ROWS / FLOOR_ROWS;
@@ -1412,6 +1418,9 @@ export interface GameState {
   floorsCleared?: number[];
   /** Sala esperando a que caiga el jefe de su piso. */
   pendingFloorRoom?: { cell: number; type: RoomType; ironCost: number; goldCost: number } | null;
+  /** Restauración v0.244 aplicada a esta partida (ms). Solo
+   *  la wallet afectada la trae; marca que ya se recuperó. */
+  restoreV244At?: number;
   /** Clan (v0.242): id/nombre y bonus de defensa aliada que
    *  manda el servidor social al abrir el panel. */
   clanId?: string;
