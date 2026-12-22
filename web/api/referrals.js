@@ -674,7 +674,12 @@ async function blobRead(opts = {}) {
         const again = await supabaseDocRead(cfg);
         if (again.row)
           return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
-        return cacheDoc(db, 1, "supabase");
+        // v0.301 fail-closed: la importación no quedó
+        // persistida ni se puede leer de vuelta; servir el
+        // documento importado como si fuera Supabase (fail-open)
+        // resucitaba estado viejo y las escrituras CAS
+        // fallaban en silencio. Se reintenta en la próxima.
+        throw new Error("backend_unavailable: importación inicial no confirmada");
       }
     } catch (error) {
       docProbe = { ready: false, at: Date.now() };

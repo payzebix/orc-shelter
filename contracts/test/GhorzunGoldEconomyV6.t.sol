@@ -9,6 +9,7 @@ interface Vm {
     function prank(address sender) external;
     function deal(address account, uint256 amount) external;
     function warp(uint256 timestamp) external;
+    function getBlockTimestamp() external view returns (uint256);
     function expectRevert(bytes calldata revertData) external;
 }
 
@@ -128,7 +129,7 @@ contract GhorzunGoldEconomyV6Test {
         );
         // Muchos ciclos más: sigue solvente y sin beneficio.
         for (uint256 i = 0; i < 12; i++) {
-            if (i == 4) vm.warp(block.timestamp + 1 days);
+            if (i == 4) vm.warp(vm.getBlockTimestamp() + 1 days);
             address alt = address(uint160(0xB000 + i));
             vm.deal(alt, 100 ether);
             uint256 cost = _buy(alt, 2, address(0));
@@ -216,14 +217,14 @@ contract GhorzunGoldEconomyV6Test {
         vm.expectRevert(bytes("timelock"));
         economy.executePackage();
         _eq(economy.packageCount(), 3, "aun no existe el paquete");
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
         economy.executePackage();
         _eq(economy.packageCount(), 4, "paquete creado tras timelock");
         // Cambiar un paquete existente también espera.
         economy.proposeSetPackage(3, 500 ether, 2_000, true);
         vm.expectRevert(bytes("timelock"));
         economy.executePackage();
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
         economy.executePackage();
         (, uint256 discount,) = economy.packages(3);
         _eq(discount, 2_000, "descuento maximo aplicado tras timelock");
@@ -268,7 +269,7 @@ contract GhorzunGoldEconomyV6Test {
             }
         }
         // Al día siguiente el tope global se renueva.
-        vm.warp(block.timestamp + 1 days);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
         address last = address(uint160(0x3000 + 10));
         uint256 received = _sellAll(last, 240 ether);
         require(received > 0, "venta permitida al dia siguiente");
@@ -298,7 +299,7 @@ contract GhorzunGoldEconomyV6Test {
             "sin excedente sin siembra"
         );
         eco2.proposeWithdrawLiquidity(address(eco2).balance / 10);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         vm.expectRevert(bytes("coverage floor 100% net"));
         eco2.executeWithdrawLiquidity();
         // En el pool sembrado sí hay excedente: retira a
@@ -309,7 +310,7 @@ contract GhorzunGoldEconomyV6Test {
         economy.proposeWithdrawLiquidity(amount);
         vm.expectRevert(bytes("timelock"));
         economy.executeWithdrawLiquidity();
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         uint256 treasuryBefore = TREASURY.balance;
         economy.executeWithdrawLiquidity();
         _eq(TREASURY.balance - treasuryBefore, amount, "retiro a tesoreria");

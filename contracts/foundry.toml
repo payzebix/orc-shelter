@@ -5,4 +5,11 @@ script = "script"
 out = "out"
 solc = "0.8.24"
 optimizer = true
-optimizer_runs = 200
+# v0.301 (auditoría run-4, crítico): GhorzunBankV2 medía
+# 25.928 bytes runtime con runs=200 sin via_ir, por encima
+# del límite EIP-170 (24.576) y no desplegable. Con via_ir y
+# optimizer_runs=1 queda en 21.966 bytes runtime, con margen.
+# Los contratos ya desplegados no cambian: esto solo afecta
+# a compilaciones futuras (BankV2 sin desplegar).
+optimizer_runs = 1
+via_ir = true

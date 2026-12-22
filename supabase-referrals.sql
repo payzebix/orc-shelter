@@ -227,6 +227,7 @@ declare
   credited numeric;
   earn numeric;
   claim_amount numeric;
+  credited_global_all numeric;
   i integer;
 begin
   -- Importación única desde el respaldo en Vercel Blob: solo si la
@@ -405,9 +406,20 @@ begin
              (now() at time zone 'utc')::date then
           u.credited_global_today := 0;
         end if;
+        -- Techo global de TODOS los referidores (v0.301,
+        -- auditoría run-4: el de 50000/día solo existía en el
+        -- camino Blob, no en este RPC). Lock global para que
+        -- la suma del día no se salte con concurrencia.
+        perform pg_advisory_xact_lock(
+          hashtext('ghorzun-referral-credited-global'));
+        select coalesce(sum(credited_global_today), 0)
+          into credited_global_all
+          from public.ghorzun_users
+          where credited_global_day = (now() at time zone 'utc')::date;
         credited := least(delta, greatest(0, u.generated_allowance),
                           greatest(0, 2000 - u.credited_today),
-                          greatest(0, 10000 - coalesce(u.credited_global_today, 0)));
+                          greatest(0, 10000 - coalesce(u.credited_global_today, 0)),
+                          greatest(0, 50000 - credited_global_all));
         update public.ghorzun_users
           set credited_today = credited_today + credited,
               generated_allowance = greatest(0, least(14000,

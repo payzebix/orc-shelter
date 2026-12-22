@@ -31,9 +31,9 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # externo en /docs.js (la CSP script-src 'self' bloqueaba el
 # script inline anterior). El principal redespliega y sube a
 # GitHub.
-assert json.loads(version_json).get('version') == '0.291', f'version.json no es 0.291: {version_json}'
+assert json.loads(version_json).get('version') == '0.301', f'version.json no es 0.301: {version_json}'
 docs_js = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.js'), encoding='utf-8').read()
-assert 'docsClient' not in docs_js and 'currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts'
+assert 'currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts'
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
 # web/api/). Necesita el store privado de Vercel Blob

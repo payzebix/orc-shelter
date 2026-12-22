@@ -80,9 +80,9 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
   torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación." },
-  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 6/día, con orco trabajando) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario." },
+  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario." },
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco)." },
-  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 8/día) y las guarda en el inventario: vigor, alegría, producción y guardia." },
+  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia." },
   tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel)." },
   guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia." },
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos." },
@@ -1074,7 +1074,7 @@ export const ENEMIES: Record<EnemyType, EnemyDef> = {
   // dureza, como el resto: el factor de botín los acota igual.
   escorpion:  { name: "¡Escorpión de cristal!", hp: 110, attack: 0.90, reward: 95,  deadlineSec: 80,  minRooms: 4,  minPop: 6,  weight: 2 },
   babosa:     { name: "¡Babosa ácida!",         hp: 150, attack: 0.72, reward: 130, deadlineSec: 95,  minRooms: 6,  minPop: 8,  weight: 2 },
-  espectro:   { name: "¡Espectro de la mina!",  hp: 180, attack: 1.50, reward: 260, deadlineSec: 100, minRooms: 12, minPop: 14, weight: 1 },
+  espectro:   { name: "¡Espectro de la mina!",  hp: 180, attack: 1.50, reward: 190, deadlineSec: 100, minRooms: 12, minPop: 14, weight: 1 },
 };
 export const INCIDENT_NAMES: Record<IncidentType, string> = {
   incendio: ENEMIES.incendio.name,
@@ -1556,6 +1556,8 @@ export interface GameState {
   patrolLootToday?: number;
   armoryDay?: string;
   armoryCraftsToday?: number;
+  expeditionDay?: string;
+  expeditionsToday?: number;
   labDay?: string;
   labPotionsToday?: number;
   labNextAtByCell?: Record<string, number>;
@@ -4621,6 +4623,7 @@ export function tick(s: GameState, dt: number, now: number) {
         // Multiplicador del área de jefe en este golpe (especiales
         // de área lo suben: infierno x2, terremoto x2, enjambre x1,5).
         let areaMult = 1;
+        let roomAreaDone = false;
         let healed = 0;
         const pickDefender = () => {
           const idx = (inc.enemyTargetIdx ?? 0) % defenders.length;
@@ -4690,6 +4693,10 @@ export function tick(s: GameState, dt: number, now: number) {
           } else if ((enemy === "goblin" || enemy === "saqueador") && level === 3) {
             for (const o of defenders) hitOrc(o, baseDmg * 0.5);
             damageRoom(inc.cell, baseDmg * lvl.areaFrac * 1.5, lvl.roomCapFrac);
+            // v0.301: su especial ya dañó la sala; el daño de
+            // área genérico de jefe no se suma otra vez (doble
+            // área del saqueador NV3, auditoría run-4).
+            roomAreaDone = true;
           } else if (enemy === "murcielago" && level === 1) {
             const target = pickDefender();
             hitOrc(target, baseDmg);
@@ -4752,7 +4759,8 @@ export function tick(s: GameState, dt: number, now: number) {
           } else {
             hitOrc(pickDefender(), baseDmg);
           }
-          if (isBoss && !(enemy === "goblin" && special)) {
+          if (isBoss && !roomAreaDone &&
+              !((enemy === "goblin" || enemy === "saqueador") && special)) {
             damageRoom(inc.cell, baseDmg * lvl.areaFrac * areaMult, lvl.roomCapFrac);
           }
         } else if (room && !room.ruined) {
@@ -4789,7 +4797,8 @@ export function tick(s: GameState, dt: number, now: number) {
     if (s.incident && inc.hp <= 0) {
       const luck = attackers.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
       const reward = Math.round(
-        (inc.reward ?? ENEMIES[enemy].reward) + luck * 2 + Math.random() * 20,
+        (inc.reward ?? ENEMIES[enemy].reward) + luckLootBonus(luck) +
+          Math.random() * 20,
       );
       // Oro robado por el goblin NV2: vuelve entero al vencerlo.
       if ((inc.stolenGold ?? 0) > 0) addGold(s, inc.stolenGold ?? 0);
@@ -5617,11 +5626,15 @@ export function accelerateDig(
 
 // Expediciones (v0.242): mandar orcos fuera por botín con
 // riesgo de heridos; duración y recompensa según nivel/equipo.
+// v0.301 (auditoría run-4, medio): el tier 1 dominaba
+// (568 hierro/h sin cap diario). Rendimiento por hora ahora
+// creciente con el tier y cap de salidas al día abajo.
 export const EXPEDITION_TIERS = [
-  { tier: 1, minutes: 30, iron: 90, minerals: 30, food: 40, injuryChance: 0.08 },
-  { tier: 2, minutes: 120, iron: 300, minerals: 110, food: 90, injuryChance: 0.16 },
-  { tier: 3, minutes: 360, iron: 900, minerals: 360, food: 200, injuryChance: 0.28 },
+  { tier: 1, minutes: 30, iron: 45, minerals: 15, food: 25, injuryChance: 0.08 },
+  { tier: 2, minutes: 120, iron: 260, minerals: 90, food: 80, injuryChance: 0.16 },
+  { tier: 3, minutes: 360, iron: 900, minerals: 330, food: 200, injuryChance: 0.28 },
 ] as const;
+export const EXPEDITION_DAILY_CAP = 6;
 
 export function startExpedition(
   s: GameState, orcIds: number[], tier: number, now: number,
@@ -5636,6 +5649,14 @@ export function startExpedition(
   if ((s.expeditions?.length ?? 0) >= EXPEDITION_MAX_SIMULTANEOUS) {
     return { ok: false, msg: `Máximo ${EXPEDITION_MAX_SIMULTANEOUS} expediciones a la vez.` };
   }
+  const expDay = new Date(now).toISOString().slice(0, 10);
+  if (s.expeditionDay !== expDay) {
+    s.expeditionDay = expDay;
+    s.expeditionsToday = 0;
+  }
+  if ((s.expeditionsToday ?? 0) >= EXPEDITION_DAILY_CAP) {
+    return { ok: false, msg: `La tribu ya hizo ${EXPEDITION_DAILY_CAP} expediciones hoy. Mañana más.` };
+  }
   const foodCost = (EXPEDITION_FOOD_PER_ORC[tier] ?? 20) * party.length;
   if (s.resources.comida < foodCost) {
     return { ok: false, msg: `Faltan provisiones: la expedición necesita ${foodCost} de comida.` };
@@ -5648,6 +5669,7 @@ export function startExpedition(
     }
   }
   s.resources.comida -= foodCost;
+  s.expeditionsToday = (s.expeditionsToday ?? 0) + 1;
   const id = now + Math.floor(Math.random() * 100000);
   const exp: Expedition = {
     id, orcIds: party.map((o) => o.id), tier,
@@ -7649,6 +7671,15 @@ export function missionSimulation(): MissionSimulationRow[] {
   });
 }
 
+/** Botín extra por SUE de los atacantes (v0.301, auditoría
+ *  run-4): +1 de hierro por punto, tope 25 por enemigo. Antes
+ *  +2 sin tope sobre la suma de todos los atacantes (+56 o
+ *  más por kill con tribu grande) y la simulación de ingresos
+ *  no lo contaba. */
+export function luckLootBonus(luck: number): number {
+  return Math.min(25, Math.max(0, Math.round(luck)));
+}
+
 // v0.288 (auditoría run-3): límites económicos explícitos.
 export const TREASURY_GOLD_RATE_PER_MIN = 0.000005;
 export const TREASURY_GOLD_DAILY_CAP = 1;
@@ -7660,20 +7691,28 @@ export const PATROL_LOOT_MIN = 10;
 export const PATROL_LOOT_MAX = 30;
 export const PATROL_DAILY_LOOT_CAP = 200;
 export function prisonCaptureChance(level: number): number {
-  return level > 0 ? 0.08 + 0.02 * Math.min(5, level) : 0;
+  return level > 0 ? 0.10 + 0.03 * Math.min(5, level) : 0;
 }
 export function prisonerCapacity(level: number): number {
   return 2 * Math.max(0, Math.min(5, level));
 }
 export function prisonerSellPrice(level: number): number {
-  return level > 0 ? 60 + 15 * Math.min(5, level) : 40;
+  // v0.301: la prisión rendía ~22% menos que su coste de
+  // oportunidad; vender sube a 80+20/nivel.
+  return level > 0 ? 80 + 20 * Math.min(5, level) : 40;
 }
 export const EXPEDITION_MAX_SIMULTANEOUS = 2;
 export const EXPEDITION_FOOD_PER_ORC: Record<number, number> = { 1: 20, 2: 50, 3: 120 };
 export const EXPEDITION_POWER_MULT_CAP = 1.5;
-export const ARMORY_DAILY_CAP = 6;
-export const LAB_DAILY_CAP = 8;
-export const LAB_INPUT = { minerales: 15, comida: 20 } as const;
+// v0.301 (auditoría run-4, alto economía): armería+lab
+// producían ~73,6 de oro/día nominal comerciable frente a
+// 12/día de la Fundición. Topes a la mitad e insumos del
+// laboratorio acordes al valor de la poción: ~37/día nominal
+// entre ambas, con coste real de hierro/minerales/comida y
+// el cupo de venta de comercio (15/día) por encima.
+export const ARMORY_DAILY_CAP = 3;
+export const LAB_DAILY_CAP = 4;
+export const LAB_INPUT = { minerales: 30, comida: 40 } as const;
 export const TEMPLE_BLESSING_COOLDOWN_MS = 60 * 60_000;
 /** Pool exacto de caja/cofre: +3 solo épico, +2 solo no común. */
 export function surpriseGearPool(bonus: 2 | 3): ShopItem[] {

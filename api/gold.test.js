@@ -901,13 +901,23 @@ global.fetch = async (url, opts = {}) => {
       action: "claimBurnIntent", intentId: intentRes.intent.id,
     });
     assert.equal(claimed.intent.status, "claimed");
-    // Aceleración v0.256: la intención vieja burnUpgrade pagada
-    // con quema premium (categoría 2) verifica y se reclama;
-    // antes se pagaba y nunca se entregaba. Y no se crea una
+    // Aceleración v0.256/v0.301: acelerar es gasto premium
+    // (burnItem). Crear la intención con kind cruzado
+    // (burnUpgrade) se rechaza desde v0.301 (esa quema pagaba
+    // la intención y saldaba la cola del otro tipo); con el
+    // kind correcto verifica y se reclama. Y no se crea una
     // segunda intención activa para la misma celda.
     db.balances[USER].economy.lastBankBalance = 100;
+    await assert.rejects(
+      handleAction(USER, {
+        action: "burnIntent", kind: "burnUpgrade", amount: 10,
+        onChainAmount: 10,
+        descriptor: { type: "accelerateDig", cell: 5 },
+      }),
+      /bad_burn_intent/,
+    );
     const accelIntent = await handleAction(USER, {
-      action: "burnIntent", kind: "burnUpgrade", amount: 10,
+      action: "burnIntent", kind: "burnItem", amount: 10,
       onChainAmount: 10,
       descriptor: { type: "accelerateDig", cell: 5 },
     });

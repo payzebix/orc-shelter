@@ -816,6 +816,7 @@ module.exports = async (req, res) => {
         return send(res, 200, {
           ok: true, wallet, state: restored.state,
           backend: restored.backend, restored: true,
+          version: loaded.version || 0,
           updatedAt: new Date().toISOString(),
         });
       }
@@ -845,8 +846,15 @@ module.exports = async (req, res) => {
         });
       }
     }
-    const expectedVersion = Number.isInteger(body.expectedVersion)
-      ? body.expectedVersion : null;
+    // v0.301 (auditoría run-4, alto): expectedVersion es
+    // OBLIGATORIO al guardar. Omitirlo ya no salta el control
+    // de concurrencia y pisa la partida más nueva de otro
+    // dispositivo; el cliente lo envía siempre (0 si aún no
+    // hay fila en servidor).
+    if (!Number.isInteger(body.expectedVersion) ||
+        body.expectedVersion < 0)
+      return send(res, 400, { error: "expected_version_required" });
+    const expectedVersion = body.expectedVersion;
     const result = await storeSave(wallet, state, progress, expectedVersion);
     if (result.conflict)
       return send(res, 409, {

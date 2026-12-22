@@ -562,17 +562,30 @@ export async function fetchGgoldBalance(
 // buyPackage/sellGold contra la dirección del Banco.
 
 /** Saldo único de oro en el Banco; null si aún no está
- *  activo (pendiente de despliegue, v0.223). */
-export async function fetchBankBalance(
+ *  activo (pendiente de despliegue, v0.223). v0.301: lecturas
+ *  concurrentes de la misma wallet comparten una sola llamada
+ *  RPC (Banco + tienda + confirmación a la vez ya no triplican
+ *  el refetch); sin caché temporal, cada lectura nueva es
+ *  fresca para firmar con el saldo real. */
+const bankBalanceInFlight = new Map<string, Promise<number | null>>();
+export function fetchBankBalance(
   walletAddress: string,
 ): Promise<number | null> {
   if (!GOLD_PURCHASE_CONFIG.bankActive || !GOLD_PURCHASE_CONFIG.bankAddress)
-    return null;
-  const wei = await ethCallWord(
+    return Promise.resolve(null);
+  const key = walletAddress.toLowerCase();
+  const existing = bankBalanceInFlight.get(key);
+  if (existing) return existing;
+  const promise = ethCallWord(
     GOLD_PURCHASE_CONFIG.bankAddress,
     BANK_SELECTORS.goldBalanceOf + addressArg(walletAddress),
+  ).then((wei) => weiToGold(wei));
+  bankBalanceInFlight.set(key, promise);
+  promise.then(
+    () => bankBalanceInFlight.delete(key),
+    () => bankBalanceInFlight.delete(key),
   );
-  return weiToGold(wei);
+  return promise;
 }
 
 function requireBankActive(): string {

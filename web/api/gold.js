@@ -2062,6 +2062,39 @@ async function economyUint(data, deps) {
   return BigInt(hex || "0x0");
 }
 
+/** Asignador persistente de nonce del operator (v0.301):
+ *  reutiliza primero los abandonados (huecos) y si no, el
+ *  siguiente tras el máximo conocido. Un nonce asignado y no
+ *  emitido debe abandonarse con abandonOperatorNonce o queda
+ *  un hueco que atasca todas las tx siguientes del operator
+ *  (auditoría run-4: nonce quemado en rutas de fallo). */
+function allocateOperatorNonce(chainNonce) {
+  return mutateDb((db) => {
+    db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
+      ? db.operatorAbandonedNonces.filter(
+          (n) => Number(n) >= Number(chainNonce)) : [];
+    if (db.operatorAbandonedNonces.length) {
+      db.operatorAbandonedNonces.sort((a, b) => a - b);
+      return db.operatorAbandonedNonces.shift();
+    }
+    const next = Math.max(
+      Number(db.operatorNextNonce) || 0, Number(chainNonce),
+    );
+    db.operatorNextNonce = next + 1;
+    return next;
+  });
+}
+async function abandonOperatorNonce(nonce) {
+  if (typeof nonce !== "number" || !Number.isInteger(nonce)) return;
+  await mutateDb((db) => {
+    db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
+      ? db.operatorAbandonedNonces : [];
+    if (!db.operatorAbandonedNonces.includes(nonce))
+      db.operatorAbandonedNonces.push(nonce);
+    return { abandoned: nonce };
+  }).catch(() => undefined);
+}
+
 /** Prepara (firma) una tx del operator al Banco SIN emitirla
  *  (v0.232): valida clave/operator/cadena/gas, asigna nonce
  *  con el asignador persistente y devuelve {txHash, rawTx,
@@ -2072,6 +2105,7 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
     throw new MintError(
       `mint_not_configured: falta la variable de entorno ${OPERATOR_KEY_ENV} en el servidor`,
     );
+  let allocatedNonce = null;
   const operator = addressFromPrivateKey(priv);
   const expectedOperator = lower(
     deps.operatorAddress || GOLD_CONFIG.bankOperatorWallet,
@@ -2104,6 +2138,7 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
     const nonce = allocateNonce
       ? BigInt(await allocateNonce(chainNonce))
       : chainNonce;
+    allocatedNonce = Number(nonce);
     const rawTx = signLegacyTx(priv, {
       nonce,
       gasPrice: gasPrice > OPERATOR_MAX_GAS_PRICE_WEI
@@ -2122,6 +2157,10 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
       nonce: Number(nonce), operator: lower(operator),
     };
   } catch (error) {
+    // Nonce asignado y tx no preparada: devolverlo al pool de
+    // huecos reutilizables, nunca quemarlo (v0.301).
+    if (allocatedNonce !== null && allocateNonce)
+      await abandonOperatorNonce(allocatedNonce);
     if (error instanceof MintError) throw error;
     throw new MintError(`mint_failed: ${error.message}`);
   }
@@ -2864,7 +2903,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     }
     const pendingTrade = Math.max(0, eco.tradeEarnedPending || 0);
     const release = round2(Math.min(
-      pendingTrade, Math.max(0, 15 - (eco.tradeEarnedToday || 0)),
+      pendingTrade,
+      Math.max(0, 15 - (eco.tradeEarnedToday || 0) -
+        (eco.earnedDayKey === day ? (eco.earnedCreditedToday || 0) : 0)),
     ));
     if (release > 0) {
       eco.tradeEarnedPending = round2(pendingTrade - release);
@@ -2893,9 +2934,15 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     eco.earnedDayKey = earnDayKey;
     eco.earnedCreditedToday = 0;
   }
+  // v0.301 (medio wash-trading): ganado de misiones y oro de
+  // comercio comparten el mismo cupo diario de 15; antes cada
+  // uno tenía el suyo y entre los dos entraban 30/día como
+  // derecho minteable.
   const creditedEarned = round2(Math.min(
     pendingEarned,
-    Math.max(0, 15 - (eco.earnedCreditedToday || 0)),
+    Math.max(0, 15 - (eco.earnedCreditedToday || 0) -
+      (eco.tradeEarnedDay === earnDayKey
+        ? (eco.tradeEarnedToday || 0) : 0)),
     Math.max(0, ledger.earnAllowance || 0),
     Math.max(0, EARN_GLOBAL_DAILY_CAP - earnedGlobalToday),
     isNewAccount
@@ -3453,9 +3500,20 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   ));
   const burnLeftAfterNetting =
     (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0);
+  // v0.301 (auditoría run-4, alto): lo ya en vuelo en una
+  // categoría no vuelve a ser candidato en la otra. Antes el
+  // candidato se capaba solo por la quema pendiente total,
+  // que incluye el importe del vuelo de la otra categoría, y
+  // el mismo consumo se debitaba dos veces (upkeep + steal).
+  const consumptionFlightLeft = ["upkeep", "steal"].reduce(
+    (sum, k) => sum + (eco.consumptionInFlight &&
+      eco.consumptionInFlight[k] &&
+      typeof eco.consumptionInFlight[k].amount === "number"
+      ? eco.consumptionInFlight[k].amount : 0), 0,
+  );
   let consumptionCandidateTotal = round2(Math.min(
     Math.max(0, reportedConsumption - consumptionSettledByNetting),
-    burnLeftAfterNetting,
+    Math.max(0, burnLeftAfterNetting - consumptionFlightLeft),
     bankBalance !== null ? bankBalance : 0,
   ));
   if (consumptionCandidateTotal < 1) consumptionCandidateTotal = 0;
@@ -3662,7 +3720,12 @@ async function blobRead(opts = {}) {
         const again = await supabaseDocRead(cfg);
         if (again.row)
           return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
-        return cacheDoc(db, 1, "supabase");
+        // v0.301 fail-closed: la importación no quedó
+        // persistida ni se puede leer de vuelta; servir el
+        // documento importado como si fuera Supabase (fail-open)
+        // resucitaba estado viejo y las escrituras CAS
+        // fallaban en silencio. Se reintenta en la próxima.
+        throw new Error("backend_unavailable: importación inicial no confirmada");
       }
     } catch (error) {
       docProbe = { ready: false, at: Date.now() };
@@ -3757,6 +3820,17 @@ function userPurchases(db, userId) {
 
 const BURN_INTENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const BURN_KINDS = new Set(["burnItem", "burnUpgrade"]);
+/** Kind que corresponde a un descriptor (v0.301): construir/
+ *  mejorar quema como burnUpgrade (categoría 1 en cadena);
+ *  todo lo demás (ítem, comercio, premium) como burnItem
+ *  (categorías 0/2). El cliente ya no puede declarar un kind
+ *  distinto del descriptor: esa quema pagaba la intención Y
+ *  saldaba la cola pendiente del otro tipo (auditoría run-4). */
+function burnKindForDescriptor(descriptor) {
+  return descriptor &&
+    (descriptor.type === "build" || descriptor.type === "upgrade")
+    ? "burnUpgrade" : "burnItem";
+}
 
 const ROOM_TYPES = new Set([
   "cocina", "destileria", "generador", "granja", "forja", "taller",
@@ -4083,15 +4157,28 @@ function tradeInventoryOf(eco) {
 // solo el déficit (local - servidor, contando escrows de
 // ventas abiertas) con límites anti-abuso:
 //  - Migración legacy UNA sola vez por wallet: topes por
-//    ítem según rareza, 120 ítems y 1200 de valor en total.
-//    Con la mochila vacía no se quema la migración (una
-//    partida restaurada después aún puede migrar).
-//  - Después, ganancias nuevas: máx. 20 ítems y 220 de
-//    valor al día (armería 6/día + laboratorio 8/día +
-//    bienvenida/cajas/botín caben), máx. 8 del mismo ítem,
-//    épico máx. 2/día y legendario 1/día (armería nv5);
+//    ítem según rareza, 60 ítems y 500 de valor en total,
+//    SIN legendarios ni míticos (v0.301, auditoría run-4:
+//    declarar la mochila fabricaba 120 ítems/1200 de valor
+//    con míticos). Con la mochila vacía no se quema la
+//    migración (una partida restaurada después aún puede
+//    migrar).
+//  - Después, ganancias nuevas: máx. 10 ítems y 110 de
+//    valor al día (armería 3/día + laboratorio 4/día +
+//    bienvenida/cajas/botín caben), máx. 4 del mismo ítem,
+//    épico máx. 1/día y legendario 1/día (armería nv5);
 //    mítico nunca: solo tienda/comercio, que ya acreditan
 //    procedencia verificada al comprar.
+//  - High-water diario por ítem (v0.301): el servidor
+//    recuerda el pico de existencias servidor del día y
+//    solo acredita por encima de ese pico. Vender (o usar)
+//    y volver a declarar la misma mochila el mismo día NO
+//    re-acredita nada; al día siguiente la producción nueva
+//    entra con los topes diarios de arriba.
+//  - Lo comprado con startCredit (oro inicial no redimible)
+//    se marca no comerciable al reclamar la compra y la
+//    sync lo descuenta de lo declarado: el oro inicial no
+//    se convierte en ítem vendible por la puerta de atrás.
 // El excedente servidor > local no se debita aquí (una
 // entrega de comercio aún sin aplicar a la partida parece
 // excedente); equipar/usar debita con inventoryConsume.
@@ -4106,13 +4193,14 @@ const TRADE_ITEM_META = {
   escudo_hueso: [10, 8, "raro"], tambor_guerra: [8, 8, "raro"],
   hacha_reforzada: [12, 8, "raro"], cetro_cristal: [12, 8, "raro"],
   botas_sombra: [12, 8, "raro"], manto_piel: [12, 8, "raro"],
-  hacha_guerra: [18, 6, "epico"], cetro_arcano: [18, 6, "epico"],
-  botas_viento: [18, 6, "epico"], manto_jefe: [18, 6, "epico"],
-  hacha_ancestral: [42, 4, "legendario"], cetro_vacio: [42, 4, "legendario"],
-  botas_tormenta: [42, 4, "legendario"], corona_jefe: [42, 4, "legendario"],
-  guantes_titan: [42, 4, "legendario"], colmillo_dragon: [42, 4, "legendario"],
-  hacha_montana: [95, 2, "mitico"], cetro_estrella: [95, 2, "mitico"],
-  botas_vacio: [95, 2, "mitico"], manto_rey: [95, 2, "mitico"],
+  hacha_guerra: [18, 2, "epico"], cetro_arcano: [18, 2, "epico"],
+  botas_viento: [18, 2, "epico"], manto_jefe: [18, 2, "epico"],
+  // Legendario/mítico: tope de migración 0 (v0.301).
+  hacha_ancestral: [42, 0, "legendario"], cetro_vacio: [42, 0, "legendario"],
+  botas_tormenta: [42, 0, "legendario"], corona_jefe: [42, 0, "legendario"],
+  guantes_titan: [42, 0, "legendario"], colmillo_dragon: [42, 0, "legendario"],
+  hacha_montana: [95, 0, "mitico"], cetro_estrella: [95, 0, "mitico"],
+  botas_vacio: [95, 0, "mitico"], manto_rey: [95, 0, "mitico"],
   pocion_salud: [2, 30, "consumible"], pocion_mayor: [4, 30, "consumible"],
   pocion_vigor: [3, 30, "consumible"], pocion_alegria: [3, 30, "consumible"],
   pocion_produccion: [5, 30, "consumible"],
@@ -4121,12 +4209,12 @@ const TRADE_ITEM_META = {
   antena_imant: [15, 30, "consumible"],
   caja_comida: [3, 30, "consumible"], caja_agua: [3, 30, "consumible"],
 };
-const TRADE_MIGRATION_MAX_ITEMS = 120;
-const TRADE_MIGRATION_MAX_VALUE = 1200;
-const TRADE_SYNC_DAILY_MAX_ITEMS = 20;
-const TRADE_SYNC_DAILY_MAX_VALUE = 220;
-const TRADE_SYNC_DAILY_MAX_PER_ITEM = 8;
-const TRADE_SYNC_DAILY_MAX_BY_CLASS = { epico: 2, legendario: 1, mitico: 0 };
+const TRADE_MIGRATION_MAX_ITEMS = 60;
+const TRADE_MIGRATION_MAX_VALUE = 500;
+const TRADE_SYNC_DAILY_MAX_ITEMS = 10;
+const TRADE_SYNC_DAILY_MAX_VALUE = 110;
+const TRADE_SYNC_DAILY_MAX_PER_ITEM = 4;
+const TRADE_SYNC_DAILY_MAX_BY_CLASS = { epico: 1, legendario: 1, mitico: 0 };
 
 function cleanItemCounts(raw) {
   const out = {};
@@ -4171,7 +4259,15 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
     eco.tradeSyncToday = {};
     eco.tradeSyncTodayItems = 0;
     eco.tradeSyncTodayValue = 0;
+    // High-water diario (v0.301): pico servidor del día.
+    eco.tradeHighWater = {};
   }
+  eco.tradeHighWater =
+    eco.tradeHighWater && typeof eco.tradeHighWater === "object"
+      ? eco.tradeHighWater : {};
+  eco.tradeNonTradeable =
+    eco.tradeNonTradeable && typeof eco.tradeNonTradeable === "object"
+      ? eco.tradeNonTradeable : {};
   eco.tradeSyncToday = eco.tradeSyncToday && typeof eco.tradeSyncToday === "object"
     ? eco.tradeSyncToday : {};
   let itemsLeft = migrating
@@ -4187,11 +4283,22 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
   // conserva vendible lo común y no pierde lo básico por un
   // mítico declarado al principio.
   const deficits = Object.entries(localTotal)
-    .map(([itemId, local]) => ({
-      itemId,
-      deficit: local - ((inv[itemId] || 0) +
-        (eco.tradeEquipped[itemId] || 0) + (escrowed[itemId] || 0)),
-    }))
+    .map(([itemId, local]) => {
+      const serverTotal = (inv[itemId] || 0) +
+        (eco.tradeEquipped[itemId] || 0) + (escrowed[itemId] || 0);
+      // El pico del día incluye lo acreditado por vías
+      // verificadas (tienda/comercio) ya presente en servidor.
+      const highWater = Math.max(
+        eco.tradeHighWater[itemId] || 0, serverTotal,
+      );
+      eco.tradeHighWater[itemId] = highWater;
+      // startCredit no sincronizable: lo comprado con oro
+      // inicial se resta de lo declarado (v0.301).
+      const eligible = Math.max(
+        0, local - (eco.tradeNonTradeable[itemId] || 0),
+      );
+      return { itemId, deficit: eligible - highWater };
+    })
     .filter((d) => d.deficit > 0)
     .sort((a, b) =>
       (TRADE_ITEM_META[a.itemId]?.[0] || 0) -
@@ -4226,6 +4333,11 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
       eco.tradeEquipped[itemId] = (eco.tradeEquipped[itemId] || 0) + toWorn;
     if (toBag > 0) inv[itemId] = (inv[itemId] || 0) + toBag;
     credited[itemId] = cap;
+    eco.tradeHighWater[itemId] = Math.max(
+      eco.tradeHighWater[itemId] || 0,
+      (inv[itemId] || 0) + (eco.tradeEquipped[itemId] || 0) +
+        (escrowed[itemId] || 0),
+    );
     creditedItems += cap;
     creditedValue += cap * value;
     itemsLeft -= cap;
@@ -4264,7 +4376,8 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   );
   const descriptor = sanitizeBurnDescriptor(body.descriptor);
   if (!BURN_KINDS.has(kind) || !(amount > 0) || amount > 10000 ||
-      requestedOnChain > amount || !descriptor)
+      requestedOnChain > amount || !descriptor ||
+      kind !== burnKindForDescriptor(descriptor))
     throw new Error("bad_burn_intent");
   // Precio del servidor (v0.220).
   const priceRange = burnDescriptorPriceRange(descriptor);
@@ -4565,30 +4678,8 @@ function bankDebitConsumptionCalldata(player, amountGold, category, debitId) {
  *  campos para fusionar en la respuesta de sync o null. */
 async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   if (!operatorPrivateKey(deps)) return null;
-  const allocateNonce = (chainNonce) => mutateDb((db) => {
-    db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
-      ? db.operatorAbandonedNonces.filter(
-          (n) => Number(n) >= Number(chainNonce)) : [];
-    if (db.operatorAbandonedNonces.length) {
-      db.operatorAbandonedNonces.sort((a, b) => a - b);
-      return db.operatorAbandonedNonces.shift();
-    }
-    const next = Math.max(
-      Number(db.operatorNextNonce) || 0, Number(chainNonce),
-    );
-    db.operatorNextNonce = next + 1;
-    return next;
-  });
-  const abandonNonce = async (nonce) => {
-    if (typeof nonce !== "number") return;
-    await mutateDb((db) => {
-      db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
-        ? db.operatorAbandonedNonces : [];
-      if (!db.operatorAbandonedNonces.includes(nonce))
-        db.operatorAbandonedNonces.push(nonce);
-      return { abandoned: nonce };
-    }).catch(() => undefined);
-  };
+  const allocateNonce = allocateOperatorNonce;
+  const abandonNonce = abandonOperatorNonce;
   let earnedCredit = null;
   let consumptionSettledExtra = 0;
   let bankBalance = syncResult.bankBalance ?? null;
@@ -4714,8 +4805,11 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             };
           return { failed: true };
         }).catch(() => undefined);
-      } else if (earnedFlight && !earnedFlight.rawTx &&
-          typeof earnedFlight.nonce === "number") {
+      } else if (earnedFlight &&
+          typeof earnedFlight.nonce === "number" &&
+          !(error && error.sent === true)) {
+        // Incluye flight_claim_lost con rawTx firmada pero no
+        // persistida/emitida: el nonce vuelve al pool (v0.301).
         await abandonNonce(earnedFlight.nonce);
       }
     }
@@ -4768,7 +4862,16 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         }
         const burnLeft = (eco.pendingBurnItem || 0) +
           (eco.pendingBurnUpgrade || 0);
-        const reserved = round2(Math.min(amount, burnLeft));
+        // La otra categoría en vuelo ya reservó parte de esa
+        // quema pendiente: no se reserva dos veces (v0.301).
+        const otherFlight = ["upkeep", "steal"]
+          .filter((k) => k !== key)
+          .reduce((sum, k) => sum + (eco.consumptionInFlight[k] &&
+            typeof eco.consumptionInFlight[k].amount === "number"
+            ? eco.consumptionInFlight[k].amount : 0), 0);
+        const reserved = round2(Math.min(
+          amount, Math.max(0, burnLeft - otherFlight),
+        ));
         if (!(reserved > 0)) return null;
         eco.consumptionInFlight[key] = {
           id: crypto.randomUUID(), amount: reserved, category,
@@ -4861,8 +4964,9 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             };
           return { failed: true };
         }).catch(() => undefined);
-      } else if (consumptionFlight && !consumptionFlight.rawTx &&
-          typeof consumptionFlight.nonce === "number") {
+      } else if (consumptionFlight &&
+          typeof consumptionFlight.nonce === "number" &&
+          !(error && error.sent === true)) {
         await abandonNonce(consumptionFlight.nonce);
       }
     }
@@ -5047,15 +5151,30 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             // tienda con intención reclamada acredita el
             // inventario servidor que escrow el comercio.
             if (intent.descriptor.type === "buyItem" &&
-                TRADEABLE_ITEMS.has(intent.descriptor.itemId) &&
-                !((intent.coverageFromStart || 0) > 0.001)) {
-              // v0.288: si pagó startCredit (aunque sea parte),
-              // el ítem se entrega para usar pero sin procedencia
-              // comerciable: no se convierte en oro vendible.
-              const inv = tradeInventoryOf(eco);
-              inv[intent.descriptor.itemId] =
-                (inv[intent.descriptor.itemId] || 0) +
-                Math.max(1, Math.min(5, intent.descriptor.qty || 1));
+                TRADEABLE_ITEMS.has(intent.descriptor.itemId)) {
+              const qty = Math.max(
+                1, Math.min(5, intent.descriptor.qty || 1),
+              );
+              if ((intent.coverageFromStart || 0) > 0.001) {
+                // v0.288/v0.301: si pagó startCredit (aunque sea
+                // parte), el ítem se entrega para usar pero sin
+                // procedencia comerciable Y marcado no
+                // sincronizable: syncTradeInventory lo descuenta
+                // de lo declarado, así el oro inicial no se
+                // convierte en ítem vendible declarando la
+                // mochila (auditoría run-4 reabría el startCredit).
+                eco.tradeNonTradeable =
+                  eco.tradeNonTradeable &&
+                    typeof eco.tradeNonTradeable === "object"
+                    ? eco.tradeNonTradeable : {};
+                eco.tradeNonTradeable[intent.descriptor.itemId] =
+                  (eco.tradeNonTradeable[intent.descriptor.itemId] || 0) +
+                  qty;
+              } else {
+                const inv = tradeInventoryOf(eco);
+                inv[intent.descriptor.itemId] =
+                  (inv[intent.descriptor.itemId] || 0) + qty;
+              }
             }
           }
         } else if (intent.status !== "claimed") {
@@ -5099,8 +5218,18 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       eco.tradeConsumeLog = Array.isArray(eco.tradeConsumeLog)
         ? eco.tradeConsumeLog.slice(-100) : [];
       if (action === "inventoryConsume") {
-        if (!((inv[itemId] || 0) > 0))
+        if (!((inv[itemId] || 0) > 0)) {
+          // Uso de un ítem sin procedencia servidor (p. ej.
+          // comprado con startCredit): deja de contar como no
+          // comerciable para que la sync no descuente de más
+          // ni re-acredite por el hueco (v0.301). Equipar no
+          // lo descuenta: sigue en poder del jugador.
+          if (body.equip !== true &&
+              eco.tradeNonTradeable &&
+              (eco.tradeNonTradeable[itemId] || 0) > 0)
+            eco.tradeNonTradeable[itemId] -= 1;
           return { consumed: false, legacy: true };
+        }
         inv[itemId] -= 1;
         const consumeId = crypto.randomUUID();
         eco.tradeConsumeLog.push({
@@ -5374,25 +5503,14 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // colisión de nonce entre mints concurrentes.
     const claim = phase1.claim;
     let minted;
+    let preparedMint = null;
     try {
       const prepared = await prepareSmelteryMint({
         player: userId, amount: claim.total,
         dailyCap: claim.dailyCap, creditId: claimId,
-        allocateNonce: (chainNonce) => mutateDb((db) => {
-          db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
-            ? db.operatorAbandonedNonces.filter(
-                (n) => Number(n) >= Number(chainNonce)) : [];
-          if (db.operatorAbandonedNonces.length) {
-            db.operatorAbandonedNonces.sort((a, b) => a - b);
-            return db.operatorAbandonedNonces.shift();
-          }
-          const next = Math.max(
-            Number(db.operatorNextNonce) || 0, Number(chainNonce),
-          );
-          db.operatorNextNonce = next + 1;
-          return next;
-        }),
+        allocateNonce: allocateOperatorNonce,
       }, deps);
+      preparedMint = prepared;
       await mutateDb((db) => {
         const stored = db.smelteryClaims?.[claimId];
         if (stored && stored.status === "minting") {
@@ -5421,8 +5539,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         }).catch(() => null);
         throw new Error(mintError.message);
       }
-      // No se minteó: se devuelve la reserva entera y el oro
-      // sigue reclamable; el cliente muestra el error.
+      // No se minteó ni se emitió: el nonce firmado vuelve
+      // al pool (v0.301) y se devuelve la reserva entera; el
+      // oro sigue reclamable y el cliente muestra el error.
+      if (preparedMint && typeof preparedMint.nonce === "number")
+        await abandonOperatorNonce(preparedMint.nonce);
       const refunded = await mutateDb((db) => {
         const stored = db.smelteryClaims?.[claimId];
         if (stored && stored.status === "minting")
@@ -5899,17 +6020,23 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         }
         for (const { kind, amount } of isLegacyBurnConsume ? [] : events) {
           if (kind === "burnItem" || kind === "burnUpgrade") {
-            const isIntentBurn = intent && intent.kind === kind;
-            if (!isIntentBurn) {
-              // Sin intención: solo salda cola vieja hasta el
-              // importe quemado; nunca entrega una compra.
+            // v0.301: la parte de la quema que paga la intención
+            // es su onChainAmount y su kind sale del descriptor
+            // (intenciones viejas con kind cruzado tampoco
+            // saldan cola). Solo el EXCESO quemado por encima
+            // de la intención puede saldar cola vieja.
+            const intentPart = intent &&
+              burnKindForDescriptor(intent.descriptor) === kind
+              ? Math.min(amount, intent.onChainAmount || 0) : 0;
+            const queuePart = round2(Math.max(0, amount - intentPart));
+            if (queuePart > 0) {
               if (kind === "burnItem") {
                 eco.pendingBurnItem = round2(
-                  Math.max(0, (eco.pendingBurnItem || 0) - amount),
+                  Math.max(0, (eco.pendingBurnItem || 0) - queuePart),
                 );
               } else {
                 eco.pendingBurnUpgrade = round2(
-                  Math.max(0, (eco.pendingBurnUpgrade || 0) - amount),
+                  Math.max(0, (eco.pendingBurnUpgrade || 0) - queuePart),
                 );
               }
             }
@@ -6244,4 +6371,8 @@ module.exports._test = {
   bankDebitConsumptionCalldata,
   syncTradeInventoryDb,
   TRADEABLE_ITEMS,
+  TRADE_ITEM_META,
+  burnKindForDescriptor,
+  allocateOperatorNonce,
+  abandonOperatorNonce,
 };

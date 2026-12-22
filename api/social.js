@@ -739,7 +739,12 @@ async function blobRead(opts = {}) {
         const again = await supabaseDocRead(cfg);
         if (again.row)
           return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
-        return cacheDoc(db, 1, "supabase");
+        // v0.301 fail-closed: la importación no quedó
+        // persistida ni se puede leer de vuelta; servir el
+        // documento importado como si fuera Supabase (fail-open)
+        // resucitaba estado viejo y las escrituras CAS
+        // fallaban en silencio. Se reintenta en la próxima.
+        throw new Error("backend_unavailable: importación inicial no confirmada");
       }
     } catch (error) {
       docProbe = { ready: false, at: Date.now() };
@@ -911,6 +916,23 @@ async function releaseTradeEscrow(listing, toWallet, status) {
     if (rec && rec.itemId === listing.itemId && rec.status === status &&
         rec.releasedTo === toWallet)
       return { ok: true, already: true };
+    if (!rec && listing.escrowed === true && status === "returned") {
+      // Escrow huérfano (v0.301): el listing quedó marcado
+      // escrowed (solo se marca tras escrow confirmado) pero
+      // el registro en gold se perdió en un corte entre
+      // documentos. Se devuelve el ítem al vendedor una vez,
+      // dejando registro, en vez de perderlo para siempre.
+      const dest0 = goldEco(db, toWallet);
+      if (!dest0) return { ok: false, error: "no_ledger" };
+      dest0.eco.tradeInventory[listing.itemId] =
+        (dest0.eco.tradeInventory[listing.itemId] || 0) + 1;
+      eco.tradeEscrows[listing.id] = {
+        itemId: listing.itemId, seller: listing.seller,
+        status, releasedTo: toWallet, releasedAt: Date.now(),
+        orphanRecovered: true,
+      };
+      return { ok: true, orphanRecovered: true };
+    }
     if (!rec || rec.status !== "escrowed" || rec.itemId !== listing.itemId)
       return { ok: false, error: "no_escrow" };
     const dest = goldEco(db, toWallet);
@@ -968,8 +990,13 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
       seller.eco.tradeEarnedDay = day;
       seller.eco.tradeEarnedToday = 0;
     }
+    // Cupo compartido con el oro ganado (v0.301): comercio +
+    // misiones <= 15/día de derecho inmediato.
+    const earnedToday = seller.eco.earnedDayKey === day
+      ? (seller.eco.earnedCreditedToday || 0) : 0;
     const immediate = round2(Math.min(
-      sellerGold, Math.max(0, 15 - (seller.eco.tradeEarnedToday || 0))));
+      sellerGold,
+      Math.max(0, 15 - (seller.eco.tradeEarnedToday || 0) - earnedToday)));
     const pending = round2(sellerGold - immediate);
     seller.eco.tradeEarnedToday = round2((seller.eco.tradeEarnedToday || 0) + immediate);
     seller.eco.tradeEarnedPending = round2((seller.eco.tradeEarnedPending || 0) + pending);
@@ -982,6 +1009,41 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
     return { ok: true, fee, sellerGold };
   });
 }
+/** Reembolso de un pago quemado sin entrega (v0.301,
+ *  auditoría run-4: estados pagados sin recuperación). Si el
+ *  comprador quemó el precio pero el ítem ya no se puede
+ *  entregar (escrow vendido a otro, cancelado/devuelto o
+ *  listing terminal), se le acredita el precio entero como
+ *  derecho ganado una sola vez: el oro quemado en cadena
+ *  respalda el reembolso, no se crea de la nada. */
+async function refundTradePayment(listing, buyer, paymentIntentId) {
+  return mutateGoldDoc((db) => {
+    const intent = db.burnIntents[String(paymentIntentId || "")];
+    const d = intent?.descriptor;
+    if (!intent || intent.userId !== buyer || !d ||
+        d.type !== "trade" || d.listingId !== listing.id ||
+        d.seller !== listing.seller || d.itemId !== listing.itemId ||
+        d.priceGold !== listing.priceGold ||
+        Math.abs((intent.amount || 0) - listing.priceGold) > 0.001 ||
+        Math.abs((intent.onChainAmount || 0) - listing.priceGold) > 0.001 ||
+        !(intent.status === "burned" || intent.status === "claimed") ||
+        !intent.txHash)
+      return { ok: false, error: "payment_not_verified" };
+    if (intent.tradeSettledAt) return { ok: false, error: "already_settled" };
+    if (intent.tradeRefundedAt)
+      return { ok: true, already: true, refundGold: listing.priceGold };
+    const buyerEco = goldEco(db, buyer);
+    if (!buyerEco) return { ok: false, error: "no_ledger" };
+    intent.tradeRefundedAt = Date.now();
+    intent.status = "claimed";
+    intent.claimedAt = intent.claimedAt || Date.now();
+    buyerEco.ledger.balance = round2(
+      (buyerEco.ledger.balance || 0) + listing.priceGold);
+    buyerEco.eco.earnedEntitlement = round2(
+      (buyerEco.eco.earnedEntitlement || 0) + listing.priceGold);
+    return { ok: true, refundGold: listing.priceGold };
+  });
+}
 async function goldTradeState(listing) {
   return mutateGoldDoc((db) => {
     const seller = goldEco(db, listing.seller);
@@ -989,13 +1051,22 @@ async function goldTradeState(listing) {
     const intents = Object.values(db.burnIntents || {}).filter((intent) =>
       intent?.descriptor?.type === "trade" &&
       intent.descriptor.listingId === listing.id);
+    // v0.301: primero una quemada SIN liquidar ni reembolsar
+    // (segundo comprador que pagó tras la venta a otro); la ya
+    // liquidada tapaba su reembolso si salía antes en el doc.
     const burned = intents.find((intent) =>
-      (intent.status === "burned" || intent.status === "claimed") && intent.txHash);
+        (intent.status === "burned" || intent.status === "claimed") &&
+        intent.txHash && !intent.tradeSettledAt &&
+        !intent.tradeRefundedAt) ||
+      intents.find((intent) =>
+        (intent.status === "burned" || intent.status === "claimed") &&
+        intent.txHash);
     return { __noWrite: true, value: {
       escrow: escrow ? { ...escrow } : null,
       burnedIntent: burned ? {
         id: burned.id, userId: burned.userId,
         tradeSettledAt: burned.tradeSettledAt || null,
+        tradeRefundedAt: burned.tradeRefundedAt || null,
         tradeSellerGold: burned.tradeSellerGold || null,
         tradeFee: burned.tradeFee || null,
       } : null,
@@ -1020,13 +1091,23 @@ async function finalizeSoldListing(listing, buyer, sellerGold, fee, now) {
     return { ok: true, fee };
   });
 }
-/** Recupera estados de comercio interrumpidos (v0.288). */
+/** Recupera estados de comercio interrumpidos (v0.288;
+ *  v0.301 auditoría run-4: también reserved pagado, escrow
+ *  huérfano y reembolso si el pago quemado ya no puede
+ *  entregar el ítem). Corre al abrir el panel (me) y antes
+ *  de cada acción de comercio; todo es idempotente. */
 async function reconcileTradeStates(now = Date.now()) {
   let listings = [];
   try {
     const { db } = await blobRead();
     listings = Object.values(db.listings || {}).filter((l) =>
-      ["escrow_pending", "cancelling", "settling"].includes(l.status));
+      ["escrow_pending", "cancelling", "settling", "reserved",
+        "open", "cancelled", "sold"].includes(l.status) &&
+      // open/cancelled/sold solo interesan si puede haber un
+      // pago quemado sin liquidar (se comprueba en gold).
+      (["escrow_pending", "cancelling", "settling"].includes(l.status) ||
+        l.paymentIntentId ||
+        (l.status === "reserved" && (l.reservedUntil || 0) <= now)));
   } catch { return; }
   for (const listing of listings) {
     try {
@@ -1038,18 +1119,60 @@ async function reconcileTradeStates(now = Date.now()) {
             if (l?.status === "escrow_pending") { l.status = "open"; l.escrowed = true; }
             return { ok: true };
           });
+        } else if (state.escrow?.status === "returned") {
+          await mutateDb((db) => {
+            const l = db.listings[listing.id];
+            if (l?.status === "escrow_pending") {
+              l.status = "cancelled"; l.cancelledAt = now;
+              const cid = `${listing.seller}:return:${listing.id}`;
+              if (!db.claims[cid])
+                db.claims[cid] = { id: cid, userId: listing.seller,
+                  kind: "item", itemId: listing.itemId,
+                  applied: false, createdAt: now };
+            }
+            return { ok: true };
+          });
         } else if (!state.escrow && now - (listing.createdAt || 0) > 60_000) {
           await mutateDb((db) => { delete db.listings[listing.id]; return { ok: true }; });
         }
         continue;
       }
-      if (state.burnedIntent) {
-        const buyer = state.burnedIntent.userId;
-        const settled = await settleTradePayment(listing, buyer, state.burnedIntent.id);
+      const burned = state.burnedIntent;
+      if (burned && !burned.tradeSettledAt && !burned.tradeRefundedAt) {
+        const buyer = burned.userId;
+        const settled = await settleTradePayment(listing, buyer, burned.id);
         if (settled.ok) {
           await finalizeSoldListing(listing, buyer, settled.sellerGold, settled.fee, now);
           continue;
         }
+        // Pagado pero no entregable: si el escrow ya no está
+        // disponible (vendido a otro/devuelto) o el listing es
+        // terminal, reembolso entero al comprador (v0.301).
+        const escrowGone = !state.escrow ||
+          state.escrow.status !== "escrowed";
+        if (escrowGone ||
+            ["cancelled", "sold"].includes(listing.status)) {
+          const refunded = await refundTradePayment(listing, buyer, burned.id);
+          if (refunded.ok) {
+            await mutateDb((db) => {
+              const cid = `${buyer}:refund:${listing.id}`;
+              if (!db.claims[cid])
+                db.claims[cid] = { id: cid, userId: buyer,
+                  kind: "trade_gold", gold: listing.priceGold,
+                  applied: false, createdAt: now };
+              const l = db.listings[listing.id];
+              if (l && l.status === "settling") {
+                l.status = "cancelled"; l.cancelledAt = now;
+              }
+              return { ok: true };
+            });
+            continue;
+          }
+        }
+        // Escrow vivo pero liquidación fallando (p. ej. sin
+        // ledger): se reintenta en la próxima acción; el
+        // listing no se reabre ni se cancela con pago quemado.
+        continue;
       }
       if (listing.status === "cancelling") {
         const rel = listing.escrowed
@@ -1067,12 +1190,30 @@ async function reconcileTradeStates(now = Date.now()) {
           return { ok: true };
         });
       } else if (listing.status === "settling" &&
-          now - (listing.createdAt || 0) > 10 * 60_000 && !state.burnedIntent) {
+          now - (listing.settlingAt || listing.createdAt || 0) > 10 * 60_000) {
+        // Sin pago quemado tras 10 min en settling: reabrir.
+        // settlingAt (v0.301) evita reabrir una compra en curso
+        // de un listing viejo creado hace horas.
         await mutateDb((db) => {
           const l = db.listings[listing.id];
           if (l?.status === "settling") {
             l.status = "open"; delete l.buyer; delete l.paymentIntentId;
             delete l.reservedBy; delete l.reservedUntil;
+            delete l.settlingAt;
+          }
+          return { ok: true };
+        });
+      } else if (listing.status === "reserved" &&
+          (listing.reservedUntil || 0) <= now) {
+        // Reserva vencida sin pago quemado: reabrir y limpiar
+        // el paymentIntentId que bloqueaba cancelación/prune.
+        await mutateDb((db) => {
+          const l = db.listings[listing.id];
+          if (l?.status === "reserved" &&
+              (l.reservedUntil || 0) <= now) {
+            l.status = "open";
+            delete l.reservedBy; delete l.reservedUntil;
+            delete l.paymentIntentId;
           }
           return { ok: true };
         });
@@ -1131,7 +1272,9 @@ async function handleTradeAction(action, userId, body, now) {
       l.status = "reserved";
       l.reservedBy = userId;
       l.reservedUntil = now + 5 * 60_000;
-      if (body.paymentIntentId) l.paymentIntentId = String(body.paymentIntentId);
+      // v0.301: paymentIntentId no se acepta al reservar sin
+      // validar en gold; un id ajeno/inventado bloqueaba la
+      // cancelación y el prune para siempre.
       return { listing: { id: l.id, itemId: l.itemId,
         priceGold: l.priceGold, seller: l.seller,
         reservedUntil: l.reservedUntil },
@@ -1157,6 +1300,7 @@ async function handleTradeAction(action, userId, body, now) {
         return { error: "listing_reserved" };
       if (l.paymentIntentId) return { error: "listing_settling" };
       l.status = "cancelling";
+      l.cancellingAt = now;
       return { listing: { ...l } };
     });
     if (checked.error) return checked;
@@ -1194,6 +1338,7 @@ async function handleTradeAction(action, userId, body, now) {
           x.paymentIntentId === paymentIntentId && x.id !== listingId))
         return { error: "payment_already_used" };
       l.status = "settling";
+      l.settlingAt = now;
       l.buyer = userId;
       l.paymentIntentId = paymentIntentId;
       return { listing: { ...l } };
@@ -1210,6 +1355,7 @@ async function handleTradeAction(action, userId, body, now) {
           l.status = "reserved"; l.reservedBy = userId;
           l.reservedUntil = now + 5 * 60_000;
           delete l.paymentIntentId; delete l.buyer;
+          delete l.settlingAt;
         }
         return { ok: true };
       });
@@ -1503,4 +1649,4 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: clearError(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction, reconcileTradeStates, settleTradePayment, clearError, TRADEABLE_ITEMS };
+module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, releaseTradeEscrow, clearError, TRADEABLE_ITEMS };

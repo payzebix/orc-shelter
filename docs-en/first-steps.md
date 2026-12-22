@@ -8,5 +8,5 @@ You start with **6 orcs**, **600 iron**, **10 gold** and four rooms already dug:
 4. **Claim quests and objectives** for iron and gold.
 5. **When an enemy attacks**, make sure the room has defenders.
 
-> **Play in landscape.** On a phone held upright, the game asks you to rotate it.
+> **Landscape is recommended** on a phone, but portrait works too: just scroll down.
 

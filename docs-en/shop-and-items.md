@@ -49,7 +49,7 @@ The shop sells gear, potions, resources, crates and permanent upgrades for **gol
 | ![Joy Potion](assets/icon-pocion.png) | **Joy Potion** | +30 happiness to an orc (from its card) | Laboratory |
 | ![Production Potion](assets/icon-pocion.png) | **Production Potion** | +20% production in every room for 30 min (used from the shop) | Laboratory |
 | ![Guard Elixir](assets/icon-pocion.png) | **Guard Elixir** | Defenders deal +25% damage to enemies for 30 min (used from the shop) | Laboratory |
-| ![Tribe Feast](assets/icon-comida.png) | **Tribe Feast** | Whole tribe: +25 happiness and +15 health (used from the shop). Gold price scales with tribe size: 4 + 1 per 8 orcs | 8 gold |
+| ![Tribe Feast](assets/icon-comida.png) | **Tribe Feast** | Whole tribe: +25 happiness and +15 health (used from the shop). Gold price scales with tribe size: 4 + 1 per 8 orcs | 5–12 gold, by tribe size |
 | ![Repair Kit](assets/icon-martillo.png) | **Repair Kit** | +80 health to every damaged room, ruined rooms excluded (used from the shop) | 10 gold |
 | ![Magnet Antenna](assets/icon-antena.png) | **Magnet Antenna** | Attracts a radio candidate instantly if you have a radio and list space (used from the shop) | 15 gold |
 
@@ -79,8 +79,8 @@ The shop sells gear, potions, resources, crates and permanent upgrades for **gol
 | ![Eternal Torches](assets/icon-llama.png) | **Eternal Torches** | Permanent: +5 target happiness for the whole tribe (max 3) | 18 gold |
 | ![Clan Banner](assets/icon-estandarte.png) | **Clan Banner** | Permanent: +5% iron production (forge and workshop) (max 2) | 28 gold |
 | ![Light Crystals](assets/icon-minerales.png) | **Light Crystals** | Permanent: −10% room energy use (max 2) | 22 gold |
-| ![Cave Decoration](assets/icon-estandarte.png) | **Cave Decoration** | Permanent: +3 target happiness for the whole tribe (max 8, rising price) | 40 gold |
-| ![Reinforced Storage](assets/icon-cofre.png) | **Reinforced Storage** | Permanent: +100 storage for every resource (max 5, rising price) | 60 gold |
-| ![Trophy Room](assets/icon-colmillo.png) | **Trophy Room** | Permanent: +2% iron production (forge and workshop) (max 5, rising price) | 75 gold |
-| ![Heart of the Mountain](assets/icon-minerales.png) | **Heart of the Mountain** | Permanent: +10% production in every room (max 3, rising price) | 180 gold |
+| ![Cave Decoration](assets/icon-estandarte.png) | **Cave Decoration** | Permanent: +3 target happiness for the whole tribe (max 8, rising price) | from 40 gold, rises each purchase |
+| ![Reinforced Storage](assets/icon-cofre.png) | **Reinforced Storage** | Permanent: +100 storage for every resource (max 5, rising price) | from 60 gold, rises each purchase |
+| ![Trophy Room](assets/icon-colmillo.png) | **Trophy Room** | Permanent: +2% iron production (forge and workshop) (max 5, rising price) | from 75 gold, rises each purchase |
+| ![Heart of the Mountain](assets/icon-minerales.png) | **Heart of the Mountain** | Permanent: +10% production in every room (max 3, rising price) | from 180 gold, rises each purchase |
 

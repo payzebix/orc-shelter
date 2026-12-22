@@ -25,7 +25,7 @@ import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_mod
 // Constantes reales del juego para generar /docs sin números a mano.
 // @ts-expect-error ruta absoluta al cliente del Space
 import {
-  BUILD_ORDER, ENEMY_ATTACKS, MAX_WORKERS, OFFLINE_CAP_MIN, PRICE_MULT,
+  BUILD_ORDER, buildGoldCost, ENEMY_ATTACKS, MAX_WORKERS, OFFLINE_CAP_MIN, PRICE_MULT,
   ROOMS, ROOM_MAX_LEVEL, SHOP, START, STATS,
   type EnemyType, type RoomType,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/engine.ts";
@@ -261,7 +261,8 @@ async function flushServerSave() {
         authorization: "Bearer " + token,
       },
       body: JSON.stringify({ action: "save", state: pending.state,
-        expectedVersion: serverSaveVersionByWallet[pending.wallet] }),
+        // v0.301: obligatorio en servidor; 0 = aún sin fila.
+        expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 }),
       keepalive: true,
     });
     if (res.status === 409) {
@@ -815,8 +816,11 @@ function roomsPage(lang: Lang): string {
     const def = ROOMS[type];
     const name = roomName(lang, type);
     const cost = Math.round(def.cost * PRICE_MULT);
+    const goldCost = buildGoldCost(type);
     const meta = [
-      `${icon("hierro")} ${fmt(lang, cost, 0)} ${T(lang, "iron", "de hierro")}`,
+      // v0.301: precio real = "desde": buildCost sube con cada
+      // sala construida; la Fundición además cuesta oro.
+      `${icon("hierro")} ${T(lang, "from", "desde")} ${fmt(lang, cost, 0)} ${T(lang, "iron", "de hierro")}${goldCost ? ` + ${icon("oro")} ${fmt(lang, goldCost, 0)} ${T(lang, "gold", "de oro")}` : ""}`,
       def.stat ? `${T(lang, "Best with", "Rinde con")} ${statName(lang, def.stat)}` : "",
     ].filter(Boolean).join(" · ");
     const note = ROOM_NOTES[type];
@@ -914,7 +918,12 @@ function itemsPage(lang: Lang): string {
         ? T(lang, "Armory", "Armería")
         : item.labOnly
           ? T(lang, "Laboratory", "Laboratorio")
-          : `${icon("oro")} ${fmt(lang, item.price, 0)} ${T(lang, "gold", "de oro")}`;
+          : item.id === "festin_tribu"
+            // Precio real según tamaño de tribu: 4 + 1/8 orcos.
+            ? `${icon("oro")} ${T(lang, "5–12 gold, by tribe size", "5–12 de oro, según el tamaño de la tribu")}`
+            : item.priceGrowth
+              ? `${icon("oro")} ${T(lang, "from", "desde")} ${fmt(lang, item.price, 0)} ${T(lang, "gold, rises each purchase", "de oro, sube cada compra")}`
+              : `${icon("oro")} ${fmt(lang, item.price, 0)} ${T(lang, "gold", "de oro")}`;
       const rarity = item.rarity
         ? ` <span class="rarity r-${item.rarity}">${esc(RARITY_LABEL[item.rarity]?.[lang] ?? item.rarity)}</span>`
         : "";
@@ -947,8 +956,8 @@ function pageBody(lang: Lang, id: string): string {
         "There is no final boss: grow your tribe, dig deeper, complete quests and make your shelter stronger.",
         "No hay jefe final: haz crecer tu tribu, excava más profundo, completa misiones y haz tu refugio más fuerte.")),
       callout(T(lang,
-        "<b>Play in landscape.</b> On a phone held upright, the game asks you to rotate it.",
-        "<b>Juega en horizontal.</b> Con el teléfono en vertical, el juego te pide girarlo.")),
+        "<b>Landscape is recommended</b> on a phone, but portrait works too: just scroll down.",
+        "<b>Horizontal es lo recomendado</b> en el teléfono, pero en vertical también se juega: desplázate hacia abajo.")),
     ].join("");
     case "start": return [
       p(T(lang,
@@ -1078,12 +1087,15 @@ function pageBody(lang: Lang, id: string): string {
       const packs = GOLD_PURCHASE_CONFIG.packages.map((pkg) =>
         `<article class="card itemcard">${icon("oro", T(lang, "Gold", "Oro"))}<div>
           <h4>${fmt(lang, pkg.gold, 0)} ${T(lang, "gold", "de oro")}</h4>
-          <p class="meta">${fmt(lang, pkg.eth, 3)} ETH${pkg.bonusPct ? ` · +${pkg.bonusPct}% ${T(lang, "extra gold", "de oro extra")}` : ""}</p></div></article>`).join("");
+          <p class="meta">≈ ${fmt(lang, pkg.eth, 3)} ETH${pkg.bonusPct ? ` · +${pkg.bonusPct}% ${T(lang, "extra gold", "de oro extra")}` : ""}</p></div></article>`).join("");
       return [
         p(T(lang,
           "The Bank is where gold packages are bought and sold. It runs on <b>Base Sepolia testnet</b>: the ETH there is test money with no real value.",
           "El Banco es donde se compran y venden los paquetes de oro. Funciona en la <b>testnet Base Sepolia</b>: el ETH de ahí es dinero de prueba, sin valor real.")),
         `<div class="grid items">${packs}</div>`,
+        p(T(lang,
+          "Package prices float with the Bank's curve: the exact ETH quote is shown in the Bank before you sign.",
+          "Los precios de los paquetes flotan con la curva del Banco: la cotización exacta en ETH se muestra en el Banco antes de firmar.")),
         ul([
           T(lang, "<b>Buy</b> a package with your browser wallet; the gold lands in your Bank balance.",
             "<b>Compra</b> un paquete con tu wallet del navegador; el oro llega a tu saldo del Banco."),

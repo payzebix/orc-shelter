@@ -196,14 +196,16 @@ export function Shelter({
     }
   }
 
-  const cellsSig = game.cells
-    .slice(renderFirstRow * cols, (renderLastRow + 1) * cols)
-    .map((r) => (r ? `${r.type}:${r.level}` : "rock"))
-    .join("|");
   // Fondos de sala cargados (carga perezosa): al llegar una imagen
-  // se reconstruye la capa estática con el fondo real.
-  const [bgVersion, setBgVersion] = useState(0);
-  useEffect(() => onRoomBgLoaded(() => setBgVersion((v) => v + 1)), []);
+  // se reconstruye la capa estática con el fondo real. v0.301:
+  // bgVersion vive en un ref y cellsSig ya no existe como
+  // dependencia del bucle: al cruzar una fila en scroll cambiaba
+  // cellsSig, el efecto se desmontaba y canvas.width se
+  // reiniciaba (parpadeo/reinicio del canvas, auditoría run-4).
+  // buildStatic ya clavea su caché por la firma real de la
+  // banda leída de stateRef, sin reiniciar el bucle.
+  const bgVersionRef = useRef(0);
+  useEffect(() => onRoomBgLoaded(() => { bgVersionRef.current += 1; }), []);
 
   // Bucle de animación.
   useEffect(() => {
@@ -242,7 +244,7 @@ export function Shelter({
       const { game: g } = stateRef.current;
       const bandSig = g.cells.slice(bandFirst, bandLast)
         .map((r) => (r ? `${r.type}:${r.level}` : "rock")).join("|");
-      const key = `${Math.round(W)}x${Math.round(bandH)}@${dpr.toFixed(2)}:${bandFirst}:${bandSig}:bg${bgVersion}`;
+      const key = `${Math.round(W)}x${Math.round(bandH)}@${dpr.toFixed(2)}:${bandFirst}:${bandSig}:bg${bgVersionRef.current}`;
       const cachedBand = staticRef.current.get(key);
       if (cachedBand) {
         // LRU sencillo: reinsertar marca la banda como reciente.
@@ -2055,9 +2057,10 @@ export function Shelter({
       cancelAnimationFrame(raf);
       document.removeEventListener("visibilitychange", onVis);
     };
-    // cellsSig entra vía buildStatic; el bucle lee el estado por refs.
+    // El bucle lee el estado por refs (stateRef): ni scroll ni
+    // pausa ni fondos cargados lo reinician (v0.301).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, avail.h, cols, quality, cellsSig, reducedMotion, paused, bgVersion]);
+  }, [size.w, size.h, avail.h, cols, quality, reducedMotion]);
 
   return (
     <div

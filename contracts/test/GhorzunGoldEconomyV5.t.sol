@@ -9,6 +9,7 @@ interface Vm {
     function prank(address sender) external;
     function deal(address account, uint256 amount) external;
     function warp(uint256 timestamp) external;
+    function getBlockTimestamp() external view returns (uint256);
     function expectRevert(bytes calldata revertData) external;
 }
 
@@ -157,7 +158,7 @@ contract GhorzunGoldEconomyV5Test {
         gold.proposeMinter(STRANGER);
         vm.expectRevert(bytes("timelock"));
         gold.executeMinter();
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         gold.executeMinter();
         require(gold.minter() == STRANGER, "minter tras timelock");
         // Cap: ni el minter pasa de 10M de supply vivo.
@@ -210,7 +211,7 @@ contract GhorzunGoldEconomyV5Test {
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not operator"));
         economy.mintEarned(STRANGER, 1 ether);
-        vm.warp(block.timestamp + 1 days);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
         economy.mintSmeltery(BUYER, 3 ether, 3 ether);
         economy.mintEarned(BUYER, 1 ether);
         _eq(gold.balanceOf(BUYER), 12 ether + 25 ether + 3 ether + 1 ether, "mints con tope");
@@ -229,7 +230,7 @@ contract GhorzunGoldEconomyV5Test {
         vm.expectRevert(bytes("timelock"));
         economy.executeSplit();
         _eq(economy.liquidityBps(), 6_000, "reparto intacto durante timelock");
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
         economy.executeSplit();
         _eq(economy.liquidityBps(), 7_000, "reparto tras timelock");
         // Wallets y operador también con timelock.
@@ -242,13 +243,13 @@ contract GhorzunGoldEconomyV5Test {
         economy.proposeWithdrawLiquidity(balance / 5);
         vm.expectRevert(bytes("timelock"));
         economy.executeWithdrawLiquidity();
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         vm.expectRevert(bytes("over 10% of balance"));
         economy.executeWithdrawLiquidity();
         // Retirada válida dentro de límites y cobertura.
         uint256 small = address(economy).balance / 20;
         economy.proposeWithdrawLiquidity(small);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         uint256 ownerBefore = address(this).balance;
         economy.executeWithdrawLiquidity();
         _eq(address(this).balance - ownerBefore, small, "retirada acotada ejecutada");

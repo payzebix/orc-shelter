@@ -8,5 +8,5 @@ Empiezas con **6 orcos**, **600 de hierro**, **10 de oro** y cuatro salas ya exc
 4. **Reclama misiones y objetivos** por hierro y oro.
 5. **Cuando ataque un enemigo**, asegúrate de que la sala tenga defensores.
 
-> **Juega en horizontal.** Con el teléfono en vertical, el juego te pide girarlo.
+> **Horizontal es lo recomendado** en el teléfono, pero en vertical también se juega: desplázate hacia abajo.
 

@@ -135,7 +135,8 @@ async function flushServerSave() {
         authorization: "Bearer " + token,
       },
       body: JSON.stringify({ action: "save", state: pending.state,
-        expectedVersion: serverSaveVersionByWallet[pending.wallet] }),
+        // v0.301: obligatorio en servidor; 0 = aún sin fila.
+        expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 }),
       keepalive: true,
     });
     if (res.status === 409) {
@@ -1619,7 +1620,12 @@ export function App() {
           result.economy?.bankBalance ?? result.ggoldBalance ??
           result.economy?.ggoldBalance;
         if (typeof bankBal === "number") {
-          const unified = Math.max(0, bankBal + earnedDuring - spentDuring);
+          // Cadena + pendiente neto total (v0.301): lo ganado
+          // sin acreditar sigue visible y lo gastado sin
+          // debitar ya resta; sin rebote entre syncs.
+          const unified = Math.max(0, bankBal +
+            (state.goldPendingEarned ?? 0) -
+            (state.goldPendingSpent ?? 0));
           state.ggoldBalance = unified;
           state.resources.oro = unified;
         }
@@ -3718,7 +3724,15 @@ export function App() {
               }}
               onBankBalance={(value) => {
                 update((state) => {
-                  setUnifiedGold(state, value);
+                  // v0.301: el saldo de cadena no incluye lo
+                  // ganado aún sin acreditar ni descuenta lo
+                  // gastado sin debitar; pisar el visible con el
+                  // de cadena hacía rebotar la cifra al abrir el
+                  // Banco. Se muestra cadena + pendiente neto,
+                  // igual que tras la sync del libro mayor.
+                  setUnifiedGold(state, Math.max(0, value +
+                    (state.goldPendingEarned ?? 0) -
+                    (state.goldPendingSpent ?? 0)));
                 });
               }}
             />
@@ -8065,8 +8079,12 @@ function GoldShopSheet({
   }, [loadBalances]);
 
   // Saldo único del Banco (v0.232) + GGOLD anterior en
-  // wallet migrable. Se relee al cambiar de pestaña y cuando
-  // cambia el oro, para no mostrar un saldo viejo.
+  // wallet migrable. v0.301: se lee al montar y al cambiar de
+  // pestaña, NO cuando cambia el oro visible: displayGold en
+  // las dependencias refetcheaba RPC en cada tick y el saldo
+  // rebotaba entre cadena y cadena+pendiente (auditoría
+  // run-4). Las acciones del Banco ya refrescan historial y
+  // la sync del libro mayor trae el saldo autoritativo.
   const [walletGgold, setWalletGgold] = useState<number | null>(null);
   const [walletGgoldError, setWalletGgoldError] = useState(false);
   const [bankBalance, setBankBalance] = useState<number | null>(null);
@@ -8097,7 +8115,7 @@ function GoldShopSheet({
       })
       .catch(() => { if (alive) setBankBalance(null); });
     return () => { alive = false; };
-  }, [walletAddress, bankTab, displayGold(game)]);
+  }, [walletAddress, bankTab]);
 
   const fail = (message: string, hash?: string | null) => {
     setError(message);
@@ -9132,6 +9150,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "17:18",
+    title: { es: "v0.301 — Auditoría corregida", en: "v0.301 — Audit fixed" },
+    body: {
+      es: "Comercio cerrado y Banco estable.",
+      en: "Trade closed and a stable Bank.",
+    },
+  },
   {
     date: "2026-12-22", time: "16:20",
     title: { es: "v0.291 — Documentación nueva", en: "v0.291 — New documentation" },

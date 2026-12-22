@@ -411,10 +411,13 @@ contract GhorzunBankTest {
     // Config/paquetes con timelock y anti-arbitraje; liquidez
     // solo excedente con cobertura y timelock de 7 días.
     function testTimelocksAndAntiArbitrage() public {
+        // Tiempos absolutos (v0.301, via_ir reutiliza
+        // block.timestamp entre vm.warp en el test).
+        uint256 t0 = 1_796_000_000;
         bank.proposeAddPackage(50 ether, 2000);
         vm.expectRevert(bytes("timelock"));
         bank.executePackage();
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(t0 + 2 days);
         bank.executePackage();
         _eq(bank.packageCount(), 4, "paquete anadido tras timelock");
         // Paquete arbitrable (descuento enorme no cabe: máx 2000
@@ -427,7 +430,7 @@ contract GhorzunBankTest {
         bank.proposeSplit(7000, 2000, 1000);
         vm.expectRevert(bytes("timelock"));
         bank.executeSplit();
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(t0 + 4 days);
         bank.executeSplit();
         _eq(bank.liquidityBps(), 7000, "split tras timelock");
         // Retirar liquidez: máx. 10% y solo excedente sobre el
@@ -441,11 +444,11 @@ contract GhorzunBankTest {
         vm.prank(PLAYER);
         bare.buyPackage{value: bareCost}(2, bareCost, address(0));
         bare.proposeWithdrawLiquidity(1 ether);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(t0 + 11 days);
         vm.expectRevert(bytes("over 10% of balance"));
         bare.executeWithdrawLiquidity();
         bare.proposeWithdrawLiquidity(0.05 ether);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(t0 + 18 days);
         vm.expectRevert(bytes("coverage floor 100% net"));
         bare.executeWithdrawLiquidity();
     }

@@ -49,7 +49,7 @@ La tienda vende equipo, pociones, recursos, cajas y mejoras permanentes por **or
 | ![Poción de alegría](assets/icon-pocion.png) | **Poción de alegría** | +30 de felicidad a un orco (desde su ficha) | Laboratorio |
 | ![Poción de producción](assets/icon-pocion.png) | **Poción de producción** | +20% de producción de todas las salas durante 30 min (se usa desde la tienda) | Laboratorio |
 | ![Elixir de guardia](assets/icon-pocion.png) | **Elixir de guardia** | Los defensores hacen +25% de daño a los enemigos durante 30 min (se usa desde la tienda) | Laboratorio |
-| ![Festín de la tribu](assets/icon-comida.png) | **Festín de la tribu** | Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos | 8 de oro |
+| ![Festín de la tribu](assets/icon-comida.png) | **Festín de la tribu** | Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos | 5–12 de oro, según el tamaño de la tribu |
 | ![Kit de reparación](assets/icon-martillo.png) | **Kit de reparación** | +80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda) | 10 de oro |
 | ![Antena imán](assets/icon-antena.png) | **Antena imán** | Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda) | 15 de oro |
 
@@ -79,8 +79,8 @@ La tienda vende equipo, pociones, recursos, cajas y mejoras permanentes por **or
 | ![Antorchas eternas](assets/icon-llama.png) | **Antorchas eternas** | Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3) | 18 de oro |
 | ![Estandarte del clan](assets/icon-estandarte.png) | **Estandarte del clan** | Permanente: +5% de producción de hierro (forja y taller) (máx. 2) | 28 de oro |
 | ![Cristales de luz](assets/icon-minerales.png) | **Cristales de luz** | Permanente: −10% de consumo de energía de las salas (máx. 2) | 22 de oro |
-| ![Decoración de la cueva](assets/icon-estandarte.png) | **Decoración de la cueva** | Permanente: +3 de felicidad objetivo para toda la tribu (máx. 8, precio creciente) | 40 de oro |
-| ![Almacén reforzado](assets/icon-cofre.png) | **Almacén reforzado** | Permanente: +100 de almacenamiento de cada recurso (máx. 5, precio creciente) | 60 de oro |
-| ![Sala de trofeos](assets/icon-colmillo.png) | **Sala de trofeos** | Permanente: +2% de producción de hierro (forja y taller) (máx. 5, precio creciente) | 75 de oro |
-| ![Corazón de la montaña](assets/icon-minerales.png) | **Corazón de la montaña** | Permanente: +10% de producción de todas las salas (máx. 3, precio creciente) | 180 de oro |
+| ![Decoración de la cueva](assets/icon-estandarte.png) | **Decoración de la cueva** | Permanente: +3 de felicidad objetivo para toda la tribu (máx. 8, precio creciente) | desde 40 de oro, sube cada compra |
+| ![Almacén reforzado](assets/icon-cofre.png) | **Almacén reforzado** | Permanente: +100 de almacenamiento de cada recurso (máx. 5, precio creciente) | desde 60 de oro, sube cada compra |
+| ![Sala de trofeos](assets/icon-colmillo.png) | **Sala de trofeos** | Permanente: +2% de producción de hierro (forja y taller) (máx. 5, precio creciente) | desde 75 de oro, sube cada compra |
+| ![Corazón de la montaña](assets/icon-minerales.png) | **Corazón de la montaña** | Permanente: +10% de producción de todas las salas (máx. 3, precio creciente) | desde 180 de oro, sube cada compra |
 

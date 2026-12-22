@@ -3262,5 +3262,26 @@
     "enemigos_nuevos": "escorpion de cristal (4 salas/6 orcos), babosa acida (6/8), espectro de la mina (12/14); cada uno NV1/NV2/NV3 con ataque especial distinto por nivel",
     "aranas": "aspecto mejorado: telarana, 8 patas articuladas animadas, marca de viuda, 8 ojos, veneno; variantes NV2/JEFE",
     "enemigos_velocidad": "caminan notablemente mas rapido (700 + 240/piso + 70/columna, ritmo por tipo; torre +3000/nivel de aviso); cuenta regresiva visible desde que aparecen caminando (LLEGA EN)"
+  },
+  "actualizacion_0_301": {
+    "version": "0.301 (grande, +0.01 desde 0.291; auditoria run-4 criticos/altos/medios)",
+    "anuncio_24h": [
+      "v0.301 — Auditoría corregida",
+      "Comercio cerrado y Banco estable."
+    ],
+    "comercio_sync": "high-water diario por item: vender/consumir y re-declarar el mismo dia no re-acredita; migracion legacy 60 items / 500 valor, legendario y mitico 0 en migracion, epico max 2/item; sync diaria 10 items/dia, 110 valor/dia, 4 por item, epico 1/dia, legendario 1/dia, mitico 0; lo comprado con startCredit se marca no comerciable y no sincroniza",
+    "cupo_oro_inmediato_dia": "15/dia compartido entre oro ganado y comercio (wash-trading cerrado)",
+    "armeria_tope_dia": 3,
+    "laboratorio_tope_dia": 4,
+    "laboratorio_insumos": {"minerales": 30, "comida": 40},
+    "botin_sue": "+1 hierro por punto de SUE de los atacantes, tope 25 por enemigo",
+    "expediciones": "tier1 45 hierro/15 minerales/25 comida 30min; tier2 260/90/80 120min; tier3 900/330/200 360min; max 2 simultaneas y 6 salidas/dia",
+    "espectro_botin_hierro": 190,
+    "prision_captura": "0.10+0.03*nivel (max 0.25)",
+    "prision_venta_hierro": "80+20*nivel",
+    "saqueador_nv3": "su especial ya no suma doble dano de area a la sala objetivo",
+    "banco_v2": "bajo EIP-170, rescue solo wallets de rol, pendingEth fuera de liquidez, refId de gasto unico, sin desplegar; plan en contracts/BANK-V2-MIGRATION.md",
+    "guardado": "expectedVersion obligatorio en /api/save",
+    "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   }
 }

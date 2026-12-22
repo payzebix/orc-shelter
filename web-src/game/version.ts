@@ -583,7 +583,23 @@
 // Es normal: +0,001 => 0.291, anuncio 24 h exacto
 // «v0.291 — Documentación nueva» / «Guía clara con imágenes
 // de salas y enemigos.»
-export const GAME_VERSION = "0.291";
+// La ronda de la auditoría run-4 (2026-12-22, orden del
+// usuario «Corrige críticos, altos y medios»): sync de
+// inventario con high-water diario y topes reducidos (sin
+// míticos/legendarios en migración, startCredit no
+// sincronizable, no re-acreditar tras vender), BankV2 bajo
+// EIP-170 con rescue solo para wallets de rol y pendingEth
+// fuera de la liquidez (sin desplegar, con plan de migración
+// V1→V2), doble débito de consumo y quema con kind cruzado
+// cerrados, comercio recuperable con reembolso, expectedVersion
+// obligatorio, economía armería/laboratorio/SUE/expedición
+// rebalanceada, Banco sin refetch constante ni saldo que
+// rebota, scroll sin reiniciar el canvas y docs con precios
+// reales y sin horizontal falso.
+// Es GRANDE: +0,01 => 0.301, anuncio 24 h exacto
+// «v0.301 — Auditoría corregida» / «Comercio cerrado y
+// Banco estable.»
+export const GAME_VERSION = "0.301";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

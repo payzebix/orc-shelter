@@ -4,9 +4,11 @@ The Bank is where gold packages are bought and sold. It runs on **Base Sepolia t
 
 | Package | ETH |
 | --- | --- |
-| ![Gold](assets/icon-oro.png) 20 gold | 0.1 ETH |
-| ![Gold](assets/icon-oro.png) 110 gold (+10% extra) | 0.5 ETH |
-| ![Gold](assets/icon-oro.png) 240 gold (+20% extra) | 1 ETH |
+| ![Gold](assets/icon-oro.png) 20 gold | ≈ 0.1 ETH |
+| ![Gold](assets/icon-oro.png) 110 gold (+10% extra) | ≈ 0.5 ETH |
+| ![Gold](assets/icon-oro.png) 240 gold (+20% extra) | ≈ 1 ETH |
+
+Package prices float with the Bank's curve: the exact ETH quote is shown in the Bank before you sign.
 
 - **Buy** with your browser wallet; gold lands in your Bank balance.
 - **Withdraw** charges 30% — you receive 70%. The breakdown shows before you confirm.
