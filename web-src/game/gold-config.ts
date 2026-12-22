@@ -162,20 +162,49 @@ export const GOLD_PURCHASE_CONFIG = {
   v5SetMinterTx:
     "0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf" as string,
   v5SetMinterBlock: 74844544,
-  /** Economía V6 (v0.206, segunda auditoría): creada,
-   *  compilada y probada, SIN DESPLEGAR. Hasta desplegarla
-   *  con confirmación expresa del dueño (y el timelock de
-   *  minter de 7 días del token), depositar y retirar quedan
-   *  PAUSADOS en el Banco y en el servidor: la ruta V5 de
-   *  comprar con descuento y retirar al 99% era un arbitraje
-   *  de +18,7% por ciclo que drenaba la liquidez. El Banco
-   *  sigue mostrando la cotización de retiro con su comisión
-   *  del 30% a tesorería (orden del usuario 2026-12-22: el
-   *  jugador recibe el 70%) para que el coste se vea antes
-   *  de que la ruta reabra con el V6. Quemar al gastar,
-   *  reclamar migración e historial siguen abiertos. */
-  v6Deployed: false,
-  v6EconomyAddress: "" as string,
+  /** Economía V6 DESPLEGADA (v0.207, 2026-12-22, confirmación
+   *  expresa «Sí, despliega el contrato V6»): GhorzunGoldEconomyV6
+   *  0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA (tx 0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142,
+   *  bloque 74974774, gas 4290266) sobre el mismo token GGOLD
+   *  0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D. Reservas de
+   *  precio heredadas del V5: 503,636 ETH virtuales / 98.561
+   *  oro, spot 0,00511 ETH/oro verificado. Roles distintos
+   *  verificados en cadena: owner
+   *  0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77, tesorería
+   *  0x07084Fdd2C98C5EE8acB436A7f2e15442283310a, fundador
+   *  0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924, operator
+   *  0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb. Comisión de
+   *  retiro 3000 bps verificada, 3 paquetes. proposeMinter
+   *  ejecutado (tx 0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58,
+   *  bloque 74974777): el timelock de 7 días del token vence el
+   *  2026-12-29T05:20:24Z; hasta ejecutar executeMinter el V6
+   *  no puede mintear y depositar/retirar SIGUEN PAUSADOS en
+   *  Banco y servidor (hasta activar el minter el 29-12).
+   *  Compras del V5 pausadas en cadena: setPaused(true) tx
+   *  0xf3c956d0f9826b97cef586f188dc8350060d7a13505f4b90ece06f5043476b93,
+   *  bloque 74974781; la liquidez real de 3,636 ETH sigue en
+   *  el V5 y migrarla al V6 queda pendiente del proceso con
+   *  timelock. Quemar al gastar, reclamar migración e
+   *  historial siguen abiertos. */
+  v6Deployed: true,
+  v6EconomyAddress: "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA" as string,
+  v6EconomyDeployTx: "0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142" as string,
+  v6EconomyDeployBlock: 74974774,
+  v6EconomyDeployGas: 4290266,
+  v6ProposeMinterTx: "0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58" as string,
+  v6ProposeMinterBlock: 74974777,
+  v6MinterTimelockEndsAt: "2026-12-29T05:20:24Z" as string,
+  v6MinterActivated: false,
+  v5BuysPausedTx: "0xf3c956d0f9826b97cef586f188dc8350060d7a13505f4b90ece06f5043476b93" as string,
+  v5BuysPausedBlock: 74974781,
+  v6PricingReserveEth: 503.636,
+  v6PricingReserveGold: 98_561,
+  v6SpotPriceEthPerGold: 0.00511,
+  v6OwnerWallet: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77" as string,
+  v6TreasuryWallet: "0x07084Fdd2C98C5EE8acB436A7f2e15442283310a" as string,
+  v6FounderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924" as string,
+  v6OperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb" as string,
+  v6PackageCount: 3,
   bankDepositPausedUntilV6: true,
   bankWithdrawPausedUntilV6: true,
   withdrawFeeBps: 3_000,

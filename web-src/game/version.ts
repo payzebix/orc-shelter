@@ -215,7 +215,15 @@
 // anti-alt (oro inicial no redimible, sin oro de bienvenida,
 // allowance acorde al ingreso) y referidos con un solo
 // backend y reentrega idempotente) es GRANDE: +0,01 => 0.206.
-export const GAME_VERSION = "0.206";
+// La ronda de registrar el contrato V6 ya desplegado
+// (2026-12-22, confirmación expresa «Sí, despliega el
+// contrato V6»: GhorzunGoldEconomyV6
+// 0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA bloque 74974774,
+// proposeMinter bloque 74974777 con timelock hasta el
+// 2026-12-29T05:20:24Z, compras V5 pausadas en cadena bloque
+// 74974781; depositar/retirar siguen pausados hasta activar
+// el minter el 29-12) es normal: +0,001 => 0.207.
+export const GAME_VERSION = "0.207";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

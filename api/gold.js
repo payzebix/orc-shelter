@@ -1,5 +1,21 @@
 // Ghorzun — backend de compra de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.206).
+// (función serverless de Vercel, v0.207).
+//
+// v0.207 (2026-12-22, confirmación expresa «Sí, despliega el
+// contrato V6»): GhorzunGoldEconomyV6 desplegado en
+// 0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA (tx
+// 0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142,
+// bloque 74974774, gas 4290266) sobre el mismo GGOLD V5;
+// proposeMinter ejecutado (tx
+// 0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58,
+// bloque 74974777), timelock de 7 días hasta el
+// 2026-12-29T05:20:24Z. Hasta executeMinter el V6 no puede
+// mintear: depositar/retirar SIGUEN PAUSADOS aquí y en el
+// Banco (hasta activar el minter el 29-12). Compras del V5
+// pausadas en cadena (setPaused(true) tx
+// 0xf3c956d0f9826b97cef586f188dc8350060d7a13505f4b90ece06f5043476b93,
+// bloque 74974781); la liquidez real de 3,636 ETH sigue en el
+// V5 y migrarla al V6 queda pendiente del timelock.
 //
 // v0.206 (segunda auditoría + orden del usuario 2026-12-22):
 // depositar paquetes V5 y retirar quedan PAUSADOS en cliente y
@@ -141,12 +157,32 @@ const GOLD_CONFIG = {
   setMinterV5Tx: "0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf",
   setMinterV5Block: 74844544,
   pricePerGoldEth: 0.005,
-  // V6 creado/probado SIN desplegar (v0.206): hasta activarlo
+  // V6 DESPLEGADO (v0.207): hasta activar el minter el 29-12
   // no se aceptan intenciones de paquete ni compras V5 con
   // bloque posterior al corte; retirar se muestra con su
   // comisión del 30% a tesorería pero no se ejecuta por V5.
-  v6Deployed: false,
-  economyAddressV6: "",
+  // Reservas heredadas 503,636 ETH virtuales / 98.561 oro,
+  // spot 0,00511 ETH/oro, roles distintos y 3 paquetes,
+  // verificados en cadena; comisión de retiro 3000 bps.
+  v6Deployed: true,
+  economyAddressV6: "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA",
+  economyV6DeployTx: "0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142",
+  economyV6DeployBlock: 74974774,
+  economyV6DeployGas: 4290266,
+  proposeMinterV6Tx: "0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58",
+  proposeMinterV6Block: 74974777,
+  v6MinterTimelockEndsAt: "2026-12-29T05:20:24Z",
+  v6MinterActivated: false,
+  v5BuysPausedTx: "0xf3c956d0f9826b97cef586f188dc8350060d7a13505f4b90ece06f5043476b93",
+  v5BuysPausedBlock: 74974781,
+  v6PricingReserveEth: 503.636,
+  v6PricingReserveGold: 98561,
+  v6SpotPriceEthPerGold: 0.00511,
+  v6OwnerWallet: "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77",
+  v6TreasuryWallet: "0x07084Fdd2C98C5EE8acB436A7f2e15442283310a",
+  v6FounderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924",
+  v6OperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb",
+  v6PackageCount: 3,
   bankDepositPausedUntilV6: true,
   bankWithdrawPausedUntilV6: true,
   withdrawFeeBps: 3000,
@@ -1213,7 +1249,7 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now(), deps
   // corte, ya pagados antes del cierre.
   if (v5Route && blockTs > V5_PACKAGE_CREDIT_CUTOFF_MS)
     throw new Error(
-      "bank_paused_until_v6: depositar está pausado hasta el contrato V6",
+      "bank_paused_until_v6: depositar está pausado hasta activar el minter el 29-12",
     );
   assertTxFresh(blockTs, nowMs);
   return { from, paidEth, goldTotal, blockTimestamp: blockTs };
@@ -2142,12 +2178,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // límite diario: solo valida paquete y sesión. Desde
     // v0.184 solo paquetes v5:<índice> (V4 y rutas legacy
     // cerradas para compras nuevas).
-    // v0.206: depositar pausado hasta el V6; no se emiten
+    // v0.207: depositar pausado hasta activar el minter el 29-12; no se emiten
     // intenciones de paquete V5 nuevas (ruta insegura cerrada
     // en servidor además de en cliente).
-    if (GOLD_CONFIG.bankDepositPausedUntilV6 && !GOLD_CONFIG.v6Deployed)
+    if (GOLD_CONFIG.bankDepositPausedUntilV6)
       throw new Error(
-        "bank_paused_until_v6: depositar está pausado hasta el contrato V6",
+        "bank_paused_until_v6: depositar está pausado hasta activar el minter el 29-12",
       );
     const v5Index = v5PackageIndex(body.packageId);
     if (v5Index === null) throw new Error("bad_package");

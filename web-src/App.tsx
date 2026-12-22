@@ -5170,9 +5170,9 @@ function BankActionsPanel({
   // acotado por respaldo real pro-rata, comisión 30% a
   // tesorería y neto 70%. La cotización V5 leída es neta tras
   // su 1%, así que el bruto de curva se deriva dividiendo.
-  const withdrawPaused =
-    GOLD_PURCHASE_CONFIG.bankWithdrawPausedUntilV6 &&
-    !GOLD_PURCHASE_CONFIG.v6Deployed;
+  // v0.207: el V6 está desplegado pero el minter aún no se
+  // activa (timelock hasta el 29-12): la pausa manda sola.
+  const withdrawPaused = GOLD_PURCHASE_CONFIG.bankWithdrawPausedUntilV6;
   const withdrawBreakdown = (quoteNetV5: number | null, amount: number) => {
     if (quoteNetV5 === null || !(amount > 0)) return null;
     const curveGross = quoteNetV5 / 0.99;
@@ -5744,8 +5744,7 @@ function GoldShopSheet({
     onRefreshHistory();
   };
 
-  const depositPaused =
-    cfg.bankDepositPausedUntilV6 && !cfg.v6Deployed;
+  const depositPaused = cfg.bankDepositPausedUntilV6;
   const onConfirm = async (pkgArg?: GoldPackage) => {
     if (depositPaused) return;
     if (!(pkgArg ?? selected) || !walletAddress || busy) return;
@@ -6755,6 +6754,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "01:20",
+    title: { es: "v0.207 — Contrato V6 desplegado", en: "v0.207 — V6 contract deployed" },
+    body: {
+      es: "Retirar cobrará 30% a tesorería. El Banco abre al activarse el minter.",
+      en: "Withdrawing will charge 30% to treasury. The Bank opens when the minter activates.",
+    },
+  },
   {
     date: "2026-12-22", time: "00:30",
     title: { es: "v0.206 — Segunda auditoría corregida", en: "v0.206 — Second audit fixed" },

@@ -13,11 +13,12 @@
 // flotante del pool oro/ETH, mint al comprador y reparto
 // 60/30/10 (5% al referidor desde tesorería); SIN limitación
 // diaria de compra. Venta/redención V5 con comisión 1% y
-// tope 240/día. v0.206 (segunda auditoría + orden del
-// usuario): depositar y retirar quedan PAUSADOS en cliente y
-// servidor hasta desplegar el contrato V6 (creado, compilado
-// y probado SIN desplegar), porque comprar con descuento y
-// retirar al 99% era arbitraje. Al retirar en V6 se cobra un
+// tope 240/día. v0.207: contrato V6 DESPLEGADO
+// (0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA, bloque
+// 74974774) con proposeMinter ejecutado; depositar y retirar
+// siguen PAUSADOS en cliente y servidor hasta activar el
+// minter el 29-12-2026 (timelock vence 2026-12-29T05:20:24Z),
+// porque comprar con descuento y retirar al 99% era arbitraje. Al retirar en V6 se cobra un
 // 30% a tesorería y el jugador recibe el 70% de la
 // cotización bruta acotada por respaldo real; el Banco ya
 // muestra ese desglose antes de confirmar. Quemar al gastar,

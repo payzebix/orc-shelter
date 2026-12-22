@@ -392,7 +392,7 @@ global.fetch = async (url, opts = {}) => {
       }),
       /wrong_amount/,
     );
-    // v0.206: depositar pausado hasta V6 en servidor.
+    // v0.207: V6 desplegado, depositar pausado hasta activar el minter el 29-12.
     await assert.rejects(
       handleAction(USER, { action: "intent", packageId: "v5:2" }),
       /bank_paused_until_v6/,
@@ -401,7 +401,10 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(GOLD_CONFIG.bankWithdrawPausedUntilV6, true);
     assert.equal(GOLD_CONFIG.withdrawFeeBps, 3000);
     assert.equal(GOLD_CONFIG.withdrawPlayerPct, 70);
-    assert.equal(GOLD_CONFIG.v6Deployed, false);
+    assert.equal(GOLD_CONFIG.v6Deployed, true);
+    assert.equal(GOLD_CONFIG.economyAddressV6, "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA");
+    assert.equal(GOLD_CONFIG.v6MinterActivated, false);
+    assert.equal(GOLD_CONFIG.v6MinterTimelockEndsAt, "2026-12-29T05:20:24Z");
   }
 
   // A3: rutas legacy (directa/V2/V3) con bloque POSTERIOR al
@@ -957,7 +960,7 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(limitedAt, 30);
   }
 
-  console.log("OK gold.test.js v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  console.log("OK gold.test.js v0.207: V6 desplegado, depósito pausado hasta activar el minter el 29-12 con retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);
