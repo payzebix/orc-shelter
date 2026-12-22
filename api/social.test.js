@@ -89,7 +89,9 @@ const socialDoc = () => docs["ghorzun/social.json"].db;
   r = await handleTradeAction("buyListing", BUYER,
     { listingId, paymentIntentId: "inventado" }, now);
   assert.equal(r.error, "payment_not_verified");
-  assert.equal(socialDoc().listings[listingId].status, "reserved");
+  // v0.311: el pago se valida ANTES de tocar el listing;
+  // un intent inventado ya no lo bloquea en settling/reserved.
+  assert.equal(socialDoc().listings[listingId].status, "open");
   assert.equal(
     goldDoc().balances[SELLER].economy.earnedEntitlement, 0);
 

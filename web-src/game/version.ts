@@ -599,7 +599,23 @@
 // Es GRANDE: +0,01 => 0.301, anuncio 24 h exacto
 // «v0.301 — Auditoría corregida» / «Comercio cerrado y
 // Banco estable.»
-export const GAME_VERSION = "0.301";
+// La ronda de la auditoría run-5 (2026-12-22, orden del
+// usuario «Corrige críticos, altos y medios»): sync de
+// inventario solo con progreso verificable (migración pre-
+// corte sin épico/legendario declarado, consume cupo
+// diario, contadores monotónicos con tope de por vida),
+// inventoryConsume falso cerrado, comercio recuperable en
+// todos los estados con una sola lectura del doc gold,
+// startCredit reservado por burn intent, referidos
+// fail-closed, poda del doc único, expedición tier2/3 con
+// gate y XP con tope, cap diario de prisión, cifra de oro
+// unificada, errores en lenguaje claro, guardado con
+// reintento y aviso, SQL idempotente, script de despliegue
+// BankV2 y recompilación limpia sin desplegar.
+// Es GRANDE: +0,01 => 0.311, anuncio 24 h exacto
+// «v0.311 — Auditoría corregida» / «Inventario verificable
+// y comercio recuperable.»
+export const GAME_VERSION = "0.311";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

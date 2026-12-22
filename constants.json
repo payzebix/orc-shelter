@@ -31,159 +31,233 @@
     "energia": 40,
     "oro": 10,
     "hierro": 600,
-    "orcos": 6,
-    "cap_orcos": 8,
-    "minerales": 0
+    "minerales": 0,
+    "cap": 4
   },
-  "consumption_per_orc_min": {
-    "comida": 0.26,
-    "agua": 0.26
-  },
+  "consumption_per_orc_min": 0.26,
   "energy_use_per_room_level_min": 0.2,
   "rooms": {
     "cocina": {
+      "name": "Cocina",
       "stat": "AGI",
       "prod": "comida",
       "base": 1.45,
-      "cost": 100,
-      "energy": 1,
-      "water_use_per_worker_min": {
-        "level_1_2": 0,
-        "level_3": 0.5,
-        "level_4": 1,
-        "level_5": 1.5
-      },
-      "no_water_production_factor": 0.5
+      "cost_iron": 100,
+      "energy_per_level_min": 1,
+      "desc": "Produce comida. Rinde con AGI. Desde nv3 consume agua (0,5/min por orco; nv4: 1,0; nv5: 1,5)."
     },
     "destileria": {
+      "name": "Destilería",
       "stat": "INT",
       "prod": "agua",
       "base": 1.45,
-      "cost": 100,
-      "energy": 1
+      "cost_iron": 100,
+      "energy_per_level_min": 1,
+      "desc": "Produce agua. Rinde con INT."
     },
     "generador": {
+      "name": "Generador",
       "stat": "FUE",
       "prod": "energia",
       "base": 1.5,
-      "cost": 120,
-      "energy": 0
+      "cost_iron": 120,
+      "energy_per_level_min": 0,
+      "desc": "Produce energía. Rinde con FUE. No consume."
     },
     "granja": {
+      "name": "Granja de hongos",
       "stat": "AGI",
       "prod": "comida",
-      "base": 1.0,
-      "cost": 80,
-      "energy": 1
+      "base": 1,
+      "cost_iron": 80,
+      "energy_per_level_min": 1,
+      "desc": "Hongos comestibles. Rinde con AGI."
     },
     "forja": {
+      "name": "Forja",
       "stat": "FUE",
       "prod": "hierro",
       "base": 1.6,
-      "cost": 170,
-      "energy": 2,
-      "requires_room": "mina",
-      "minerals_use_per_worker_min_by_level": {
-        "1": 0.4,
-        "2": 0.6,
-        "3": 0.8,
-        "4": 1,
-        "5": 1.2
-      }
+      "cost_iron": 170,
+      "energy_per_level_min": 2,
+      "desc": "Forja armas y gana monedas de hierro. Rinde con FUE. Requiere una mina construida y consume minerales por orco según su nivel (nv1: 0,4/min; nv2: 0,6; nv3: 0,8; nv4: 1,0; nv5: 1,2)."
     },
     "taller": {
+      "name": "Taller",
       "stat": "INT",
       "prod": "hierro",
       "base": 1.5,
-      "cost": 150,
-      "energy": 2
+      "cost_iron": 150,
+      "energy_per_level_min": 2,
+      "desc": "Artilugios que se venden por monedas de hierro. Rinde con INT."
     },
     "dormitorio": {
+      "name": "Dormitorio",
       "stat": null,
       "prod": null,
       "base": 0,
-      "cost": 90,
-      "energy": 1,
-      "cap_bonus": 4
+      "cost_iron": 90,
+      "energy_per_level_min": 1,
+      "desc": "+4 de cupo por nivel. Descansar cura y alegra."
     },
     "entrenamiento": {
+      "name": "Entrenamiento",
       "stat": "FUE",
       "prod": null,
       "base": 0,
-      "cost": 150,
-      "energy": 1
+      "cost_iron": 150,
+      "energy_per_level_min": 1,
+      "desc": "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto)."
     },
     "biblioteca": {
+      "name": "Biblioteca",
       "stat": "INT",
       "prod": null,
       "base": 0,
-      "cost": 150,
-      "energy": 1
+      "cost_iron": 150,
+      "energy_per_level_min": 1,
+      "desc": "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: INT, CAR o SUE (+1 exacto)."
     },
     "enfermeria": {
+      "name": "Enfermería",
       "stat": "CAR",
       "prod": null,
       "base": 0,
-      "cost": 160,
-      "energy": 1
+      "cost_iron": 160,
+      "energy_per_level_min": 1,
+      "desc": "Cura a los orcos asignados. Rinde con CAR."
     },
     "radio": {
+      "name": "Radio",
       "stat": "CAR",
       "prod": null,
       "base": 0,
-      "cost": 200,
-      "energy": 2
+      "cost_iron": 200,
+      "energy_per_level_min": 2,
+      "desc": "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR."
     },
     "almacen": {
+      "name": "Almacén",
       "stat": null,
       "prod": null,
       "base": 0,
-      "cost": 70,
-      "energy": 0,
-      "storage_bonus": 50
+      "cost_iron": 70,
+      "energy_per_level_min": 0,
+      "desc": "+50 de almacenamiento por nivel. Sin puestos."
     },
     "mina": {
+      "name": "Mina",
       "stat": "FUE",
       "prod": "minerales",
       "base": 1.6,
-      "cost": 250,
-      "energy": 2
+      "cost_iron": 250,
+      "energy_per_level_min": 2,
+      "desc": "Extrae minerales. Rinde con FUE. Véndelos en el mercado por monedas de hierro."
+    },
+    "estar": {
+      "name": "Sala de estar",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 110,
+      "energy_per_level_min": 1,
+      "desc": "No es un trabajo y no se asignan orcos: los de break vienen solos aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo."
+    },
+    "torre": {
+      "name": "Estación de vigilancia",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 140,
+      "energy_per_level_min": 1,
+      "desc": "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación."
+    },
+    "armeria": {
+      "name": "Armería",
+      "stat": "FUE",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 180,
+      "energy_per_level_min": 1,
+      "desc": "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario."
+    },
+    "invernadero": {
+      "name": "Invernadero",
+      "stat": "AGI",
+      "prod": "comida",
+      "base": 1.1,
+      "cost_iron": 130,
+      "energy_per_level_min": 1,
+      "desc": "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco)."
+    },
+    "laboratorio": {
+      "name": "Laboratorio",
+      "stat": "INT",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 200,
+      "energy_per_level_min": 2,
+      "desc": "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia."
+    },
+    "tesoreria": {
+      "name": "Tesorería",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 220,
+      "energy_per_level_min": 1,
+      "desc": "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel)."
+    },
+    "guarderia": {
+      "name": "Guardería",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 160,
+      "energy_per_level_min": 1,
+      "desc": "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia."
+    },
+    "templo": {
+      "name": "Templo",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 170,
+      "energy_per_level_min": 1,
+      "desc": "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos."
+    },
+    "prision": {
+      "name": "Prisión",
+      "stat": "FUE",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 150,
+      "energy_per_level_min": 1,
+      "desc": "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel."
+    },
+    "cerveceria": {
+      "name": "Cervecería",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 140,
+      "energy_per_level_min": 1,
+      "desc": "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua."
     },
     "fundicion": {
+      "name": "Fundición",
       "stat": "INT",
       "prod": "oro",
       "base": 0.0052,
-      "cost": 400,
-      "energy": 2,
-      "nombre_es": "Fundición",
-      "nombre_en": "Gold Smeltery",
-      "requisito_jugador_nivel": 15,
-      "requisito_orco": "nivel 6+ y mínimo 5 en 3 habilidades (cualesquiera 3 de las 6, base sin equipo); el panel lista los orcos que cumplen (nivel, habilidades y sala actual) con botón REASIGNAR aunque estén trabajando en otra sala",
-      "unica": true,
-      "coste_oro_construccion": 30,
-      "coste_oro_mejoras": {
-        "1_a_2": 10,
-        "2_a_3": 15,
-        "3_a_4": 25,
-        "4_a_5": 40
-      },
-      "tope_diario_oro_por_nivel": [
-        3,
-        4.5,
-        6.5,
-        9,
-        12
-      ],
-      "insumos_por_oro": {
-        "hierro": 150,
-        "minerales": 75
-      }
+      "cost_iron": 400,
+      "energy_per_level_min": 2,
+      "desc": "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro."
     }
   },
   "room_max_level": 5,
   "upgrade_cost_mult": 1.9,
   "upgrade_prod_mult": 1.4,
-  "build_cost_growth_per_room": 1.12,
+  "build_cost_growth_per_room": 1.045,
   "storage_base": {
     "comida": 200,
     "agua": 200,
@@ -194,275 +268,517 @@
   "xp_curve": "round(40 * nivel^1.2) (v0.183)",
   "shop": {
     "hacha_hierro": {
-      "precio": 8,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+2 FUE al orco que la lleve",
+      "name": "Hacha de hierro",
+      "price_gold": 8,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "poco_comun",
       "stat": "FUE",
-      "bono": 2,
-      "raro_caja_bienvenida": true,
-      "moneda": "oro"
+      "desc": "+2 FUE al orco que la lleve"
     },
     "amuleto_chaman": {
-      "precio": 8,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+2 INT al orco que lo lleve",
+      "name": "Amuleto de chamán",
+      "price_gold": 8,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "poco_comun",
       "stat": "INT",
-      "bono": 2,
-      "raro_caja_bienvenida": true,
-      "moneda": "oro"
+      "desc": "+2 INT al orco que lo lleve"
     },
     "botas_rapidas": {
-      "precio": 8,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+2 AGI al orco que las lleve",
+      "name": "Botas rápidas",
+      "price_gold": 8,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "poco_comun",
       "stat": "AGI",
-      "bono": 2,
-      "raro_caja_bienvenida": true,
-      "moneda": "oro"
+      "desc": "+2 AGI al orco que las lleve"
     },
     "collar_jefe": {
-      "precio": 8,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+2 CAR al orco que lo lleve",
+      "name": "Collar de jefe",
+      "price_gold": 8,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "poco_comun",
       "stat": "CAR",
-      "bono": 2,
-      "raro_caja_bienvenida": true,
-      "moneda": "oro"
+      "desc": "+2 CAR al orco que lo lleve"
     },
     "colmillo_suerte": {
-      "precio": 7,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)",
+      "name": "Colmillo de la suerte",
+      "price_gold": 7,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "poco_comun",
       "stat": "SUE",
-      "bono": 2,
-      "moneda": "oro"
+      "desc": "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)"
     },
     "guantes_obrero": {
-      "precio": 8,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)",
+      "name": "Guantes de obrero",
+      "price_gold": 8,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "poco_comun",
       "stat": "EFI",
-      "bono": 2,
-      "moneda": "oro"
+      "desc": "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)"
     },
     "escudo_hueso": {
-      "precio": 10,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+1 FUE y +40 de vida máxima mientras lo lleve puesto",
+      "name": "Escudo de hueso",
+      "price_gold": 10,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "raro",
       "stat": "FUE",
-      "bono": 1,
-      "moneda": "oro"
+      "desc": "+1 FUE y +40 de vida máxima mientras lo lleve puesto"
     },
     "tambor_guerra": {
-      "precio": 8,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+1 CAR y +10 de felicidad al orco que lo lleve",
+      "name": "Tambor de guerra",
+      "price_gold": 8,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "raro",
       "stat": "CAR",
-      "bono": 1,
-      "moneda": "oro"
+      "desc": "+1 CAR y +10 de felicidad al orco que lo lleve"
     },
     "hacha_guerra": {
-      "precio": 18,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+3 FUE al orco que la lleve",
+      "name": "Hacha de guerra",
+      "price_gold": 18,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "epico",
       "stat": "FUE",
-      "bono": 3,
-      "moneda": "oro"
+      "desc": "+3 FUE al orco que la lleve"
     },
     "cetro_arcano": {
-      "precio": 18,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+3 INT al orco que lo lleve",
+      "name": "Cetro arcano",
+      "price_gold": 18,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "epico",
       "stat": "INT",
-      "bono": 3,
-      "moneda": "oro"
+      "desc": "+3 INT al orco que lo lleve"
     },
     "botas_viento": {
-      "precio": 18,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+3 AGI al orco que las lleve",
+      "name": "Botas del viento",
+      "price_gold": 18,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "epico",
       "stat": "AGI",
-      "bono": 3,
-      "moneda": "oro"
+      "desc": "+3 AGI al orco que las lleve"
     },
     "manto_jefe": {
-      "precio": 18,
-      "categoria": "equipo",
-      "tipo": "equipo",
-      "efecto": "+3 CAR al orco que lo lleve",
+      "name": "Manto de jefe",
+      "price_gold": 18,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "epico",
       "stat": "CAR",
-      "bono": 3,
-      "moneda": "oro"
+      "desc": "+3 CAR al orco que lo lleve"
+    },
+    "hacha_tosca": {
+      "name": "Hacha tosca",
+      "price_gold": 4,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "comun",
+      "stat": "FUE",
+      "desc": "+1 FUE al orco que la lleve"
+    },
+    "amuleto_hueso": {
+      "name": "Amuleto de hueso",
+      "price_gold": 4,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "comun",
+      "stat": "INT",
+      "desc": "+1 INT al orco que lo lleve"
+    },
+    "botas_cuero": {
+      "name": "Botas de cuero",
+      "price_gold": 4,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "comun",
+      "stat": "AGI",
+      "desc": "+1 AGI al orco que las lleve"
+    },
+    "collar_dientes": {
+      "name": "Collar de dientes",
+      "price_gold": 4,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "comun",
+      "stat": "CAR",
+      "desc": "+1 CAR al orco que lo lleve"
+    },
+    "colmillo_roto": {
+      "name": "Colmillo roto",
+      "price_gold": 4,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "comun",
+      "stat": "SUE",
+      "desc": "+1 SUE al orco que lo lleve (más botín al derrotar enemigos)"
+    },
+    "guantes_remendados": {
+      "name": "Guantes remendados",
+      "price_gold": 4,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "comun",
+      "stat": "EFI",
+      "desc": "+1 Eficiencia al orco que los lleve (+2% de producción en cualquier sala)"
+    },
+    "hacha_reforzada": {
+      "name": "Hacha reforzada",
+      "price_gold": 12,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "raro",
+      "stat": "FUE",
+      "desc": "+2 FUE y +25 de vida máxima mientras la lleve puesta"
+    },
+    "cetro_cristal": {
+      "name": "Cetro de cristal",
+      "price_gold": 12,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "raro",
+      "stat": "INT",
+      "desc": "+2 INT y +10 de felicidad al orco que lo lleve"
+    },
+    "botas_sombra": {
+      "name": "Botas de sombra",
+      "price_gold": 12,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "raro",
+      "stat": "AGI",
+      "desc": "+2 AGI y +10 de felicidad al orco que las lleve"
+    },
+    "manto_piel": {
+      "name": "Manto de piel",
+      "price_gold": 12,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "raro",
+      "stat": "CAR",
+      "desc": "+2 CAR y +25 de vida máxima mientras lo lleve puesto"
+    },
+    "hacha_ancestral": {
+      "name": "Hacha ancestral",
+      "price_gold": 42,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "legendario",
+      "stat": "FUE",
+      "desc": "+4 FUE al orco que la lleve"
+    },
+    "cetro_vacio": {
+      "name": "Cetro del vacío",
+      "price_gold": 42,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "legendario",
+      "stat": "INT",
+      "desc": "+4 INT al orco que lo lleve"
+    },
+    "botas_tormenta": {
+      "name": "Botas de tormenta",
+      "price_gold": 42,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "legendario",
+      "stat": "AGI",
+      "desc": "+4 AGI al orco que las lleve"
+    },
+    "corona_jefe": {
+      "name": "Corona del jefe",
+      "price_gold": 42,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "legendario",
+      "stat": "CAR",
+      "desc": "+4 CAR al orco que la lleve"
+    },
+    "guantes_titan": {
+      "name": "Guantes de titán",
+      "price_gold": 42,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "legendario",
+      "stat": "EFI",
+      "desc": "+4 Eficiencia al orco que los lleve (+8% de producción en cualquier sala)"
+    },
+    "colmillo_dragon": {
+      "name": "Colmillo de dragón",
+      "price_gold": 42,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "legendario",
+      "stat": "SUE",
+      "desc": "+4 SUE al orco que lo lleve (más botín al derrotar enemigos)"
+    },
+    "hacha_montana": {
+      "name": "Hacha de la montaña",
+      "price_gold": 95,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "mitico",
+      "stat": "FUE",
+      "desc": "+5 FUE y +40 de vida máxima mientras la lleve puesta"
+    },
+    "cetro_estrella": {
+      "name": "Cetro de estrella",
+      "price_gold": 95,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "mitico",
+      "stat": "INT",
+      "desc": "+5 INT y +15 de felicidad al orco que lo lleve"
+    },
+    "botas_vacio": {
+      "name": "Botas del vacío",
+      "price_gold": 95,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "mitico",
+      "stat": "AGI",
+      "desc": "+5 AGI y +15 de felicidad al orco que las lleve"
+    },
+    "manto_rey": {
+      "name": "Manto del rey orco",
+      "price_gold": 95,
+      "kind": "equipo",
+      "category": "equipo",
+      "rarity": "mitico",
+      "stat": "CAR",
+      "desc": "+5 CAR y +40 de vida máxima mientras lo lleve puesto"
     },
     "pocion_salud": {
-      "precio": 2,
-      "categoria": "consumibles",
-      "tipo": "pocion",
-      "efecto": "+50 de salud a un orco (desde su ficha). Revive a un orco caído con el 15% de vida",
-      "moneda": "oro"
+      "name": "Poción de salud",
+      "price_gold": 2,
+      "kind": "pocion",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "+50 de salud a un orco (desde su ficha). Revive a un orco caído con el 15% de vida"
     },
     "pocion_mayor": {
-      "precio": 4,
-      "categoria": "consumibles",
-      "tipo": "consumible",
-      "efecto": "+120 de salud y +20 de felicidad a un orco (desde su ficha). Revive a un caído con el 30% de vida",
-      "moneda": "oro"
+      "name": "Poción mayor",
+      "price_gold": 4,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "+120 de salud y +20 de felicidad a un orco (desde su ficha). Revive a un caído con el 30% de vida"
+    },
+    "pocion_vigor": {
+      "name": "Poción de vigor",
+      "price_gold": 3,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "Un orco pierde 50 de cansancio y 30 de sueño (desde su ficha)"
+    },
+    "pocion_alegria": {
+      "name": "Poción de alegría",
+      "price_gold": 3,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "+30 de felicidad a un orco (desde su ficha)"
+    },
+    "pocion_produccion": {
+      "name": "Poción de producción",
+      "price_gold": 5,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "+20% de producción de todas las salas durante 30 min (se usa desde la tienda)"
+    },
+    "elixir_guardia": {
+      "name": "Elixir de guardia",
+      "price_gold": 5,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "Los defensores hacen +25% de daño a los enemigos durante 30 min (se usa desde la tienda)"
     },
     "festin_tribu": {
-      "precio": 8,
-      "categoria": "consumibles",
-      "tipo": "consumible",
-      "efecto": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos",
-      "moneda": "oro",
-      "precio_formula": "4 + ceil(orcos/8) oro (5 con 6 orcos)"
+      "name": "Festín de la tribu",
+      "price_gold": 8,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos"
     },
     "kit_reparacion": {
-      "precio": 10,
-      "categoria": "consumibles",
-      "tipo": "consumible",
-      "efecto": "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)",
-      "moneda": "oro"
+      "name": "Kit de reparación",
+      "price_gold": 10,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)"
     },
     "antena_imant": {
-      "precio": 15,
-      "categoria": "consumibles",
-      "tipo": "consumible",
-      "efecto": "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)",
-      "moneda": "oro"
+      "name": "Antena imán",
+      "price_gold": 15,
+      "kind": "consumible",
+      "category": "consumibles",
+      "rarity": null,
+      "stat": null,
+      "desc": "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)"
     },
     "caja_comida": {
-      "precio": 3,
-      "categoria": "recursos",
-      "tipo": "recurso",
-      "efecto": "+50 de comida al instante",
-      "moneda": "oro"
+      "name": "Caja de comida",
+      "price_gold": 3,
+      "kind": "recurso",
+      "category": "recursos",
+      "rarity": null,
+      "stat": null,
+      "desc": "+50 de comida al instante"
     },
     "caja_agua": {
-      "precio": 3,
-      "categoria": "recursos",
-      "tipo": "recurso",
-      "efecto": "+50 de agua al instante",
-      "moneda": "oro"
+      "name": "Caja de agua",
+      "price_gold": 3,
+      "kind": "recurso",
+      "category": "recursos",
+      "rarity": null,
+      "stat": null,
+      "desc": "+50 de agua al instante"
     },
     "caja_energia": {
-      "precio": 3,
-      "categoria": "recursos",
-      "tipo": "recurso",
-      "efecto": "+50 de energía al instante",
-      "moneda": "oro"
+      "name": "Batería de energía",
+      "price_gold": 3,
+      "kind": "recurso",
+      "category": "recursos",
+      "rarity": null,
+      "stat": null,
+      "desc": "+50 de energía al instante"
     },
     "caja_minerales": {
-      "precio": 4,
-      "categoria": "recursos",
-      "tipo": "recurso",
-      "efecto": "+25 minerales al instante (para la forja)",
-      "moneda": "oro"
+      "name": "Saco de minerales",
+      "price_gold": 4,
+      "kind": "recurso",
+      "category": "recursos",
+      "rarity": null,
+      "stat": null,
+      "desc": "+25 minerales al instante (para la forja)"
     },
     "banquete": {
-      "precio": 6,
-      "categoria": "recursos",
-      "tipo": "recurso",
-      "efecto": "+120 de comida al instante",
-      "moneda": "oro"
+      "name": "Banquete de hongos",
+      "price_gold": 6,
+      "kind": "recurso",
+      "category": "recursos",
+      "rarity": null,
+      "stat": null,
+      "desc": "+120 de comida al instante"
     },
     "barril_agua": {
-      "precio": 6,
-      "categoria": "recursos",
-      "tipo": "recurso",
-      "efecto": "+120 de agua al instante",
-      "moneda": "oro"
+      "name": "Barril de agua",
+      "price_gold": 6,
+      "kind": "recurso",
+      "category": "recursos",
+      "rarity": null,
+      "stat": null,
+      "desc": "+120 de agua al instante"
     },
     "caja_recursos": {
-      "precio": 8,
-      "categoria": "cajas",
-      "tipo": "sorpresa",
-      "efecto": "+80 de comida, +80 de agua y +40 de energía al instante",
-      "moneda": "oro"
+      "name": "Caja de provisiones",
+      "price_gold": 8,
+      "kind": "sorpresa",
+      "category": "cajas",
+      "rarity": null,
+      "stat": null,
+      "desc": "+80 de comida, +80 de agua y +40 de energía al instante"
     },
     "caja_sorpresa": {
-      "precio": 18,
-      "categoria": "cajas",
-      "tipo": "sorpresa",
-      "efecto": "30% equipo +3 · 25% 100-250 de hierro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes. Valor esperado ~11 de oro en ítems + ~44 de hierro: por debajo del precio, comprar directo sale mejor",
-      "moneda": "oro"
+      "name": "Caja sorpresa",
+      "price_gold": 18,
+      "kind": "sorpresa",
+      "category": "cajas",
+      "rarity": null,
+      "stat": null,
+      "desc": "30% equipo +3 · 25% 100-250 de hierro · 20% equipo +2 · 15% 3 pociones mayores · 10% recursos grandes. Valor esperado ~11 de oro en ítems + ~44 de hierro: por debajo del precio, comprar directo sale mejor"
     },
     "cofre_guerra": {
-      "precio": 35,
-      "categoria": "cajas",
-      "tipo": "sorpresa",
-      "efecto": "Un equipo +3 al azar, una poción mayor y 50–150 de hierro. Valor esperado ~22 de oro en ítems + ~100 de hierro: por debajo del precio, comprar directo sale mejor",
-      "moneda": "oro"
+      "name": "Cofre de guerra",
+      "price_gold": 35,
+      "kind": "sorpresa",
+      "category": "cajas",
+      "rarity": null,
+      "stat": null,
+      "desc": "Un equipo +3 al azar, una poción mayor y 50–150 de hierro. Valor esperado ~22 de oro en ítems + ~100 de hierro: por debajo del precio, comprar directo sale mejor"
     },
     "antorchas_eternas": {
-      "precio": 18,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)",
-      "max_compras": 3,
-      "moneda": "oro"
+      "name": "Antorchas eternas",
+      "price_gold": 18,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: +5 de felicidad objetivo para toda la tribu (máx. 3)"
     },
     "estandarte_clan": {
-      "precio": 28,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: +5% de producción de hierro (forja y taller) (máx. 2)",
-      "max_compras": 2,
-      "moneda": "oro"
+      "name": "Estandarte del clan",
+      "price_gold": 28,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: +5% de producción de hierro (forja y taller) (máx. 2)"
     },
     "cristales_luz": {
-      "precio": 22,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: −10% de consumo de energía de las salas (máx. 2)",
-      "max_compras": 2,
-      "moneda": "oro"
+      "name": "Cristales de luz",
+      "price_gold": 22,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: −10% de consumo de energía de las salas (máx. 2)"
     },
     "decoracion_cueva": {
-      "precio": 40,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: +3 de felicidad objetivo para toda la tribu (máx. 8, precio creciente)",
-      "max_compras": 8,
-      "precio_creciente_x_por_compra": 1.45,
-      "moneda": "oro"
+      "name": "Decoración de la cueva",
+      "price_gold": 40,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: +3 de felicidad objetivo para toda la tribu (máx. 8, precio creciente)"
     },
     "almacen_reforzado": {
-      "precio": 60,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: +100 de almacenamiento de cada recurso (máx. 5, precio creciente)",
-      "max_compras": 5,
-      "precio_creciente_x_por_compra": 1.7,
-      "moneda": "oro"
+      "name": "Almacén reforzado",
+      "price_gold": 60,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: +100 de almacenamiento de cada recurso (máx. 5, precio creciente)"
     },
     "sala_trofeos": {
-      "precio": 75,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: +2% de producción de hierro (forja y taller) (máx. 5, precio creciente)",
-      "max_compras": 5,
-      "precio_creciente_x_por_compra": 1.8,
-      "moneda": "oro"
+      "name": "Sala de trofeos",
+      "price_gold": 75,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: +2% de producción de hierro (forja y taller) (máx. 5, precio creciente)"
     },
     "corazon_montana": {
-      "precio": 180,
-      "categoria": "mejoras",
-      "tipo": "mejora",
-      "efecto": "Permanente: +10% de producción de todas las salas (máx. 3, precio creciente)",
-      "max_compras": 3,
-      "precio_creciente_x_por_compra": 2.2,
-      "moneda": "oro"
+      "name": "Corazón de la montaña",
+      "price_gold": 180,
+      "kind": "mejora",
+      "category": "mejoras",
+      "rarity": null,
+      "stat": null,
+      "desc": "Permanente: +10% de producción de todas las salas (máx. 3, precio creciente)"
     }
   },
   "market_sell": {
@@ -479,149 +795,344 @@
   "empty_room_energy_use": 0,
   "enemies": {
     "incendio": {
-      "hp": 63,
-      "ataque_dps": 0.54,
-      "botin_base": 45,
-      "plazo_s": 60,
-      "min_salas": 0,
-      "min_orcos": 4,
-      "peso": 3
-    },
-    "aranas": {
-      "hp": 81,
-      "ataque_dps": 0.81,
-      "botin_base": 65,
-      "plazo_s": 75,
-      "min_salas": 0,
-      "min_orcos": 4,
-      "peso": 3
-    },
-    "rata": {
-      "hp": 58,
-      "ataque_dps": 0.63,
-      "botin_base": 55,
-      "plazo_s": 75,
-      "min_salas": 0,
-      "min_orcos": 4,
-      "peso": 4
-    },
-    "goblin": {
-      "hp": 127,
-      "ataque_dps": 1.17,
-      "botin_base": 120,
-      "plazo_s": 90,
-      "min_salas": 6,
-      "min_orcos": 8,
-      "peso": 3
-    },
-    "murcielago": {
-      "hp": 98,
-      "ataque_dps": 0.99,
-      "botin_base": 110,
-      "plazo_s": 80,
-      "min_salas": 8,
-      "min_orcos": 8,
-      "peso": 2
-    },
-    "troll": {
-      "hp": 299,
-      "ataque_dps": 2.07,
-      "botin_base": 320,
-      "plazo_s": 120,
-      "min_salas": 10,
-      "min_orcos": 12,
-      "peso": 1
-    },
-    "scale": "1 + 0.10*salas + 0.06*orcos + 0.05*nivel_orco_max; hp=base*scale; ataque=base*(1.2+0.45*scale); botin=base*(0.85+0.3*scale)+2*SUE_defensores+0..20",
-    "orc_damage_per_hit": {
-      "hacha": "4 + 1.3*FUE",
-      "magia": "3 + 1.2*INT",
-      "patada": "3 + 1.1*AGI",
-      "grito": "2 + 1.0*CAR",
-      "puno": "2 + 0.8*FUE",
-      "hit_interval_sec": 0.9
-    },
-    "arrival": "entra caminando y baja/sube por las escaleras hasta la sala; el combate y el plazo empiezan al llegar",
-    "hits": "golpea a un defensor cada ~1.2s (rota), dano flotante sobre el orco y barra de vida de cada defensor; dano total/s = attack",
-    "balance_note": "2026-12-21: ataque base +50% y escala mas dura (con defensores 8-16s e hiere); dano a sala sin defensores x0.8 con tope 40% vida max por incidente (un incidente ignorado no arruina)",
-    "levels": {
-      "1": {
-        "hp_mult": 1,
-        "ataque_mult": 1,
-        "botin_mult": 1,
-        "plazo_mult": 1,
-        "tope_sala_frac": 0.4,
-        "area_frac": 0
-      },
-      "2": {
-        "hp_mult": 2,
-        "ataque_mult": 1.6,
-        "botin_mult": 2,
-        "plazo_mult": 1.25,
-        "tope_sala_frac": 0.4,
-        "area_frac": 0,
-        "desbloqueo": "7+ salas u 10+ orcos",
-        "prob_max": 0.45
-      },
-      "3": {
-        "hp_mult": 4,
-        "ataque_mult": 2.5,
-        "botin_mult": 4,
-        "plazo_mult": 1.75,
-        "tope_sala_frac": 0.7,
-        "tope_vecina_frac": 0.4,
-        "area_frac": 0.5,
-        "desbloqueo": "12+ salas y 16+ orcos",
-        "prob_max": 0.18,
-        "area": "sala objetivo y vecinas (izq/der/arriba/abajo); defensores vecinos tambien golpean al jefe"
-      },
-      "probabilidad": "poder = salas + 0.5*orcos + 1.5*nivel_jugador; p2 = min(0.45, max(0.08, (poder-10)/60)) si 7+ salas u 10+ orcos; p3 = min(0.18, max(0.03, (poder-28)/120)) si 12+ salas y 16+ orcos",
-      "especial_cada_golpes": 4
-    },
-    "attacks": {
-      "incendio": {
-        "1": "Quemadura: golpe + 30% extra en 3s (DoT)",
-        "2": "Llamarada: todos los defensores al 45%",
-        "3": "Infierno: defensores sala+vecinas al 40%, area a salas x2"
-      },
-      "aranas": {
-        "1": "Mordida: golpe normal",
-        "2": "Veneno: golpe + 50% extra en 4s (DoT)",
-        "3": "Red: inmoviliza un defensor 4s + area"
-      },
-      "rata": {
-        "1": "Mordida rapida: 2x55%",
-        "2": "Embestida: 180% + aturde 1.5s",
-        "3": "Jauria: todos los defensores al 35% + area"
-      },
-      "goblin": {
-        "1": "Punalada: 25% critico x2",
-        "2": "Robo: roba como máximo 3 de oro en todo el incidente, recuperable entero al vencerlo (v0.134)",
-        "3": "Bomba: defensores al 50%, sala objetivo 150% del area"
-      },
-      "murcielago": {
-        "1": "Chillido: golpe + aturde 0.9s",
-        "2": "Drenaje: se cura el dano hecho",
-        "3": "Enjambre: vecinas al 75%, se cura mitad del dano"
-      },
-      "troll": {
-        "1": "Garrotazo: 130%",
-        "2": "Golpe sismico: aturde 2s + sala 30%",
-        "3": "Terremoto: defensores 50%, salas objetivo+vecinas 100% del area"
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Quemadura",
+            "en": "Burn"
+          },
+          "desc": {
+            "es": "Golpe + quemadura: 30% del golpe extra en 3 s sobre un defensor.",
+            "en": "Hit + burn: extra 30% of the hit over 3 s on one defender."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Llamarada",
+            "en": "Flare-up"
+          },
+          "desc": {
+            "es": "Hiere a TODOS los defensores de la sala al 45% del golpe.",
+            "en": "Hits ALL defenders in the room at 45% of the hit."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Infierno",
+            "en": "Inferno"
+          },
+          "desc": {
+            "es": "Todos los defensores de la sala y vecinas al 40% y daño a salas vecinas doble en ese golpe.",
+            "en": "All defenders in the room and neighbors at 40%, double room area damage on that hit."
+          }
+        }
       }
     },
-    "simulacion": {
-      "escenarios": "temprana 5 salas/8 orcos/nvJug3/FUE5; media 10/20/8/FUE9; avanzada 19/61/26/FUE15; 4 defensores con hacha, contra JEFE +8 vecinos",
-      "avanzada_troll": {
-        "nv1": "hp 2335, muerte 22s, dano/def 55, botin 1022",
-        "nv2": "hp 4670, muerte 45s, dano/def 175, botin 2044",
-        "nv3_jefe": "hp 9341, muerte 30s con vecinos, dano/def 182, botin 4087"
-      },
-      "media_goblin": {
-        "nv1": "hp 483, muerte 7s, dano/def 6, botin 239",
-        "nv2": "hp 965, muerte 14s, dano/def 19, botin 478"
-      },
-      "tabla_completa": "/docs seccion Enemigos (calculada desde ENEMIES/ENEMY_LEVELS)"
+    "aranas": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Mordida",
+            "en": "Bite"
+          },
+          "desc": {
+            "es": "Golpe normal a un defensor.",
+            "en": "Normal hit on one defender."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Veneno",
+            "en": "Venom"
+          },
+          "desc": {
+            "es": "Golpe + veneno: 50% del golpe extra en 4 s sobre un defensor.",
+            "en": "Hit + venom: extra 50% of the hit over 4 s on one defender."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Red",
+            "en": "Web"
+          },
+          "desc": {
+            "es": "Inmoviliza a un defensor 4 s (no golpea) además del área de jefe.",
+            "en": "Immobilizes one defender for 4 s (cannot hit), on top of the boss area."
+          }
+        }
+      }
+    },
+    "rata": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Mordida rápida",
+            "en": "Quick bite"
+          },
+          "desc": {
+            "es": "Dos mordidas seguidas al 55% del golpe sobre el mismo defensor.",
+            "en": "Two quick bites at 55% of the hit on the same defender."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Embestida",
+            "en": "Charge"
+          },
+          "desc": {
+            "es": "Golpe al 180% y aturde al defensor 1,5 s.",
+            "en": "180% hit and stuns the defender for 1.5 s."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Jauría",
+            "en": "Pack"
+          },
+          "desc": {
+            "es": "Toda la jauría muerde: todos los defensores de la sala al 35%, además del área de jefe.",
+            "en": "The whole pack bites: all defenders in the room at 35%, on top of the boss area."
+          }
+        }
+      }
+    },
+    "goblin": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Puñalada",
+            "en": "Stab"
+          },
+          "desc": {
+            "es": "Golpe con 25% de crítico x2.",
+            "en": "Hit with 25% chance to crit x2."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Robo",
+            "en": "Steal"
+          },
+          "desc": {
+            "es": "Golpe y roba como máximo 3 de oro en todo el incidente; se recupera entero al vencerlo.",
+            "en": "Hit and steals at most 3 gold in the whole incident; fully recovered when you defeat it."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Bomba",
+            "en": "Bomb"
+          },
+          "desc": {
+            "es": "Explosión: todos los defensores de la sala al 50% y daño a la sala objetivo al 150% del área.",
+            "en": "Explosion: all defenders in the room at 50% and target-room damage at 150% of the area hit."
+          }
+        }
+      }
+    },
+    "saqueador": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Hachazo",
+            "en": "Axe chop"
+          },
+          "desc": {
+            "es": "Golpe con 25% de crítico x2.",
+            "en": "Hit with 25% chance to crit x2."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Robo",
+            "en": "Steal"
+          },
+          "desc": {
+            "es": "Golpe y roba como máximo 3 de oro en todo el incidente; se recupera entero al vencerlo.",
+            "en": "Hit and steals at most 3 gold in the whole incident; fully recovered when you defeat it."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Saqueo total",
+            "en": "Full plunder"
+          },
+          "desc": {
+            "es": "Todos los defensores de la sala al 50% y daño a la sala objetivo al 150% del área.",
+            "en": "All defenders in the room at 50% and target-room damage at 150% of the area hit."
+          }
+        }
+      }
+    },
+    "murcielago": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Chillido",
+            "en": "Screech"
+          },
+          "desc": {
+            "es": "Golpe y aturde al defensor 0,9 s.",
+            "en": "Hit and stuns the defender for 0.9 s."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Drenaje",
+            "en": "Drain"
+          },
+          "desc": {
+            "es": "Golpe y se cura el daño hecho.",
+            "en": "Hit and heals itself for the damage dealt."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Enjambre",
+            "en": "Swarm"
+          },
+          "desc": {
+            "es": "El enjambre ataca las vecinas al 75% del golpe (en vez de 50%) y se cura la mitad del daño total.",
+            "en": "The swarm hits neighbors at 75% of the hit (instead of 50%) and heals half the total damage."
+          }
+        }
+      }
+    },
+    "troll": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Garrotazo",
+            "en": "Club smash"
+          },
+          "desc": {
+            "es": "Golpe pesado al 130% a un defensor.",
+            "en": "Heavy 130% hit on one defender."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Golpe sísmico",
+            "en": "Seismic slam"
+          },
+          "desc": {
+            "es": "Golpe, aturde al defensor 2 s y daña la sala al 30% del golpe.",
+            "en": "Hit, stuns the defender 2 s and damages the room at 30% of the hit."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Terremoto",
+            "en": "Earthquake"
+          },
+          "desc": {
+            "es": "Todos los defensores de la sala al 50% y daño a sala objetivo y vecinas al 100% del área.",
+            "en": "All defenders in the room at 50% and target + neighbor room damage at 100% of the area hit."
+          }
+        }
+      }
+    },
+    "escorpion": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Pinzazo",
+            "en": "Pincer snap"
+          },
+          "desc": {
+            "es": "La pinza agarra a un defensor: golpe al 120% y lo aturde 0,7 s.",
+            "en": "The pincer grabs one defender: 120% hit and stuns them for 0.7 s."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Aguijón venenoso",
+            "en": "Venom sting"
+          },
+          "desc": {
+            "es": "Golpe + veneno de cristal: 60% del golpe extra en 4 s sobre un defensor.",
+            "en": "Hit + crystal venom: extra 60% of the hit over 4 s on one defender."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Cola de cristal",
+            "en": "Crystal tail"
+          },
+          "desc": {
+            "es": "La cola barre la sala: todos los defensores al 35% y veneno del 30% en 3 s, además del área de jefe.",
+            "en": "The tail sweeps the room: all defenders at 35% plus 30% venom over 3 s, on top of the boss area."
+          }
+        }
+      }
+    },
+    "babosa": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Escupitajo ácido",
+            "en": "Acid spit"
+          },
+          "desc": {
+            "es": "Golpe a un defensor y el ácido corroe la sala al 20% del golpe.",
+            "en": "Hit on one defender and the acid corrodes the room at 20% of the hit."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Charco ácido",
+            "en": "Acid pool"
+          },
+          "desc": {
+            "es": "Todos los defensores de la sala al 35% y daño a la sala al 30% del golpe.",
+            "en": "All defenders in the room at 35% and room damage at 30% of the hit."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Lluvia ácida",
+            "en": "Acid rain"
+          },
+          "desc": {
+            "es": "Defensores de la sala y vecinas al 35% y el área de jefe corroe al 150%.",
+            "en": "Defenders in the room and neighbors at 35%, boss area corrodes at 150%."
+          }
+        }
+      }
+    },
+    "espectro": {
+      "attacks_by_level": {
+        "1": {
+          "name": {
+            "es": "Toque helado",
+            "en": "Chilling touch"
+          },
+          "desc": {
+            "es": "Golpe y el frío espectral aturde al defensor 1,2 s.",
+            "en": "Hit and the spectral chill stuns the defender for 1.2 s."
+          }
+        },
+        "2": {
+          "name": {
+            "es": "Drenaje de alma",
+            "en": "Soul drain"
+          },
+          "desc": {
+            "es": "Golpe al 130% y se cura todo el daño hecho.",
+            "en": "130% hit and heals itself for all the damage dealt."
+          }
+        },
+        "3": {
+          "name": {
+            "es": "Grito espectral",
+            "en": "Spectral scream"
+          },
+          "desc": {
+            "es": "Todos los defensores de la sala al 40% y aturdidos 0,8 s, además del área de jefe.",
+            "en": "All defenders in the room at 40% and stunned for 0.8 s, on top of the boss area."
+          }
+        }
+      }
     }
   },
   "missions": {
@@ -1468,9 +1979,8 @@
   },
   "grid": {
     "cols": 7,
-    "rows": 3,
-    "cells": 21,
-    "migration_from_24": "columna lateral (indices 7,15,23 en vista de 8) eliminada; salas reubicadas en celdas libres o reembolso del 100% de lo invertido"
+    "rows": 30,
+    "cells": 210
   },
   "build_list_order_first": [
     "taller",
@@ -1492,6 +2002,16 @@
     "forja",
     "biblioteca",
     "enfermeria",
+    "estar",
+    "torre",
+    "armeria",
+    "invernadero",
+    "laboratorio",
+    "tesoreria",
+    "guarderia",
+    "templo",
+    "prision",
+    "cerveceria",
     "almacen",
     "fundicion"
   ],
@@ -2330,15 +2850,15 @@
         "mejora_al_siguiente_oro": 10,
         "oro_invertido_acumulado": 30,
         "tope_diario_oro": 3,
-        "produccion_base_oro_dia": 3.0,
-        "produccion_orco_mejorado_oro_dia": 3.0,
-        "dias_recuperar_oro_compra_base": 10.0,
-        "dias_recuperar_oro_compra_mejorado": 10.0,
-        "dias_recuperar_todo_el_oro_invertido_base": 10.0,
+        "produccion_base_oro_dia": 3,
+        "produccion_orco_mejorado_oro_dia": 3,
+        "dias_recuperar_oro_compra_base": 10,
+        "dias_recuperar_oro_compra_mejorado": 10,
+        "dias_recuperar_todo_el_oro_invertido_base": 10,
         "insumos_dia_base": {
           "hierro": 450,
           "minerales": 225,
-          "agua": 150.0
+          "agua": 150
         }
       },
       {
@@ -2382,7 +2902,7 @@
         "oro_invertido_acumulado": 80,
         "tope_diario_oro": 9,
         "produccion_base_oro_dia": 8.322,
-        "produccion_orco_mejorado_oro_dia": 9.0,
+        "produccion_orco_mejorado_oro_dia": 9,
         "dias_recuperar_oro_compra_base": 3.61,
         "dias_recuperar_oro_compra_mejorado": 3.33,
         "dias_recuperar_todo_el_oro_invertido_base": 9.61,
@@ -2399,7 +2919,7 @@
         "oro_invertido_acumulado": 120,
         "tope_diario_oro": 12,
         "produccion_base_oro_dia": 11.65,
-        "produccion_orco_mejorado_oro_dia": 12.0,
+        "produccion_orco_mejorado_oro_dia": 12,
         "dias_recuperar_oro_compra_base": 2.58,
         "dias_recuperar_oro_compra_mejorado": 2.5,
         "dias_recuperar_todo_el_oro_invertido_base": 10.3,
@@ -2577,7 +3097,7 @@
       },
       "maximo_finito_sin_incidentes": 317,
       "horas_activas_L15": 8.6,
-      "horas_sin_incidentes_L15": 22.0,
+      "horas_sin_incidentes_L15": 22,
       "nivel_ya_alcanzado_no_baja": true
     },
     "a1_liquidez_v5": {
@@ -2765,7 +3285,7 @@
     },
     "energia": {
       "refugio_completo_genera_min": 37.3,
-      "refugio_completo_consume_min": 25.0,
+      "refugio_completo_consume_min": 25,
       "neto_min": 12.3,
       "degradacion_por_prioridad": true,
       "salvamento_emergencia": {
@@ -2789,14 +3309,14 @@
         20.4,
         18.2,
         19.9,
-        12.0
+        12
       ],
       "media_horas_activas": 17.6
     },
     "fundicion_nivel_1": {
-      "oro_dia_al_tope": 3.0,
+      "oro_dia_al_tope": 3,
       "oro_dia_sesiones_2h": 0.88,
-      "payback_dias_al_tope": 10.0,
+      "payback_dias_al_tope": 10,
       "payback_dias_sesiones_reales": 33.9
     },
     "misiones_horas_equivalentes": {
@@ -3236,7 +3756,7 @@
     "fondos_sala": 25,
     "coste_construir_crecimiento": 1.045,
     "mineral_por_piso": 0.25,
-    "tesoreria_oro_por_min_nivel": 5e-06,
+    "tesoreria_oro_por_min_nivel": 0.000005,
     "tesoreria_oro_tope_dia": 1,
     "patrulla_botin_prob": 0.02,
     "patrulla_botin_rango": [
@@ -3273,7 +3793,10 @@
     "cupo_oro_inmediato_dia": "15/dia compartido entre oro ganado y comercio (wash-trading cerrado)",
     "armeria_tope_dia": 3,
     "laboratorio_tope_dia": 4,
-    "laboratorio_insumos": {"minerales": 30, "comida": 40},
+    "laboratorio_insumos": {
+      "minerales": 30,
+      "comida": 40
+    },
     "botin_sue": "+1 hierro por punto de SUE de los atacantes, tope 25 por enemigo",
     "expediciones": "tier1 45 hierro/15 minerales/25 comida 30min; tier2 260/90/80 120min; tier3 900/330/200 360min; max 2 simultaneas y 6 salidas/dia",
     "espectro_botin_hierro": 190,
@@ -3283,5 +3806,167 @@
     "banco_v2": "bajo EIP-170, rescue solo wallets de rol, pendingEth fuera de liquidez, refId de gasto unico, sin desplegar; plan en contracts/BANK-V2-MIGRATION.md",
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
+  },
+  "version": "0.311",
+  "generated_from": "client/src/game/engine.ts (build-constants.ts)",
+  "room_count": 24,
+  "enemy_count": 10,
+  "shop_count": 57,
+  "storage_per_level": 50,
+  "max_workers_per_room": 4,
+  "market_base": {
+    "comida": 0.6,
+    "agua": 0.6,
+    "energia": 0.5,
+    "minerales": 1.5
+  },
+  "expedition": {
+    "tiers": [
+      {
+        "tier": 1,
+        "minutes": 30,
+        "iron": 45,
+        "minerals": 15,
+        "food": 25,
+        "injuryChance": 0.08
+      },
+      {
+        "tier": 2,
+        "minutes": 120,
+        "iron": 260,
+        "minerals": 90,
+        "food": 80,
+        "injuryChance": 0.16
+      },
+      {
+        "tier": 3,
+        "minutes": 360,
+        "iron": 900,
+        "minerals": 330,
+        "food": 200,
+        "injuryChance": 0.28
+      }
+    ],
+    "gates": {
+      "1": {
+        "playerLevel": 1,
+        "orcLevel": 1,
+        "room": null,
+        "xpCap": 30
+      },
+      "2": {
+        "playerLevel": 5,
+        "orcLevel": 3,
+        "room": "torre",
+        "xpCap": 60
+      },
+      "3": {
+        "playerLevel": 10,
+        "orcLevel": 6,
+        "room": "armeria",
+        "xpCap": 90
+      }
+    },
+    "daily_cap": 6,
+    "max_simultaneous": 2,
+    "food_per_orc": {
+      "1": 20,
+      "2": 50,
+      "3": 120
+    },
+    "power_mult_cap": 1.5
+  },
+  "prison": {
+    "capture_daily_cap": 6,
+    "sell_daily_cap": 4
+  },
+  "armory": {
+    "craft_min": {
+      "1": 45,
+      "2": 38,
+      "3": 30,
+      "4": 24,
+      "5": 20
+    },
+    "daily_cap": 3
+  },
+  "lab": {
+    "potion_min": {
+      "1": 90,
+      "2": 75,
+      "3": 60,
+      "4": 50,
+      "5": 40
+    },
+    "daily_cap": 4,
+    "input": {
+      "minerales": 30,
+      "comida": 40
+    }
+  },
+  "fundicion": {
+    "player_level": 15,
+    "orc_level": 6,
+    "skills_needed": 3,
+    "skill_min": 5,
+    "daily_cap_gold": {
+      "1": 3,
+      "2": 4.5,
+      "3": 6.5,
+      "4": 9,
+      "5": 12
+    },
+    "claim_min_gold": 1,
+    "iron_per_gold": 150,
+    "minerals_per_gold": 75,
+    "water_per_gold": 50,
+    "gold_build_cost": 30,
+    "gold_upgrade_cost": {
+      "1": 10,
+      "2": 15,
+      "3": 25,
+      "4": 40
+    }
+  },
+  "trade_sync_server": {
+    "migration_cutoff_utc": "2026-12-22T22:00:00Z",
+    "migration_max_items": 60,
+    "migration_max_value": 500,
+    "migration_declared_epic_legendary_mythic": 0,
+    "migration_consumes_daily_cap": true,
+    "daily_max_items": 10,
+    "daily_max_value": 110,
+    "daily_max_per_item": 4,
+    "daily_epic_max": 1,
+    "daily_epic_min_progress_gold": 25,
+    "daily_legendary_max": 1,
+    "daily_legendary_min_progress_gold": 100,
+    "daily_mythic_max": 0,
+    "min_progress_gold": 5,
+    "min_account_age_hours": 24,
+    "progress_bypass_age_gold": 20,
+    "lifetime_value_cap_formula": "110 + 4*progress + 15*min(ageDays,30)",
+    "earned_trade_daily_cap_gold": 15
+  },
+  "actualizacion_0_311": {
+    "version": "0.311",
+    "anuncio_24h": {
+      "titulo": "v0.311 — Auditoría corregida",
+      "cuerpo": "Inventario verificable y comercio recuperable."
+    },
+    "auditoria": "run-5: críticos, altos y medios corregidos",
+    "sync_inventario": "solo cuentas con progreso verificable; migración pre-corte sin épico/legendario declarado, consume cupo diario, contadores monotónicos",
+    "comercio": "recuperable en todos los estados, una sola lectura del doc gold",
+    "start_credit": "reservado por burn intent; inventoryConsume falso cerrado",
+    "referidos": "fail-closed en importación legacy",
+    "poda": "doc único gold/social con poda horaria",
+    "expedicion": "tier2/3 con gate de nivel/sala/orco y XP con tope",
+    "prision": "cap diario de capturas y ventas",
+    "oro": "cifra unificada HUD/Banco/tienda",
+    "errores": "lenguaje claro, sin códigos técnicos",
+    "guardado": "reintento con backoff y aviso persistente",
+    "sql": "supabase-referrals.sql idempotente y re-pegable (drop constraint if exists)",
+    "bank_v2": "script/DeployBankV2.s.sol + recompilación limpia 21.966 B runtime; SIN DESPLEGAR",
+    "legacy_v5": "sin rutas nuevas en el juego; verificación/pausa on-chain pendiente del dueño"
   }
 }

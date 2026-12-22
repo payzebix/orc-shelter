@@ -31,7 +31,22 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # externo en /docs.js (la CSP script-src 'self' bloqueaba el
 # script inline anterior). El principal redespliega y sube a
 # GitHub.
-assert json.loads(version_json).get('version') == '0.301', f'version.json no es 0.301: {version_json}'
+# v0.311 (auditoría run-5): críticos/altos/medios corregidos.
+# RE-PEGAR supabase-referrals.sql entero en Supabase tras
+# desplegar (ahora idempotente: drop constraint if exists).
+assert json.loads(version_json).get('version') == '0.311', f'version.json no es 0.311: {version_json}'
+# Verificación previa (v0.311): web/api/*.js idénticos byte a
+# byte a api/*.js (la fuente), y assets referenciados existen.
+import hashlib, re as _re
+for _fn in ('referrals', 'gold', 'social', 'save'):
+    _src = open(os.path.expanduser(f'~/workspace/orc-shelter/api/{_fn}.js'), 'rb').read()
+    _web = open(os.path.expanduser(f'~/workspace/orc-shelter/web/api/{_fn}.js'), 'rb').read()
+    assert hashlib.sha256(_src).digest() == hashlib.sha256(_web).digest(), \
+        f'web/api/{_fn}.js difiere de api/{_fn}.js: regenera con bun build-web.ts'
+for _asset in sorted(set(_re.findall(r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[a-z]+\.webp)', html))):
+    assert os.path.exists(os.path.expanduser(f'~/workspace/orc-shelter/web/{_asset}')), \
+        f'asset referenciado ausente en web/: {_asset}'
+print('verificacion previa OK: api identicos, assets presentes')
 docs_js = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.js'), encoding='utf-8').read()
 assert 'currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts'
 # Backend de referidos: función serverless /api/referrals (fuente en
@@ -119,7 +134,7 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
         {'key': 'X-Content-Type-Options', 'value': 'nosniff'},
         {'key': 'Referrer-Policy', 'value': 'strict-origin-when-cross-origin'},
         {'key': 'X-Frame-Options', 'value': 'SAMEORIGIN'},
-        {'key': 'Content-Security-Policy', 'value': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https:; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"},
+        {'key': 'Content-Security-Policy', 'value': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://base-sepolia-rpc.publicnode.com https://base-sepolia.drpc.org https://sepolia.base.org; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"},
     ]}, {
     'source': '/',
     'headers': [

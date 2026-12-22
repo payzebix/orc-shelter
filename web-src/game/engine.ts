@@ -1573,6 +1573,10 @@ export interface GameState {
   clanName?: string;
   clanDefensePct?: number;
   prisoners?: number;
+  /** Cap diario de prisión (v0.311): capturas y ventas por día UTC. */
+  prisonerDay?: string;
+  prisonersCapturedToday?: number;
+  prisonersSoldToday?: number;
   labBoostUntil?: number;
   /** Elixir de guardia activo hasta este instante (+25% daño). */
   guardBoostUntil?: number;
@@ -4820,12 +4824,15 @@ export function tick(s: GameState, dt: number, now: number) {
       // Prisión (v0.256): solo captura saqueadores que entran
       // a robar (goblin u orco saqueador), no incendios,
       // arañas, ratas, murciélagos, trolls ni jefes de piso.
+      prisonerDayReset(s, now);
       if ((enemy === "goblin" || enemy === "saqueador") &&
           inc.floorBoss == null &&
           roomLevelOf(s, "prision") > 0 &&
+          (s.prisonersCapturedToday ?? 0) < PRISON_CAPTURE_DAILY_CAP &&
           (s.prisoners ?? 0) < prisonerCapacity(roomLevelOf(s, "prision")) &&
           Math.random() < prisonCaptureChance(roomLevelOf(s, "prision"))) {
         s.prisoners = (s.prisoners ?? 0) + 1;
+        s.prisonersCapturedToday = (s.prisonersCapturedToday ?? 0) + 1;
         logEvent(s, "¡Saqueador capturado! Está en la prisión: conviértelo en orco o véndelo por hierro.");
       }
       if (level >= 2) s.counters.elitesWon = (s.counters.elitesWon ?? 0) + 1;
@@ -5635,6 +5642,33 @@ export const EXPEDITION_TIERS = [
   { tier: 3, minutes: 360, iron: 900, minerals: 330, food: 200, injuryChance: 0.28 },
 ] as const;
 export const EXPEDITION_DAILY_CAP = 6;
+// Gate tier2/3 (v0.311, auditoría run-5 alto economía): sin
+// gate, un orco nivel 1 volvía del tier 3 con ~1.100 de
+// hierro y XP para saltar a nivel 5 de golpe. Ahora el tier
+// exige nivel de jugador, nivel mínimo de CADA orco y sala
+// de apoyo construida; la XP por expedición tiene tope.
+export const EXPEDITION_GATES: Record<number, {
+  playerLevel: number; orcLevel: number; room: RoomType | null;
+  xpCap: number;
+}> = {
+  1: { playerLevel: 1, orcLevel: 1, room: null, xpCap: 30 },
+  2: { playerLevel: 5, orcLevel: 3, room: "torre", xpCap: 60 },
+  3: { playerLevel: 10, orcLevel: 6, room: "armeria", xpCap: 90 },
+};
+export function expeditionGate(
+  s: GameState, tier: number, party: Orc[],
+): string | null {
+  const gate = EXPEDITION_GATES[tier];
+  if (!gate) return "Expedición no válida.";
+  if (playerLevel(s) < gate.playerLevel)
+    return `La expedición nivel ${tier} pide refugio nivel ${gate.playerLevel} (vas por el ${playerLevel(s)}).`;
+  if (gate.room && !roomLevelOf(s, gate.room))
+    return `La expedición nivel ${tier} pide una sala de ${ROOMS[gate.room].name} construida.`;
+  const weak = party.find((o) => o.level < gate.orcLevel);
+  if (weak)
+    return `${weak.name} es nivel ${weak.level}: la expedición nivel ${tier} pide orcos nivel ${gate.orcLevel}+.`;
+  return null;
+}
 
 export function startExpedition(
   s: GameState, orcIds: number[], tier: number, now: number,
@@ -5646,6 +5680,8 @@ export function startExpedition(
     .filter((o): o is Orc => !!o);
   if (party.length === 0) return { ok: false, msg: "Elige al menos un orco para la expedición." };
   if (party.length > MAX_WORKERS) return { ok: false, msg: `Máximo ${MAX_WORKERS} orcos por expedición.` };
+  const gateMsg = expeditionGate(s, tier, party);
+  if (gateMsg) return { ok: false, msg: gateMsg };
   if ((s.expeditions?.length ?? 0) >= EXPEDITION_MAX_SIMULTANEOUS) {
     return { ok: false, msg: `Máximo ${EXPEDITION_MAX_SIMULTANEOUS} expediciones a la vez.` };
   }
@@ -5722,7 +5758,12 @@ export function resolveExpeditions(s: GameState, now: number, lootFactor = 1) {
       orc.expeditionId = null;
       orc.room = null;
       orc.fatigue = clamp((orc.fatigue ?? 0) + 25, 0, 100);
-      gainXp(s, orc, def.minutes * 0.8);
+      // XP con tope por tier (v0.311): 288 XP de golpe
+      // subían un orco nivel 1 a 5 en una salida.
+      gainXp(s, orc, Math.min(
+        def.minutes * 0.8,
+        EXPEDITION_GATES[exp.tier]?.xpCap ?? 30,
+      ));
       const gearGuard = Math.min(0.1, orcDamage(orc) * 0.004);
       if (Math.random() < Math.max(0.02, def.injuryChance - gearGuard)) {
         const dmg = Math.round(orc.maxHealth * (0.15 + Math.random() * 0.25));
@@ -7696,6 +7737,18 @@ export function prisonCaptureChance(level: number): number {
 export function prisonerCapacity(level: number): number {
   return 2 * Math.max(0, Math.min(5, level));
 }
+// Cap diario de prisión (v0.311, run-5 medio): era un grifo
+// de ~117 hierro/h sin tope. Capturas y ventas por día UTC.
+export const PRISON_CAPTURE_DAILY_CAP = 6;
+export const PRISON_SELL_DAILY_CAP = 4;
+export function prisonerDayReset(s: GameState, now: number) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  if (s.prisonerDay !== day) {
+    s.prisonerDay = day;
+    s.prisonersCapturedToday = 0;
+    s.prisonersSoldToday = 0;
+  }
+}
 export function prisonerSellPrice(level: number): number {
   // v0.301: la prisión rendía ~22% menos que su coste de
   // oportunidad; vender sube a 80+20/nivel.
@@ -8187,9 +8240,15 @@ export function prisonerConvert(s: GameState, now: number = Date.now()): ActionR
   logEvent(s, `${orc.name}, antiguo prisionero, se une a la tribu.`);
   return { ok: true, msg: `${orc.name} se une a la tribu.` };
 }
-export function prisonerSell(s: GameState): ActionResult {
+export function prisonerSell(
+  s: GameState, now: number = Date.now(),
+): ActionResult {
   if ((s.prisoners ?? 0) < 1) return { ok: false, msg: "No hay prisioneros." };
+  prisonerDayReset(s, now);
+  if ((s.prisonersSoldToday ?? 0) >= PRISON_SELL_DAILY_CAP)
+    return { ok: false, msg: `La prisión ya vendió ${PRISON_SELL_DAILY_CAP} prisioneros hoy. Mañana más.` };
   s.prisoners = (s.prisoners ?? 0) - 1;
+  s.prisonersSoldToday = (s.prisonersSoldToday ?? 0) + 1;
   const iron = prisonerSellPrice(roomLevelOf(s, "prision"));
   addGeneratedIron(s, iron);
   addEarnedIron(s, iron);

@@ -114,6 +114,19 @@ let pendingServerSave: { wallet: string; state: string } | null = null;
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
 const serverSaveVersionByWallet: Record<string, number> = {};
+// v0.311 (run-5 UI): guardar con reintento y aviso. Un fallo
+// ya no pierde el pendiente ni calla: restaura, avisa a la UI
+// (banner persistente) y reintenta con backoff 5s..60s.
+let saveFailures = 0;
+let saveRetryTimer: number | undefined = undefined;
+function saveFailed(pending: { wallet: string; state: string }) {
+  if (!pendingServerSave) pendingServerSave = pending;
+  window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
+  const delay = Math.min(60_000, 5_000 * 2 ** saveFailures);
+  saveFailures += 1;
+  window.clearTimeout(saveRetryTimer);
+  saveRetryTimer = window.setTimeout(() => void flushServerSave(), delay);
+}
 function saveHash(text: string): string {
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
@@ -126,7 +139,7 @@ async function flushServerSave() {
   if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
   pendingServerSave = null;
   const token = getWalletToken();
-  if (!token) { pendingServerSave = pending; return; }
+  if (!token) { saveFailed(pending); return; }
   try {
     const res = await fetch("api/save", {
       method: "POST",
@@ -166,16 +179,21 @@ async function flushServerSave() {
     }
     if (res.ok) {
       lastSentSaveHash = saveHash(pending.state);
+      saveFailures = 0;
+      window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       const data = (await res.json().catch(() => null)) as
         { version?: unknown; wallet?: unknown } | null;
       if (data && typeof data.version === "number" &&
           (typeof data.wallet !== "string" ||
            data.wallet.toLowerCase() === pending.wallet))
         serverSaveVersionByWallet[pending.wallet] = data.version;
+      return;
     }
+    // No-OK (no 409): pendiente restaurado + aviso + reintento.
+    saveFailed(pending);
   } catch {
-    // Sin red: la copia local queda y el próximo autoguardado
-    // con cambios reintenta; nunca se pierde la partida.
+    // Sin red: pendiente restaurado + aviso + reintento solo.
+    saveFailed(pending);
   }
 }
 function scheduleServerSave(bookJson: string) {
@@ -191,7 +209,10 @@ function scheduleServerSave(bookJson: string) {
     saveSyncTimer = window.setTimeout(() => void flushServerSave(), 2500);
   } catch { /* libro ilegible: no se sube nada */ }
 }
-async function loadServerSave(rawWallet: string): Promise<string | null> {
+let loadRetryTimer: number | undefined = undefined;
+async function loadServerSave(
+  rawWallet: string, attempt = 0,
+): Promise<string | null> {
   const wallet = rawWallet.toLowerCase();
   const token = getWalletToken();
   if (!token || !wallet) return null;
@@ -204,7 +225,7 @@ async function loadServerSave(rawWallet: string): Promise<string | null> {
       },
       body: JSON.stringify({ action: "load" }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error("save_load_http");
     const data = (await res.json().catch(() => null)) as
       { state?: unknown; version?: unknown; wallet?: unknown } | null;
     if (!data || typeof data.wallet !== "string" ||
@@ -217,6 +238,22 @@ async function loadServerSave(rawWallet: string): Promise<string | null> {
     lastSentSaveHash = saveHash(data.state);
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
+    // v0.311: reintentar la carga (3 veces rápidas y luego
+    // cada 30 s en segundo plano) y avisar que se juega con
+    // la copia local. La puerta de guardado sigue cerrada
+    // hasta cargar, para no pisar la partida de la BD.
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 2_000 * (attempt + 1)));
+      return loadServerSave(rawWallet, attempt + 1);
+    }
+    window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
+    window.clearTimeout(loadRetryTimer);
+    loadRetryTimer = window.setTimeout(() => {
+      void loadServerSave(rawWallet).then((book) => {
+        if (book) window.dispatchEvent(
+          new CustomEvent("ghorzun-save-recovered"));
+      });
+    }, 30_000);
     return null;
   }
 }
@@ -240,7 +277,8 @@ function loadSavedGame(): string | null {
     return null;
   }
 }
-function persistGame(state: string) {
+function persistGame(state: string): boolean {
+  let localOk = true;
   try {
     const current = window.localStorage.getItem(SAVE_KEY);
     const merged = mergeSaveBooks(current, state);
@@ -253,9 +291,13 @@ function persistGame(state: string) {
         window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
     }
   } catch {
-    // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
+    // Almacenamiento no disponible (modo privado/cuota):
+    // avisar (v0.311) y seguir intentando el servidor.
+    localOk = false;
+    window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
   }
   scheduleServerSave(state);
+  return localOk;
 }
 import {
   BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
@@ -275,7 +317,7 @@ import {
   trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
   upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
   claimEmergencySalvage, emergencySalvageAvailable,
-  EXPEDITION_TIERS, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
+  EXPEDITION_TIERS, EXPEDITION_GATES, PRISON_SELL_DAILY_CAP, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
   digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
   startDig, startExpedition,
   templeBlessing, prisonerConvert, prisonerSell,
@@ -559,6 +601,39 @@ function socialErrorText(lang: Lang, error: unknown): string {
   return message;
 }
 
+/** Error en lenguaje claro para cualquier superficie
+ *  (v0.311, run-5 UI): nunca códigos técnicos ni mensajes
+ *  crudos de red/RPC/wallet. Reusa el mapa de comercio y
+ *  quema; lo desconocido se dice simple y accionable. */
+function clearErrorText(lang: Lang, error: unknown): string {
+  const es = lang === "es";
+  const message = error instanceof Error ? error.message : String(error);
+  if (/signing_rejected|user rejected|rejected the request/i.test(message))
+    return t(lang, "buyGoldSigningRejected");
+  if (/insufficient|not enough|exceeds balance/i.test(message))
+    return t(lang, "burnInsufficient");
+  if (/wrong chain|chain.*mismatch|switch.*chain|unsupported chain/i.test(message))
+    return es
+      ? "Tu wallet está en otra red. Cambia a Base Sepolia e inténtalo de nuevo."
+      : "Your wallet is on another network. Switch to Base Sepolia and try again.";
+  if (/network_error|failed to fetch|fetch failed|load failed|timeout|timed out|http_\d|rpc|json|unexpected token|typeerror/i.test(message))
+    return es
+      ? "Sin conexión con el servidor o la red. Revisa tu conexión e inténtalo de nuevo."
+      : "No connection to the server or network. Check your connection and try again.";
+  const mapped = socialErrorText(lang, error);
+  // socialErrorText devuelve el mensaje tal cual si no lo
+  // conoce: si parece técnico (código, hex, inglés de
+  // librería), se sustituye por el genérico claro.
+  if (mapped === message &&
+      (/^[a-z][a-z0-9_]+(:|\s|$)/.test(message.trim()) ||
+       /0x[0-9a-f]{16,}/i.test(message) ||
+       /\b(error|failed|invalid|unknown|exception)\b/i.test(message)))
+    return es
+      ? "No se pudo completar. Inténtalo de nuevo en unos segundos; no se te cobró nada."
+      : "That could not be completed. Try again in a few seconds; you were not charged.";
+  return mapped;
+}
+
 /** Ventana emergente de confirmación de transacción (v0.186,
  *  orden del usuario): centrada sobre el juego, sin subir ni
  *  hacer scroll para confirmar; muestra qué se firma, coste
@@ -681,6 +756,11 @@ export function App() {
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [assigning, setAssigning] = useState<number | null>(null);
   const [toast, setToast] = useState("");
+  // Aviso persistente de guardado (v0.311): si guardar falla
+  // se reintenta solo con backoff y se avisa hasta lograrlo.
+  const [saveError, setSaveError] = useState(false);
+  const saveFailuresRef = useRef(0);
+  const saveRetryTimerRef = useRef<number | undefined>(undefined);
   const [toastFading, setToastFading] = useState(false);
   const [logBanner, setLogBanner] = useState("");
   const [logFading, setLogFading] = useState(false);
@@ -1351,9 +1431,7 @@ export function App() {
       }
       applyReferralPending(state);
     } catch (error) {
-      setReferralsError(
-        error instanceof Error ? error.message : String(error),
-      );
+      setReferralsError(clearErrorText(lang, error));
     } finally {
       setReferralsBusy(false);
     }
@@ -1458,9 +1536,7 @@ export function App() {
         }
       }
     } catch (error) {
-      setReferralsError(
-        error instanceof Error ? error.message : String(error),
-      );
+      setReferralsError(clearErrorText(lang, error));
       gameAudio.play("error");
     } finally {
       setReferralsBusy(false);
@@ -1678,9 +1754,7 @@ export function App() {
       // la siguiente sincronización y lo pendiente se conserva.
       // En un claim el error se muestra tal cual (p. ej.
       // mint_not_configured si falta la clave del operator).
-      return fail(
-        error instanceof Error ? error.message : String(error),
-      );
+      return fail(clearErrorText(lang, error));
     } finally {
       goldSyncBusyRef.current = false;
     }
@@ -2247,9 +2321,7 @@ export function App() {
       setGoldHistoryError(null);
       applyGoldPurchases(history.purchases);
     } catch (error) {
-      setGoldHistoryError(
-        error instanceof Error ? error.message : String(error),
-      );
+      setGoldHistoryError(clearErrorText(lang, error));
     } finally {
       setGoldHistoryBusy(false);
     }
@@ -2601,7 +2673,23 @@ export function App() {
       }
       dirtyRef.current = false;
       saveBookRef.current[boundUserRef.current] = JSON.stringify(s);
-      persistGame(JSON.stringify({ v: 2, saves: saveBookRef.current }));
+      const book = JSON.stringify({ v: 2, saves: saveBookRef.current });
+      if (!persistGame(book)) {
+        // v0.311: fallo local visible y reintentable; el
+        // servidor además avisa por eventos si su flush falla.
+        dirtyRef.current = true;
+        setSaveError(true);
+        showToastRef.current(
+          t(settingsRef.current.lang, "saveRetryToast"));
+        const delay = Math.min(
+          60_000, 5_000 * 2 ** saveFailuresRef.current);
+        saveFailuresRef.current += 1;
+        window.clearTimeout(saveRetryTimerRef.current);
+        saveRetryTimerRef.current = window.setTimeout(
+          () => flushSaveRef.current(), delay);
+      } else {
+        saveFailuresRef.current = 0;
+      }
     };
     const schedule = () => {
       window.clearTimeout(saveTimerRef.current);
@@ -2612,6 +2700,21 @@ export function App() {
       if (document.visibilityState === "hidden") doSave();
     };
     flushSaveRef.current = doSave;
+    // Versión web: el guardado local/servidor avisa por
+    // eventos (v0.311); en el Space no se disparan.
+    const onSaveError = () => {
+      setSaveError(true);
+      showToastRef.current(
+        t(settingsRef.current.lang, "saveRetryToast"));
+    };
+    const onSaveOk = () => setSaveError(false);
+    const onSaveLoadError = () => {
+      showToastRef.current(
+        t(settingsRef.current.lang, "saveLoadLocalToast"));
+    };
+    window.addEventListener("ghorzun-save-error", onSaveError);
+    window.addEventListener("ghorzun-save-ok", onSaveOk);
+    window.addEventListener("ghorzun-save-load-error", onSaveLoadError);
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("pagehide", doSave);
     return () => {
@@ -2619,6 +2722,10 @@ export function App() {
       window.clearTimeout(saveTimerRef.current);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pagehide", doSave);
+      window.removeEventListener("ghorzun-save-error", onSaveError);
+      window.removeEventListener("ghorzun-save-ok", onSaveOk);
+      window.removeEventListener("ghorzun-save-load-error", onSaveLoadError);
+      window.clearTimeout(saveRetryTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -3169,6 +3276,25 @@ export function App() {
           role="status"
         >
           {pxText(toast.toUpperCase())}
+        </div>
+      )}
+
+      {saveError && (
+        <div
+          className="px-frame fixed inset-x-4 bottom-56 z-40 mx-auto flex max-w-md items-center gap-2 bg-[#4a1420] px-3 py-2 min-[480px]:bottom-44"
+          style={{ ["--frame" as string]: "#e04a5a" }}
+          role="alert"
+        >
+          <p className="flex-1 text-lg leading-5 text-white">
+            {t(lang, "saveRetryToast")}
+          </p>
+          <button
+            type="button"
+            className="px-btn font-pixel shrink-0 bg-[#e04a5a] px-2.5 py-2 text-[8px] text-white"
+            onClick={() => flushSaveRef.current()}
+          >
+            {t(lang, "retry")}
+          </button>
         </div>
       )}
 
@@ -4720,6 +4846,18 @@ function SocialSheet({
               </button>
             ))}
           </div>
+          {tier > 1 && EXPEDITION_GATES[tier] && (
+            <p className="mt-2 text-lg leading-5 text-[#ffcd75]">
+              {t(lang, "expeditionGateLine", {
+                tier,
+                player: EXPEDITION_GATES[tier].playerLevel,
+                orc: EXPEDITION_GATES[tier].orcLevel,
+                room: EXPEDITION_GATES[tier].room
+                  ? ` · ${ROOMS[EXPEDITION_GATES[tier].room as keyof typeof ROOMS].name}`
+                  : "",
+              })}
+            </p>
+          )}
           <div className="mt-3 flex max-h-[36dvh] flex-wrap gap-1.5 overflow-y-auto pr-1" role="group" aria-label={es ? "Orcos de la expedición" : "Expedition orcs"}>
             {[...freeOrcs].sort((a, b) => b.level - a.level).map((orc) => {
               const active = party.includes(orc.id);
@@ -5644,6 +5782,12 @@ function RoomSheet({
             <div className="mt-1 flex flex-col gap-1.5">
               <p className="text-xl leading-6 text-[#cdbcf5]">
                 {lang === "en" ? `Prisoners: ${game.prisoners ?? 0}` : `Prisioneros: ${game.prisoners ?? 0}`}
+                {" · "}
+                {t(lang, "prisonSellLeft", {
+                  n: Math.max(0, PRISON_SELL_DAILY_CAP -
+                    (game.prisonerDay === new Date().toISOString().slice(0, 10)
+                      ? game.prisonersSoldToday ?? 0 : 0)),
+                })}
               </p>
               <button type="button" className="px-btn px-btn-gold" disabled={(game.prisoners ?? 0) < 1}
                 onClick={() => onRoomAction((st) => prisonerConvert(st))}>
@@ -7293,7 +7437,7 @@ function BankActionsPanel({
       setChain(await fetchEconomyChainState(walletAddress));
       setChainError(null);
     } catch (e) {
-      setChainError(e instanceof Error ? e.message : String(e));
+      setChainError(clearErrorText(lang, e));
     }
   }, [walletAddress]);
   useEffect(() => {
@@ -7365,7 +7509,7 @@ function BankActionsPanel({
       setBurnMsg(
         message.startsWith("signing_rejected")
           ? t(lang, "buyGoldSigningRejected")
-          : message,
+          : clearErrorText(lang, e),
       );
     } finally {
       setBurnBusy(null);
@@ -7501,7 +7645,7 @@ function BankActionsPanel({
       setBurnMsg(
         message.startsWith("signing_rejected")
           ? t(lang, "buyGoldSigningRejected")
-          : message,
+          : clearErrorText(lang, e),
       );
     } finally {
       setSellBusy(false);
@@ -7554,7 +7698,7 @@ function BankActionsPanel({
       setBurnMsg(
         message.startsWith("signing_rejected")
           ? t(lang, "buyGoldSigningRejected")
-          : message,
+          : clearErrorText(lang, e),
       );
     } finally {
       setClaimBusy(false);
@@ -7599,7 +7743,7 @@ function BankActionsPanel({
       setBurnMsg(
         message.startsWith("signing_rejected")
           ? t(lang, "buyGoldSigningRejected")
-          : message,
+          : clearErrorText(lang, e),
       );
     } finally {
       setClaimBusy(false);
@@ -7826,7 +7970,7 @@ function BankHistory({
       .catch((e) => {
         if (alive) {
           setChainTxs([]);
-          setChainError(e instanceof Error ? e.message : String(e));
+          setChainError(clearErrorText(lang, e));
         }
       });
     return () => { alive = false; };
@@ -8070,7 +8214,7 @@ function GoldShopSheet({
       setBalances(await fetchWalletBalances(walletAddress));
       setBalancesError(null);
     } catch (e) {
-      setBalancesError(e instanceof Error ? e.message : String(e));
+      setBalancesError(clearErrorText(lang, e));
     }
   }, [walletAddress]);
 
@@ -8159,7 +8303,7 @@ function GoldShopSheet({
       }
       if (quoted) pkg = quoted;
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      fail(clearErrorText(lang, e));
       return;
     }
     // Intención registrada en el servidor antes de firmar; sin
@@ -8167,7 +8311,7 @@ function GoldShopSheet({
     try {
       await registerGoldIntent(pkg.id);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      fail(clearErrorText(lang, e));
       return;
     }
     setError(null);
@@ -8179,7 +8323,7 @@ function GoldShopSheet({
       current = await fetchWalletBalances(walletAddress);
       setBalances(current);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      fail(clearErrorText(lang, e));
       return;
     }
     const needWei = ethAmountWei(pkg);
@@ -8222,7 +8366,7 @@ function GoldShopSheet({
               ? t(lang, "buyGoldSigningFailed")
               : message.startsWith("tx_too_old")
                     ? t(lang, "buyGoldTxTooOld")
-                    : message,
+                    : clearErrorText(lang, e),
         txHash || null,
       );
       onRefreshHistory();
@@ -8242,7 +8386,7 @@ function GoldShopSheet({
       await waitForReceipt(errorHash, 30_000);
       await verifyAndCredit(errorHash, pkg);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e), errorHash);
+      fail(clearErrorText(lang, e), errorHash);
     }
   };
 
@@ -8316,13 +8460,22 @@ function GoldShopSheet({
           <PxIcon name="oro" size={18} />
           <span>
             {t(lang, "bankGoldInGame", {
-              n: fmtGoldAmount(
-                bankBalance ?? displayGold(game),
-                lang,
-              ),
+              // Cifra única (v0.311): la misma que el HUD y la
+              // tienda (cadena + pendiente neto), nunca otra.
+              n: fmtGoldAmount(displayGold(game), lang),
             })}
           </span>
         </p>
+        {bankBalance !== null &&
+          Math.abs(bankBalance - displayGold(game)) > 0.005 && (
+          <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
+            {t(lang, "bankGoldBreakdown", {
+              bank: fmtGoldAmount(bankBalance, lang),
+              pending: fmtGoldAmount(
+                displayGold(game) - bankBalance, lang),
+            })}
+          </p>
+        )}
         {walletAddress && (walletGgold === null || walletGgold > 0.000001) && (
           <>
             <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#ffcd75]">
@@ -9150,6 +9303,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "17:45",
+    title: { es: "v0.311 — Auditoría corregida", en: "v0.311 — Audit fixed" },
+    body: {
+      es: "Inventario verificable y comercio recuperable.",
+      en: "Verifiable inventory and recoverable trade.",
+    },
+  },
   {
     date: "2026-12-22", time: "17:18",
     title: { es: "v0.301 — Auditoría corregida", en: "v0.301 — Audit fixed" },

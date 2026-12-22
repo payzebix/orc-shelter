@@ -763,33 +763,89 @@ update public.ghorzun_users set name = left(name, 24)
   where length(name) > 24;
 
 -- =====================================================================
--- v0.288 (auditoría completa run-3): constraints, índices y
--- privilegios mínimos. Idempotente; RE-PEGAR este archivo entero
--- en Supabase para aplicarlo (el código solo no cambia la BD).
+-- v0.311 (auditoría run-5 + error real 42710 al re-pegar):
+-- constraints TOTALMENTE idempotentes y re-pegables sin
+-- errores. Cada constraint se elimina si existe y se vuelve
+-- a crear NOT VALID (no bloquea filas legacy); después se
+-- valida solo si ninguna fila la viola. Si hay filas legacy
+-- que la violan, queda NOT VALID (protege escrituras nuevas)
+-- y se avisa con un NOTICE, sin error.
+-- RE-PEGAR este archivo entero en Supabase para aplicarlo.
 -- =====================================================================
+alter table public.ghorzun_users
+  drop constraint if exists ghorzun_users_wallet_format;
 alter table public.ghorzun_users
   add constraint ghorzun_users_wallet_format
   check (user_id ~ '^0x[0-9a-f]{40}$') not valid;
+alter table public.ghorzun_users
+  drop constraint if exists ghorzun_users_nonnegative;
 alter table public.ghorzun_users
   add constraint ghorzun_users_nonnegative
   check (pending >= 0 and total_earned >= 0 and total_claimed >= 0
     and generated_credited >= 0 and earned_for_referrer >= 0
     and credited_today >= 0 and credited_global_today >= 0) not valid;
 alter table public.ghorzun_welcome
+  drop constraint if exists ghorzun_welcome_nonnegative;
+alter table public.ghorzun_welcome
   add constraint ghorzun_welcome_nonnegative
   check (gold >= 0 and released >= 0 and released <= gold) not valid;
 alter table public.ghorzun_claims
+  drop constraint if exists ghorzun_claims_nonnegative;
+alter table public.ghorzun_claims
   add constraint ghorzun_claims_nonnegative check (amount >= 0) not valid;
+alter table public.ghorzun_saves
+  drop constraint if exists ghorzun_saves_wallet_format;
 alter table public.ghorzun_saves
   add constraint ghorzun_saves_wallet_format
   check (wallet ~ '^0x[0-9a-f]{40}$') not valid;
+alter table public.ghorzun_saves
+  drop constraint if exists ghorzun_saves_bounds;
 alter table public.ghorzun_saves
   add constraint ghorzun_saves_bounds
   check (version > 0 and level >= 1 and orcs >= 0 and rooms >= 0
     and length(state) <= 2000000) not valid;
 alter table public.ghorzun_docs
+  drop constraint if exists ghorzun_docs_bounds;
+alter table public.ghorzun_docs
   add constraint ghorzun_docs_bounds
   check (version > 0 and key in ('gold', 'social', 'referrals')) not valid;
+
+-- Validar solo si los datos ya cumplen; si no, NOTICE y sigue.
+do $$
+declare
+  r record;
+  bad bigint;
+begin
+  for r in
+    select * from (values
+      ('ghorzun_users', 'ghorzun_users_wallet_format',
+       'select count(*) from public.ghorzun_users where user_id !~ ''^0x[0-9a-f]{40}$'''),
+      ('ghorzun_users', 'ghorzun_users_nonnegative',
+       'select count(*) from public.ghorzun_users where pending < 0 or total_earned < 0 or total_claimed < 0 or generated_credited < 0 or earned_for_referrer < 0 or credited_today < 0 or credited_global_today < 0'),
+      ('ghorzun_welcome', 'ghorzun_welcome_nonnegative',
+       'select count(*) from public.ghorzun_welcome where gold < 0 or released < 0 or released > gold'),
+      ('ghorzun_claims', 'ghorzun_claims_nonnegative',
+       'select count(*) from public.ghorzun_claims where amount < 0'),
+      ('ghorzun_saves', 'ghorzun_saves_wallet_format',
+       'select count(*) from public.ghorzun_saves where wallet !~ ''^0x[0-9a-f]{40}$'''),
+      ('ghorzun_saves', 'ghorzun_saves_bounds',
+       'select count(*) from public.ghorzun_saves where version <= 0 or level < 1 or orcs < 0 or rooms < 0 or length(state) > 2000000'),
+      ('ghorzun_docs', 'ghorzun_docs_bounds',
+       'select count(*) from public.ghorzun_docs where version <= 0 or key not in (''gold'', ''social'', ''referrals'')')
+    ) as t(tbl, con, q)
+  loop
+    execute r.q into bad;
+    if bad = 0 then
+      execute format(
+        'alter table public.%I validate constraint %I', r.tbl, r.con);
+    else
+      raise notice
+        'Constraint % queda NOT VALID: % filas legacy la violan (revisar y re-pegar).',
+        r.con, bad;
+    end if;
+  end loop;
+end $$;
+
 create index if not exists ghorzun_users_code_lower_idx
   on public.ghorzun_users (lower(code));
 create index if not exists ghorzun_saves_wallet_lower_idx

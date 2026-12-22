@@ -401,3 +401,22 @@ Hasta entonces Comprar/Vender/Historial siguen sobre la V7.
   de oro en juego, pegar la dirección en cliente/servidor/
   docs/constants (`bankActive=true`), regenerar la web y
   redesplegar como 0.232.
+
+## Estado v0.311 (auditoría run-5)
+
+- **Banco V1 ACTIVO** en Base Sepolia:
+  `0x05bc28b14225596a0B80205f1A9EcFd1926bB20A` (desde v0.232;
+  la nota «SIN DESPLEGAR» de arriba es histórica).
+- **GhorzunBankV2 SIN DESPLEGAR**: corrige la pausa que no
+  cortaba al operator, pagos push bloqueables y `spendGold`
+  sin idempotencia/topes. Script de despliegue:
+  `script/DeployBankV2.s.sol` (añadido en v0.311; NO
+  ejecutar sin confirmación expresa del dueño). Plan de
+  migración en `BANK-V2-MIGRATION.md`. Recompilación limpia
+  y tests verificados en v0.311 sin desplegar.
+- **Legacy V5**: contrato inmutable cuya venta no comprueba
+  la pausa según el informe run-5; el juego ya no ofrece
+  rutas V5 nuevas. Pendiente del dueño: verificar on-chain
+  pausa/balance/minter de V5/V6/V7 y, si procede, pausar o
+  retirar liquidez con su firma. Nada de eso se hizo en
+  v0.311 (sin firmas ni despliegues en esta ronda).

@@ -240,6 +240,19 @@ let pendingServerSave: { wallet: string; state: string } | null = null;
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
 const serverSaveVersionByWallet: Record<string, number> = {};
+// v0.311 (run-5 UI): guardar con reintento y aviso. Un fallo
+// ya no pierde el pendiente ni calla: restaura, avisa a la UI
+// (banner persistente) y reintenta con backoff 5s..60s.
+let saveFailures = 0;
+let saveRetryTimer: number | undefined = undefined;
+function saveFailed(pending: { wallet: string; state: string }) {
+  if (!pendingServerSave) pendingServerSave = pending;
+  window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
+  const delay = Math.min(60_000, 5_000 * 2 ** saveFailures);
+  saveFailures += 1;
+  window.clearTimeout(saveRetryTimer);
+  saveRetryTimer = window.setTimeout(() => void flushServerSave(), delay);
+}
 function saveHash(text: string): string {
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
@@ -252,7 +265,7 @@ async function flushServerSave() {
   if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
   pendingServerSave = null;
   const token = getWalletToken();
-  if (!token) { pendingServerSave = pending; return; }
+  if (!token) { saveFailed(pending); return; }
   try {
     const res = await fetch("api/save", {
       method: "POST",
@@ -292,16 +305,21 @@ async function flushServerSave() {
     }
     if (res.ok) {
       lastSentSaveHash = saveHash(pending.state);
+      saveFailures = 0;
+      window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       const data = (await res.json().catch(() => null)) as
         { version?: unknown; wallet?: unknown } | null;
       if (data && typeof data.version === "number" &&
           (typeof data.wallet !== "string" ||
            data.wallet.toLowerCase() === pending.wallet))
         serverSaveVersionByWallet[pending.wallet] = data.version;
+      return;
     }
+    // No-OK (no 409): pendiente restaurado + aviso + reintento.
+    saveFailed(pending);
   } catch {
-    // Sin red: la copia local queda y el próximo autoguardado
-    // con cambios reintenta; nunca se pierde la partida.
+    // Sin red: pendiente restaurado + aviso + reintento solo.
+    saveFailed(pending);
   }
 }
 function scheduleServerSave(bookJson: string) {
@@ -317,7 +335,10 @@ function scheduleServerSave(bookJson: string) {
     saveSyncTimer = window.setTimeout(() => void flushServerSave(), 2500);
   } catch { /* libro ilegible: no se sube nada */ }
 }
-async function loadServerSave(rawWallet: string): Promise<string | null> {
+let loadRetryTimer: number | undefined = undefined;
+async function loadServerSave(
+  rawWallet: string, attempt = 0,
+): Promise<string | null> {
   const wallet = rawWallet.toLowerCase();
   const token = getWalletToken();
   if (!token || !wallet) return null;
@@ -330,7 +351,7 @@ async function loadServerSave(rawWallet: string): Promise<string | null> {
       },
       body: JSON.stringify({ action: "load" }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error("save_load_http");
     const data = (await res.json().catch(() => null)) as
       { state?: unknown; version?: unknown; wallet?: unknown } | null;
     if (!data || typeof data.wallet !== "string" ||
@@ -343,6 +364,22 @@ async function loadServerSave(rawWallet: string): Promise<string | null> {
     lastSentSaveHash = saveHash(data.state);
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
+    // v0.311: reintentar la carga (3 veces rápidas y luego
+    // cada 30 s en segundo plano) y avisar que se juega con
+    // la copia local. La puerta de guardado sigue cerrada
+    // hasta cargar, para no pisar la partida de la BD.
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 2_000 * (attempt + 1)));
+      return loadServerSave(rawWallet, attempt + 1);
+    }
+    window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
+    window.clearTimeout(loadRetryTimer);
+    loadRetryTimer = window.setTimeout(() => {
+      void loadServerSave(rawWallet).then((book) => {
+        if (book) window.dispatchEvent(
+          new CustomEvent("ghorzun-save-recovered"));
+      });
+    }, 30_000);
     return null;
   }
 }
@@ -366,7 +403,8 @@ function loadSavedGame(): string | null {
     return null;
   }
 }
-function persistGame(state: string) {
+function persistGame(state: string): boolean {
+  let localOk = true;
   try {
     const current = window.localStorage.getItem(SAVE_KEY);
     const merged = mergeSaveBooks(current, state);
@@ -379,9 +417,13 @@ function persistGame(state: string) {
         window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
     }
   } catch {
-    // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
+    // Almacenamiento no disponible (modo privado/cuota):
+    // avisar (v0.311) y seguir intentando el servidor.
+    localOk = false;
+    window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
   }
   scheduleServerSave(state);
+  return localOk;
 }
 `,
     "imports de plataforma",
@@ -464,8 +506,45 @@ function persistGame(state: string) {
   );
   app = patch(
     app,
-    "      save.mutate(JSON.stringify({ v: 2, saves: saveBookRef.current }));",
-    "      persistGame(JSON.stringify({ v: 2, saves: saveBookRef.current }));",
+    `      const book = JSON.stringify({ v: 2, saves: saveBookRef.current });
+      save.mutate(book, {
+        onSuccess: () => {
+          saveFailuresRef.current = 0;
+          setSaveError(false);
+        },
+        onError: () => {
+          // v0.311 (run-5 UI): el pendiente NO se pierde al
+          // fallar el flush; vuelve a dirty, se avisa y se
+          // reintenta solo con backoff (5s..60s).
+          dirtyRef.current = true;
+          setSaveError(true);
+          showToastRef.current(
+            t(settingsRef.current.lang, "saveRetryToast"));
+          const delay = Math.min(
+            60_000, 5_000 * 2 ** saveFailuresRef.current);
+          saveFailuresRef.current += 1;
+          window.clearTimeout(saveRetryTimerRef.current);
+          saveRetryTimerRef.current = window.setTimeout(
+            () => flushSaveRef.current(), delay);
+        },
+      });`,
+    `      const book = JSON.stringify({ v: 2, saves: saveBookRef.current });
+      if (!persistGame(book)) {
+        // v0.311: fallo local visible y reintentable; el
+        // servidor además avisa por eventos si su flush falla.
+        dirtyRef.current = true;
+        setSaveError(true);
+        showToastRef.current(
+          t(settingsRef.current.lang, "saveRetryToast"));
+        const delay = Math.min(
+          60_000, 5_000 * 2 ** saveFailuresRef.current);
+        saveFailuresRef.current += 1;
+        window.clearTimeout(saveRetryTimerRef.current);
+        saveRetryTimerRef.current = window.setTimeout(
+          () => flushSaveRef.current(), delay);
+      } else {
+        saveFailuresRef.current = 0;
+      }`,
     "autoguardado del libro",
   );
   app = patch(

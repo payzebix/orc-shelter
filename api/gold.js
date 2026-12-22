@@ -3185,9 +3185,14 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   ledger.balance = round2(ledger.balance - appliedSpent);
   ledger.totalSpent = round2((ledger.totalSpent || 0) + appliedSpent);
   // El oro inicial no redimible se gasta primero (v0.206):
-  // esa parte no crea obligación de quema ni derecho.
+  // esa parte no crea obligación de quema ni derecho. Pero
+  // el startCredit RESERVADO por una intención de quema viva
+  // no se gasta aquí (v0.311, run-5 A3): ese gasto entra
+  // como burnable y la intención conserva su cobertura.
   const startConsumed = round2(Math.min(
-    Math.max(0, eco.startCredit || 0), appliedSpent,
+    Math.max(0, (eco.startCredit || 0) -
+      reservedStartCredit(db, userId, null, eco.startCredit || 0)),
+    appliedSpent,
   ));
   if (startConsumed > 0)
     eco.startCredit = round2((eco.startCredit || 0) - startConsumed);
@@ -3758,6 +3763,91 @@ async function storeWrite(db, etag, backend) {
  *  reintenta la acción entera; así un hash acreditado no puede
  *  volver a acreditar bajo concurrencia ni se pisa el saldo de
  *  otra petición. */
+/** Poda del documento único (v0.311, run-5 alto A4): el
+ *  doc de gold crecía sin límite (economyTxs, escrows,
+ *  intenciones, claims de fundición, rate-limits) y cada
+ *  petición lo parsea/reescribe entero. Se poda como mucho
+ *  una vez por hora y solo registros terminales viejos:
+ *  economyTxs >90 días (verifyEconomyTx ya rechaza bloques
+ *  de >30 días, así que podar no reabre replay), intenciones
+ *  de compra >7 días, burn intents caducados/reclamados
+ *  viejos, claims de fundición no-minting >7 días, escrows
+ *  terminales >30 días, días viejos de topes globales y
+ *  rate-limits/revocaciones vencidos. Saldos y compras no
+ *  se tocan. */
+function pruneGoldDb(db, nowMs = Date.now()) {
+  if (db.prunedAt && nowMs - db.prunedAt < 3600_000) return false;
+  db.prunedAt = nowMs;
+  const DAY = 86_400_000;
+  for (const [hash, tx] of Object.entries(db.economyTxs || {})) {
+    if (!tx || nowMs - (tx.at || 0) > 90 * DAY)
+      delete db.economyTxs[hash];
+  }
+  for (const [key, intent] of Object.entries(db.intents || {})) {
+    if (!intent || nowMs - (intent.at || 0) > 7 * DAY)
+      delete db.intents[key];
+  }
+  for (const [id, intent] of Object.entries(db.burnIntents || {})) {
+    if (!intent) { delete db.burnIntents[id]; continue; }
+    const expiresAt = intent.expiresAt ||
+      (intent.createdAt || 0) + BURN_INTENT_TTL_MS;
+    if (intent.status === "cancelled") delete db.burnIntents[id];
+    else if (intent.status === "claimed" &&
+        nowMs > (intent.claimedAt || intent.createdAt || 0) + DAY)
+      delete db.burnIntents[id];
+    else if (intent.status === "burned" &&
+        nowMs > expiresAt + BURN_INTENT_TTL_MS)
+      delete db.burnIntents[id];
+    else if (intent.status !== "burned" &&
+        intent.status !== "claimed" && nowMs > expiresAt)
+      delete db.burnIntents[id];
+  }
+  for (const [id, claim] of Object.entries(db.smelteryClaims || {})) {
+    if (!claim || (claim.status !== "minting" &&
+        nowMs - (claim.createdAt || 0) > 7 * DAY))
+      delete db.smelteryClaims[id];
+  }
+  const minute = Math.floor(nowMs / 60_000);
+  for (const key of Object.keys(db.rateLimits || {})) {
+    const at = Number(key.slice(key.lastIndexOf(":") + 1));
+    if (!Number.isFinite(at) || minute - at > 2)
+      delete db.rateLimits[key];
+  }
+  for (const [key, exp] of Object.entries(db.sessionRevocations || {})) {
+    if (Number(exp) <= nowMs) delete db.sessionRevocations[key];
+  }
+  const today = utcDayKey(nowMs);
+  for (const mapName of ["earnedByDay", "earnedNewByDay",
+      "smelteryByDay", "smelteryUnverifiedByDay"]) {
+    const map = db.globalCaps && db.globalCaps[mapName];
+    if (!map || typeof map !== "object") continue;
+    for (const day of Object.keys(map)) {
+      if (day < today) delete map[day];
+    }
+  }
+  for (const ledger of Object.values(db.balances || {})) {
+    const eco = ledger && ledger.economy;
+    if (!eco || typeof eco !== "object") continue;
+    if (eco.tradeEscrows && typeof eco.tradeEscrows === "object") {
+      for (const [id, rec] of Object.entries(eco.tradeEscrows)) {
+        if (!rec || (rec.status !== "escrowed" &&
+            nowMs - (rec.releasedAt || rec.at || 0) > 30 * DAY))
+          delete eco.tradeEscrows[id];
+      }
+    }
+    if (Array.isArray(eco.tradeConsumeLog) &&
+        eco.tradeConsumeLog.length > 100)
+      eco.tradeConsumeLog = eco.tradeConsumeLog.slice(-100);
+    if (eco.smelteryAcceptedByDay &&
+        typeof eco.smelteryAcceptedByDay === "object") {
+      for (const day of Object.keys(eco.smelteryAcceptedByDay)) {
+        if (day < today) delete eco.smelteryAcceptedByDay[day];
+      }
+    }
+  }
+  return true;
+}
+
 async function mutateDb(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const read = await blobRead();
@@ -3765,6 +3855,7 @@ async function mutateDb(mutator) {
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
     const db = JSON.parse(before);
+    pruneGoldDb(db);
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
     // Solo se escribe si cambió de verdad (v0.243).
@@ -4035,6 +4126,32 @@ function reservedBurnCoverage(db, userId, excludeId = null) {
   }
   return round2(total);
 }
+/** Parte del startCredit reservada por intenciones vivas
+ *  (v0.311, run-5 alto A3): ese oro inicial ya está
+ *  comprometido con una compra emitida y la sync no puede
+ *  gastarlo por otro lado dejando la intención sin cobertura
+ *  tras quemar en cadena. Intenciones viejas sin el campo
+ *  reservan su resto entero hasta el startCredit disponible. */
+function reservedStartCredit(db, userId, excludeId = null, startCredit = 0) {
+  let total = 0;
+  let legacyRemainder = 0;
+  for (const intent of Object.values(db.burnIntents || {})) {
+    if (!intent || intent.userId !== userId || intent.id === excludeId)
+      continue;
+    if (intent.status !== "issued" &&
+        intent.status !== "no_burn_required" &&
+        intent.status !== "burned") continue;
+    if (typeof intent.reservedFromStart === "number")
+      total += Math.max(0, intent.reservedFromStart);
+    else
+      legacyRemainder += Math.max(
+        0, (intent.amount || 0) - (intent.onChainAmount || 0));
+  }
+  return round2(Math.min(
+    Math.max(0, startCredit),
+    total + legacyRemainder,
+  ));
+}
 function reservedBurnOnChain(db, userId, excludeId = null) {
   let total = 0;
   for (const intent of Object.values(db.burnIntents || {})) {
@@ -4090,7 +4207,12 @@ function consumeBurnIntentCoverageDb(db, userId, intent) {
       "burn_intent_uncovered: no tienes oro suficiente en el Banco para este gasto",
     );
   let left = remainder;
-  const fromStart = Math.min(left, Math.max(0, eco.startCredit || 0));
+  // Solo el startCredit no reservado por OTRAS intenciones
+  // (v0.311): la reserva propia de esta intención sí cuenta.
+  const startAvailable = Math.max(0,
+    (eco.startCredit || 0) -
+    reservedStartCredit(db, userId, intent.id, eco.startCredit || 0));
+  const fromStart = Math.min(left, startAvailable);
   eco.startCredit = round2((eco.startCredit || 0) - fromStart);
   left = round2(left - fromStart);
   const fromEarned = Math.min(left, earned);
@@ -4156,13 +4278,24 @@ function tradeInventoryOf(eco) {
 // cargar y cada vez que gana un ítem; el servidor acredita
 // solo el déficit (local - servidor, contando escrows de
 // ventas abiertas) con límites anti-abuso:
-//  - Migración legacy UNA sola vez por wallet: topes por
-//    ítem según rareza, 60 ítems y 500 de valor en total,
-//    SIN legendarios ni míticos (v0.301, auditoría run-4:
-//    declarar la mochila fabricaba 120 ítems/1200 de valor
-//    con míticos). Con la mochila vacía no se quema la
+//  - v0.311 (auditoría run-5, crítico): declarar la mochila
+//    ya no fabrica ítems en wallets nuevas. Solo sincroniza
+//    una cuenta con PROGRESO VERIFICABLE en servidor (oro
+//    comprado/ganado/fundición/migración/quema/comercio ya
+//    registrados aquí, nunca declarado) y antigüedad; la
+//    migración legacy es solo para cuentas creadas antes
+//    del corte v0.311, UNA sola vez, SIN épico/legendario/
+//    mítico declarado, y CONSUME el cupo diario (ese día ya
+//    no entra sync diaria encima). Contadores de por vida
+//    MONOTÓNICOS (ítems/valor/clase acreditados por sync,
+//    nunca bajan ni se reinician al vender o al cambiar el
+//    día) con tope de valor de por vida ligado al progreso
+//    verificable y la antigüedad: re-declarar tras vender
+//    choca con el cupo diario, el high-water y el tope de
+//    por vida. Épico/legendario diario exige progreso alto.
+//    Con la mochila vacía o sin progreso no se quema la
 //    migración (una partida restaurada después aún puede
-//    migrar).
+//    migrar si la cuenta es anterior al corte).
 //  - Después, ganancias nuevas: máx. 10 ítems y 110 de
 //    valor al día (armería 3/día + laboratorio 4/día +
 //    bienvenida/cajas/botín caben), máx. 4 del mismo ítem,
@@ -4215,6 +4348,50 @@ const TRADE_SYNC_DAILY_MAX_ITEMS = 10;
 const TRADE_SYNC_DAILY_MAX_VALUE = 110;
 const TRADE_SYNC_DAILY_MAX_PER_ITEM = 4;
 const TRADE_SYNC_DAILY_MAX_BY_CLASS = { epico: 1, legendario: 1, mitico: 0 };
+// v0.311 (run-5): corte de migración legacy. Solo cuentas
+// cuyo ledger nació antes de este instante pueden migrar la
+// mochila legacy una vez; las nuevas usan la sync diaria con
+// progreso verificable. Épico/legendario/mítico nunca migran
+// por declaración (tope de migración 0 en TRADE_ITEM_META
+// para legendario/mítico y clase bloqueada para épico).
+const TRADE_MIGRATION_CUTOFF_MS = Date.parse("2026-12-22T22:00:00Z");
+const TRADE_SYNC_MIN_AGE_MS = 24 * 3600_000;
+const TRADE_SYNC_MIN_PROGRESS = 5;
+const TRADE_SYNC_PROGRESS_BYPASS_AGE = 20;
+const TRADE_SYNC_EPIC_MIN_PROGRESS = 25;
+const TRADE_SYNC_LEGENDARY_MIN_PROGRESS = 100;
+
+/** Progreso verificable en servidor (v0.311): solo oro que
+ *  este servidor ya registró por vías verificadas (compras,
+ *  ganado acreditado con allowance, fundición aceptada/
+ *  minteada, migración respaldada, quema en cadena y oro de
+ *  comercio liquidado). Lo declarado por el cliente en la
+ *  sync no suma nada aquí. */
+function tradeSyncProgress(ledger, eco) {
+  const n = (v) => (typeof v === "number" && Number.isFinite(v)
+    ? Math.max(0, v) : 0);
+  return round2(
+    n(ledger.totalPurchased) + n(ledger.totalEarned) +
+    n(eco.smelteryMintedOnChain) + n(eco.pendingSmelteryMint) +
+    n(eco.migrationEntitlement) + n(eco.bankMigrationEntitlement) +
+    n(eco.burnedOnChain) + n(eco.tradeEarnedTotal),
+  );
+}
+/** Tope de valor acreditado por sync en TODA la vida de la
+ *  cuenta (v0.311): crece con el progreso verificable y la
+ *  antigüedad, nunca baja. La producción legítima
+ *  (armería+laboratorio ~37 de valor/día nominal) cabe si el
+ *  jugador también gana oro; una Sybil que solo declara
+ *  mochila se queda en el suelo inicial sin poder vender. */
+function tradeSyncLifetimeValueCap(ledger, eco, nowMs) {
+  const ageDays = Math.max(0, Math.floor(
+    (nowMs - (ledger.initialAt || nowMs)) / 86_400_000,
+  ));
+  return Math.floor(
+    110 + 4 * tradeSyncProgress(ledger, eco) +
+    15 * Math.min(ageDays, 30),
+  );
+}
 
 function cleanItemCounts(raw) {
   const out = {};
@@ -4252,7 +4429,19 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
     if (rec && rec.status === "escrowed" && TRADEABLE_ITEMS.has(rec.itemId))
       escrowed[rec.itemId] = (escrowed[rec.itemId] || 0) + 1;
   }
-  const migrating = !eco.tradeInventoryMigratedAt;
+  // v0.311 (run-5, crítico): progreso verificable o nada.
+  // Una wallet nueva que declara una mochila inventada ya no
+  // acredita ni un ítem vendible; la migración legacy solo
+  // existe para cuentas anteriores al corte y con progreso.
+  const progress = tradeSyncProgress(ledger, eco);
+  const accountAgeMs = nowMs - (ledger.initialAt || nowMs);
+  const hasProgress =
+    progress >= TRADE_SYNC_PROGRESS_BYPASS_AGE ||
+    (accountAgeMs >= TRADE_SYNC_MIN_AGE_MS &&
+      progress >= TRADE_SYNC_MIN_PROGRESS);
+  const migrationEligible = !eco.tradeInventoryMigratedAt &&
+    (ledger.initialAt || nowMs) < TRADE_MIGRATION_CUTOFF_MS;
+  const migrating = migrationEligible && hasProgress;
   const day = utcDayKey(nowMs);
   if (eco.tradeSyncDay !== day) {
     eco.tradeSyncDay = day;
@@ -4270,12 +4459,40 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
       ? eco.tradeNonTradeable : {};
   eco.tradeSyncToday = eco.tradeSyncToday && typeof eco.tradeSyncToday === "object"
     ? eco.tradeSyncToday : {};
+  // Contadores monotónicos de por vida (v0.311): nunca bajan
+  // ni se reinician; vender/consumir/cambiar de día no los
+  // devuelve. El tope de valor de por vida se liga al
+  // progreso verificable (ver tradeSyncLifetimeValueCap).
+  eco.tradeSyncLifetime =
+    eco.tradeSyncLifetime && typeof eco.tradeSyncLifetime === "object"
+      ? eco.tradeSyncLifetime : {};
+  eco.tradeSyncLifetimeByClass =
+    eco.tradeSyncLifetimeByClass &&
+    typeof eco.tradeSyncLifetimeByClass === "object"
+      ? eco.tradeSyncLifetimeByClass : {};
+  if (!hasProgress) {
+    return {
+      inventory: { ...inv },
+      equipped: { ...eco.tradeEquipped },
+      credited: {},
+      creditedItems: 0,
+      migrated: false,
+      migrationDone: Boolean(eco.tradeInventoryMigratedAt),
+      progressRequired: true,
+    };
+  }
+  const lifetimeValueLeft = Math.max(0,
+    tradeSyncLifetimeValueCap(ledger, eco, nowMs) -
+    (eco.tradeSyncLifetimeValue || 0));
   let itemsLeft = migrating
     ? TRADE_MIGRATION_MAX_ITEMS
     : Math.max(0, TRADE_SYNC_DAILY_MAX_ITEMS - (eco.tradeSyncTodayItems || 0));
-  let valueLeft = migrating
-    ? TRADE_MIGRATION_MAX_VALUE
-    : Math.max(0, TRADE_SYNC_DAILY_MAX_VALUE - (eco.tradeSyncTodayValue || 0));
+  let valueLeft = Math.min(
+    migrating
+      ? TRADE_MIGRATION_MAX_VALUE
+      : Math.max(0, TRADE_SYNC_DAILY_MAX_VALUE - (eco.tradeSyncTodayValue || 0)),
+    lifetimeValueLeft,
+  );
   const credited = {};
   let creditedItems = 0;
   let creditedValue = 0;
@@ -4293,7 +4510,8 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
       );
       eco.tradeHighWater[itemId] = highWater;
       // startCredit no sincronizable: lo comprado con oro
-      // inicial se resta de lo declarado (v0.301).
+      // inicial se resta de lo declarado (v0.301; el offset
+      // ya no baja por consumo declarado, v0.311).
       const eligible = Math.max(
         0, local - (eco.tradeNonTradeable[itemId] || 0),
       );
@@ -4309,8 +4527,18 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
     const [value, migrationCap, klass] = meta;
     let cap = deficit;
     if (migrating) {
+      // Sin épico/legendario/mítico declarado (v0.311): la
+      // migración legacy solo acredita común..raro y
+      // consumibles; lo alto solo entra por tienda/comercio
+      // verificados o sync diaria con progreso alto.
+      if (klass === "epico" || klass === "legendario" ||
+          klass === "mitico") continue;
       cap = Math.min(cap, migrationCap);
     } else {
+      if (klass === "epico" &&
+          progress < TRADE_SYNC_EPIC_MIN_PROGRESS) continue;
+      if (klass === "legendario" &&
+          progress < TRADE_SYNC_LEGENDARY_MIN_PROGRESS) continue;
       cap = Math.min(cap, TRADE_SYNC_DAILY_MAX_PER_ITEM -
         (eco.tradeSyncToday[itemId] || 0));
       const classCap = TRADE_SYNC_DAILY_MAX_BY_CLASS[klass];
@@ -4342,11 +4570,21 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
     creditedValue += cap * value;
     itemsLeft -= cap;
     valueLeft -= cap * value;
-    if (!migrating) {
-      eco.tradeSyncToday[itemId] = (eco.tradeSyncToday[itemId] || 0) + cap;
-      eco.tradeSyncTodayItems = (eco.tradeSyncTodayItems || 0) + cap;
-      eco.tradeSyncTodayValue = (eco.tradeSyncTodayValue || 0) + cap * value;
-    }
+    // La migración CONSUME el cupo diario (v0.311): lo
+    // migrado hoy cuenta en tradeSyncToday y la sync diaria
+    // de hoy ya no acredita encima. Y todo lo acreditado
+    // suma a los contadores monotónicos de por vida.
+    eco.tradeSyncToday[itemId] = (eco.tradeSyncToday[itemId] || 0) + cap;
+    eco.tradeSyncTodayItems = (eco.tradeSyncTodayItems || 0) + cap;
+    eco.tradeSyncTodayValue = (eco.tradeSyncTodayValue || 0) + cap * value;
+    eco.tradeSyncLifetime[itemId] =
+      (eco.tradeSyncLifetime[itemId] || 0) + cap;
+    eco.tradeSyncLifetimeByClass[klass] =
+      (eco.tradeSyncLifetimeByClass[klass] || 0) + cap;
+    eco.tradeSyncLifetimeItems =
+      (eco.tradeSyncLifetimeItems || 0) + cap;
+    eco.tradeSyncLifetimeValue =
+      (eco.tradeSyncLifetimeValue || 0) + cap * value;
   }
   const localItems = Object.values(localTotal)
     .reduce((sum, n) => sum + n, 0);
@@ -4365,6 +4603,7 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
     creditedItems,
     migrated: migratedNow,
     migrationDone: Boolean(eco.tradeInventoryMigratedAt),
+    progressRequired: false,
   };
 }
 
@@ -4498,6 +4737,13 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     createdAt: nowMs,
     expiresAt: nowMs + BURN_INTENT_TTL_MS,
     txHash: null, burnedAt: null, claimedAt: null,
+    // Reserva de startCredit (v0.311): la sync no puede
+    // gastar este oro inicial mientras la intención vive.
+    reservedFromStart: round2(Math.min(
+      remainder,
+      Math.max(0, (eco.startCredit || 0) -
+        reservedStartCredit(db, userId, null, eco.startCredit || 0)),
+    )),
   };
   db.burnIntents[id] = intent;
   return publicBurnIntent(intent);
@@ -5219,15 +5465,17 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         ? eco.tradeConsumeLog.slice(-100) : [];
       if (action === "inventoryConsume") {
         if (!((inv[itemId] || 0) > 0)) {
-          // Uso de un ítem sin procedencia servidor (p. ej.
-          // comprado con startCredit): deja de contar como no
-          // comerciable para que la sync no descuente de más
-          // ni re-acredite por el hueco (v0.301). Equipar no
-          // lo descuenta: sigue en poder del jugador.
-          if (body.equip !== true &&
-              eco.tradeNonTradeable &&
-              (eco.tradeNonTradeable[itemId] || 0) > 0)
-            eco.tradeNonTradeable[itemId] -= 1;
+          // v0.311 (run-5, alto A1): un consumo SIN procedencia
+          // servidor ya no baja el offset no comerciable.
+          // Antes declarar «usé la poción comprada con
+          // startCredit» borraba el offset y la siguiente
+          // sync re-acreditaba el mismo ítem como vendible:
+          // el oro inicial se convertía en épico/legendario
+          // comerciable. El offset es monotónico: usar de
+          // verdad el ítem deja un descuento permanente de
+          // ese id en la sync (acotado a lo comprado con oro
+          // inicial); lo comprado con oro real o en comercio
+          // acredita procedencia verificada aparte.
           return { consumed: false, legacy: true };
         }
         inv[itemId] -= 1;
@@ -5880,6 +6128,14 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // legacy liquida como V7. La quema legacy explícita
     // (legacyBurn) solo se honra con bloque anterior al
     // corte; desde la V7 el claim entrega el legacy.
+    // Antigüedad máxima (v0.311): una tx de hace >30 días ya
+    // no se registra (la recuperación legítima es en días;
+    // las intenciones caducan a los 7). Esto permite podar
+    // economyTxs a los 90 días sin reabrir replay de quemas.
+    if (blockTs !== null && Date.now() - blockTs > 30 * 86_400_000)
+      throw new Error(
+        "tx_too_old: esa transacción es de hace más de 30 días y ya no se puede registrar",
+      );
     const legacyKinds = Object.keys(legacyAmounts)
       .filter((k) => legacyAmounts[k] > 0);
     const isLegacyBurnConsume =
@@ -6375,4 +6631,9 @@ module.exports._test = {
   burnKindForDescriptor,
   allocateOperatorNonce,
   abandonOperatorNonce,
+  tradeSyncProgress,
+  tradeSyncLifetimeValueCap,
+  reservedStartCredit,
+  pruneGoldDb,
+  consumeBurnIntentCoverageDb,
 };

@@ -966,8 +966,16 @@ async function supabaseAction(userId, action, body) {
           await supabaseRpc(cfg, userId, "import", legacyClean);
           row = await supabaseUserRow(cfg, userId);
         }
-      } catch {
-        // Sin Blob legible: la wallet nace limpia en Supabase.
+      } catch (error) {
+        // Fail-closed (v0.311, run-5 alto A5): si el Blob
+        // legacy no se puede leer, NO se crea la wallet limpia
+        // en Supabase (eso duplicaba caja de bienvenida y
+        // perdía el referido). Solo si Blob ni siquiera está
+        // configurado no hay legacy que importar.
+        if (!String(error?.message || "").includes("blob_not_configured"))
+          throw new Error(
+            "referral_backend_unavailable: no se pudo comprobar tu registro anterior; inténtalo de nuevo en unos segundos",
+          );
       }
     }
     if (action === "report" && row) {
