@@ -510,7 +510,22 @@
 // tesorería con depósito y scroll suave.» (el título inicial
 // decía «huevos»; la corrección posterior «los orcos son
 // mamíferos» lo cambió a «bebés»).
-export const GAME_VERSION = "0.268";
+// La ronda de scroll fluido y paneles (2026-12-22, capturas del
+// usuario): la cueva desliza sin tirones en móvil (modo ligero
+// al deslizar, virtualización por fila, lienzo en pausa con
+// panel abierto, inercia sin encadenar gestos); ficha del orco
+// con equipo equipado y rareza siempre visible y MOVER A por
+// piso/tipo con buscador, ocupación y nivel; embarazo
+// impredecible y raro (coqueteo, dormitorio, probabilidad baja
+// de embarazo o ninguno; herencia al azar de un padre, de
+// ambos o propia); clan y comercio rediseñados con buscador,
+// filtros, precios y rareza; y un solo saldo de oro visible en
+// todo el juego, el del Banco en cadena con decimales, igual
+// en la barra superior y en el Banco tras cada gasto/crédito.
+// Es grande: +0,01 => 0.278, anuncio 24 h exacto
+// «v0.278 — Scroll fluido y paneles» / «Clan, comercio y ficha
+// del orco rediseñados.»
+export const GAME_VERSION = "0.278";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

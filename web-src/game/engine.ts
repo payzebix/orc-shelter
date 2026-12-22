@@ -84,7 +84,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco)." },
   laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 60 min; nv5: cada 25 min) y las guarda en el inventario: vigor, alegría, producción y guardia." },
   tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel)." },
-  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos: la orca madre queda embarazada y no trabaja hasta dar a luz; luego cuida al bebé en la cuna hasta que tiene edad adecuada y vuelve a su puesto. El bebé hereda los stats de tus dos orcos con más carisma (una vez al día, cuesta comida)." },
+  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia." },
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos." },
   prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel." },
   cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua." },
@@ -1516,6 +1516,20 @@ export interface GameState {
   /** Próxima poción que produce el laboratorio (v0.268). */
   labNextAt?: number;
   nurseryReadyAt?: number;
+  /** Romance en curso (v0.278): primero se coquetean donde
+   *  estén y luego van juntos a un dormitorio; al terminar
+   *  ese tiempo hay una probabilidad baja de embarazo. No se
+   *  puede forzar ni predecir desde la guardería. */
+  romance?: {
+    stage: "flirting" | "bedroom";
+    motherId: number;
+    fatherId: number;
+    stageEndsAt: number;
+    bedroomCell: number | null;
+  } | null;
+  /** Próximo momento en que puede surgir un coqueteo (v0.278):
+   *  horas al azar, nunca un reloj exacto visible. */
+  nextRomanceAt?: number;
   /** Bebé orco en la cuna (v0.268, mamíferos): crece hasta
    *  readyAt y entonces se une a la tribu con stats heredados. */
   nurseryBaby?: {
@@ -1570,15 +1584,29 @@ export function addGold(
 ) {
   if (!(amount > 0)) return;
   s.resources.oro += amount;
+  // Saldo único visible (v0.278): el espejo del Banco se mueve
+  // con cada crédito/gasto para que HUD y Banco digan lo mismo;
+  // la sincronización lo corrige contra la cadena.
+  if (typeof s.ggoldBalance === "number")
+    s.ggoldBalance = Math.max(0, s.ggoldBalance + amount);
   if (source === "earned") {
     s.goldPendingEarned = (s.goldPendingEarned ?? 0) + amount;
   }
+}
+/** Oro visible en todo el juego (v0.278): el saldo del Banco
+ *  en cadena cuando se conoce; si aún no se leyó, el saldo
+ *  jugable. Nunca dos cifras distintas. */
+export function displayGold(s: GameState): number {
+  return Math.max(0,
+    typeof s.ggoldBalance === "number" ? s.ggoldBalance : s.resources.oro);
 }
 /** Gasta oro (tienda, premium, upkeep, robo) y lo anota para
  *  el libro mayor: el servidor lo descuenta de su saldo. */
 export function spendGold(s: GameState, amount: number) {
   if (!(amount > 0)) return;
   s.resources.oro = Math.max(0, s.resources.oro - amount);
+  if (typeof s.ggoldBalance === "number")
+    s.ggoldBalance = Math.max(0, s.ggoldBalance - amount);
   s.goldPendingSpent = (s.goldPendingSpent ?? 0) + amount;
 }
 /** Quema oro (v0.172): comprar ítems, servicios premium y
@@ -1608,9 +1636,9 @@ export function burnGold(
   spendGold(s, amount);
   s.goldBurnedTotal = (s.goldBurnedTotal ?? 0) + amount;
   const paid = Math.min(amount, Math.max(0, paidOnChain));
-  if (paid > 0 && typeof s.ggoldBalance === "number") {
-    s.ggoldBalance = Math.max(0, s.ggoldBalance - paid);
-  }
+  // El espejo del Banco ya bajó el importe entero en spendGold
+  // (v0.278); la parte no quemada en cadena la debita el
+  // servidor al sincronizar, sin bajarlo dos veces.
   const rest = amount - paid;
   if (rest > 0) {
     if (reason === "upgrade") {
@@ -1638,6 +1666,8 @@ export function burnGold(
 export function refundGold(s: GameState, amount: number) {
   if (!(amount > 0)) return;
   s.resources.oro += amount;
+  if (typeof s.ggoldBalance === "number")
+    s.ggoldBalance = Math.max(0, s.ggoldBalance + amount);
   let left = amount;
   const cancelBurnUpgrade = Math.min(s.goldPendingBurnUpgrade ?? 0, left);
   s.goldPendingBurnUpgrade = (s.goldPendingBurnUpgrade ?? 0) - cancelBurnUpgrade;
@@ -2041,6 +2071,15 @@ export function ensureState(s: GameState): GameState {
       !s.orcs.some((o) => o.id === s.nurseryBaby!.motherId)) {
     s.nurseryBaby = null;
   }
+  // Romance impredecible (v0.278): partidas anteriores arrancan
+  // sin coqueteo y con la primera oportunidad a horas vista.
+  s.romance ??= null;
+  if (s.romance && (!s.orcs.some((o) => o.id === s.romance!.motherId) ||
+      !s.orcs.some((o) => o.id === s.romance!.fatherId) ||
+      s.romance.motherId === s.romance.fatherId)) {
+    s.romance = null;
+  }
+  s.nextRomanceAt ??= Date.now() + (2 + Math.random() * 4) * 60 * 60_000;
   s.walletAddress ??= "";
   // Oro generado (referidos): partidas anteriores arrancan en lo ya
   // producido por forja/taller; el servidor fija la base en el
@@ -3725,6 +3764,7 @@ export function tick(s: GameState, dt: number, now: number) {
   resolveArmoryCraft(s, now);
   resolveLabProduction(s, now);
   resolveNurseryBaby(s, now);
+  resolveRomance(s, now);
   // Vigilancia patrulla / corre a defender y visitas al templo.
   updateGuardDefense(s, now);
   updatePatrols(s, now);
@@ -4955,6 +4995,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   // laboratorio produce como mucho una poción al volver.
   resolveArmoryCraft(s, now);
   resolveNurseryBaby(s, now);
+  // Un romance en curso se resuelve al volver; ninguno nuevo
+  // empieza offline y la próxima oportunidad se reprograma.
+  resolveRomance(s, now, Math.random, false);
+  if (!s.romance && (s.nextRomanceAt ?? 0) < now)
+    s.nextRomanceAt = now + (2 + Math.random() * 4) * 60 * 60_000;
   if (s.labNextAt != null && s.labNextAt < now) s.labNextAt = now;
   if (overflowGold > 0) {
     s.resources.hierro += overflowGold;
@@ -5602,6 +5647,9 @@ export function assignOrc(
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
   }
+  if (orcRomance(s, orc.id)?.stage === "bedroom") {
+    return { ok: false, msg: `${orc.name} está en el dormitorio con su pareja: déjalos tranquilos un rato.` };
+  }
   if (orc.digCell != null) {
     return { ok: false, msg: `${orc.name} está excavando: termina o cancela la excavación primero.` };
   }
@@ -5695,6 +5743,11 @@ export function orcCaringBaby(orc: Orc): boolean {
 }
 export function orcMothering(orc: Orc): boolean {
   return orcPregnant(orc) || orcCaringBaby(orc);
+}
+/** Romance en curso de este orco (v0.278), si lo hay. */
+export function orcRomance(s: GameState, orcId: number) {
+  const r = s.romance ?? null;
+  return r && (r.motherId === orcId || r.fatherId === orcId) ? r : null;
 }
 /** Factor de velocidad por sueño: a 100 rinde al 60%. */
 export function sleepFactor(orc: Orc): number {
@@ -5921,6 +5974,9 @@ export function banishOrc(
   }
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
+  }
+  if (orcRomance(s, orc.id)) {
+    return { ok: false, msg: `${orc.name} se está coqueteando: no se puede desterrar ahora.` };
   }
   if (s.orcs.length <= 1) {
     return { ok: false, msg: "No puedes desterrar al último orco de la tribu." };
@@ -7447,67 +7503,235 @@ export function templeBlessing(s: GameState, paidOnChain = 0): ActionResult {
   return { ok: true, msg: "Toda la tribu gana +20 de felicidad." };
 }
 
-/** Guardería (v0.268): los orcos son mamíferos. La orca madre
- *  queda embarazada y NO puede trabajar hasta dar a luz; tras el
- *  parto cuida al bebé en la cuna hasta que tiene edad adecuada
- *  y entonces el bebé se une a la tribu y ella vuelve a su
- *  puesto anterior o queda disponible. Uno al día. */
+/** Guardería y romance (v0.278): los orcos son mamíferos y el
+ *  embarazo NO se puede predecir ni forzar. Rara vez dos orcos
+ *  se coquetean (siguen en sus puestos), luego van juntos a un
+ *  dormitorio un tiempo y al final hay una probabilidad baja
+ *  de que ella quede embarazada; lo normal es que no pase
+ *  nada y cada uno vuelva a su puesto. Si hay embarazo, la
+ *  madre no trabaja hasta dar a luz y cuidar al bebé en la
+ *  cuna hasta que tenga edad adecuada. El bebé hereda cada
+ *  habilidad al azar: de la madre, del padre, de ambos o una
+ *  propia distinta; nunca siempre las mismas. */
 export const NURSERY_GROW_MIN: Record<number, number> = {
   1: 180, 2: 150, 3: 120, 4: 90, 5: 60,
 };
-export function nurseryBreed(s: GameState, now: number = Date.now()): ActionResult {
-  const cell = s.cells.findIndex((r) => r?.type === "guarderia" && !r.ruined);
-  if (cell < 0) return { ok: false, msg: "Necesitas una guardería." };
-  const level = s.cells[cell]!.level;
-  if (s.nurseryBaby) {
-    return { ok: false, msg: "Ya hay una orca embarazada o cuidando a su bebé en la guardería." };
+/** Probabilidad de embarazo tras el tiempo en el dormitorio. */
+export const PREGNANCY_CHANCE = 0.18;
+/** Comida que consume un embarazo y la crianza. */
+export const PREGNANCY_FOOD_COST = 100;
+
+function romanceDelayMs(rand: () => number): number {
+  // Próxima oportunidad: entre 3 y 9 horas al azar.
+  return (3 + rand() * 6) * 60 * 60_000;
+}
+
+function romanceEligible(o: Orc, now: number): boolean {
+  return !o.down && !o.medical && !orcMothering(o) && !orcLocked(o, now) &&
+    o.digCell == null && o.expeditionId == null && !orcOnBreak(o) &&
+    !orcSleeping(o) && o.patrolCell == null && !o.defending &&
+    o.templeVisitUntil == null && o.health >= o.maxHealth * 0.5 &&
+    o.happiness >= 35;
+}
+
+function returnToPost(s: GameState, orc: Orc, now: number): void {
+  const back = orc.returnRoom;
+  orc.returnRoom = null;
+  const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
+  if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
+      backRoom.type !== "almacen" && backRoom.type !== "estar" &&
+      backRoom.type !== "dormitorio" &&
+      roomOrcs(s, back).filter((o) => o.id !== orc.id).length < MAX_WORKERS &&
+      !(backRoom.type === "fundicion" && !fundicionOrcCheck(orc).ok)) {
+    orc.arrivesAt = now + travelMs(orc.room, back);
+    orc.room = back;
+  } else if (orc.room === null ||
+      s.cells[orc.room]?.type === "dormitorio" ||
+      s.cells[orc.room]?.type === "guarderia") {
+    orc.room = null;
+    orc.arrivesAt = null;
   }
-  if (now < (s.nurseryReadyAt ?? 0)) return { ok: false, msg: "La guardería aún cuida al último bebé (1 al día)." };
-  const d = derived(s, now);
-  if (s.orcs.length >= d.cap) return { ok: false, msg: "Sin cupo: construye o mejora un dormitorio." };
-  if (s.resources.comida < 100) return { ok: false, msg: "El embarazo y la crianza cuestan 100 de comida." };
-  const parents = [...s.orcs]
-    .filter((o) => !o.down && !o.medical && !orcMothering(o) && !orcLocked(o, now) &&
-      o.digCell == null && o.expeditionId == null)
-    .sort((a, b) => effectiveStat(b, "CAR") - effectiveStat(a, "CAR")).slice(0, 2);
-  if (parents.length < 2) return { ok: false, msg: "Hacen falta dos orcos disponibles." };
-  const mother = parents[0]!;
-  const father = parents[1]!;
-  s.resources.comida -= 100;
-  const used = new Set(s.orcs.map((o) => o.name));
-  const baby = randomOrc(s.nextOrcId, used);
+}
+
+/** Herencia al azar por habilidad (v0.278): cada stat sale de
+ *  la madre, del padre, de la media de ambos o de una tirada
+ *  propia; dos bebés de los mismos padres no salen iguales. */
+export function inheritBabyStats(
+  mother: Orc, father: Orc, rand: () => number = Math.random,
+): Record<Stat, number> {
+  const stats = {} as Record<Stat, number>;
   for (const stat of STATS) {
-    if (stat === "EFI") continue;
-    const avg = (effectiveStat(mother, stat) + effectiveStat(father, stat)) / 2;
-    baby.stats[stat] = Math.max(1, Math.min(10, Math.round(avg + (Math.random() < 0.5 ? 0 : 1))));
+    const m = effectiveStat(mother, stat);
+    const f = effectiveStat(father, stat);
+    const roll = rand();
+    let value: number;
+    if (roll < 0.32) value = m;
+    else if (roll < 0.64) value = f;
+    else if (roll < 0.86) value = Math.round((m + f) / 2);
+    else value = stat === "EFI"
+      ? Math.floor(rand() * 3)
+      : 2 + Math.floor(rand() * 7);
+    if (rand() < 0.18) value += rand() < 0.5 ? 1 : -1;
+    stats[stat] = stat === "EFI"
+      ? Math.max(0, Math.min(5, value))
+      : Math.max(1, Math.min(10, value));
   }
+  return stats;
+}
+
+function startPregnancy(
+  s: GameState, mother: Orc, father: Orc, now: number,
+  rand: () => number,
+): void {
+  const cell = s.cells.findIndex((r) => r?.type === "guarderia" && !r.ruined);
+  const level = cell >= 0 ? s.cells[cell]!.level : 1;
   const totalMin = NURSERY_GROW_MIN[level] ?? 180;
   const pregnantMin = Math.round(totalMin / 2);
   const bornAt = now + pregnantMin * 60_000;
   const readyAt = now + totalMin * 60_000;
+  s.resources.comida = Math.max(0, s.resources.comida - PREGNANCY_FOOD_COST);
   s.nurseryBaby = {
     readyAt,
     bornAt,
     born: false,
     motherId: mother.id,
     parents: [mother.name, father.name],
-    stats: baby.stats,
-    skin: baby.skin,
-    hair: baby.hair,
+    stats: inheritBabyStats(mother, father, rand),
+    skin: rand() < 0.5 ? mother.skin : father.skin,
+    hair: rand() < 0.5 ? mother.hair : father.hair,
   };
   s.nurseryReadyAt = now + 24 * 60 * 60_000;
   // La madre deja su puesto y se queda en la guardería: primero
-  // embarazada sin trabajar y luego cuidando al bebé.
-  mother.returnRoom = mother.room !== cell ? mother.room : null;
-  mother.room = cell;
-  mother.arrivesAt = now + travelMs(mother.returnRoom, cell);
+  // embarazada sin trabajar y luego cuidando al bebé. Su puesto
+  // anterior ya quedó guardado al ir al dormitorio.
+  if (cell >= 0) {
+    mother.arrivesAt = now + travelMs(mother.room, cell);
+    mother.room = cell;
+  }
   mother.onBreak = false;
   mother.breakUntil = null;
   mother.sleeping = false;
   mother.pregnantUntil = bornAt;
   mother.caringUntil = readyAt;
-  logEvent(s, `${mother.name} está embarazada de ${father.name}: deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.`);
-  return { ok: true, msg: `${mother.name} está embarazada: no trabajará hasta dar a luz y cuidar al bebé.` };
+  logEvent(s, `¡${mother.name} está embarazada de ${father.name}! Deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.`);
+}
+
+/** Avanza el romance (v0.278). Con allowStart=false (offline)
+ *  solo se resuelve un romance ya en curso; ninguno nuevo
+ *  empieza mientras no estás. */
+export function resolveRomance(
+  s: GameState, now: number, rand: () => number = Math.random,
+  allowStart = true,
+): boolean {
+  const romance = s.romance ?? null;
+  if (romance) {
+    const mother = s.orcs.find((o) => o.id === romance.motherId);
+    const father = s.orcs.find((o) => o.id === romance.fatherId);
+    if (!mother || !father || mother.down || father.down ||
+        mother.medical || father.medical) {
+      s.romance = null;
+      s.nextRomanceAt = now + romanceDelayMs(rand);
+      if (mother && !mother.down && !orcMothering(mother)) returnToPost(s, mother, now);
+      if (father && !father.down) returnToPost(s, father, now);
+      return true;
+    }
+    if (now < romance.stageEndsAt) return false;
+    if (romance.stage === "flirting") {
+      if (!romanceEligible(mother, now) || !romanceEligible(father, now)) {
+        s.romance = null;
+        s.nextRomanceAt = now + romanceDelayMs(rand);
+        logEvent(s, `El coqueteo entre ${mother.name} y ${father.name} se enfrió.`);
+        return true;
+      }
+      const bedrooms = s.cells
+        .map((r, i) => ({ r, i }))
+        .filter(({ r, i }) => r?.type === "dormitorio" && !r.ruined &&
+          roomOrcs(s, i).filter((o) => o.id !== mother.id && o.id !== father.id)
+            .length <= MAX_WORKERS - 2);
+      const bedroom = bedrooms[Math.floor(rand() * bedrooms.length)];
+      if (!bedroom) {
+        s.romance = null;
+        s.nextRomanceAt = now + romanceDelayMs(rand);
+        logEvent(s, `${mother.name} y ${father.name} se coquetearon, pero no había dormitorio libre.`);
+        return true;
+      }
+      for (const orc of [mother, father]) {
+        if (orc.room !== bedroom.i) orc.returnRoom = orc.room;
+        orc.arrivesAt = now + travelMs(orc.room, bedroom.i);
+        orc.room = bedroom.i;
+        orc.onBreak = false;
+        orc.breakUntil = null;
+        orc.sleeping = false;
+      }
+      romance.stage = "bedroom";
+      romance.bedroomCell = bedroom.i;
+      // Un tiempo juntos: 10-25 minutos al azar.
+      romance.stageEndsAt = now + (10 + rand() * 15) * 60_000;
+      logEvent(s, `${mother.name} y ${father.name} se van juntos al dormitorio…`);
+      return true;
+    }
+    // Fin del tiempo en el dormitorio: casi siempre no pasa
+    // nada; rara vez, embarazo.
+    s.romance = null;
+    s.nextRomanceAt = now + romanceDelayMs(rand);
+    const nursery = s.cells.some((r) => r?.type === "guarderia" && !r.ruined);
+    const d = derived(s, now);
+    const canConceive = nursery && !s.nurseryBaby &&
+      now >= (s.nurseryReadyAt ?? 0) && s.orcs.length < d.cap &&
+      s.resources.comida >= PREGNANCY_FOOD_COST;
+    if (canConceive && rand() < PREGNANCY_CHANCE) {
+      returnToPost(s, father, now);
+      startPregnancy(s, mother, father, now, rand);
+    } else {
+      returnToPost(s, mother, now);
+      returnToPost(s, father, now);
+      logEvent(s, `${mother.name} y ${father.name} salen del dormitorio. Esta vez no hubo embarazo.`);
+    }
+    return true;
+  }
+  if (!allowStart || s.nurseryBaby) return false;
+  if (s.nextRomanceAt == null) {
+    s.nextRomanceAt = now + romanceDelayMs(rand);
+    return false;
+  }
+  if (now < s.nextRomanceAt) return false;
+  // Solo puede surgir si hay dormitorio y guardería, cupo en la
+  // tribu y comida para un posible embarazo.
+  const hasBedroom = s.cells.some((r) => r?.type === "dormitorio" && !r.ruined);
+  const hasNursery = s.cells.some((r) => r?.type === "guarderia" && !r.ruined);
+  const d = derived(s, now);
+  const pool = s.orcs.filter((o) => romanceEligible(o, now));
+  if (!hasBedroom || !hasNursery || s.orcs.length >= d.cap ||
+      s.resources.comida < PREGNANCY_FOOD_COST || pool.length < 2 ||
+      now < (s.nurseryReadyAt ?? 0)) {
+    s.nextRomanceAt = now + (30 + rand() * 60) * 60_000;
+    return false;
+  }
+  const first = pool[Math.floor(rand() * pool.length)]!;
+  const rest = pool.filter((o) => o.id !== first.id);
+  const second = rest[Math.floor(rand() * rest.length)]!;
+  const motherFirst = rand() < 0.5;
+  const mother = motherFirst ? first : second;
+  const father = motherFirst ? second : first;
+  s.romance = {
+    stage: "flirting",
+    motherId: mother.id,
+    fatherId: father.id,
+    // Coqueteo: 5-12 minutos al azar, sin dejar sus puestos.
+    stageEndsAt: now + (5 + rand() * 7) * 60_000,
+    bedroomCell: null,
+  };
+  mother.happiness = clamp(mother.happiness + 4, 0, 100);
+  father.happiness = clamp(father.happiness + 4, 0, 100);
+  logEvent(s, `${mother.name} y ${father.name} se están coqueteando…`);
+  return true;
+}
+
+/** Compatibilidad (v0.278): ya no se puede forzar un embarazo
+ *  desde la guardería; ocurre rara vez y al azar. */
+export function nurseryBreed(s: GameState, now: number = Date.now()): ActionResult {
+  void s; void now;
+  return { ok: false, msg: "El embarazo no se puede forzar: rara vez dos orcos se coquetean, van al dormitorio y puede que ella quede embarazada o puede que no." };
 }
 /** Parto y crecimiento: al nacer, la madre pasa a cuidar al
  *  bebé en la cuna; cuando tiene edad adecuada se une a la

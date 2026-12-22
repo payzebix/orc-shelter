@@ -249,7 +249,7 @@ import {
   buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
-  derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
+  derived, displayGold, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
   isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, playerLevelProgress, pxText,
   saveProgress, wouldOverwriteProgress,
   rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
@@ -261,12 +261,12 @@ import {
   EXPEDITION_TIERS, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
   digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
   startDig, startExpedition,
-  templeBlessing, nurseryBreed, prisonerConvert, prisonerSell,
+  templeBlessing, prisonerConvert, prisonerSell,
   ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
-  LAB_POTION_MIN, labPotionPool, NURSERY_GROW_MIN,
+  LAB_POTION_MIN, labPotionPool,
   depositIron, withdrawIron, treasuryIronInterestPerDay,
   NAME_CHANGE_GOLD_COST, nameChangeState, renamePlayer,
-  orcCaringBaby, orcMothering, orcPatrolling, orcPregnant, loungeCapacity,
+  orcCaringBaby, orcMothering, orcPatrolling, orcPregnant, orcRomance, loungeCapacity,
   WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
   medicSelfHealPerMin,
   type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -1374,10 +1374,18 @@ export function App() {
         state.goldPendingBurnUpgrade =
           (result.economy?.pendingBurnUpgrade ?? 0) + burnUpgradeDuring;
         // Saldo único del Banco (v0.232) en el campo espejo.
+        // v0.278: un solo número visible en todo el juego — el
+        // del Banco en cadena más lo ganado/gastado durante la
+        // petición; el saldo jugable se iguala a ese mismo
+        // número para que HUD, tienda y Banco nunca difieran.
         const bankBal = result.bankBalance ??
           result.economy?.bankBalance ?? result.ggoldBalance ??
           result.economy?.ggoldBalance;
-        if (typeof bankBal === "number") state.ggoldBalance = bankBal;
+        if (typeof bankBal === "number") {
+          const unified = Math.max(0, bankBal + earnedDuring - spentDuring);
+          state.ggoldBalance = unified;
+          state.resources.oro = unified;
+        }
         // Consumo liquidado en esta sync: sale de la cola
         // local (upkeep primero) y nunca supera la quema
         // pendiente que queda tras el neteo.
@@ -2054,9 +2062,13 @@ export function App() {
   // Al abrir el Banco se refresca el historial (y
   // cualquier pago pendiente de verificar).
   useEffect(() => {
-    if (sheet?.kind === "oro" && authenticated)
+    if (sheet?.kind === "oro" && authenticated) {
       void refreshGoldHistory();
-  }, [sheet, authenticated, refreshGoldHistory]);
+      // v0.278: al abrir el Banco se sincroniza el saldo para
+      // que la barra superior y el Banco digan lo mismo.
+      void syncGoldLedger();
+    }
+  }, [sheet, authenticated, refreshGoldHistory, syncGoldLedger]);
 
   const copyText = useCallback(
     async (text: string) => {
@@ -2602,7 +2614,7 @@ export function App() {
              sutil, más el ojo como icono. El tablero gana el alto. */
           <div className="mx-auto flex max-w-[1600px] items-center justify-end px-2 py-0.5">
             <HudChip compact icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} rateAlways valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
-            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
+            <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmtGoldAmount(displayGold(game), lang)} rate={d.net.oro} raw={displayGold(game)} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
             <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
             <button
               type="button"
@@ -2641,7 +2653,7 @@ export function App() {
               poco (<0,25/min neto); oro en rojo solo si las salas
               nv5 consumen y no queda oro. */}
           <HudChip grow={0.9} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
-          <HudChip grow={0.9} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmt(game.resources.oro, lang)} rate={d.net.oro} raw={game.resources.oro} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : fundicionBlocked ? t(lang, "smelteryBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
+          <HudChip grow={0.9} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmtGoldAmount(displayGold(game), lang)} rate={d.net.oro} raw={displayGold(game)} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : fundicionBlocked ? t(lang, "smelteryBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={0.8} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
           <HudChip grow={0.8} icon="agua" label={resourceName(lang, "agua")} accent="#41a6f6" value={`${fmt(game.resources.agua, lang)}/${d.storage.agua}`} rate={d.net.agua} danger={game.resources.agua <= 0.01} badge={kitchenNoWater ? t(lang, "kitchenWaterBadge") : undefined} capacity={[game.resources.agua, d.storage.agua]} raw={game.resources.agua} onDetail={() => openRateDetail("agua")} />
@@ -2731,7 +2743,7 @@ export function App() {
           lang={lang}
           powered={d.powered}
           assigning={assigning}
-          paused={paused || portraitPhone}
+          paused={paused || portraitPhone || !!sheet}
           walkers={walkers}
           bursts={bursts}
           onCellTap={onCellTap}
@@ -3430,9 +3442,15 @@ export function App() {
                       0, (state.goldPendingBurnUpgrade ?? 0) - amount,
                     );
                   }
-                  state.ggoldBalance = Math.max(
-                    0, (state.ggoldBalance ?? 0) - amount,
-                  );
+                  // v0.278: el saldo visible ya bajó al gastar
+                  // (spendGold); quemar la pendiente no lo baja
+                  // otra vez.
+                });
+              }}
+              onBankBalance={(value) => {
+                update((state) => {
+                  state.ggoldBalance = Math.max(0, value);
+                  state.resources.oro = Math.max(0, value);
                 });
               }}
             />
@@ -3827,7 +3845,7 @@ function SheetShell({
         className="px-backdrop absolute inset-0 h-full w-full bg-[#0b0820]/75"
       />
       <section
-        className="px-frame px-rise sheet-shell absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl overflow-y-auto bg-[#1e1845] pb-safe"
+        className="px-frame px-rise sheet-shell sheet-scroll absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl overflow-y-auto bg-[#1e1845] pb-safe"
         style={{ ["--frame" as string]: "#2b7fd4" }}
         aria-label={title}
       >
@@ -3850,7 +3868,7 @@ function SheetShell({
 
 /** Coste en oro (tienda y servicios premium). */
 function GoldCost({ amount, game, lang }: { amount: number; game: GameState; lang: Lang }) {
-  const afford = game.resources.oro >= amount;
+  const afford = displayGold(game) >= amount;
   return (
     <span className={`flex items-center gap-1 ${afford ? "text-[#ffcd75]" : "text-[#b13e53]"}`}>
       <PxIcon name="oro" size={16} />
@@ -3913,6 +3931,10 @@ function SocialSheet({
   const [clanTag, setClanTag] = useState("");
   const [party, setParty] = useState<number[]>([]);
   const [tier, setTier] = useState(1);
+  const [tradeQuery, setTradeQuery] = useState("");
+  const [tradeFilter, setTradeFilter] = useState<"all" | "mine" | "equipo" | "pocion" | "other">("all");
+  const [tradeSort, setTradeSort] = useState<"cheap" | "pricey" | "name">("cheap");
+  const [clanQuery, setClanQuery] = useState("");
 
   const applyState = useCallback((next: SocialState) => {
     setState(next);
@@ -3981,6 +4003,36 @@ function SocialSheet({
     !o.down && !o.medical && o.digCell == null && o.expeditionId == null &&
     !orcOnBreak(o) && !orcSleeping(o) && o.health >= o.maxHealth * 0.4);
 
+  // Comercio/clan ordenados (v0.278): buscador, filtros y
+  // orden por precio; rareza y precio siempre visibles.
+  const norm = (v: string) => v.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const listings = (state?.listings ?? [])
+    .map((l) => ({ l, item: SHOP.find((i) => i.id === l.itemId) }))
+    .filter(({ l, item }) => {
+      if (tradeFilter === "mine" && !l.mine) return false;
+      if (tradeFilter === "equipo" && item?.kind !== "equipo") return false;
+      if (tradeFilter === "pocion" && item?.category !== "consumibles") return false;
+      if (tradeFilter === "other" && (item?.kind === "equipo" || item?.category === "consumibles")) return false;
+      const q = norm(tradeQuery.trim());
+      return !q || norm(shopName(lang, l.itemId)).includes(q) ||
+        norm(l.seller).includes(q) ||
+        (item?.rarity ? norm(rarityName(lang, item.rarity)).includes(q) : false);
+    })
+    .sort((a, b) => tradeSort === "cheap"
+      ? a.l.priceGold - b.l.priceGold
+      : tradeSort === "pricey"
+        ? b.l.priceGold - a.l.priceGold
+        : shopName(lang, a.l.itemId).localeCompare(shopName(lang, b.l.itemId)));
+  const myListings = (state?.listings ?? []).filter((l) => l.mine).length;
+  const sellItemDef = SHOP.find((i) => i.id === sellItem);
+  const sellNet = Math.max(0, sellPrice - Math.ceil(sellPrice * (state?.feeRate ?? 0.1)));
+  const clanList = (state?.clans ?? [])
+    .filter((c) => {
+      const q = norm(clanQuery.trim());
+      return !q || norm(c.name).includes(q) || norm(c.tag).includes(q);
+    })
+    .sort((a, b) => b.members - a.members || a.name.localeCompare(b.name));
+
   return (
     <div>
       <div className="mb-3 flex gap-1.5" role="tablist" aria-label={es ? "Secciones sociales" : "Social sections"}>
@@ -4002,62 +4054,164 @@ function SocialSheet({
 
       {tab === "trade" && (
         <div>
-          <p className="text-lg leading-5 text-[#cdbcf5]">
-            {es
-              ? "Vende ítems por oro (escrow; comisión 10% quemada)."
-              : "Sell items for gold (escrow; 10% fee burned)."}
-          </p>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <label className="text-lg text-[#cdbcf5]">
-              {es ? "Ítem" : "Item"}
-              <select aria-label={es ? "Ítem a vender" : "Item to sell"} value={sellItem}
-                onChange={(e) => setSellItem(e.target.value)}
-                className="ml-2 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white">
-                <option value="">—</option>
+          {/* Resumen compacto: mismo saldo único del Banco. */}
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="border-[3px] border-black bg-[#100c26] px-1 py-2">
+              <p className="font-pixel flex items-center justify-center gap-1 text-[11px] text-[#ffcd75]">
+                <PxIcon name="oro" size={16} />{fmtGoldAmount(displayGold(game), lang)}
+              </p>
+              <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Tu oro" : "Your gold"}</p>
+            </div>
+            <div className="border-[3px] border-black bg-[#100c26] px-1 py-2">
+              <p className="font-pixel text-[11px] text-white">{state?.listings.length ?? 0}</p>
+              <p className="text-base leading-4 text-[#8fa3c9]">{es ? "En venta" : "For sale"}</p>
+            </div>
+            <div className="border-[3px] border-black bg-[#100c26] px-1 py-2">
+              <p className="font-pixel text-[11px] text-[#a7f070]">{myListings}</p>
+              <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Tus ventas" : "Your listings"}</p>
+            </div>
+          </div>
+
+          {/* Vender: elige ítem de tu mochila, precio y neto. */}
+          <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
+            {es ? "VENDER UN ITEM" : "SELL AN ITEM"}
+          </h3>
+          {inventoryItems.length === 0 ? (
+            <p className="text-lg leading-5 text-[#8fa3c9]">
+              {es ? "No tienes ítems vendibles en la mochila." : "No sellable items in your bag."}
+            </p>
+          ) : (
+            <>
+              <div className="flex max-h-[28dvh] flex-wrap gap-1.5 overflow-y-auto pr-1" role="group"
+                aria-label={es ? "Ítem a vender" : "Item to sell"}>
                 {inventoryItems.map(({ item, n }) => (
-                  <option key={item!.id} value={item!.id}>{shopName(lang, item!.id)} x{n}</option>
+                  <button key={item!.id} type="button" aria-pressed={sellItem === item!.id}
+                    aria-label={`${shopName(lang, item!.id)} x${n}`}
+                    onClick={() => setSellItem(sellItem === item!.id ? "" : item!.id)}
+                    className="px-btn flex items-center gap-1.5 px-2 py-2 text-left"
+                    style={{ backgroundColor: sellItem === item!.id ? "#ffc21f" : "#2c2360",
+                      color: sellItem === item!.id ? "#100c26" : "#f4f4f4" }}>
+                    <PxIcon name={item!.icon} size={20} />
+                    <span>
+                      <span className="font-pixel block text-[8px] leading-4">
+                        {pxText(shopName(lang, item!.id).toUpperCase())} x{n}
+                      </span>
+                      {item!.rarity && (
+                        <span className="font-pixel mt-0.5 inline-block px-1 py-px text-[7px] text-[#100c26]"
+                          style={{ backgroundColor: RARITY_COLORS[item!.rarity] }}>
+                          {pxText(rarityName(lang, item!.rarity).toUpperCase())}
+                        </span>
+                      )}
+                    </span>
+                  </button>
                 ))}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-lg text-[#cdbcf5]">
+                  {es ? "Precio" : "Price"}
+                  <PxIcon name="oro" size={16} />
+                  <input aria-label={es ? "Precio en oro" : "Price in gold"} type="number" min={1} max={240}
+                    value={sellPrice} onChange={(e) => setSellPrice(Math.max(1, Math.min(240, Number(e.target.value) || 1)))}
+                    className="w-20 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
+                </label>
+                <span className="text-lg leading-5 text-[#8fa3c9]">
+                  {es
+                    ? `Recibes ~${sellNet} de oro (comisión ${Math.round((state?.feeRate ?? 0.1) * 100)}% quemada)`
+                    : `You get ~${sellNet} gold (${Math.round((state?.feeRate ?? 0.1) * 100)}% fee burned)`}
+                </span>
+                <button type="button" disabled={busy || !sellItem}
+                  aria-label={es ? "Poner ítem a la venta" : "List item for sale"}
+                  onClick={() => void run(async () => {
+                    const next = await listTradeItem(sellItem, sellPrice);
+                    onGame((s) => {
+                      if ((s.inventory[sellItem] ?? 0) > 0) s.inventory[sellItem]!--;
+                      return { ok: true, msg: es ? "Ítem a la venta." : "Item listed." };
+                    });
+                    setSellItem("");
+                    return next;
+                  })}
+                  className="px-btn font-pixel ml-auto bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]">
+                  {es ? "VENDER" : "LIST"}
+                </button>
+              </div>
+              {sellItemDef && (
+                <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, sellItemDef.id)}</p>
+              )}
+            </>
+          )}
+
+          {/* Comprar: buscador, filtros y orden por precio. */}
+          <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
+            {es ? "COMPRAR" : "BUY"}
+          </h3>
+          <input type="search" value={tradeQuery}
+            onChange={(e) => setTradeQuery(e.target.value)}
+            placeholder={es ? "Buscar ítem, rareza o vendedor…" : "Search item, rarity or seller…"}
+            aria-label={es ? "Buscar en comercio" : "Search trade"}
+            className="w-full border-[3px] border-black bg-[#100c26] px-2 py-2 text-xl text-white placeholder:text-[#8fa3c9]" />
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap gap-1.5" role="group"
+              aria-label={es ? "Filtros de comercio" : "Trade filters"}>
+              {([
+                ["all", es ? "TODO" : "ALL"],
+                ["mine", es ? "MIOS" : "MINE"],
+                ["equipo", es ? "EQUIPO" : "GEAR"],
+                ["pocion", es ? "POCIONES" : "POTIONS"],
+                ["other", es ? "OTROS" : "OTHER"],
+              ] as const).map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={tradeFilter === id}
+                  onClick={() => setTradeFilter(id)}
+                  className="px-btn font-pixel px-2 py-2 text-[8px]"
+                  style={{ backgroundColor: tradeFilter === id ? "#ffc21f" : "#2c2360",
+                    color: tradeFilter === id ? "#100c26" : "#cdbcf5" }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="ml-auto flex items-center gap-1.5 text-lg text-[#cdbcf5]">
+              {es ? "Orden" : "Sort"}
+              <select aria-label={es ? "Ordenar comercio" : "Sort trade"} value={tradeSort}
+                onChange={(e) => setTradeSort(e.target.value as typeof tradeSort)}
+                className="border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white">
+                <option value="cheap">{es ? "Más barato" : "Cheapest"}</option>
+                <option value="pricey">{es ? "Más caro" : "Priciest"}</option>
+                <option value="name">{es ? "Nombre" : "Name"}</option>
               </select>
             </label>
-            <label className="text-lg text-[#cdbcf5]">
-              {es ? "Precio oro" : "Gold price"}
-              <input aria-label={es ? "Precio en oro" : "Price in gold"} type="number" min={1} max={240}
-                value={sellPrice} onChange={(e) => setSellPrice(Math.max(1, Math.min(240, Number(e.target.value) || 1)))}
-                className="ml-2 w-20 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
-            </label>
-            <button type="button" disabled={busy || !sellItem}
-              aria-label={es ? "Poner ítem a la venta" : "List item for sale"}
-              onClick={() => void run(async () => {
-                const next = await listTradeItem(sellItem, sellPrice);
-                onGame((s) => {
-                  if ((s.inventory[sellItem] ?? 0) > 0) s.inventory[sellItem]!--;
-                  return { ok: true, msg: es ? "Ítem a la venta." : "Item listed." };
-                });
-                return next;
-              })}
-              className="px-btn font-pixel bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]">
-              {es ? "VENDER" : "LIST"}
-            </button>
           </div>
-          <ul className="mt-3 space-y-2">
-            {(state?.listings ?? []).map((l) => (
-              <li key={l.id} className="flex items-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2">
+          <ul className="mt-2 space-y-1.5">
+            {listings.map(({ l, item }) => (
+              <li key={l.id}
+                className="flex items-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2"
+                style={{ boxShadow: item?.rarity ? `inset 0 0 0 2px ${RARITY_COLORS[item.rarity]}` : undefined }}>
+                {item && <PxIcon name={item.icon} size={30} />}
                 <span className="min-w-0 flex-1">
-                  <span className="font-pixel block truncate text-[9px] text-white">
+                  <span className="font-pixel block truncate text-[9px] leading-4 text-white">
                     {pxText(shopName(lang, l.itemId).toUpperCase())}
                   </span>
-                  <span className="text-base text-[#8fa3c9]">{l.mine ? (es ? "Tuyo" : "Yours") : l.seller}</span>
+                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-base leading-4 text-[#8fa3c9]">
+                    {item?.rarity && (
+                      <span className="font-pixel px-1 py-px text-[7px] text-[#100c26]"
+                        style={{ backgroundColor: RARITY_COLORS[item.rarity] }}>
+                        {pxText(rarityName(lang, item.rarity).toUpperCase())}
+                      </span>
+                    )}
+                    <span>{l.mine ? (es ? "Tuyo" : "Yours") : l.seller}</span>
+                    {item && <span className="text-[#cdbcf5]">{shopDesc(lang, item.id)}</span>}
+                  </span>
                 </span>
-                <span className="font-pixel text-[10px] text-[#ffcd75]">{l.priceGold} {es ? "ORO" : "GOLD"}</span>
+                <span className="font-pixel flex shrink-0 items-center gap-1 text-[11px] text-[#ffcd75]">
+                  <PxIcon name="oro" size={16} />{l.priceGold}
+                </span>
                 {l.mine ? (
                   <button type="button" disabled={busy}
                     aria-label={es ? "Cancelar venta" : "Cancel listing"}
                     onClick={() => void run(() => cancelTradeListing(l.id))}
-                    className="px-btn font-pixel bg-[#b13e53] px-2 py-2 text-[8px] text-white">
+                    className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-2 text-[8px] text-white">
                     {es ? "CANCELAR" : "CANCEL"}
                   </button>
                 ) : (
-                  <button type="button" disabled={busy || game.resources.oro < l.priceGold}
+                  <button type="button" disabled={busy || displayGold(game) < l.priceGold}
                     aria-label={es ? `Comprar por ${l.priceGold} de oro` : `Buy for ${l.priceGold} gold`}
                     onClick={() => void run(async () => {
                       // Comercio seguro (v0.255): reserva ->
@@ -4071,7 +4225,7 @@ function SocialSheet({
                       const listing = reserved.listing;
                       if (!listing) throw new Error("listing_gone");
                       const bank = Math.max(
-                        game.ggoldBalance ?? 0,
+                        displayGold(game),
                         (await fetchBankBalance(wallet).catch(() => null)) ?? 0,
                       );
                       if (bank + 0.001 < listing.priceGold)
@@ -4105,14 +4259,18 @@ function SocialSheet({
                       });
                       return next;
                     })}
-                    className="px-btn font-pixel bg-[#ffc21f] px-2 py-2 text-[8px] text-[#100c26]">
+                    className="px-btn font-pixel shrink-0 bg-[#ffc21f] px-2 py-2 text-[8px] text-[#100c26]">
                     {es ? "COMPRAR" : "BUY"}
                   </button>
                 )}
               </li>
             ))}
-            {state && state.listings.length === 0 && (
-              <li className="text-lg text-[#8fa3c9]">{es ? "Nadie vende nada ahora. ¡Sé el primero!" : "Nothing for sale right now. Be the first!"}</li>
+            {state && listings.length === 0 && (
+              <li className="text-lg text-[#8fa3c9]">
+                {state.listings.length === 0
+                  ? (es ? "Nadie vende nada ahora. ¡Sé el primero!" : "Nothing for sale right now. Be the first!")
+                  : (es ? "Nada coincide con la búsqueda o el filtro." : "Nothing matches the search or filter.")}
+              </li>
             )}
           </ul>
         </div>
@@ -4122,28 +4280,45 @@ function SocialSheet({
         <div>
           {state?.clan ? (
             <div>
-              <p className="font-pixel text-[11px] text-[#ffcd75]">
-                {pxText(`[${state.clan.tag}] ${state.clan.name.toUpperCase()}`)}
-              </p>
-              <p className="mt-1 text-lg text-[#cdbcf5]">
+              <div className="border-[3px] border-black bg-[#100c26] px-3 py-3"
+                style={{ boxShadow: "inset 0 0 0 2px #0e7490" }}>
+                <p className="font-pixel text-[12px] leading-5 text-[#ffcd75]">
+                  {pxText(`[${state.clan.tag}] ${state.clan.name.toUpperCase()}`)}
+                </p>
+                <div className="mt-2 grid grid-cols-3 gap-1.5 text-center">
+                  <div>
+                    <p className="font-pixel text-[11px] text-white">{state.clan.members.length}</p>
+                    <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Miembros" : "Members"}</p>
+                  </div>
+                  <div>
+                    <p className="font-pixel text-[11px] text-[#a7f070]">+{state.clan.defensePct}%</p>
+                    <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Defensa aliada" : "Ally defense"}</p>
+                  </div>
+                  <div>
+                    <p className="font-pixel text-[11px] text-[#ffcd75]">{state.clan.mission.iron}</p>
+                    <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Hierro misión" : "Mission iron"}</p>
+                  </div>
+                </div>
+              </div>
+
+              <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
+                {es ? "MISION SEMANAL" : "WEEKLY MISSION"}
+              </h3>
+              <p className="text-xl leading-6 text-[#cdbcf5]">
                 {es
-                  ? `Defensa aliada: +${state.clan.defensePct}% de daño defensor. Misión semanal: ${state.clan.mission.kills}/${state.clan.mission.target} enemigos entre todos → ${state.clan.mission.iron} de hierro.`
-                  : `Ally defense: +${state.clan.defensePct}% defender damage. Weekly mission: ${state.clan.mission.kills}/${state.clan.mission.target} enemies together → ${state.clan.mission.iron} iron.`}
+                  ? `${state.clan.mission.kills}/${state.clan.mission.target} enemigos entre todos → ${state.clan.mission.iron} de hierro`
+                  : `${state.clan.mission.kills}/${state.clan.mission.target} enemies together → ${state.clan.mission.iron} iron`}
               </p>
-              <ul className="mt-2 space-y-1">
-                {state.clan.members.map((m) => (
-                  <li key={m.wallet} className="flex justify-between border-2 border-black bg-[#100c26] px-2 py-1.5 text-lg text-[#cdbcf5]">
-                    <span>{m.name || m.wallet}{m.me ? (es ? " (tú)" : " (you)") : ""}</span>
-                    <span>{m.weekKills} {es ? "esta semana" : "this week"}</span>
-                  </li>
-                ))}
-              </ul>
+              <Bar value={state.clan.mission.kills} max={Math.max(1, state.clan.mission.target)}
+                color={state.clan.mission.kills >= state.clan.mission.target ? "#a7f070" : "#41a6f6"} />
               <div className="mt-3 flex gap-2">
                 <button type="button" disabled={busy || state.clan.mission.claimed || state.clan.mission.kills < state.clan.mission.target}
                   aria-label={es ? "Reclamar misión de clan" : "Claim clan mission"}
                   onClick={() => void run(() => claimClanMission())}
                   className="px-btn font-pixel flex-1 bg-[#38b764] py-2.5 text-[9px] text-[#100c26]">
-                  {state.clan.mission.claimed ? (es ? "RECLAMADA" : "CLAIMED") : (es ? "RECLAMAR MISION" : "CLAIM MISSION")}
+                  {state.clan.mission.claimed
+                    ? (es ? "RECLAMADA" : "CLAIMED")
+                    : (es ? `RECLAMAR ${state.clan.mission.iron} HIERRO` : `CLAIM ${state.clan.mission.iron} IRON`)}
                 </button>
                 <button type="button" disabled={busy}
                   aria-label={es ? "Salir del clan" : "Leave clan"}
@@ -4152,19 +4327,41 @@ function SocialSheet({
                   {es ? "SALIR" : "LEAVE"}
                 </button>
               </div>
+
+              <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
+                {es ? "MIEMBROS" : "MEMBERS"}
+              </h3>
+              <ul className="space-y-1">
+                {[...state.clan.members]
+                  .sort((a, b) => b.weekKills - a.weekKills || (a.name || a.wallet).localeCompare(b.name || b.wallet))
+                  .map((m, idx) => (
+                    <li key={m.wallet}
+                      className="flex items-center gap-2 border-2 border-black bg-[#100c26] px-2 py-1.5 text-lg text-[#cdbcf5]"
+                      style={m.me ? { boxShadow: "inset 0 0 0 2px #ffcd75" } : undefined}>
+                      <span className="font-pixel w-7 shrink-0 text-[9px] text-[#ffcd75]">#{idx + 1}</span>
+                      <span className="min-w-0 flex-1 truncate">
+                        {m.name || m.wallet}{m.me ? (es ? " (tú)" : " (you)") : ""}
+                      </span>
+                      <span className="shrink-0">{m.weekKills} {es ? "esta semana" : "this week"}</span>
+                    </li>
+                  ))}
+              </ul>
             </div>
           ) : (
             <div>
               <p className="text-lg leading-5 text-[#cdbcf5]">
                 {es
-                  ? "Crea un clan o únete a uno: defensa aliada (+1% por miembro, máx +20%) y misión semanal entre todos."
-                  : "Create or join a clan: ally defense (+1% per member, max +20%) and a weekly mission together."}
+                  ? "Defensa aliada (+1% por miembro, máx +20%) y misión semanal entre todos."
+                  : "Ally defense (+1% per member, max +20%) and a weekly mission together."}
               </p>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
+                {es ? "CREAR CLAN" : "CREATE CLAN"}
+              </h3>
+              <div className="flex flex-wrap gap-2">
                 <input aria-label={es ? "Nombre del clan" : "Clan name"} value={clanName}
                   onChange={(e) => setClanName(e.target.value)} maxLength={24}
                   placeholder={es ? "Nombre del clan" : "Clan name"}
-                  className="border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
+                  className="min-w-0 flex-1 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-white" />
                 <input aria-label={es ? "Etiqueta del clan" : "Clan tag"} value={clanTag}
                   onChange={(e) => setClanTag(e.target.value.toUpperCase())} maxLength={5}
                   placeholder="TAG"
@@ -4176,22 +4373,39 @@ function SocialSheet({
                   {es ? "CREAR" : "CREATE"}
                 </button>
               </div>
-              <ul className="mt-3 space-y-2">
-                {(state?.clans ?? []).map((c) => (
+              <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
+                {es ? "UNIRSE A UN CLAN" : "JOIN A CLAN"}
+              </h3>
+              <input type="search" value={clanQuery}
+                onChange={(e) => setClanQuery(e.target.value)}
+                placeholder={es ? "Buscar clan o etiqueta…" : "Search clan or tag…"}
+                aria-label={es ? "Buscar clan" : "Search clan"}
+                className="w-full border-[3px] border-black bg-[#100c26] px-2 py-2 text-xl text-white placeholder:text-[#8fa3c9]" />
+              <ul className="mt-2 space-y-1.5">
+                {clanList.map((c) => (
                   <li key={c.id} className="flex items-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2">
-                    <span className="min-w-0 flex-1 text-lg text-[#cdbcf5]">
-                      [{c.tag}] {c.name} · {c.members} {es ? "miembros" : "members"}
+                    <span className="min-w-0 flex-1">
+                      <span className="font-pixel block truncate text-[9px] leading-4 text-white">
+                        {pxText(`[${c.tag}] ${c.name.toUpperCase()}`)}
+                      </span>
+                      <span className="text-base leading-4 text-[#8fa3c9]">
+                        {c.members} {es ? "miembros" : "members"} · +{Math.min(20, c.members + 1)}% {es ? "defensa si te unes" : "defense if you join"}
+                      </span>
                     </span>
                     <button type="button" disabled={busy}
                       aria-label={es ? `Unirse a ${c.name}` : `Join ${c.name}`}
                       onClick={() => void run(() => joinClan(c.id, game.playerName ?? ""))}
-                      className="px-btn font-pixel bg-[#2b7fd4] px-2 py-2 text-[8px] text-white">
+                      className="px-btn font-pixel shrink-0 bg-[#2b7fd4] px-2 py-2 text-[8px] text-white">
                       {es ? "UNIRSE" : "JOIN"}
                     </button>
                   </li>
                 ))}
-                {state && state.clans.length === 0 && (
-                  <li className="text-lg text-[#8fa3c9]">{es ? "Aún no hay clanes. ¡Crea el primero!" : "No clans yet. Create the first!"}</li>
+                {state && clanList.length === 0 && (
+                  <li className="text-lg text-[#8fa3c9]">
+                    {state.clans.length === 0
+                      ? (es ? "Aún no hay clanes. ¡Crea el primero!" : "No clans yet. Create the first!")
+                      : (es ? "Ningún clan coincide con la búsqueda." : "No clan matches the search.")}
+                  </li>
                 )}
               </ul>
             </div>
@@ -5097,10 +5311,13 @@ function RoomSheet({
               )}
             </div>
           )}
-          {room.type === "guarderia" && onRoomAction && (() => {
+          {room.type === "guarderia" && (() => {
             const baby = game.nurseryBaby;
-            const mother = baby?.motherId != null
-              ? game.orcs.find((o) => o.id === baby.motherId) : undefined;
+            const romance = game.romance ?? null;
+            const romanceMother = romance
+              ? game.orcs.find((o) => o.id === romance.motherId) : undefined;
+            const romanceFather = romance
+              ? game.orcs.find((o) => o.id === romance.fatherId) : undefined;
             const leftMin = baby
               ? Math.max(0, Math.ceil(((baby.born ? baby.readyAt : (baby.bornAt ?? baby.readyAt)) - Date.now()) / 60_000))
               : 0;
@@ -5108,28 +5325,35 @@ function RoomSheet({
               <div className="mt-1">
                 <p className="text-lg leading-5 text-[#cdbcf5]">
                   {lang === "en"
-                    ? "Orcs are mammals: the mother gets pregnant, cannot work until she gives birth, then cares for the baby in the crib until it is old enough and returns to her post."
-                    : "Los orcos son mamíferos: la madre queda embarazada, no trabaja hasta dar a luz y luego cuida al bebé en la cuna hasta que tiene edad adecuada y vuelve a su puesto."}
+                    ? "Pregnancy cannot be predicted or forced: rarely, two orcs flirt, go together to a bedroom and, after a while, she may get pregnant or may not. The baby inherits each skill at random from either parent, both, or its own."
+                    : "El embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. El bebé hereda cada habilidad al azar: de un padre, de ambos o una propia."}
                 </p>
                 {baby ? (
-                  <p className="mt-1 text-xl leading-6 text-[#ffb3d9]" role="status">
+                  <p className="mt-2 border-[3px] border-black bg-[#2c1428] px-2 py-2 text-xl leading-6 text-[#ffb3d9]" role="status">
                     {baby.born
                       ? (lang === "en"
-                          ? `${baby.parents[0]} cares for her baby in the crib (~${leftMin} min until it joins the tribe)`
-                          : `${baby.parents[0]} cuida a su bebé en la cuna (~${leftMin} min para que se una a la tribu)`)
+                          ? `${baby.parents[0]} cares for her baby in the crib (~${leftMin} min until it joins the tribe). Father: ${baby.parents[1]}.`
+                          : `${baby.parents[0]} cuida a su bebé en la cuna (~${leftMin} min para que se una a la tribu). Padre: ${baby.parents[1]}.`)
                       : (lang === "en"
-                          ? `${baby.parents[0]} is pregnant (~${leftMin} min to give birth) and cannot work`
-                          : `${baby.parents[0]} está embarazada (~${leftMin} min para dar a luz) y no puede trabajar`)}
-                    {mother ? "" : ""}
+                          ? `${baby.parents[0]} is pregnant by ${baby.parents[1]} (~${leftMin} min to give birth) and cannot work.`
+                          : `${baby.parents[0]} está embarazada de ${baby.parents[1]} (~${leftMin} min para dar a luz) y no puede trabajar.`)}
+                  </p>
+                ) : romance && romanceMother && romanceFather ? (
+                  <p className="mt-2 border-[3px] border-black bg-[#2c1428] px-2 py-2 text-xl leading-6 text-[#ffb3d9]" role="status">
+                    {romance.stage === "flirting"
+                      ? (lang === "en"
+                          ? `${romanceMother.name} and ${romanceFather.name} are flirting…`
+                          : `${romanceMother.name} y ${romanceFather.name} se están coqueteando…`)
+                      : (lang === "en"
+                          ? `${romanceMother.name} and ${romanceFather.name} are together in the bedroom. Nobody knows if she will get pregnant.`
+                          : `${romanceMother.name} y ${romanceFather.name} están juntos en el dormitorio. Nadie sabe si quedará embarazada.`)}
                   </p>
                 ) : (
-                  <button type="button" className="px-btn px-btn-gold mt-2"
-                    disabled={Date.now() < (game.nurseryReadyAt ?? 0) || game.resources.comida < 100}
-                    onClick={() => onRoomAction((st) => nurseryBreed(st))}>
-                    {Date.now() < (game.nurseryReadyAt ?? 0)
-                      ? (lang === "en" ? "Nursery busy (1 baby per day)" : "Guardería ocupada (1 bebé al día)")
-                      : (lang === "en" ? `Pregnancy and baby care (100 food, ~${NURSERY_GROW_MIN[room.level] ?? 180} min)` : `Embarazo y crianza (100 comida, ~${NURSERY_GROW_MIN[room.level] ?? 180} min)`)}
-                  </button>
+                  <p className="mt-2 text-xl leading-6 text-[#8fa3c9]" role="status">
+                    {lang === "en"
+                      ? "Quiet for now. It happens rarely, on its own."
+                      : "Tranquilo por ahora. Pasa rara vez, por sí solo."}
+                  </p>
                 )}
               </div>
             );
@@ -5970,6 +6194,8 @@ function OrcSheet({
 }) {
   const [confirmBanish, setConfirmBanish] = useState(false);
   const [confirmRevive, setConfirmRevive] = useState<string | null>(null);
+  const [moveQuery, setMoveQuery] = useState("");
+  const [moveFilter, setMoveFilter] = useState<"all" | "free" | "prod" | "service" | "rest">("all");
   const orc = game.orcs.find((o) => o.id === orcId);
   if (!orc) return <p className="text-xl">{t(lang, "orcGone")}</p>;
   const room = orc.room !== null ? game.cells[orc.room] : null;
@@ -5979,9 +6205,40 @@ function OrcSheet({
   const consumablesInBag = SHOP.filter(
     (i) => i.targetOrc && i.id !== "pocion_salud" && (game.inventory[i.id] ?? 0) > 0,
   );
-  const roomsWithSpace = game.cells
+  // MOVER A organizado (v0.278): todas las salas con puestos,
+  // agrupadas por piso y ordenadas por tipo dentro del piso,
+  // con buscador, filtro, ocupación y nivel. Las llenas y la
+  // sala actual se ven pero no se pueden tocar.
+  const roomCategory = (type: RoomType): "prod" | "service" | "rest" =>
+    ROOMS[type].prod ? "prod"
+    : type === "dormitorio" || type === "enfermeria" || type === "guarderia" ||
+        type === "templo" || type === "cerveceria" ? "rest"
+    : "service";
+  const moveRooms = game.cells
     .map((r, i) => ({ r, i }))
-    .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && r.type !== "estar" && i !== orc.room && roomOrcs(game, i).length < MAX_WORKERS);
+    .filter(({ r }) => r && r.type !== "almacen" && r.type !== "estar")
+    .map(({ r, i }) => ({
+      r: r!, i, floor: floorOfCell(i) + 1,
+      occupants: roomOrcs(game, i).length,
+      category: roomCategory(r!.type),
+    }))
+    .filter(({ r, occupants, category }) => {
+      if (moveFilter === "free" && (occupants >= MAX_WORKERS || r.ruined)) return false;
+      if (moveFilter !== "all" && moveFilter !== "free" && category !== moveFilter) return false;
+      const q = moveQuery.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (!q) return true;
+      const name = roomName(lang, r.type).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      return name.includes(q) || r.type.includes(q);
+    })
+    .sort((a, b) =>
+      a.floor - b.floor ||
+      roomName(lang, a.r.type).localeCompare(roomName(lang, b.r.type)) ||
+      a.occupants - b.occupants || a.i - b.i);
+  const moveFloors = [...new Set(moveRooms.map((x) => x.floor))];
+  const romance = orcRomance(game, orc.id);
+  const romancePartner = romance
+    ? game.orcs.find((o) => o.id === (romance.motherId === orc.id ? romance.fatherId : romance.motherId))
+    : undefined;
 
   return (
     <div>
@@ -6071,6 +6328,63 @@ function OrcSheet({
       {(orc.stats.EFI ?? 0) > 0 && (
         <p className="mt-2 text-center text-lg leading-5 text-[#ffcd75]">
           {t(lang, "effBonus", { n: (orc.stats.EFI ?? 0) * 2 })}
+        </p>
+      )}
+
+      {/* Equipo equipado (v0.278): siempre visible, ranura por
+          habilidad, con rareza y bonus; vacío si no lleva nada. */}
+      <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
+        {lang === "en" ? "EQUIPPED GEAR" : "EQUIPO EQUIPADO"}
+      </h3>
+      <ul className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        {STATS.map((stat) => {
+          const itemId = orc.equip[stat];
+          const item = itemId ? SHOP.find((i) => i.id === itemId) : undefined;
+          return (
+            <li key={stat}
+              className="border-[3px] border-black px-2 py-2"
+              style={{ background: item ? "#1a1438" : "#100c26",
+                boxShadow: item?.rarity ? `inset 0 0 0 2px ${RARITY_COLORS[item.rarity]}` : undefined }}>
+              {item ? (
+                <>
+                  <p className="flex items-center gap-1.5">
+                    <PxIcon name={item.icon} size={22} />
+                    <span className="font-pixel min-w-0 flex-1 text-[8px] leading-4 text-white">
+                      {pxText(shopName(lang, item.id).toUpperCase())}
+                    </span>
+                  </p>
+                  <p className="mt-1.5 flex flex-wrap items-center gap-1">
+                    {item.rarity && (
+                      <span className="font-pixel px-1 py-px text-[7px] text-[#100c26]"
+                        style={{ backgroundColor: RARITY_COLORS[item.rarity] }}>
+                        {pxText(rarityName(lang, item.rarity).toUpperCase())}
+                      </span>
+                    )}
+                    <span className="text-base leading-4 text-[#a7f070]">
+                      +{item.bonus ?? 2} {statCode(lang, stat)}
+                    </span>
+                  </p>
+                </>
+              ) : (
+                <p className="flex items-center gap-1.5 text-base leading-5 text-[#8fa3c9]">
+                  <span className="font-pixel text-[8px] text-[#5ce1ff]">{statCode(lang, stat)}</span>
+                  {lang === "en" ? "No gear" : "Sin equipo"}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {romance && romancePartner && (
+        <p className="mt-3 border-[3px] border-black bg-[#2c1428] px-2 py-2 text-center text-xl leading-6 text-[#ffb3d9]" role="status">
+          {romance.stage === "flirting"
+            ? (lang === "en"
+                ? `Flirting with ${romancePartner.name}…`
+                : `Se está coqueteando con ${romancePartner.name}…`)
+            : (lang === "en"
+                ? `Together with ${romancePartner.name} in the bedroom.`
+                : `Está con ${romancePartner.name} en el dormitorio.`)}
         </p>
       )}
 
@@ -6387,7 +6701,15 @@ function OrcSheet({
                   <p className="font-pixel text-[9px] leading-4 text-white">
                     {pxText(shopName(lang, item.id).toUpperCase())} x{game.inventory[item.id]}
                   </p>
-                  <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
+                  <p className="flex flex-wrap items-center gap-1.5 text-lg leading-5 text-[#cdbcf5]">
+                    {item.rarity && (
+                      <span className="font-pixel px-1 py-px text-[7px] text-[#100c26]"
+                        style={{ backgroundColor: RARITY_COLORS[item.rarity] }}>
+                        {pxText(rarityName(lang, item.rarity).toUpperCase())}
+                      </span>
+                    )}
+                    <span>{shopDesc(lang, item.id)}</span>
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -6462,38 +6784,96 @@ function OrcSheet({
         </>
       )}
 
-      {roomsWithSpace.length > 0 && (
-        <>
-          <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "moveTo")}</h3>
-          <div className="flex flex-wrap gap-2">
-            {roomsWithSpace.map(({ r, i }) => {
-              const fundicionBlocked = r!.type === "fundicion" &&
+      {/* MOVER A (v0.278): buscador + filtros y salas agrupadas
+          por piso, cada una con nivel, ocupación y la habilidad
+          que rinde; repetidas se distinguen por piso y nivel. */}
+      <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "moveTo")}</h3>
+      <input
+        type="search"
+        value={moveQuery}
+        onChange={(e) => setMoveQuery(e.target.value)}
+        placeholder={lang === "en" ? "Search room…" : "Buscar sala…"}
+        aria-label={lang === "en" ? "Search room to move to" : "Buscar sala para mover"}
+        className="w-full border-[3px] border-black bg-[#100c26] px-2 py-2 text-xl text-white placeholder:text-[#8fa3c9]"
+      />
+      <div className="mt-2 flex flex-wrap gap-1.5" role="group"
+        aria-label={lang === "en" ? "Room filters" : "Filtros de salas"}>
+        {([
+          ["all", lang === "en" ? "ALL" : "TODAS"],
+          ["free", lang === "en" ? "WITH SPACE" : "CON SITIO"],
+          ["prod", lang === "en" ? "PRODUCTION" : "PRODUCCION"],
+          ["service", lang === "en" ? "SERVICES" : "SERVICIOS"],
+          ["rest", lang === "en" ? "REST" : "DESCANSO"],
+        ] as const).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={moveFilter === id}
+            onClick={() => setMoveFilter(id)}
+            className="px-btn font-pixel px-2 py-2 text-[8px]"
+            style={{ backgroundColor: moveFilter === id ? "#ffc21f" : "#2c2360",
+              color: moveFilter === id ? "#100c26" : "#cdbcf5" }}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {moveRooms.length === 0 ? (
+        <p className="mt-3 text-xl leading-6 text-[#8fa3c9]">
+          {lang === "en" ? "No rooms match that search." : "Ninguna sala coincide con la búsqueda."}
+        </p>
+      ) : moveFloors.map((floor) => (
+        <div key={floor} className="mt-3">
+          <p className="font-pixel mb-1.5 text-[8px] text-[#ffcd75]">
+            {lang === "en" ? `FLOOR ${floor}` : `PISO ${floor}`}
+          </p>
+          <ul className="grid grid-cols-1 gap-1.5 min-[480px]:grid-cols-2">
+            {moveRooms.filter((x) => x.floor === floor).map(({ r, i, occupants }) => {
+              const isCurrent = i === orc.room;
+              const isFull = occupants >= MAX_WORKERS && !isCurrent;
+              const fundicionBlocked = r.type === "fundicion" &&
                 !fundicionOrcCheck(orc).ok;
+              const stat = ROOMS[r.type].stat;
+              const disabled = isCurrent || isFull || !!r.ruined ||
+                fundicionBlocked || orcLocked(orc, Date.now()) ||
+                !!orc.down || !!orc.medical || orcMothering(orc) ||
+                romance?.stage === "bedroom";
               return (
-                <button
-                  key={i}
-                  type="button"
-                  disabled={fundicionBlocked || orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
-                  onClick={() => onAssignRoom(i)}
-                  aria-label={fundicionBlocked
-                    ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
-                    : t(lang, "assignAria", { name: orc.name, room: roomName(lang, r!.type) })}
-                  className="px-btn font-pixel px-2.5 py-2.5 text-[8px] text-white"
-                  style={{ background: ROOMS[r!.type].wall }}
-                >
-                  {pxText(roomName(lang, r!.type).toUpperCase())} {roomOrcs(game, i).length}/{MAX_WORKERS}
-                </button>
+                <li key={i}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onAssignRoom(i)}
+                    aria-label={fundicionBlocked
+                      ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
+                      : `${t(lang, "assignAria", { name: orc.name, room: roomName(lang, r.type) })}, ${lang === "en" ? "floor" : "piso"} ${floor}, ${lang === "en" ? "level" : "nivel"} ${r.level}, ${occupants}/${MAX_WORKERS}`}
+                    className="px-btn flex w-full items-center gap-2 px-2 py-2 text-left text-white disabled:opacity-60"
+                    style={{ background: ROOMS[r.type].wall,
+                      outline: isCurrent ? "3px solid #ffcd75" : undefined, outlineOffset: -3 }}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="font-pixel block truncate text-[8px] leading-4">
+                        {pxText(roomName(lang, r.type).toUpperCase())}
+                      </span>
+                      <span className="block text-base leading-4 text-[#e8e2ff]">
+                        {lang === "en" ? "Lv" : "Nv"} {r.level}
+                        {stat ? ` · ${statCode(lang, stat)} ${effectiveStat(orc, stat)}` : ""}
+                        {isCurrent ? (lang === "en" ? " · HERE" : " · AQUI") : ""}
+                        {r.ruined ? (lang === "en" ? " · RUINED" : " · ARRUINADA") : ""}
+                      </span>
+                    </span>
+                    <span className={`font-pixel shrink-0 px-1.5 py-1 text-[8px] ${isFull ? "bg-[#b13e53] text-white" : "bg-[#100c26] text-[#a7f070]"}`}>
+                      {occupants}/{MAX_WORKERS}
+                    </span>
+                  </button>
+                </li>
               );
             })}
-          </div>
-          {roomsWithSpace.some(({ r }) => r!.type === "fundicion") &&
-            !fundicionOrcCheck(orc).ok && (
-              <p className="mt-2 text-lg leading-5 text-[#ff6b7a]" role="alert">
-                {t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })}
-              </p>
-            )}
-        </>
-      )}
+          </ul>
+        </div>
+      ))}
+      {moveRooms.some(({ r }) => r.type === "fundicion") &&
+        !fundicionOrcCheck(orc).ok && (
+          <p className="mt-2 text-lg leading-5 text-[#ff6b7a]" role="alert">
+            {t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })}
+          </p>
+        )}
     </div>
   );
 }
@@ -6686,7 +7066,7 @@ function BankActionsPanel({
         },
         {
           label: t(lang, "txBalanceAfter"),
-          value: `${fmtGold(game.resources.oro)} ${t(lang, "txGoldUnit")}`,
+          value: `${fmtGold(displayGold(game))} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -6764,7 +7144,7 @@ function BankActionsPanel({
     const amount = sellGoldAmount;
     if (amount <= 0.000001) {
       setBurnMsg(t(lang, "econSellNoGgold", {
-        game: fmtGold(game.resources.oro),
+        game: fmtGold(displayGold(game)),
       }));
       return;
     }
@@ -6881,7 +7261,7 @@ function BankActionsPanel({
         },
         {
           label: t(lang, "txBalanceAfter"),
-          value: `${fmtGold(game.resources.oro)} ${t(lang, "txGoldUnit")}`,
+          value: `${fmtGold(displayGold(game))} ${t(lang, "txGoldUnit")}`,
         },
       ],
     });
@@ -7020,7 +7400,7 @@ function BankActionsPanel({
       )}
       {walletGgold !== null && walletGgold <= 0.000001 && (
         <p className="mt-1 text-lg leading-5 text-[#ffb3ba]" role="status">
-          {t(lang, "econSellNoGgold", { game: fmtGold(game.resources.oro) })}
+          {t(lang, "econSellNoGgold", { game: fmtGold(displayGold(game)) })}
         </p>
       )}
       {sellGoldAmount > 0 && sellQuote === null && !sellQuoteError && (
@@ -7343,7 +7723,7 @@ function GoldShopSheet({
   onConnectWallet, onSwitchChain,
   purchases, serverOffsetMs, historyError, historyBusy,
   onPurchases, onRefreshHistory, economy, onBurned, onSold,
-  onRequestTxConfirm,
+  onRequestTxConfirm, onBankBalance,
 }: {
   game: GameState;
   lang: Lang;
@@ -7370,6 +7750,9 @@ function GoldShopSheet({
     economy: GoldEconomyServerState | null,
   ) => void;
   onRequestTxConfirm: RequestTxConfirm;
+  /** Saldo del Banco leído en cadena (v0.278): se escribe en
+   *  la partida para que el HUD muestre el mismo número. */
+  onBankBalance: (value: number) => void;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
   // Paquetes y cotización exacta del Banco activo (v0.232):
@@ -7431,6 +7814,8 @@ function GoldShopSheet({
   const [walletGgold, setWalletGgold] = useState<number | null>(null);
   const [walletGgoldError, setWalletGgoldError] = useState(false);
   const [bankBalance, setBankBalance] = useState<number | null>(null);
+  const onBankBalanceRef = useRef(onBankBalance);
+  onBankBalanceRef.current = onBankBalance;
   useEffect(() => {
     if (!walletAddress) {
       setWalletGgold(null);
@@ -7448,7 +7833,12 @@ function GoldShopSheet({
       })
       .catch(() => { if (alive) setWalletGgoldError(true); });
     fetchBankBalance(walletAddress)
-      .then((value) => { if (alive) setBankBalance(value); })
+      .then((value) => {
+        if (alive) {
+          setBankBalance(value);
+          if (typeof value === "number") onBankBalanceRef.current(value);
+        }
+      })
       .catch(() => { if (alive) setBankBalance(null); });
     return () => { alive = false; };
   }, [walletAddress, bankTab, game.resources.oro]);
@@ -7613,7 +8003,7 @@ function GoldShopSheet({
         },
         {
           label: t(lang, "txBalanceAfter"),
-          value: `${fmtGoldAmount(game.resources.oro + pkg.gold, lang)} ${t(lang, "txGoldUnit")}`,
+          value: `${fmtGoldAmount(displayGold(game) + pkg.gold, lang)} ${t(lang, "txGoldUnit")}`,
         },
         ...(ethAfter !== null && ethAfter >= 0n
           ? [{
@@ -7653,7 +8043,7 @@ function GoldShopSheet({
           <span>
             {t(lang, "bankGoldInGame", {
               n: fmtGoldAmount(
-                bankBalance ?? game.ggoldBalance ?? game.resources.oro,
+                bankBalance ?? displayGold(game),
                 lang,
               ),
             })}
@@ -7972,7 +8362,7 @@ function TiendaSheet({
     <div>
       <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
-        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
+        <span className="font-pixel text-[11px] text-[#ffcd75]">{fmtGoldAmount(displayGold(game), lang)}</span>
       </p>
       <input
         type="search"
@@ -8092,7 +8482,7 @@ function TiendaSheet({
                     {t(lang, "txBalanceAfter")}
                   </dt>
                   <dd className="text-right text-xl leading-6 text-white">
-                    {fmtGoldAmount(game.resources.oro - confirmPrice, lang)}{" "}
+                    {fmtGoldAmount(displayGold(game) - confirmPrice, lang)}{" "}
                     {t(lang, "txGoldUnit")}
                   </dd>
                 </div>
@@ -8496,6 +8886,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "15:25",
+    title: { es: "v0.278 — Scroll fluido y paneles", en: "v0.278 — Smooth scrolling and panels" },
+    body: {
+      es: "Clan, comercio y ficha del orco rediseñados.",
+      en: "Clan, trade and the orc card redesigned.",
+    },
+  },
   {
     date: "2026-12-22", time: "14:57",
     title: { es: "v0.268 — Patrullas, bebés y armería", en: "v0.268 — Patrols, babies and armory" },

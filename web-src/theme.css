@@ -245,10 +245,14 @@ button:focus-visible {
    pared; solo al hover/foco aparece un velo tenue y el pico pulsa.
    Nada de bordes cian brillantes sobre toda la cuadrícula. */
 @keyframes px-dig-pulse {
-  0%, 100% { box-shadow: inset 0 0 0 2px rgba(255, 205, 117, 0.10), inset 0 0 18px rgba(255, 205, 117, 0.02); background-color: rgba(255, 205, 117, 0.015); }
-  50% { box-shadow: inset 0 0 0 2px rgba(255, 205, 117, 0.30), inset 0 0 24px rgba(255, 205, 117, 0.07); background-color: rgba(255, 205, 117, 0.045); }
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
 }
 .px-dig {
+  box-shadow: inset 0 0 0 2px rgba(255, 205, 117, 0.22), inset 0 0 18px rgba(255, 205, 117, 0.05);
+  background-color: rgba(255, 205, 117, 0.03);
+}
+.px-dig > img {
   animation: px-dig-pulse 2.8s ease-in-out infinite;
 }
 .px-dig:hover, .px-dig:focus-visible {
@@ -616,4 +620,18 @@ button:focus-visible {
 }
 @media (orientation: landscape) and (max-height: 540px) {
   .sheet-shell { max-height: 96dvh; }
+}
+
+/* Scroll fluido de verdad (v0.278): inercia táctil, sin
+   encadenar el gesto a la cueva/página y sin barra visible.
+   La cueva y los paneles deslizan cada uno lo suyo. */
+.cave-scroll, .sheet-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+  scroll-behavior: auto;
+}
+.cave-scroll::-webkit-scrollbar, .sheet-scroll::-webkit-scrollbar {
+  display: none;
 }

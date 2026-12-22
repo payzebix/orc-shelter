@@ -3213,5 +3213,15 @@
     "scroll": "optimizado para cuevas grandes: precalculo por fotograma de orcos/fx, cache de varias bandas estaticas, calidad media de inicio en tactil, sin fondo fijo",
     "nombre_usuario": "primer nombre gratis; cambiarlo cuesta 5 de oro quemado en el Banco y solo cada 7 dias",
     "anuncio": "v0.268 — Patrullas, bebés y armería / Vigilancia patrulla, tesorería con depósito y scroll suave."
+  },
+  "actualizacion_0_278": {
+    "version": "0.278",
+    "tipo": "grande (+0.01)",
+    "scroll": "cueva fluida en movil: modo ligero al deslizar (sin particulas/halos/burbjas/vineta), virtualizacion por fila con overscan, lienzo en pausa con panel abierto, inercia tactil sin encadenar gestos, DPR tactil 1,25 y calidad adaptativa en 500 ms",
+    "ficha_orco": "equipo equipado siempre visible por habilidad con rareza y bonus (vacio si no lleva nada); MOVER A agrupado por piso y ordenado por tipo con buscador, filtros, ocupacion y nivel; repetidas distinguidas por piso/nivel",
+    "embarazo": "impredecible y raro, no se puede forzar: dos orcos se coquetean (5-12 min), van juntos a un dormitorio (10-25 min) y hay 18% de embarazo o ninguno; proxima oportunidad a las 3-9 h; madre sin trabajar hasta dar a luz y cuidar al bebe; herencia por habilidad al azar de la madre, del padre, de ambos o propia; 100 comida si hay embarazo",
+    "clan_comercio": "paneles redisenados: comercio con resumen, venta desde la mochila con rareza y neto tras comision, buscador/filtros/orden por precio y rareza visible; clan con estadisticas, mision semanal con barra, miembros ordenados, crear y unirse con buscador",
+    "oro_unico": "un solo saldo visible en todo el juego: el del Banco en cadena con decimales, igual en barra superior, tienda y Banco; el espejo se mueve con cada gasto/credito y se sincroniza al abrir el Banco",
+    "anuncio": "v0.278 — Scroll fluido y paneles / Clan, comercio y ficha del orco rediseñados."
   }
 }

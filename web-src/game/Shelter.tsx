@@ -11,7 +11,7 @@
 
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-MAX_WORKERS, ROOMS, TOTAL_CELLS, digJobAt, enemyLevelOf, enemyOf, floorOfCell, neighborCells, orcArrived, orcOnBreak, orcSleeping, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
+MAX_WORKERS, ROOMS, TOTAL_CELLS, digJobAt, enemyLevelOf, enemyOf, floorOfCell, neighborCells, orcArrived, orcOnBreak, orcSleeping, roomMaxHp, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
@@ -109,8 +109,12 @@ export function Shelter({
   const [avail, setAvail] = useState({ w: 0, h: 0 });
   const cols = colsForAspect(avail.w, avail.h);
   const rows = TOTAL_CELLS / cols;
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollRow, setScrollRow] = useState(0);
+  const scrollRowRef = useRef(0);
   const scrollRef = useRef(0);
+  // Modo ligero mientras se desliza (v0.278): sin partículas,
+  // halos, burbujas ni viñeta; solo fondo cacheado + orcos.
+  const scrollUntilRef = useRef(0);
   // El tablero ocupa TODO el hueco disponible (ancho y alto) en
   // cualquier pantalla: antes el ancho se limitaba por el alto
   // (aspecto 4:3 por celda) y en el teléfono quedaban márgenes
@@ -125,12 +129,11 @@ export function Shelter({
     ? Math.round(Math.max(88, Math.min(176, cellWpx * 0.78)))
     : 0;
   const size = { w: avail.w, h: cellHpx * rows };
-  const firstRow = cellHpx ? Math.floor(scrollTop / cellHpx) : 0;
   const visibleRows = cellHpx && avail.h
-    ? Math.ceil(avail.h / cellHpx) + 4
+    ? Math.ceil(avail.h / cellHpx) + 2
     : rows;
-  const renderFirstRow = Math.max(0, firstRow - 2);
-  const renderLastRow = Math.min(rows - 1, firstRow + visibleRows);
+  const renderFirstRow = Math.max(0, scrollRow - 3);
+  const renderLastRow = Math.min(rows - 1, scrollRow + visibleRows + 2);
 
   // Referencias vivas para el bucle (sin reiniciarlo en cada render).
   const stateRef = useRef({ game, lang, powered, assigning, paused, walkers, bursts });
@@ -179,6 +182,20 @@ export function Shelter({
     return () => ro.disconnect();
   }, []);
 
+  const workersByCell = new Map<number, number>();
+  const postIndexByOrc = new Map<number, number>();
+  {
+    const countByCell = new Map<number, number>();
+    for (const o of game.orcs) {
+      if (o.room === null) continue;
+      const idx = countByCell.get(o.room) ?? 0;
+      postIndexByOrc.set(o.id, idx);
+      countByCell.set(o.room, idx + 1);
+      if (!o.down && !o.medical && !orcSleeping(o) && orcArrived(o))
+        workersByCell.set(o.room, (workersByCell.get(o.room) ?? 0) + 1);
+    }
+  }
+
   const cellsSig = game.cells
     .slice(renderFirstRow * cols, (renderLastRow + 1) * cols)
     .map((r) => (r ? `${r.type}:${r.level}` : "rock"))
@@ -198,7 +215,7 @@ export function Shelter({
     const { w: W, h: H } = size;
     const viewH = Math.max(1, avail.h || H);
     const area = Math.max(1, W * viewH);
-    const qualityCap = quality === 2 ? 2 : quality === 1 ? 1.5 : 1.25;
+    const qualityCap = quality === 2 ? 2 : quality === 1 ? 1.25 : 1;
     const dpr = Math.max(
       1,
       Math.min(qualityCap, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / area)),
@@ -340,6 +357,7 @@ export function Shelter({
       const cellW = W / cols;
       const cellH = H / (TOTAL_CELLS / cols);
       const q = qualityRef.current;
+      const lite = performance.now() < scrollUntilRef.current;
 
       // Franja visible (con margen de una fila): el resto no se
       // redibuja ni se itera. El canvas es pegajoso y solo mide
@@ -486,6 +504,7 @@ export function Shelter({
           return;
         }
 
+        if (lite) return;
         // Luz dinámica 2D con identidad por sala: naranja de forja y
         // cocina, morado bioluminiscente de granja, cian de destilería
         // y radio, amarillo del generador, violeta tenue del dormitorio.
@@ -782,7 +801,7 @@ export function Shelter({
       });
 
       // --- Luciérnagas / polvo flotando por la cueva
-      const motes = q === 2 ? 26 : q === 1 ? 14 : 6;
+      const motes = lite ? 0 : q === 2 ? 26 : q === 1 ? 14 : 6;
       for (let i = 0; i < motes; i++) {
         const seedX = ((i * 137.5) % 100) / 100;
         const seedY = ((i * 89.3) % 100) / 100;
@@ -1201,7 +1220,7 @@ export function Shelter({
           ctx.fillRect(bx, by, bw * frac, 3);
         }
         // Burbuja de charla con otro orco (frase corta, ~2,8 s).
-        for (const fx of chatByOrc.get(orc.id) ?? []) {
+        for (const fx of lite ? [] : chatByOrc.get(orc.id) ?? []) {
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 2800) continue;
@@ -1306,7 +1325,7 @@ export function Shelter({
         }
         // Golpes del enemigo: destello y daño flotante rojo sobre el
         // orco golpeado.
-        for (const fx of enemyFxByOrc.get(orc.id) ?? []) {
+        for (const fx of lite ? [] : enemyFxByOrc.get(orc.id) ?? []) {
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 1300) continue;
@@ -1331,7 +1350,7 @@ export function Shelter({
         }
         // Flotante de mejora de entrenamiento/estudio: +N STAT
         // subiendo sobre el orco durante ~1,8 s.
-        for (const fx of trainFxByOrc.get(orc.id) ?? []) {
+        for (const fx of lite ? [] : trainFxByOrc.get(orc.id) ?? []) {
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 1800) continue;
@@ -1857,7 +1876,8 @@ export function Shelter({
 
       // --- Primer plano (profundidad): estalactitas oscuras y cadenas
       // colgando por delante de cada fila, con balanceo lento.
-      const rowCount = Math.ceil(TOTAL_CELLS / cols);
+      // En lite (deslizando) se salta entero.
+      const rowCount = lite ? 0 : Math.ceil(TOTAL_CELLS / cols);
       for (let row = Math.max(0, Math.floor(visTop / cellH)); row < Math.min(rowCount, Math.ceil(visBot / cellH)); row++) {
         const topY = row * cellH;
         if (!inView(topY)) continue;
@@ -1939,7 +1959,8 @@ export function Shelter({
         }
         ctx.globalAlpha = 1;
       }
-      // Viñeta de cueva profunda sobre los bordes.
+      // Viñeta de cueva profunda sobre los bordes (fuera en lite).
+      if (!lite) {
       const vigKey = `vig-${Math.round(viewTop / 240)}`;
       let vig = gradCache.get(vigKey);
       if (!vig) {
@@ -1950,6 +1971,7 @@ export function Shelter({
       }
       ctx.fillStyle = vig;
       ctx.fillRect(0, visTop, W, visBot - visTop);
+      }
 
       ctx.restore();
     };
@@ -1965,7 +1987,7 @@ export function Shelter({
         frames++;
         if (dt > 26) slowFrames++;
         // Informe de FPS ~1 vez por segundo + calidad adaptativa.
-        if (ts - fpsWindowStart >= 1000) {
+        if (ts - fpsWindowStart >= 500) {
           const fps = Math.round((frames * 1000) / (ts - fpsWindowStart));
           callbacksRef.current.onPerf({
             fps,
@@ -1974,7 +1996,7 @@ export function Shelter({
             dpr: Math.round(dpr * 100) / 100,
             quality: qualityRef.current === 2 ? "high" : qualityRef.current === 1 ? "medium" : "low",
           });
-          if ((fps < 45 || slowFrames > frames * 0.4) && qualityRef.current > 0 && frames > 20) {
+          if ((fps < 50 || slowFrames > frames * 0.35) && qualityRef.current > 0 && frames > 12) {
             qualityRef.current -= 1;
             setQuality(qualityRef.current);
           }
@@ -2021,15 +2043,20 @@ export function Shelter({
   return (
     <div
       ref={wrapRef}
-      className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
-      style={{ WebkitOverflowScrolling: "touch" }}
+      className="cave-scroll min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden"
       onScroll={(e) => {
         const top = e.currentTarget.scrollTop;
         scrollRef.current = top;
-        // Solo re-render cuando cambia la fila: virtualizar sin
-        // pagar un render por píxel de scroll.
-        if (cellHpx && Math.abs(top - scrollTop) >= cellHpx) {
-          setScrollTop(top);
+        scrollUntilRef.current = performance.now() + 160;
+        // Solo re-render cuando cambia la fila visible: con
+        // overscan de 3 filas no se paga un render por píxel
+        // ni se ven huecos al deslizar rápido con inercia.
+        if (cellHpx) {
+          const row = Math.floor(top / cellHpx);
+          if (row !== scrollRowRef.current) {
+            scrollRowRef.current = row;
+            setScrollRow(row);
+          }
         }
       }}
     >
@@ -2044,7 +2071,8 @@ export function Shelter({
       <canvas
         ref={canvasRef}
         className="pixelated pointer-events-none sticky top-0 block w-full"
-        style={{ height: avail.h ? `${avail.h}px` : undefined }}
+        style={{ height: avail.h ? `${avail.h}px` : undefined,
+          transform: "translateZ(0)", willChange: "transform" }}
         aria-hidden
       />
       <div
@@ -2063,8 +2091,8 @@ export function Shelter({
             cols={cols}
             roomType={room?.type ?? null}
             level={room?.level ?? 0}
-            workers={room ? roomWorkers(game, cell).filter((o) => orcArrived(o)).length : 0}
-            block={room ? roomStatus(game, cell).block : null}
+            workers={room ? (workersByCell.get(cell) ?? 0) : 0}
+            block={room && (workersByCell.get(cell) ?? 0) > 0 ? roomStatus(game, cell).block : null}
             ruined={!!room?.ruined}
             powered={powered.has(cell)}
             incidentType={room && roomUnderAttack(game, cell) ? (game.incident?.type ?? null) : null}
@@ -2094,8 +2122,7 @@ export function Shelter({
           Math.floor(orc.room / cols) <= renderLastRow)
         .map((orc) => {
           const cell = orc.room as number;
-          const workers = roomOrcs(game, cell);
-          const idx = Math.max(0, workers.findIndex((o) => o.id === orc.id));
+          const idx = postIndexByOrc.get(orc.id) ?? 0;
           const col = cell % cols;
           const row = Math.floor(cell / cols);
           const post = postFrac(idx);
