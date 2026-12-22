@@ -82,31 +82,47 @@ function patch(source: string, from: string | RegExp, to: string, label: string)
 }
 
 async function embeddedFonts(): Promise<string> {
+  // v0.220 (auditoría): el CSS remoto ya no se incrusta tal
+  // cual. Timeout, topes de tamaño, solo fonts.gstatic.com,
+  // magic wOF2 verificado y @font-face reconstruido localmente
+  // desde family/style/weight parseados.
   const cssUrl =
     "https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap";
-  const css = await (
-    await fetch(cssUrl, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-      },
-    })
-  ).text();
-  // Solo subconjunto latin (v0.134, peso de carga): cubre el
-  // español completo (ñ, áéíóú, ü, ¡, ¿) y la mitad de bytes
-  // que latin+latin-ext.
+  const cssRes = await fetch(cssUrl, {
+    signal: AbortSignal.timeout(10_000),
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    },
+  });
+  if (!cssRes.ok) throw new Error(`Fuentes HTTP ${cssRes.status}`);
+  const css = await cssRes.text();
+  if (css.length > 100_000) throw new Error("CSS de fuentes demasiado grande");
   const blocks = css.match(/\/\* latin \*\/\s*@font-face \{[^}]+\}/g) ?? [];
   if (blocks.length !== 2) throw new Error(`Fuentes inesperadas: ${blocks.length} bloques`);
+  const allowedFamilies = new Set(["'Press Start 2P'", "'VT323'"]);
   let out = "";
   for (const block of blocks) {
+    const family = block.match(/font-family:\s*('[^']+')/)?.[1];
+    const style = block.match(/font-style:\s*(normal|italic)/)?.[1] ?? "normal";
+    const weight = block.match(/font-weight:\s*(\d{3})/)?.[1] ?? "400";
     const url = block.match(/url\((https:[^)]+\.woff2)\)/)?.[1];
-    if (!url) throw new Error("Bloque de fuente sin URL woff2");
-    const bytes = Buffer.from(await (await fetch(url)).arrayBuffer());
-    out +=
-      block.replace(
-        /url\(https:[^)]+\)/,
-        `url(data:font/woff2;base64,${bytes.toString("base64")})`,
-      ) + "\n";
+    if (!family || !allowedFamilies.has(family) || !url)
+      throw new Error("Bloque de fuente no permitido");
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" ||
+        parsed.hostname !== "fonts.gstatic.com")
+      throw new Error(`Host de fuente no permitido: ${parsed.hostname}`);
+    const fontRes = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!fontRes.ok) throw new Error(`Fuente HTTP ${fontRes.status}`);
+    const bytes = Buffer.from(await fontRes.arrayBuffer());
+    if (bytes.length > 200_000) throw new Error("Fuente demasiado grande");
+    if (bytes.subarray(0, 4).toString("ascii") !== "wOF2")
+      throw new Error("La fuente no es woff2");
+    out += `@font-face { font-family: ${family}; font-style: ${style}; ` +
+      `font-weight: ${weight}; font-display: swap; ` +
+      `src: url(data:font/woff2;base64,${bytes.toString("base64")}) ` +
+      `format('woff2'); }\n`;
     console.log(`fuente embebida: ${url.split("/").pop()} (${bytes.length} bytes)`);
   }
   return out;
@@ -165,14 +181,44 @@ function validSave(raw: string | null): raw is string {
     return false;
   }
 }
+function mergeSaveBooks(
+  current: string | null,
+  incoming: string,
+): string {
+  // Fusión por wallet (v0.220): una pestaña obsoleta ya no
+  // borra la partida de otra wallet al autoguardar; las
+  // claves entrantes ganan y las demás se conservan.
+  try {
+    const inc = JSON.parse(incoming) as {
+      v?: unknown; saves?: Record<string, unknown>;
+    };
+    if (inc.v !== 2 || !inc.saves || typeof inc.saves !== "object")
+      return incoming;
+    if (!validSave(current)) return incoming;
+    const cur = JSON.parse(current as string) as {
+      v?: unknown; saves?: Record<string, unknown>;
+    };
+    if (cur.v !== 2 || !cur.saves || typeof cur.saves !== "object")
+      return incoming;
+    return JSON.stringify({
+      v: 2,
+      saves: { ...cur.saves, ...inc.saves },
+    });
+  } catch {
+    return incoming;
+  }
+}
 function loadSavedGame(): string | null {
   try {
     const main = window.localStorage.getItem(SAVE_KEY);
-    if (validSave(main)) {
-      window.localStorage.setItem(SAVE_BACKUP_KEY, main);
-      return main;
-    }
     const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+    if (validSave(main)) {
+      // El respaldo se fusiona, nunca se pisa con un libro
+      // reducido que haya perdido wallets (v0.220).
+      const merged = mergeSaveBooks(backup, main);
+      window.localStorage.setItem(SAVE_BACKUP_KEY, merged);
+      return merged;
+    }
     if (validSave(backup)) {
       window.localStorage.setItem(SAVE_KEY, backup);
       return backup;
@@ -184,7 +230,8 @@ function loadSavedGame(): string | null {
 }
 function persistGame(state: string) {
   try {
-    window.localStorage.setItem(SAVE_KEY, state);
+    const current = window.localStorage.getItem(SAVE_KEY);
+    window.localStorage.setItem(SAVE_KEY, mergeSaveBooks(current, state));
   } catch {
     // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
   }
@@ -538,6 +585,9 @@ function docsBody(lang: Lang): string {
     p(T(lang,
       `<b>Game version ${GAME_VERSION}.</b> The current version is shown at the end of Settings (gear icon). Every normal update adds +0.001 and every big update +0.01. If your phone is running an older version and a new one is out, an <b>\u201cUpdate available!\u201d</b> banner pops up with the new version and yours: tap <b>UPDATE</b> and the game saves your progress and reloads already updated, losing nothing; the X dismisses it for that session. It checks on open (with short retries), every 5 minutes, when you return to the game, when the page is restored from the phone's back-forward cache and when the network comes back — also over the sign-in screen — and never shows if you are already on the latest version.`,
       `<b>Versión del juego ${GAME_VERSION}.</b> La versión actual se ve al final de Configuración (icono del engranaje). Cada actualización normal sube +0,001 y cada una grande +0,01. Si tu teléfono tiene cargada una versión antigua y ya salió una nueva, aparece un banner emergente <b>«¡Actualización disponible!»</b> con la versión nueva y la tuya: toca <b>ACTUALIZAR</b> y el juego guarda tu partida y se recarga ya actualizado, sin perder nada; la X lo cierra por esa sesión. Se comprueba al abrir (con reintentos cortos), cada 5 minutos, al volver al juego, al restaurarse la página desde la caché del teléfono y al recuperar la red, también sobre la pantalla de inicio de sesión, y no sale si ya estás en la última versión.`)),
+    p(T(lang,
+      `<b>Security (v0.220, Cloudflare audit: high and medium findings fixed).</b> Sessions: the server issues the login nonce and dates (challenge), the signed domain must be on the server allow-list (never Origin/Referer), the token lives in sessionStorage and disconnecting revokes every session. Legacy migration: no new entitlement is created from an unburned old-token balance — claiming in the Bank first burns the old GGOLD and the server verifies that consumption; a drop in your old-token balance debits the unminted entitlement, on-chain claimed amounts are reconciled on every sync, and in-game spending never nets against entitlement still claimable on-chain. Smeltery: without a verified build burn (or a pre-v0.220 account with history) claims are capped at 1/day per wallet and 12/day shared across unverified wallets, so fabricated wallets cannot drain the 240/day global cap; earned gold no longer starts with an instant allowance. Burn intents carry server-side prices and coverage, and delivery happens only after the server confirms the claim. Welcome-box caps (3/referrer/day, 50/day global) hold under concurrency. The deployed V6/V5 contracts are immutable and were not modified: a V7 economy (claim locking the legacy token, atomic entitlement reduction, registration window/snapshot cap, 240/day global sell cap) is built and tested but <b>not deployed</b>; it activates only with the owner's express confirmation.`,
+      `<b>Seguridad (v0.220, auditoría Cloudflare: altos y medios corregidos).</b> Sesiones: el servidor emite el nonce y las fechas de login (challenge), el dominio firmado debe estar en la allow-list del servidor (nunca Origin/Referer), el token vive en sessionStorage y desconectar revoca todas las sesiones. Migración legacy: ya no se crea derecho nuevo desde un saldo del token viejo sin quemar: reclamar en el Banco quema primero el GGOLD viejo y el servidor verifica ese consumo; si tu saldo viejo baja, el derecho sin mintear se debita en la misma medida, lo reclamado en cadena se reconcilia en cada sincronización y el gasto en juego nunca netea contra derecho aún reclamable en cadena. Fundición: sin quema verificada de construirla (o cuenta anterior a v0.220 con historial) el reclamo se capa a 1/día por wallet y 12/día compartidos entre wallets no verificadas, así las wallets fabricadas no agotan el global de 240/día; el oro ganado ya no nace con allowance instantáneo. Las intenciones de quema llevan precio y cobertura del servidor, y la entrega ocurre solo tras confirmar el reclamo en el servidor. Los topes de caja de bienvenida (3/referidor/día, 50/día global) aguantan concurrencia. Los contratos V6/V5 desplegados son inmutables y no se modificaron: una economía V7 (reclamo bloqueando el token legacy, reducción atómica del derecho, ventana y cap de snapshot de registro, venta global 240/día) está creada y probada pero <b>sin desplegar</b>; se activa solo con confirmación expresa del dueño.`)),
   ].join(""));
 
   // -------------------------------------------------------- recursos

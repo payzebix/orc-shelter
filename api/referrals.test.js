@@ -8,8 +8,8 @@
 const assert = require("node:assert");
 
 const referrals = require("./referrals.js");
-const { actions, emptyDb, migrateLegacyDb, publicState, maskedId } =
-  referrals._test;
+const { actions, emptyDb, migrateLegacyDb, publicState, maskedId,
+  verifyWalletToken } = referrals._test;
 
 const WALLET = "0x1111111111111111111111111111111111111111";
 const REFERRER = "0x2222222222222222222222222222222222222222";
@@ -148,6 +148,38 @@ const now = Date.now();
   assert.equal(db2.users[REFERRER].pending, 500);
 }
 
+// v0.220 A5/A6: dominio fuera de allow-list aunque Origin
+// coincida; refCode CONSTRUCTOR no crea referidor falso ni
+// caja; tope welcome por referidor/día en wallet nueva.
+{
+  const evil = Buffer.from(JSON.stringify({
+    v: 2, address: WALLET, domain: "evil.example",
+    nonce: "00112233445566778899aabbccddeeff",
+    issuedAt: now, expiresAt: now + 3600_000,
+    signature: "0x" + "11".repeat(65),
+  })).toString("base64url");
+  assert.throws(
+    () => verifyWalletToken(evil, { headers: {
+      origin: "https://evil.example",
+      referer: "https://evil.example/",
+    } }),
+    /bad_domain/,
+  );
+  const db = emptyDb();
+  const st = actions.me(db, WALLET, { refCode: "CONSTRUCTOR" }, now);
+  assert.equal(st.referredByCode, null);
+  assert.equal(st.welcome, null);
+  const db2 = emptyDb();
+  const ref = actions.me(db2, REFERRER, {}, now);
+  let welcomes = 0;
+  for (let i = 0; i < 5; i++) {
+    const w = "0x" + String(i + 7).repeat(40);
+    const s = actions.me(db2, w, { refCode: ref.code }, now);
+    if (s.welcome) welcomes++;
+  }
+  assert.equal(welcomes, 3);
+}
+
 console.log(
-  "OK referrals.test.js v0.206: alta por wallet con caja, migración sin perder código/saldo/referidos, reentrega idempotente de bienvenida/reclamos hasta confirmar, auto-referido bloqueado, allowance y topes globales anti-alt",
+  "OK referrals.test.js v0.220: auditoría Cloudflare (dominio allow-list sin Origin, CONSTRUCTOR sin referidor falso, welcome cap 3/referidor/día); v0.206: alta por wallet con caja, migración sin perder código/saldo/referidos, reentrega idempotente de bienvenida/reclamos hasta confirmar, auto-referido bloqueado, allowance y topes globales anti-alt",
 );

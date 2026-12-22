@@ -123,6 +123,8 @@ export interface GoldEconomyServerState {
   legacyGgoldBalance: number | null;
   /** Oro vendido al pool V5 registrado en servidor. */
   soldOnChain: number;
+  /** Legacy ya quemado y verificado en servidor (v0.220). */
+  legacyBurnedVerified: number;
   /** Oro inicial no redimible que queda (v0.206, anti-alt). */
   startCredit: number;
   burnGate: boolean;
@@ -795,6 +797,7 @@ function parseEconomy(raw: unknown): GoldEconomyServerState | null {
     legacyGgoldBalance:
       typeof e.legacyGgoldBalance === "number" ? e.legacyGgoldBalance : null,
     soldOnChain: Number(e.soldOnChain) || 0,
+    legacyBurnedVerified: Number(e.legacyBurnedVerified) || 0,
     startCredit: Number(e.startCredit) || 0,
     burnGate: e.burnGate === true,
   };
@@ -822,13 +825,45 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
  *  salda cola pendiente hasta su importe. */
 export async function verifyEconomyTx(
   txHash: string,
-  opts?: { intentId?: string },
+  opts?: { intentId?: string; legacyBurn?: boolean },
 ): Promise<GoldEconomyServerState | null> {
   const data = await callGoldApi("verifyEconomyTx", {
     txHash,
     ...(opts?.intentId ? { intentId: opts.intentId } : {}),
+    ...(opts?.legacyBurn ? { legacyBurn: true } : {}),
   });
   return parseEconomy(data.economy);
+}
+
+/** Quema GGOLD legacy en la economía V5 (v0.220): paso
+ *  obligatorio antes de reclamar la migración en el Banco,
+ *  para que el mismo oro no se reclame nuevo y se venda
+ *  viejo. Approve exacto al contrato V5 + burnForItem.
+ *  Devuelve el hash; el llamador espera el recibo y registra
+ *  la quema en el servidor como consumo legacy verificado. */
+export async function burnLegacyGoldOnChain(
+  goldAmount: number,
+  walletAddress: string,
+): Promise<string> {
+  const amountWei = goldToWei(goldAmount);
+  if (amountWei <= 0n) throw new Error("bad_burn_amount");
+  const legacyToken = GOLD_PURCHASE_CONFIG.v5TokenAddress;
+  const legacyEconomy = GOLD_PURCHASE_CONFIG.v5EconomyAddress;
+  const allowance = await ethCallWord(
+    legacyToken,
+    GGOLD_SELECTORS.allowance +
+      addressArg(walletAddress) +
+      addressArg(legacyEconomy),
+  );
+  if (allowance < amountWei) {
+    const approveData =
+      GGOLD_SELECTORS.approve +
+      addressArg(legacyEconomy) +
+      amountWei.toString(16).padStart(64, "0");
+    const approveHash = await signEconomyTx(legacyToken, approveData);
+    await waitForReceipt(approveHash, 120_000, 1);
+  }
+  return signEconomyTx(legacyEconomy, burnCalldata("item", amountWei));
 }
 
 // ------------------------------------------------- intención de quema
@@ -841,7 +876,7 @@ export async function verifyEconomyTx(
 
 export type BurnDescriptor =
   | { type: "build"; cell: number; roomType: string }
-  | { type: "upgrade"; cell: number }
+  | { type: "upgrade"; cell: number; roomType: string; level: number }
   | { type: "rerollCandidates" }
   | { type: "reviveGold"; orcId: number }
   | { type: "finishTrain"; orcId: number }

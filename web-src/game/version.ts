@@ -266,7 +266,22 @@
 // real y payback: se mantiene 3/4,5/6,5/9/12 y global 240/día
 // (números en /docs EN/ES). Anuncio 24 h exacto de esta ronda.
 // Es normal: +0,001 => 0.210.
-export const GAME_VERSION = "0.210";
+// La ronda de la auditoría Cloudflare (2026-12-22, orden
+// «Corrige altos y medios»: 16 altos y 39 medios corregidos,
+// bajos no): doble gasto de migración legacy cerrado en
+// servidor/cliente (sin entitlement desde saldo sin quemar,
+// baja del legacy debita, claimed reconciliado, neteo nunca
+// contra derecho en cadena, quema legacy antes de reclamar),
+// Fundición con coste Sybil (sin quema verificada de
+// construirla: 1/día y subtope global 12/día), sesiones con
+// challenge del servidor + dominio allow-list + token en
+// sessionStorage, burn intent con precio/cobertura del
+// servidor y claim antes de entregar, mint del operator con
+// nonce asignado y hash persistido antes de emitir, gate sin
+// reescribir el Blob, migración legacy atómica y topes
+// welcome concurrentes. Contrato V7 creado y probado SIN
+// desplegar. Es GRANDE: +0,01 => 0.220.
+export const GAME_VERSION = "0.220";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

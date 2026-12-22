@@ -26,14 +26,44 @@ function validSave(raw: string | null): raw is string {
     return false;
   }
 }
+function mergeSaveBooks(
+  current: string | null,
+  incoming: string,
+): string {
+  // Fusión por wallet (v0.220): una pestaña obsoleta ya no
+  // borra la partida de otra wallet al autoguardar; las
+  // claves entrantes ganan y las demás se conservan.
+  try {
+    const inc = JSON.parse(incoming) as {
+      v?: unknown; saves?: Record<string, unknown>;
+    };
+    if (inc.v !== 2 || !inc.saves || typeof inc.saves !== "object")
+      return incoming;
+    if (!validSave(current)) return incoming;
+    const cur = JSON.parse(current as string) as {
+      v?: unknown; saves?: Record<string, unknown>;
+    };
+    if (cur.v !== 2 || !cur.saves || typeof cur.saves !== "object")
+      return incoming;
+    return JSON.stringify({
+      v: 2,
+      saves: { ...cur.saves, ...inc.saves },
+    });
+  } catch {
+    return incoming;
+  }
+}
 function loadSavedGame(): string | null {
   try {
     const main = window.localStorage.getItem(SAVE_KEY);
-    if (validSave(main)) {
-      window.localStorage.setItem(SAVE_BACKUP_KEY, main);
-      return main;
-    }
     const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+    if (validSave(main)) {
+      // El respaldo se fusiona, nunca se pisa con un libro
+      // reducido que haya perdido wallets (v0.220).
+      const merged = mergeSaveBooks(backup, main);
+      window.localStorage.setItem(SAVE_BACKUP_KEY, merged);
+      return merged;
+    }
     if (validSave(backup)) {
       window.localStorage.setItem(SAVE_KEY, backup);
       return backup;
@@ -45,7 +75,8 @@ function loadSavedGame(): string | null {
 }
 function persistGame(state: string) {
   try {
-    window.localStorage.setItem(SAVE_KEY, state);
+    const current = window.localStorage.getItem(SAVE_KEY);
+    window.localStorage.setItem(SAVE_KEY, mergeSaveBooks(current, state));
   } catch {
     // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
   }
@@ -98,7 +129,8 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  burnGoldOnChain, cancelBurnIntent, claimBurnIntent,
+  burnGoldOnChain, burnLegacyGoldOnChain, cancelBurnIntent,
+  claimBurnIntent,
   claimMigrationOnChain, clearPendingBurnDelivery,
   clearPendingBurnVerify, clearPendingGoldPurchase,
   confirmGoldApplied, createBurnIntent,
@@ -1333,18 +1365,36 @@ export function App() {
             savePendingBurnVerify(hash);
           }
         }
-        // Solo ahora se entrega, marcando la intención aplicada
-        // en la misma actualización (nunca dos veces).
+        // Claim ANTES de entregar (v0.220): la intención se
+        // reclama en el servidor y solo si eso confirma se
+        // entrega. Si el claim falla, no se entrega ni se
+        // limpia la entrega pendiente: la recuperación lo
+        // reintenta y nunca hay doble entrega por expulsar el
+        // id aplicado de la lista local.
+        const dryAgain = action(structuredClone(gameRef.current ?? g), onChain);
+        if (!dryAgain.ok) {
+          showToast(engineText(lang, dryAgain.msg));
+          gameAudio.play("error");
+          return false;
+        }
+        try {
+          await claimBurnIntent(intent.id);
+        } catch (error) {
+          showToast(t(lang, "burnFailed", {
+            error: error instanceof Error ? error.message : String(error),
+          }));
+          gameAudio.play("error");
+          return false;
+        }
         update((s) => {
           const result = action(s, onChain);
           if (result.ok) {
             s.appliedBurnIntentIds = [
               ...new Set([...(s.appliedBurnIntentIds ?? []), intent.id]),
-            ].slice(-50);
+            ].slice(-500);
           }
           return result;
         }, opts);
-        await claimBurnIntent(intent.id).catch(() => undefined);
         clearPendingBurnDelivery(intent.id);
         void syncGoldLedger(true);
         return true;
@@ -1417,7 +1467,7 @@ export function App() {
         if (result.ok) {
           state.appliedBurnIntentIds = [
             ...new Set([...(state.appliedBurnIntentIds ?? []), intentId]),
-          ].slice(-50);
+          ].slice(-500);
           ok = true;
         }
         return result;
@@ -1458,16 +1508,26 @@ export function App() {
               intentId: intent.id,
             });
             if (economy) setGoldEconomy(economy);
-            status = "burned";
+            // No asumir burned (v0.220): el estado manda el
+            // servidor tras verificar contra ESTA intención.
+            const fresh = await fetchBurnIntents().catch(() => []);
+            status = fresh.find((i) => i.id === intent.id)?.status ??
+              status;
           } catch {
             continue;
           }
         }
       }
       if (status === "burned" || status === "no_burn_required") {
+        // Claim antes de entregar (v0.220): si el servidor no
+        // confirma el reclamo, no se entrega nada esta vez.
+        try {
+          await claimBurnIntent(intent.id);
+        } catch {
+          continue;
+        }
         if (deliver(intent.descriptor, intent.onChainAmount, intent.id)) {
           showToast(t(settingsRef.current.lang, "burnRecovered"));
-          await claimBurnIntent(intent.id).catch(() => undefined);
           clearPendingBurnDelivery(intent.id);
           void syncGoldLedger(true);
         }
@@ -2779,7 +2839,7 @@ export function App() {
                 void spendWithBurn(
                   "upgrade", room ? upgradeGoldCost(room) : 0,
                   (s, paid) => upgradeRoom(s, sheet.cell, paid),
-                  { burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade", confirmTitle: t(lang, "txUpgradeTitle", { room: room ? roomName(lang, room.type) : "", level: (room?.level ?? 0) + 1 }), descriptor: { type: "upgrade", cell: sheet.cell } },
+                  { burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade", confirmTitle: t(lang, "txUpgradeTitle", { room: room ? roomName(lang, room.type) : "", level: (room?.level ?? 0) + 1 }), descriptor: { type: "upgrade", cell: sheet.cell, roomType: room?.type ?? "", level: room?.level ?? 0 } },
                 );
               }}
               onRebuild={() =>
@@ -5475,6 +5535,36 @@ function BankActionsPanel({
     setClaimBusy(true);
     setBurnMsg(null);
     try {
+      // Quemar el legacy primero (v0.220): el mismo oro no se
+      // reclama nuevo y se vende viejo. Si el legacy en
+      // wallet no cubre lo que falta por quemar, no se reclama
+      // nada. Si un intento anterior ya quemó el legacy y el
+      // claim falló, el servidor lo recuerda
+      // (legacyBurnedVerified) y el reintento no lo exige otra
+      // vez: nadie queda atrapado tras quemar.
+      const burnedVerified = economy?.legacyBurnedVerified ?? 0;
+      const claimedOnChain = chain?.migrationClaimedOnChain ?? 0;
+      const burnedRemaining = Math.max(
+        0, burnedVerified - Math.min(burnedVerified, claimedOnChain),
+      );
+      const needBurn = Math.max(0, migrationClaimable - burnedRemaining);
+      const legacyHeld = chain?.playerLegacyGgold ?? 0;
+      if (legacyHeld + 0.001 < needBurn) {
+        setBurnMsg(t(lang, "econClaimMigrationLegacyShort", {
+          n: fmtGold(needBurn), held: fmtGold(legacyHeld),
+        }));
+        return;
+      }
+      if (needBurn > 0.000001) {
+        const legacyHash = await burnLegacyGoldOnChain(
+          needBurn, walletAddress,
+        );
+        await waitForReceipt(legacyHash);
+        const legacyEconomy = await verifyEconomyTx(legacyHash, {
+          legacyBurn: true,
+        });
+        if (legacyEconomy) onSold(0, legacyEconomy);
+      }
       const hash = await claimMigrationOnChain(migrationClaimable);
       await waitForReceipt(hash);
       const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
@@ -6932,6 +7022,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "08:01",
+    title: { es: "v0.220 — Auditoría de seguridad corregida", en: "v0.220 — Security audit fixed" },
+    body: {
+      es: "Doble gasto cerrado, sesiones seguras y fundición protegida.",
+      en: "Double-spending closed, secure sessions and a protected smeltery.",
+    },
+  },
   {
     date: "2026-12-22", time: "06:05",
     title: { es: "v0.210 — Fundición: mint al reclamar", en: "v0.210 — Smeltery: mint on claim" },

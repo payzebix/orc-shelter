@@ -49,6 +49,12 @@
 -- caer al Blob. Re-pegar este archivo (idempotente) actualiza
 -- la vía Supabase; la vía Blob ya lo aplica sin re-pegar.
 --
+-- v0.220 (2026-12-22, auditoría Cloudflare): RE-PEGAR ESTE
+-- ARCHIVO ENTERO ES OBLIGATORIO. Topes welcome con advisory
+-- locks (concurrencia ya no salta 3/referidor ni 50/global) y
+-- migración legacy atómica/idempotente al final del archivo;
+-- api/referrals.js falla cerrado si faltan esas funciones.
+--
 -- Seguridad: RLS activado en las tres tablas y SIN políticas
 -- públicas: nadie puede leer ni escribir con la clave anon. Solo
 -- el servidor (función /api/referrals de Vercel) accede, con la
@@ -294,6 +300,15 @@ begin
   end if;
 
   if p_action = 'me' then
+    -- Topes welcome concurrentes (v0.220): lock global y por
+    -- referidor ANTES de contar; contar e insertar sin lock
+    -- dejaba pasar registros simultáneos por encima de
+    -- 3/referidor/día y 50/global/día.
+    perform pg_advisory_xact_lock(hashtext('ghorzun-welcome-global'));
+    if u.referred_by is not null then
+      perform pg_advisory_xact_lock(
+        hashtext('ghorzun-welcome:' || u.referred_by));
+    end if;
     -- Bienvenida diferida por el tope diario: se crea en cuanto
     -- haya hueco otro día.
     if u.welcome_deferred and u.referred_by is not null
@@ -319,6 +334,10 @@ begin
                        where user_id = p_user_id) then
       select user_id into referrer_id from public.ghorzun_users
         where code = upper(p_body->>'refCode');
+      if referrer_id is not null then
+        perform pg_advisory_xact_lock(
+          hashtext('ghorzun-welcome:' || referrer_id));
+      end if;
       if referrer_id is null then
         ref_error := 'ref_not_found';
       elsif referrer_id = p_user_id then
@@ -481,3 +500,201 @@ revoke all on function public.ghorzun_referral_action(text, text, jsonb)
   from public, anon, authenticated;
 revoke all on function public.ghorzun_referral_state(text)
   from public, anon, authenticated;
+
+-- =====================================================================
+-- v0.220 (2026-12-22, auditoría Cloudflare: altos y medios).
+-- RE-PEGAR ESTE ARCHIVO ENTERO ES OBLIGATORIO para esta versión:
+-- api/referrals.js falla cerrado en la migración legacy si estas
+-- funciones no existen. Idempotente como el resto.
+--   * Topes welcome concurrentes: advisory locks en la acción
+--     'me' (ver ghorzun_referral_action arriba).
+--   * Migración legacy atómica e idempotente con tabla de
+--     reclamo único: concurrencia/reintentos no duplican saldos,
+--     y el registro que solo vive en el Blob se importa una vez.
+-- =====================================================================
+
+create table if not exists public.ghorzun_migrated_legacy (
+  legacy_id text primary key,
+  user_id text not null,
+  migrated_at timestamptz not null default now()
+);
+alter table public.ghorzun_migrated_legacy enable row level security;
+-- Sin políticas: solo la service role (servidor) entra.
+
+create or replace function public.ghorzun_migrate_legacy(
+  p_user_id text,
+  p_legacy_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  legacy public.ghorzun_users%rowtype;
+  dest public.ghorzun_users%rowtype;
+  claimed_by text;
+begin
+  if p_legacy_id is null or p_legacy_id = '' or p_legacy_id = p_user_id then
+    return jsonb_build_object('migrated', false, 'found', false);
+  end if;
+  perform pg_advisory_xact_lock(hashtext('ghorzun-migrate:' || p_legacy_id));
+  select user_id into claimed_by from public.ghorzun_migrated_legacy
+    where legacy_id = p_legacy_id;
+  if claimed_by is not null then
+    return jsonb_build_object(
+      'migrated', claimed_by = p_user_id, 'found', true);
+  end if;
+  select * into legacy from public.ghorzun_users
+    where user_id = p_legacy_id for update;
+  if not found then
+    return jsonb_build_object('migrated', false, 'found', false);
+  end if;
+  insert into public.ghorzun_migrated_legacy (legacy_id, user_id)
+    values (p_legacy_id, p_user_id)
+    on conflict (legacy_id) do nothing;
+  select * into dest from public.ghorzun_users
+    where user_id = p_user_id for update;
+  if not found then
+    insert into public.ghorzun_users (
+      user_id, code, email, name, created_at, referred_by, pending,
+      total_earned, total_claimed, gold_reported, gold_reported_at,
+      generated_credited, earned_for_referrer, credited_day,
+      credited_today, welcome_deferred, generated_allowance,
+      credited_global_day, credited_global_today)
+    values (
+      p_user_id, legacy.code || '~', '', legacy.name, legacy.created_at,
+      case when legacy.referred_by = p_user_id then null
+           else legacy.referred_by end,
+      legacy.pending, legacy.total_earned, legacy.total_claimed,
+      legacy.gold_reported, legacy.gold_reported_at,
+      legacy.generated_credited, legacy.earned_for_referrer,
+      legacy.credited_day, legacy.credited_today,
+      legacy.welcome_deferred, legacy.generated_allowance,
+      legacy.credited_global_day, legacy.credited_global_today);
+    update public.ghorzun_welcome set user_id = p_user_id
+      where user_id = p_legacy_id;
+    update public.ghorzun_claims set user_id = p_user_id
+      where user_id = p_legacy_id;
+    update public.ghorzun_users set referred_by = p_user_id
+      where referred_by = p_legacy_id;
+    delete from public.ghorzun_users where user_id = p_legacy_id;
+    update public.ghorzun_users set code = legacy.code
+      where user_id = p_user_id;
+    return jsonb_build_object('migrated', true, 'found', true);
+  end if;
+  -- Ambos existen: fusionar una sola vez (la tabla de reclamo
+  -- de arriba ya impide repetir esta suma).
+  update public.ghorzun_users set
+    pending = dest.pending + legacy.pending,
+    total_earned = dest.total_earned + legacy.total_earned,
+    total_claimed = dest.total_claimed + legacy.total_claimed,
+    referred_by = coalesce(dest.referred_by,
+      case when legacy.referred_by = p_user_id then null
+           else legacy.referred_by end)
+    where user_id = p_user_id;
+  if exists (select 1 from public.ghorzun_welcome
+             where user_id = p_user_id) then
+    delete from public.ghorzun_welcome where user_id = p_legacy_id;
+  else
+    update public.ghorzun_welcome set user_id = p_user_id
+      where user_id = p_legacy_id;
+  end if;
+  update public.ghorzun_claims set user_id = p_user_id
+    where user_id = p_legacy_id;
+  update public.ghorzun_users set referred_by = p_user_id
+    where referred_by = p_legacy_id;
+  delete from public.ghorzun_users where user_id = p_legacy_id;
+  return jsonb_build_object('migrated', true, 'found', true);
+end;
+$$;
+
+create or replace function public.ghorzun_migrate_legacy_blob(
+  p_user_id text,
+  p_legacy_id text,
+  p_record jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  claimed_by text;
+  dest public.ghorzun_users%rowtype;
+  claim jsonb;
+begin
+  if p_legacy_id is null or p_legacy_id = '' or p_legacy_id = p_user_id
+     or p_record is null or jsonb_typeof(p_record) <> 'object' then
+    return jsonb_build_object('migrated', false, 'found', false);
+  end if;
+  perform pg_advisory_xact_lock(hashtext('ghorzun-migrate:' || p_legacy_id));
+  select user_id into claimed_by from public.ghorzun_migrated_legacy
+    where legacy_id = p_legacy_id;
+  if claimed_by is not null then
+    return jsonb_build_object(
+      'migrated', claimed_by = p_user_id, 'found', true);
+  end if;
+  insert into public.ghorzun_migrated_legacy (legacy_id, user_id)
+    values (p_legacy_id, p_user_id)
+    on conflict (legacy_id) do nothing;
+  select * into dest from public.ghorzun_users
+    where user_id = p_user_id for update;
+  if not found then
+    insert into public.ghorzun_users (
+      user_id, code, name, created_at, referred_by, pending,
+      total_earned, total_claimed, generated_credited,
+      earned_for_referrer)
+    values (
+      p_user_id,
+      coalesce(nullif(p_record->>'code', ''), 'LEGACY'),
+      coalesce(p_record->>'name', ''),
+      coalesce(to_timestamp((p_record->>'createdAt')::bigint / 1000.0),
+        now()),
+      case when p_record->>'referredBy' = p_user_id then null
+           else p_record->>'referredBy' end,
+      coalesce((p_record->>'pending')::numeric, 0),
+      coalesce((p_record->>'totalEarned')::numeric, 0),
+      coalesce((p_record->>'totalClaimed')::numeric, 0),
+      coalesce((p_record->>'generatedCredited')::numeric, 0),
+      coalesce((p_record->>'earnedForReferrer')::numeric, 0))
+    on conflict (user_id) do nothing;
+  else
+    update public.ghorzun_users set
+      pending = dest.pending + coalesce((p_record->>'pending')::numeric, 0),
+      total_earned = dest.total_earned
+        + coalesce((p_record->>'totalEarned')::numeric, 0),
+      total_claimed = dest.total_claimed
+        + coalesce((p_record->>'totalClaimed')::numeric, 0)
+      where user_id = p_user_id;
+  end if;
+  if p_record->'welcome' is not null
+     and p_record->'welcome' <> 'null'::jsonb
+     and (p_record->'welcome'->>'id') ~
+       '^[0-9a-fA-F-]{36}$' then
+    insert into public.ghorzun_welcome
+      (user_id, id, gold, item_id, claimed, released, tranches)
+    values (p_user_id, (p_record->'welcome'->>'id')::uuid,
+      coalesce((p_record->'welcome'->>'gold')::integer, 0),
+      coalesce(p_record->'welcome'->>'itemId', ''),
+      coalesce((p_record->'welcome'->>'claimed')::boolean, false),
+      coalesce((p_record->'welcome'->>'released')::integer, 0),
+      coalesce((p_record->'welcome'->>'tranches')::boolean, false))
+    on conflict (user_id) do nothing;
+  end if;
+  for claim in
+    select value from jsonb_array_elements(
+      case when jsonb_typeof(p_record->'claims') = 'array'
+           then p_record->'claims' else '[]'::jsonb end)
+  loop
+    if (claim->>'id') ~ '^[0-9a-fA-F-]{36}$' then
+      insert into public.ghorzun_claims (id, user_id, amount, applied)
+      values ((claim->>'id')::uuid, p_user_id,
+        coalesce((claim->>'amount')::numeric, 0),
+        coalesce((claim->>'applied')::boolean, false))
+      on conflict (id) do nothing;
+    end if;
+  end loop;
+  return jsonb_build_object('migrated', true, 'found', true);
+end;
+$$;

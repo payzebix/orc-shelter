@@ -8,10 +8,15 @@
 // hay varias wallets instaladas: SIN WalletConnect y sin
 // ningún servidor de terceros para conectar ni firmar.
 //
-// Sesión v2 (v0.206, segunda auditoría): al conectar, la
-// wallet firma un mensaje de login (personal_sign, gratis,
-// sin gas) con DOMINIO actual, NONCE aleatorio y caducidad
-// corta de 24 h. Ese token
+// Sesión v2 (v0.220, auditoría Cloudflare): al conectar, el
+// SERVIDOR emite nonce y fechas (sessionChallenge en
+// /api/gold) y la wallet firma ese mensaje exacto
+// (personal_sign, gratis, sin gas) con DOMINIO actual y
+// caducidad de 24 h; una firma con fecha futura guardada ya
+// no sobrevive a revocar todo. El token vive en
+// sessionStorage (no localStorage): otra app del mismo
+// origen no lo lee entre sesiones y muere al cerrar la
+// pestaña. Ese token
 // firmado es la credencial ante los backends propios del juego
 // (/api/gold, /api/referrals y las acciones del Space), que lo
 // verifican recuperando la dirección de la firma: nadie puede
@@ -33,6 +38,9 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const LEGACY_SESSION_KEY = "orc-shelter-privy-v1";
 const LEGACY_TOKENS_KEY = "orc-shelter-privy-v2";
 const LEGACY_CLAIM_KEY = "ghorzun-legacy-claim-v1";
+const LEGACY_PROOF_KEY = "ghorzun-legacy-proof-v1";
+const GOLD_API_URL = "https://orc-shelter.vercel.app/api/gold";
+const REFERRALS_API_URL = "https://orc-shelter.vercel.app/api/referrals";
 
 export interface Eip1193Provider {
   request: (args: { method: string; params?: unknown }) => Promise<unknown>;
@@ -115,12 +123,6 @@ function sessionDomain(): string {
   }
 }
 
-function sessionNonce(): string {
-  const bytes = new Uint8Array(16);
-  window.crypto.getRandomValues(bytes);
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function b64url(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let bin = "";
@@ -146,7 +148,10 @@ function sessionToken(s: Omit<WalletSession, "token">): string {
 
 export function storedWalletSession(): WalletSession | null {
   try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
+    // v0.220: la sesión ya no vive en localStorage; cualquier
+    // copia antigua (sin challenge del servidor) se borra.
+    window.localStorage.removeItem(SESSION_KEY);
+    const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<WalletSession>;
     if (
@@ -180,12 +185,19 @@ export function storedWalletSession(): WalletSession | null {
 
 function saveSession(session: WalletSession | null) {
   try {
+    window.localStorage.removeItem(SESSION_KEY);
     if (session)
-      window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    else window.localStorage.removeItem(SESSION_KEY);
+      window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else window.sessionStorage.removeItem(SESSION_KEY);
   } catch {
     // Sin almacenamiento: la sesión vive solo en memoria.
   }
+}
+
+/** Dirección de la sesión actual, para ligar el reclamo
+ *  legacy a esta wallet y no a otra del mismo navegador. */
+export function currentWalletAddress(): string {
+  return currentSession?.address ?? storedWalletSession()?.address ?? "";
 }
 
 /** Token de sesión para los backends propios, o null. */
@@ -208,9 +220,17 @@ export interface LegacyClaim {
   proof: string;
 }
 
-/** Lee el token de la sesión anterior de las claves que dejó
- *  el login por correo (propias y espejo del SDK). */
+/** Lee el token de la sesión anterior. v0.220: la prueba
+ *  vive en sessionStorage; al encontrarla en las claves
+ *  antiguas de localStorage se mueve y se borran esas claves
+ *  en el acto (otra app del origen ya no la lee). */
 function legacyProof(userId: string): string {
+  try {
+    const kept = window.sessionStorage.getItem(LEGACY_PROOF_KEY);
+    if (kept && kept.length > 20) return kept;
+  } catch {
+    // Sigue con las claves antiguas.
+  }
   const pick = (value: unknown): string => {
     if (typeof value === "string" && value.length > 20) return value;
     if (value && typeof value === "object") {
@@ -236,11 +256,24 @@ function legacyProof(userId: string): string {
     for (const key of keys) {
       const raw = window.localStorage.getItem(key);
       if (!raw) continue;
+      let found = "";
       try {
-        const found = pick(JSON.parse(raw));
-        if (found) return found;
+        found = pick(JSON.parse(raw));
       } catch {
-        if (raw.length > 20) return raw;
+        if (raw.length > 20) found = raw;
+      }
+      if (found) {
+        try {
+          window.sessionStorage.setItem(LEGACY_PROOF_KEY, found);
+        } catch {
+          // Sin sessionStorage: se devuelve igual esta vez.
+        }
+        for (const k of Object.keys(window.localStorage)) {
+          if (k.startsWith("privy:") || k.startsWith("privy-") ||
+              k === LEGACY_TOKENS_KEY)
+            window.localStorage.removeItem(k);
+        }
+        return found;
       }
     }
   } catch {
@@ -249,33 +282,66 @@ function legacyProof(userId: string): string {
   return "";
 }
 
-/** Identidad de la cuenta anterior guardada en este navegador,
- *  para reclamar su partida/saldo/referidos al conectar la
- *  wallet. Se conserva hasta que el servidor confirma la
- *  migración (clearLegacyClaim) y entonces se borra todo rastro
- *  de la sesión anterior. */
-export function legacyClaim(): LegacyClaim | null {
+interface StoredLegacyClaim {
+  userId: string;
+  wallet: string;
+  /** Wallet que reclamó la cuenta anterior (v0.220): otra
+   *  wallet del mismo navegador no puede quedarse la
+   *  migración ni borrar la prueba. */
+  boundWallet?: string;
+  confirmed?: Record<string, boolean | string>;
+}
+
+function readStoredLegacyClaim(): StoredLegacyClaim | null {
   try {
     const kept = window.localStorage.getItem(LEGACY_CLAIM_KEY);
     if (kept) {
-      const parsed = JSON.parse(kept) as Partial<LegacyClaim>;
+      const parsed = JSON.parse(kept) as Partial<StoredLegacyClaim>;
       if (parsed.userId)
         return {
           userId: parsed.userId,
           wallet: parsed.wallet ?? "",
-          proof: legacyProof(parsed.userId),
+          boundWallet: parsed.boundWallet?.toLowerCase(),
+          confirmed: parsed.confirmed ?? {},
         };
     }
     const raw = window.localStorage.getItem(LEGACY_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { userId?: string; address?: string };
     if (!parsed.userId) return null;
-    const claim = { userId: parsed.userId, wallet: parsed.address ?? "" };
+    const claim: StoredLegacyClaim = {
+      userId: parsed.userId, wallet: parsed.address ?? "", confirmed: {},
+    };
     window.localStorage.setItem(LEGACY_CLAIM_KEY, JSON.stringify(claim));
-    return { ...claim, proof: legacyProof(parsed.userId) };
+    return claim;
   } catch {
     return null;
   }
+}
+
+/** Identidad de la cuenta anterior guardada en este navegador,
+ *  ligada a la primera wallet que la reclama (v0.220). Sin
+ *  wallet indicada se usa la sesión actual; si está ligada a
+ *  otra wallet devuelve null. */
+export function legacyClaim(forWallet?: string): LegacyClaim | null {
+  const claim = readStoredLegacyClaim();
+  if (!claim) return null;
+  const wallet = (forWallet || currentWalletAddress()).toLowerCase();
+  if (claim.boundWallet && wallet && claim.boundWallet !== wallet)
+    return null;
+  if (wallet && !claim.boundWallet) {
+    claim.boundWallet = wallet;
+    try {
+      window.localStorage.setItem(LEGACY_CLAIM_KEY, JSON.stringify(claim));
+    } catch {
+      // La ligadura vive en memoria esta vez.
+    }
+  }
+  return {
+    userId: claim.userId,
+    wallet: claim.wallet,
+    proof: legacyProof(claim.userId),
+  };
 }
 
 export function clearLegacyClaim() {
@@ -283,6 +349,7 @@ export function clearLegacyClaim() {
     window.localStorage.removeItem(LEGACY_CLAIM_KEY);
     window.localStorage.removeItem(LEGACY_SESSION_KEY);
     window.localStorage.removeItem(LEGACY_TOKENS_KEY);
+    window.sessionStorage.removeItem(LEGACY_PROOF_KEY);
     for (const key of Object.keys(window.localStorage)) {
       if (key.startsWith("privy:") || key.startsWith("privy-"))
         window.localStorage.removeItem(key);
@@ -292,26 +359,31 @@ export function clearLegacyClaim() {
   }
 }
 
-/** Confirmación de migración por backend: el reclamo solo se
- *  borra cuando oro Y referidos confirman (si uno confirma y
- *  el otro falla, el reclamo sigue vivo para reintentarlo). */
-export function confirmLegacyMigration(backend: "gold" | "referrals") {
+/** Confirmación de migración por backend, ligada a la wallet
+ *  que migró (v0.220): la confirmación de otra wallet no
+ *  cuenta ni borra la prueba. El reclamo solo se borra cuando
+ *  oro Y referidos confirman para la wallet ligada. */
+export function confirmLegacyMigration(
+  backend: "gold" | "referrals",
+  forWallet?: string,
+) {
+  const claim = readStoredLegacyClaim();
+  if (!claim) return;
+  const wallet = (forWallet || currentWalletAddress()).toLowerCase();
+  if (claim.boundWallet && wallet && claim.boundWallet !== wallet) return;
+  if (wallet && !claim.boundWallet) claim.boundWallet = wallet;
+  const confirmed = { ...(claim.confirmed ?? {}), [backend]: wallet || true };
+  const done = (value: boolean | string | undefined) =>
+    value === true || (typeof value === "string" && value.length > 0 &&
+      (!claim.boundWallet || value === claim.boundWallet));
+  if (done(confirmed.gold) && done(confirmed.referrals)) {
+    clearLegacyClaim();
+    return;
+  }
   try {
-    const raw = window.localStorage.getItem(LEGACY_CLAIM_KEY);
-    const parsed = raw
-      ? (JSON.parse(raw) as Partial<LegacyClaim> & {
-          confirmed?: Record<string, boolean>;
-        })
-      : null;
-    if (!parsed?.userId) return;
-    const confirmed = { ...(parsed.confirmed ?? {}), [backend]: true };
-    if (confirmed.gold && confirmed.referrals) {
-      clearLegacyClaim();
-      return;
-    }
     window.localStorage.setItem(
       LEGACY_CLAIM_KEY,
-      JSON.stringify({ ...parsed, confirmed }),
+      JSON.stringify({ ...claim, confirmed }),
     );
   } catch {
     // Sin almacenamiento: el reclamo se reintentará igual.
@@ -422,8 +494,12 @@ function bindEvents(provider: Eip1193Provider) {
     // firmada ya no vale para esta cuenta; se vuelve a la
     // puerta a firmar con la nueva (la partida se guarda).
     if (currentSession && !list.includes(currentSession.address)) {
+      // Revocar en servidor (v0.220): el token anterior no
+      // sobrevive al cambio de cuenta en la extensión.
+      const token = currentSession.token;
       currentSession = null;
       saveSession(null);
+      void revokeSessionOnServers(token, true);
     }
     emit();
   }) as never);
@@ -434,8 +510,10 @@ function bindEvents(provider: Eip1193Provider) {
   }) as never);
   provider.on("disconnect", (() => {
     authorizedAddress = "";
+    const token = currentSession?.token ?? null;
     currentSession = null;
     saveSession(null);
+    if (token) void revokeSessionOnServers(token, true);
     emit();
   }) as never);
 }
@@ -571,10 +649,43 @@ export async function connectWallet(optionId?: string): Promise<WalletSession> {
   } catch {
     chainId = await readChainId(option.provider);
   }
-  const issuedAt = Date.now();
-  const expiresAt = issuedAt + SESSION_TTL_MS;
+  // Revocar la sesión anterior ANTES de pedir el challenge
+  // (v0.220): reconectar no deja vivo el token viejo, y el
+  // challenge nuevo nace después de la época de revocación.
+  const previousToken =
+    currentSession?.token ?? storedWalletSession()?.token ?? null;
+  if (previousToken) await revokeSessionOnServers(previousToken, true);
+  currentSession = null;
+  saveSession(null);
+  // Challenge emitido por el servidor: nonce y fechas suyos.
+  // Si el servidor no responde, no se firma nada (fail closed,
+  // sin fallback a nonce del cliente).
+  let challenge: { nonce: string; issuedAt: number; expiresAt: number };
+  try {
+    const res = await fetch(GOLD_API_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "sessionChallenge", address }),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { nonce?: unknown; issuedAt?: unknown; expiresAt?: unknown }
+      | null;
+    if (!res.ok || !data ||
+        typeof data.nonce !== "string" ||
+        !/^[0-9a-f]{32}$/.test(data.nonce) ||
+        typeof data.issuedAt !== "number" ||
+        typeof data.expiresAt !== "number")
+      throw new Error("bad_challenge");
+    challenge = {
+      nonce: data.nonce, issuedAt: data.issuedAt, expiresAt: data.expiresAt,
+    };
+  } catch {
+    throw new Error(
+      "session_challenge_unavailable: el servidor no emitió el reto de sesión; inténtalo de nuevo",
+    );
+  }
+  const { issuedAt, expiresAt, nonce } = challenge;
   const domain = sessionDomain();
-  const nonce = sessionNonce();
   const signature = (await option.provider.request({
     method: "personal_sign",
     params: [loginMessage(address, domain, nonce, issuedAt, expiresAt), address],
@@ -602,11 +713,11 @@ export async function connectWallet(optionId?: string): Promise<WalletSession> {
  *  referidos) antes de borrarla localmente: el nonce deja de
  *  valer aunque alguien hubiera copiado el token. Best effort
  *  con timeout corto; la sesión local se cierra igual. */
-async function revokeSessionOnServers(token: string): Promise<void> {
-  const urls = [
-    "https://orc-shelter.vercel.app/api/gold",
-    "https://orc-shelter.vercel.app/api/referrals",
-  ];
+async function revokeSessionOnServers(
+  token: string,
+  all = false,
+): Promise<void> {
+  const urls = [GOLD_API_URL, REFERRALS_API_URL];
   await Promise.allSettled(urls.map(async (url) => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5_000);
@@ -618,7 +729,7 @@ async function revokeSessionOnServers(token: string): Promise<void> {
           "content-type": "application/json",
           authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action: "revokeSession" }),
+        body: JSON.stringify({ action: "revokeSession", all }),
       });
     } finally {
       window.clearTimeout(timer);
@@ -629,7 +740,9 @@ async function revokeSessionOnServers(token: string): Promise<void> {
 export async function disconnectWallet(): Promise<void> {
   const option = pickProvider();
   const token = currentSession?.token ?? storedWalletSession()?.token ?? null;
-  if (token) await revokeSessionOnServers(token);
+  // Desconectar revoca TODO (v0.220): ninguna sesión anterior
+  // de esta wallet sigue valiendo.
+  if (token) await revokeSessionOnServers(token, true);
   currentSession = null;
   authorizedAddress = "";
   saveSession(null);

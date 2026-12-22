@@ -1,4 +1,11 @@
-// Ghorzun — backend de referidos (función serverless de Vercel).
+// Ghorzun — backend de referidos (función serverless de
+// Vercel, v0.220: auditoría Cloudflare, altos y medios —
+// dominio de sesión solo allow-list del servidor, challenge
+// emitido por /api/gold verificado aquí, dispatch con Set
+// explícito y código de referido con formato/own-property,
+// gate de seguridad fail-closed sin reescribir el Blob en
+// cada petición, migración legacy atómica por RPC con
+// idempotencia y topes welcome para toda edad).
 //
 // POST /api/referrals  { action, ... }  con Authorization: Bearer
 // <token de sesión firmado por la wallet de extensión del
@@ -319,31 +326,22 @@ function recoverAddress(hash, signatureHex) {
 }
 
 const SESSION_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+// Allow-list del SERVIDOR (v0.220, alto A5): Origin/Referer
+// nunca prueban dominio. localhost solo con
+// SESSION_ALLOW_LOCALHOST=1 (desarrollo/tests).
 const SESSION_DOMAINS = new Set([
-  "orc-shelter.vercel.app", "localhost", "127.0.0.1",
+  "orc-shelter.vercel.app",
+  ...(process.env.SESSION_ALLOW_LOCALHOST === "1"
+    ? ["localhost", "127.0.0.1"] : []),
   ...String(process.env.SESSION_DOMAINS || "")
     .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
 ]);
 
-function requestHost(req) {
-  const headers = (req && req.headers) || {};
-  for (const value of [headers.origin, headers.referer]) {
-    if (!value) continue;
-    try {
-      return new URL(String(value)).hostname.toLowerCase();
-    } catch {
-      // Cabecera ilegible: no prueba dominio.
-    }
-  }
-  return "";
-}
-
 /** Verifica el token de sesión v2 firmado por la wallet
  *  (v0.206): dominio + nonce + caducidad corta (24 h). Las
  *  sesiones v1 de 7 días ya no valen: hay que volver a firmar.
- *  El dominio firmado debe ser el del juego o coincidir con
- *  el Origin/Referer de la petición (Space/desarrollo), así
- *  una firma pedida en otro sitio no sirve aquí. Devuelve
+ *  El dominio firmado debe estar en la allow-list del
+ *  servidor; Origin/Referer no cuentan. Devuelve
  *  { userId, domain, nonce, issuedAt, expiresAt }. */
 function verifyWalletToken(token, req) {
   if (!token || typeof token !== "string" || token.length > 8192)
@@ -370,11 +368,11 @@ function verifyWalletToken(token, req) {
       !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) ||
       typeof signature !== "string")
     throw new Error("bad_token");
-  const host = requestHost(req);
-  if (!SESSION_DOMAINS.has(domain) && domain !== host)
+  void req;
+  if (!SESSION_DOMAINS.has(domain))
     throw new Error("bad_domain");
   const now = Date.now();
-  if (issuedAt > now + 5 * 60_000) throw new Error("bad_token");
+  if (issuedAt > now + 60_000) throw new Error("bad_token");
   if (expiresAt <= now) throw new Error("expired");
   if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
     throw new Error("bad_token");
@@ -435,18 +433,34 @@ async function verifyLegacyProof(legacyUserId, proof) {
         return false;
       if (payload.sub !== legacyUserId) return false;
       if (!payload.exp || payload.exp * 1000 <= Date.now()) return false;
-      if (!legacyJwksCache.keys ||
-          Date.now() - legacyJwksCache.at > 60 * 60_000) {
+      // JWKS (v0.220): caché corta, refresco forzado si el kid
+      // no está (clave rotada/revocada deja de verificar en
+      // cuanto sale del JWKS) y NUNCA fallback a keys[0] ni
+      // caché de conjuntos vacíos/malformados.
+      const fetchJwks = async () => {
         const res = await fetch(
           `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
+          { signal: AbortSignal.timeout(8000) },
         );
-        if (!res.ok) return false;
+        if (!res.ok) return null;
         const data = await res.json().catch(() => null);
-        legacyJwksCache = { keys: (data && data.keys) || [], at: Date.now() };
+        const keys = data && Array.isArray(data.keys)
+          ? data.keys.filter((k) => k && typeof k.kid === "string")
+          : [];
+        if (!keys.length) return null;
+        legacyJwksCache = { keys, at: Date.now() };
+        return keys;
+      };
+      let keys = legacyJwksCache.keys;
+      if (!keys || Date.now() - legacyJwksCache.at > 10 * 60_000)
+        keys = await fetchJwks();
+      if (!keys) return false;
+      let jwk = keys.find((k) => k.kid === header.kid);
+      if (!jwk) {
+        keys = await fetchJwks();
+        if (!keys) return false;
+        jwk = keys.find((k) => k.kid === header.kid);
       }
-      const jwk =
-        legacyJwksCache.keys.find((k) => k.kid === header.kid) ||
-        legacyJwksCache.keys[0];
       if (!jwk) return false;
       const key = require("node:crypto").createPublicKey({
         key: jwk,
@@ -654,119 +668,80 @@ async function supabaseWrite(cfg, method, path, payload) {
   }
 }
 
-/** Migra el registro de la cuenta anterior a la wallet en
- *  Supabase (v0.146): renombra la fila respetando las claves
- *  foráneas (código temporal con ~, mover caja/reclamos,
- *  repuntar referidos, borrar la fila vieja, restaurar el
- *  código) o fusiona si la wallet ya tenía registro. Reanuda
- *  una migración parcial (destino con código ~). Devuelve
- *  true si quedó confirmado, null si no hay Supabase/tablas. */
+/** RPC genérica de Supabase con err.missing si la función
+ *  aún no existe (SQL antiguo sin pegar). */
+async function supabaseRpcFn(cfg, fn, args) {
+  const res = await fetch(`${cfg.url}/rest/v1/rpc/${fn}`, {
+    method: "POST",
+    headers: {
+      apikey: cfg.key,
+      authorization: `Bearer ${cfg.key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(args),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = data && data.code ? String(data.code) : `http_${res.status}`;
+    const err = new Error(`supabase_${code}`);
+    err.missing =
+      res.status === 404 || code === "PGRST202" || code === "42P01" ||
+      code === "42883";
+    throw err;
+  }
+  return data;
+}
+
+/** Migración legacy ATÓMICA en Supabase (v0.220): una sola
+ *  RPC transaccional con tabla de idempotencia
+ *  ghorzun_migrated_legacy; concurrencia y reintentos ya no
+ *  duplican saldos. Si el registro legacy solo existe en el
+ *  Blob, se importa por la RPC idempotente equivalente en
+ *  vez de confirmar falsamente y perder la prueba. Si el SQL
+ *  nuevo no está pegado, falla cerrado. */
 async function migrateLegacySupabase(userId, legacyUserId) {
   const cfg = supabaseConfig();
   if (!cfg) return null;
-  const enc = encodeURIComponent;
-  let rows;
+  let result;
   try {
-    rows = await supabaseGet(
-      cfg,
-      `ghorzun_users?user_id=in.(${enc(legacyUserId)},${enc(userId)})&select=*`,
-    );
+    result = await supabaseRpcFn(cfg, "ghorzun_migrate_legacy", {
+      p_user_id: userId, p_legacy_id: legacyUserId,
+    });
   } catch (error) {
-    if (error && error.missing) return null;
+    if (error && error.missing)
+      throw new Error(
+        "referral_backend_unavailable: pega supabase-referrals.sql actualizado para migrar la cuenta anterior",
+      );
     throw error;
   }
-  const legacy = rows.find((r) => r.user_id === legacyUserId) || null;
-  const user = rows.find((r) => r.user_id === userId) || null;
-  if (!legacy) return true; // ya migrado o nunca existió aquí
-  const moveChildren = async () => {
-    await supabaseWrite(
-      cfg, "PATCH",
-      `ghorzun_welcome?user_id=eq.${enc(legacyUserId)}`,
-      { user_id: userId },
-    );
-    await supabaseWrite(
-      cfg, "PATCH",
-      `ghorzun_claims?user_id=eq.${enc(legacyUserId)}`,
-      { user_id: userId },
-    );
-    await supabaseWrite(
-      cfg, "PATCH",
-      `ghorzun_users?referred_by=eq.${enc(legacyUserId)}`,
-      { referred_by: userId },
-    );
-  };
-  if (!user) {
-    const { user_id: _old, code, ...rest } = legacy;
-    await supabaseWrite(cfg, "POST", "ghorzun_users", {
-      ...rest,
-      user_id: userId,
-      code: `${code}~`,
-    });
-    await moveChildren();
-    await supabaseWrite(
-      cfg, "DELETE", `ghorzun_users?user_id=eq.${enc(legacyUserId)}`,
-    );
-    await supabaseWrite(
-      cfg, "PATCH", `ghorzun_users?user_id=eq.${enc(userId)}`,
-      { code },
-    );
-    return true;
+  if (result && result.migrated === true) return true;
+  if (result && result.found === true) return false;
+  // No existe en Supabase: puede vivir solo en el Blob.
+  let legacyRecord = null;
+  try {
+    const { db } = await blobRead();
+    legacyRecord = db.users[legacyUserId] || null;
+    if (!legacyRecord && db.migrated && db.migrated[legacyUserId])
+      return db.migrated[legacyUserId] === userId;
+  } catch {
+    legacyRecord = null;
   }
-  if (String(user.code || "").endsWith("~") &&
-      String(user.code).slice(0, -1) === legacy.code) {
-    // Migración parcial anterior: terminarla.
-    await moveChildren();
-    await supabaseWrite(
-      cfg, "DELETE", `ghorzun_users?user_id=eq.${enc(legacyUserId)}`,
-    );
-    await supabaseWrite(
-      cfg, "PATCH", `ghorzun_users?user_id=eq.${enc(userId)}`,
-      { code: legacy.code },
-    );
-    return true;
-  }
-  // Ambos registros existen: fusionar saldos, conservar el
-  // código de la wallet y mover caja (si no tiene) y reclamos.
-  const sum = (a, b) => round2((Number(a) || 0) + (Number(b) || 0));
-  await supabaseWrite(
-    cfg, "PATCH", `ghorzun_users?user_id=eq.${enc(userId)}`,
-    {
-      pending: sum(user.pending, legacy.pending),
-      total_earned: sum(user.total_earned, legacy.total_earned),
-      total_claimed: sum(user.total_claimed, legacy.total_claimed),
-      referred_by:
-        user.referred_by ||
-        (legacy.referred_by && legacy.referred_by !== userId
-          ? legacy.referred_by
-          : null),
-    },
+  if (!legacyRecord) return false; // no confirmar sin migrar nada
+  const { email: _email, ...clean } = legacyRecord;
+  const imported = await supabaseRpcFn(
+    cfg, "ghorzun_migrate_legacy_blob",
+    { p_user_id: userId, p_legacy_id: legacyUserId, p_record: clean },
   );
-  const userWelcome = await supabaseGet(
-    cfg,
-    `ghorzun_welcome?user_id=eq.${enc(userId)}&select=user_id`,
-  );
-  if (userWelcome.length) {
-    await supabaseWrite(
-      cfg, "DELETE", `ghorzun_welcome?user_id=eq.${enc(legacyUserId)}`,
-    );
-  }
-  await moveChildren();
-  await supabaseWrite(
-    cfg, "DELETE", `ghorzun_users?user_id=eq.${enc(legacyUserId)}`,
-  );
-  return true;
+  return Boolean(imported && imported.migrated === true);
 }
 
-/** Migración de la cuenta anterior reclamada (v0.146): primero
- *  el Blob (respaldo/importación) y después Supabase si está
- *  activo. True solo si algún backend lo confirmó sin error. */
+/** Migración de la cuenta anterior reclamada (v0.146): solo
+ *  en la fuente activa, con prueba verificada. */
 async function migrateLegacy(userId, body) {
   const legacyUserId = String(body.legacyUserId || "");
   if (!legacyUserId || legacyUserId === userId) return false;
   if (!(await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))))
     return false;
-  // Un solo backend (v0.206): se migra solo en la fuente
-  // activa, nunca en las dos.
   if (supabaseConfig()) {
     return (await migrateLegacySupabase(userId, legacyUserId)) === true;
   }
@@ -851,17 +826,13 @@ async function supabaseAction(userId, action, body) {
       action === "me" &&
       typeof body.refCode === "string" &&
       body.refCode.trim() &&
-      row &&
-      !row.referred_by &&
-      Date.now() - Date.parse(row.created_at) > WELCOME_GRACE_MS
+      (!row || !row.referred_by)
     ) {
-      // Wallet vieja sin referido: la caja de bienvenida es solo
-      // para wallets recién registradas. Si el código es válido y no
-      // es el propio, se retira antes del RPC (la función SQL
-      // antigua concedería la caja igual) y se avisa al cliente.
-      // Código inexistente o propio: lo resuelve el RPC como
-      // siempre (ref_not_found / ref_self). Si ya tenía caja, el
-      // RPC no concede otra y no hay aviso que dar.
+      // Topes welcome para TODA edad (v0.220): antes las
+      // wallets nuevas dependían solo del SQL desplegado.
+      // Wallet vieja sin referido: además, la caja es solo
+      // para recién registradas (ref_existing_account).
+      // Código inexistente o propio: lo resuelve el RPC.
       const code = body.refCode.trim().toUpperCase();
       const owners = await supabaseGet(
         cfg,
@@ -892,7 +863,9 @@ async function supabaseAction(userId, action, body) {
           }
         }
       }
-      if (ownerId && ownerId !== userId && !refErrorOverride) {
+      if (ownerId && ownerId !== userId && !refErrorOverride &&
+          row &&
+          Date.now() - Date.parse(row.created_at) > WELCOME_GRACE_MS) {
         const welcome = await supabaseGet(
           cfg,
           `ghorzun_welcome?user_id=eq.${encodeURIComponent(userId)}&select=user_id`,
@@ -1006,6 +979,7 @@ function emptyDb() {
   return {
     version: 1, users: {}, codes: {}, migrated: {},
     sessionRevocations: {}, sessionEpochs: {}, rateLimits: {},
+    sessionFirstSeen: {},
   };
 }
 
@@ -1018,7 +992,9 @@ function normalizeDb(db) {
   // Registro de seguridad v0.206 (revocación + rate-limit
   // persistente) aunque los datos de referidos vivan en
   // Supabase: un solo sitio para matar sesiones.
-  for (const key of ["sessionRevocations", "sessionEpochs", "rateLimits"]) {
+  for (const key of [
+    "sessionRevocations", "sessionEpochs", "rateLimits", "sessionFirstSeen",
+  ]) {
     db[key] = db[key] && typeof db[key] === "object" ? db[key] : {};
   }
   return db;
@@ -1090,6 +1066,9 @@ function newCode(db) {
 function ensureUser(db, userId, profile, now) {
   let user = db.users[userId];
   if (!user) {
+    // Tope de cuentas del Blob único (v0.220, DoS).
+    if (Object.keys(db.users).length >= 20000)
+      throw new Error("account_cap: registro temporalmente cerrado");
     const code = newCode(db);
     user = {
       code,
@@ -1303,7 +1282,12 @@ const actions = {
         ? body.refCode.trim().toUpperCase()
         : "";
     if (refCode && !user.referredBy && !user.welcome) {
-      const referrerId = db.codes[refCode];
+      // Formato emitido + own-property (v0.220): "CONSTRUCTOR"
+      // y demás claves de prototipo no son referidores.
+      const referrerId =
+        /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(refCode) &&
+        Object.prototype.hasOwnProperty.call(db.codes, refCode)
+          ? db.codes[refCode] : null;
       if (!referrerId) refError = "ref_not_found";
       else if (referrerId === userId) refError = "ref_self";
       else if (now - (user.createdAt || 0) > WELCOME_GRACE_MS) {
@@ -1479,22 +1463,29 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_PER_WALLET = 30;
 const RATE_MAX_PER_IP = 90;
 const rateBuckets = new Map();
+const RATE_MAX_BUCKETS = 5000;
 function rateLimited(key, max, nowMs = Date.now()) {
-  const bucket = (rateBuckets.get(key) || []).filter(
+  const existing = rateBuckets.get(key);
+  const bucket = (existing || []).filter(
     (at) => nowMs - at < RATE_WINDOW_MS,
   );
   if (bucket.length >= max) {
     rateBuckets.set(key, bucket);
     return true;
   }
-  bucket.push(nowMs);
-  rateBuckets.set(key, bucket);
-  if (rateBuckets.size > 5000) {
+  // Tope duro + limpieza amortizada (v0.220, DoS).
+  if (!existing && rateBuckets.size >= RATE_MAX_BUCKETS) {
+    let scanned = 0;
     for (const [k, v] of rateBuckets) {
+      if (scanned++ >= 64) break;
       if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS)
         rateBuckets.delete(k);
     }
+    if (rateBuckets.size >= RATE_MAX_BUCKETS) return true;
   }
+  bucket.push(nowMs);
+  rateBuckets.delete(key);
+  rateBuckets.set(key, bucket);
   return false;
 }
 function clientIp(req) {
@@ -1525,7 +1516,12 @@ function persistentRateLimited(db, key, max, nowMs = Date.now()) {
   return false;
 }
 
-function sessionNonceHash(nonce) {
+function sessionNonceHash(nonce, userId = "") {
+  return crypto.createHash("sha256")
+    .update(`${String(userId).toLowerCase()}:${String(nonce)}`)
+    .digest("hex");
+}
+function legacySessionNonceHash(nonce) {
   return crypto.createHash("sha256").update(String(nonce)).digest("hex");
 }
 
@@ -1533,7 +1529,8 @@ function sessionRevoked(db, session) {
   const revoked =
     db.sessionRevocations && typeof db.sessionRevocations === "object"
       ? db.sessionRevocations : {};
-  if (revoked[sessionNonceHash(session.nonce)]) return true;
+  if (revoked[sessionNonceHash(session.nonce, session.userId)] ||
+      revoked[legacySessionNonceHash(session.nonce)]) return true;
   const epochs =
     db.sessionEpochs && typeof db.sessionEpochs === "object"
       ? db.sessionEpochs : {};
@@ -1545,7 +1542,8 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
   db.sessionRevocations =
     db.sessionRevocations && typeof db.sessionRevocations === "object"
       ? db.sessionRevocations : {};
-  db.sessionRevocations[sessionNonceHash(session.nonce)] = session.expiresAt;
+  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
+    session.expiresAt;
   for (const [k, exp] of Object.entries(db.sessionRevocations)) {
     if (Number(exp) <= nowMs) delete db.sessionRevocations[k];
   }
@@ -1556,6 +1554,47 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
     db.sessionEpochs[session.userId] = nowMs;
   }
   return { revoked: true, all: all === true };
+}
+
+// Challenge de sesión emitido por /api/gold (v0.220): aquí se
+// verifica contra el Blob de gold la primera vez y se cachea
+// el first-seen en este registro; una firma con fecha futura
+// o nonce inventado no entra, y revocar todo mata las
+// sesiones emitidas antes de la época.
+const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
+async function verifySessionChallenge(db, session) {
+  const hash = sessionNonceHash(session.nonce, session.userId);
+  const seen =
+    db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
+      ? db.sessionFirstSeen : {};
+  if (seen[hash] === session.issuedAt) return "seen";
+  const { token, storeId } = blobAuth();
+  if (!token || !storeId) return null;
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${GOLD_BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
+  const res = await fetch(url, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      "cache-control": "no-cache",
+      pragma: "no-cache",
+    },
+  });
+  if (!res.ok) return null;
+  let goldDb;
+  try {
+    goldDb = JSON.parse(await res.text());
+  } catch {
+    return null;
+  }
+  const challenges =
+    goldDb.sessionChallenges &&
+    typeof goldDb.sessionChallenges === "object"
+      ? goldDb.sessionChallenges : {};
+  const rec = challenges[hash];
+  if (!rec || rec.userId !== session.userId ||
+      rec.issuedAt !== session.issuedAt ||
+      rec.expiresAt !== session.expiresAt) return null;
+  if (!rec.seenAt && Date.now() > (rec.signBy || 0)) return null;
+  return "ok";
 }
 
 // ------------------------------------------------------------------
@@ -1574,10 +1613,11 @@ function send(res, status, obj) {
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
-  // Rate-limit ANTES de verificar la firma (v0.206).
+  // Rate-limit ANTES de verificar la firma; global primero
+  // (v0.220).
   if (
-    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
-    rateLimited("preauth-global", 900)
+    rateLimited("preauth-global", 900) ||
+    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP)
   ) {
     return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
   }
@@ -1605,8 +1645,16 @@ module.exports = async (req, res) => {
     }
   }
   const isRevoke = body.action === "revokeSession";
-  const action = actions[body.action];
-  if (!action && !isRevoke) return send(res, 400, { error: "bad_action" });
+  // Dispatch con Set explícito (v0.220, alto A6):
+  // action:"constructor" ya no resuelve al prototipo ni
+  // devuelve la base de datos.
+  const REFERRAL_ACTIONS = new Set([
+    "me", "welcomeClaimed", "report", "claim", "claimApplied",
+  ]);
+  if (typeof body.action !== "string" ||
+      (!isRevoke && !REFERRAL_ACTIONS.has(body.action)))
+    return send(res, 400, { error: "bad_action" });
+  const action = isRevoke ? null : actions[body.action];
   const auth = String(req.headers.authorization || "");
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   let session;
@@ -1617,33 +1665,52 @@ module.exports = async (req, res) => {
   }
   const userId = session.userId;
   try {
-    // Revocación + rate-limit persistente en el registro de
-    // seguridad Blob (v0.206), aunque los datos vivan en
-    // Supabase. Si el registro no está configurado se sigue
-    // con el límite en memoria pre-auth (documentado).
+    // Gate FAIL-CLOSED y de solo lectura (v0.220): sin
+    // registro de seguridad Blob no se acepta la sesión (una
+    // revocada no resucita por falta de configuración), y la
+    // petición normal ya no reescribe el Blob entero.
+    if (
+      rateLimited("postauth-global", 900) ||
+      rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET * 2) ||
+      rateLimited(`postauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP * 2)
+    )
+      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+    let gateDb;
     try {
-      const gate = await mutateDb((db) => {
-        if (!isRevoke && sessionRevoked(db, session))
-          return { __noWrite: true, value: { revoked: true } };
-        if (
-          persistentRateLimited(db, `wallet:${userId}`, 60) ||
-          persistentRateLimited(db, `ip:${clientIp(req)}`, 180)
-        )
-          return { limited: true };
+      ({ db: gateDb } = await blobRead());
+    } catch {
+      return send(res, 503, { error: "security_registry_unavailable" });
+    }
+    if (!isRevoke && sessionRevoked(gateDb, session))
+      return send(res, 401, { error: "session_revoked" });
+    const challengeState = await verifySessionChallenge(gateDb, session);
+    if (!challengeState)
+      return send(res, 401, { error: "bad_session_challenge" });
+    if (challengeState === "ok") {
+      await mutateDb((db) => {
+        db.sessionFirstSeen =
+          db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
+            ? db.sessionFirstSeen : {};
+        db.sessionFirstSeen[
+          sessionNonceHash(session.nonce, session.userId)
+        ] = session.issuedAt;
+        for (const [k, issuedAt] of Object.entries(db.sessionFirstSeen)) {
+          if (Number(issuedAt) + SESSION_MAX_TTL_MS <= Date.now())
+            delete db.sessionFirstSeen[k];
+        }
         return { ok: true };
       });
-      if (gate.revoked) return send(res, 401, { error: "session_revoked" });
-      if (gate.limited)
-        return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
-    } catch (error) {
-      if (!String(error.message || "").startsWith("blob_not_configured"))
-        throw error;
     }
     if (isRevoke) {
-      const result = await mutateDb((db) =>
-        revokeSessionDb(db, session, body.all === true),
-      ).catch(() => ({ revoked: true, all: body.all === true }));
-      return send(res, 200, { ok: true, ...result });
+      // Revocar reporta éxito SOLO si se persistió (v0.220).
+      try {
+        const result = await mutateDb((db) =>
+          revokeSessionDb(db, session, body.all === true),
+        );
+        return send(res, 200, { ok: true, ...result });
+      } catch {
+        return send(res, 503, { error: "revoke_not_persisted" });
+      }
     }
     const now = Date.now();
     const legacyMigrated = await migrateLegacy(userId, body);
@@ -1674,5 +1741,6 @@ module.exports._test = {
   welcomeAvailable, welcomesTodayFor, welcomesTodayGlobal,
   deliverPending, rateLimited, clientIp, persistentRateLimited,
   sessionRevoked, revokeSessionDb, GENERATED_RATE_PER_HOUR,
-  GENERATED_ALLOWANCE_MAX,
+  GENERATED_ALLOWANCE_MAX, verifySessionChallenge,
+  migrateLegacySupabase, supabaseRpcFn,
 };

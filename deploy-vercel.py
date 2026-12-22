@@ -44,6 +44,13 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # agente principal, nunca en código) y espera confirmación antes
 # de acreditar; sin la variable el claim responde
 # mint_not_configured sin acreditar.
+# v0.220 (auditoría Cloudflare): sesiones con challenge del
+# servidor y dominio allow-list (SESSION_DOMAINS solo si se
+# sirve desde otro hostname; localhost solo con
+# SESSION_ALLOW_LOCALHOST=1, nunca en producción). Antes o
+# justo al desplegar hay que RE-PEGAR supabase-referrals.sql
+# entero en Supabase (migración legacy atómica + locks
+# welcome); sin eso la migración legacy falla cerrada.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del
 # navegador (EIP-1193, sin WalletConnect); no hay bundle que

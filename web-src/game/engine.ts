@@ -1707,7 +1707,7 @@ export function ensureState(s: GameState): GameState {
   // Intenciones de quema ya entregadas (v0.206): solo las
   // recientes, para no entregar dos veces al recuperar.
   s.appliedBurnIntentIds = Array.isArray(s.appliedBurnIntentIds)
-    ? s.appliedBurnIntentIds.filter((id) => typeof id === "string").slice(-50)
+    ? s.appliedBurnIntentIds.filter((id) => typeof id === "string").slice(-500)
     : [];
   // El nivel de jugador nunca baja: el suelo se actualiza al
   // máximo alcanzado cada vez que se toca el estado.
