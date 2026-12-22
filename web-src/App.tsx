@@ -260,8 +260,13 @@ import {
   claimEmergencySalvage, emergencySalvageAvailable,
   EXPEDITION_TIERS, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
   digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
-  startDig, startExpedition, ARMORY_RECIPES, craftInArmory, brewLabPotion,
+  startDig, startExpedition,
   templeBlessing, nurseryBreed, prisonerConvert, prisonerSell,
+  ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
+  LAB_POTION_MIN, labPotionPool, NURSERY_GROW_MIN,
+  depositIron, withdrawIron, treasuryIronInterestPerDay,
+  NAME_CHANGE_GOLD_COST, nameChangeState, renamePlayer,
+  orcCaringBaby, orcMothering, orcPatrolling, orcPregnant, loungeCapacity,
   WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
   medicSelfHealPerMin,
   type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -277,6 +282,7 @@ import {
 import {
   enemyAttackName, engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
   roomDesc, roomName, roomShortDesc, saveSettings, shopDesc, shopName, statCode, statName, t,
+  rarityName, RARITY_COLORS,
   type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
@@ -1804,7 +1810,7 @@ export function App() {
               // orco capaz (ya está pagado, no se pierde).
               const idleDiggers = availableDiggers(state, now);
               const diggers = (idleDiggers.length > 0 ? idleDiggers : state.orcs
-                .filter((o) => !o.down && !o.medical && o.digCell == null && o.expeditionId == null && !orcOnBreak(o) && !orcSleeping(o))
+                .filter((o) => !o.down && !o.medical && o.digCell == null && o.expeditionId == null && !orcOnBreak(o) && !orcSleeping(o) && !orcMothering(o))
                 .sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a)))
                 .slice(0, 2)
                 .map((o) => o.id);
@@ -1815,6 +1821,9 @@ export function App() {
             }
             case "templeBlessing":
               return templeBlessing(state, paidOnChain);
+            case "renamePlayer":
+              // Ya pagado: aplica el nombre sin cobrar otra vez.
+              return renamePlayer(state, descriptor.name, now, paidOnChain);
             case "accelerateDig":
               // Ya pagado: completa sin cobrar otra vez (v0.256).
               return accelerateDig(state, descriptor.cell, now, paidOnChain, paidTotal);
@@ -2117,7 +2126,7 @@ export function App() {
           : fromRoom
             ? ROOMS[fromRoom.type].frame
             : "#4a5fc9",
-        speed: orc.medical === "toInfirmary" ? FLEE_SPEED_MULT : 1,
+        speed: orc.medical === "toInfirmary" || orc.defending ? FLEE_SPEED_MULT : 1, // vigías corriendo a defender (v0.268)
       });
     }
     if (news.length) {
@@ -3474,10 +3483,29 @@ export function App() {
               lang={lang}
               frame={frame}
               onSaveName={(name) => {
-                update((s) => {
-                  s.playerName = name.slice(0, 24);
-                  return { ok: true, msg: t(lang, "nameSaved") };
-                });
+                const clean = name.trim().slice(0, 24);
+                if (!clean) return;
+                const st = nameChangeState(game, Date.now());
+                if (st.cost === 0 || clean === game.playerName) {
+                  update((s) => renamePlayer(s, clean));
+                  return;
+                }
+                if (st.nextAt) {
+                  showToast(lang === "en"
+                    ? `You can change your username again on ${new Date(st.nextAt).toLocaleDateString("en-GB")} (every 7 days, ${NAME_CHANGE_GOLD_COST} gold).`
+                    : `Podrás cambiar tu nombre el ${new Date(st.nextAt).toLocaleDateString("es-ES")} (cada 7 días, ${NAME_CHANGE_GOLD_COST} de oro).`);
+                  gameAudio.play("error");
+                  return;
+                }
+                void spendWithBurn(
+                  "item", NAME_CHANGE_GOLD_COST,
+                  (s, paid) => renamePlayer(s, clean, Date.now(), paid),
+                  {
+                    sfx: "upgrade",
+                    confirmTitle: lang === "en" ? "Change username" : "Cambiar nombre de usuario",
+                    descriptor: { type: "renamePlayer", name: clean },
+                  },
+                );
               }}
               onTribe={() => setSheet({ kind: "orcos" })}
               onInvite={() => setSheet({ kind: "referidos" })}
@@ -4470,10 +4498,12 @@ function BuildSheet({
                     : fundicionBuilt
                       ? pxText(t(lang, "fundicionOnlyOne"))
                       : locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
+                  {!fundicionBuilt && (
                   <span className="mt-0.5 flex flex-wrap justify-center gap-1.5">
                     <IronCost amount={cost} game={game} lang={lang} />
                     {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
                   </span>
+                  )}
                 </button>
               </div>
               {infoOpen && (
@@ -4671,6 +4701,31 @@ function OrcRow({
                 {t(lang, "onBreakBadge")}
               </span>
             )}
+            {orcPregnant(orc) && (
+              <span className="font-pixel ml-1.5 bg-[#c026d3] px-1 py-px text-[7px] text-white">
+                {lang === "en" ? "PREGNANT" : "EMBARAZADA"}
+              </span>
+            )}
+            {orcCaringBaby(orc) && !orcPregnant(orc) && (
+              <span className="font-pixel ml-1.5 bg-[#ff8fb3] px-1 py-px text-[7px] text-[#100c26]">
+                {lang === "en" ? "WITH BABY" : "CON SU BEBE"}
+              </span>
+            )}
+            {orc.defending && (
+              <span className="font-pixel ml-1.5 bg-[#e04a4a] px-1 py-px text-[7px] text-white">
+                {lang === "en" ? "DEFENDING" : "DEFENDIENDO"}
+              </span>
+            )}
+            {!orc.defending && orcPatrolling(orc) && (
+              <span className="font-pixel ml-1.5 bg-[#2b7fd4] px-1 py-px text-[7px] text-white">
+                {lang === "en" ? "PATROLLING" : "PATRULLANDO"}
+              </span>
+            )}
+            {orc.templeVisitUntil != null && (
+              <span className="font-pixel ml-1.5 bg-[#d8b98a] px-1 py-px text-[7px] text-[#100c26]">
+                {lang === "en" ? "AT TEMPLE" : "EN EL TEMPLO"}
+              </span>
+            )}
           </span>
         </span>
       </button>
@@ -4710,6 +4765,7 @@ function RoomSheet({
   onTempleBlessing?: () => void;
 }) {
   const [confirmDemolish, setConfirmDemolish] = useState(false);
+  const [treasuryAmount, setTreasuryAmount] = useState("");
   const [infoOpen, setInfoOpen] = useState(false);
   const room = game.cells[cell];
   if (!room) return <p className="text-xl">{t(lang, "unexcavatedRock")}</p>;
@@ -4723,7 +4779,7 @@ function RoomSheet({
   const prod = status.prod;
   const cost = upgradeCost(room);
   const maxed = room.level >= 5;
-  const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical);
+  const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical && !orcMothering(o));
   // Fundición (v0.160): lista de orcos que cumplen (nivel 6+ y
   // mínimo 5 en 3 habilidades), estén donde estén, para poder
   // reasignarlos aunque trabajen en otra sala. Los ya presentes
@@ -4955,47 +5011,129 @@ function RoomSheet({
             <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: STORAGE_PER_LEVEL * room.level })}</p>
           )}
           {/* Paneles de salas v0.242 */}
-          {room.type === "armeria" && onRoomAction && (
-            <div className="mt-1 flex flex-col gap-1.5">
-              {ARMORY_RECIPES.map((r) => {
-                const discount = 1 - 0.08 * (room.level - 1);
-                const hierro = Math.ceil(r.hierro * discount);
-                const minerales = Math.ceil(r.minerales * discount);
-                return (
-                  <button key={r.item} type="button" className="px-btn px-btn-gold justify-between"
-                    disabled={game.resources.hierro < hierro || game.resources.minerales < minerales}
-                    onClick={() => onRoomAction((st) => craftInArmory(st, r.item))}>
-                    <span>{lang === "en" ? "Craft" : "Fabricar"} {shopName(lang, r.item)}</span>
-                    <span>{hierro} Fe · {minerales} min</span>
+          {room.type === "armeria" && onRoomAction && (() => {
+            const cost = armoryCraftCost(room.level);
+            const minutes = ARMORY_CRAFT_MIN[room.level] ?? 30;
+            const chances = armoryRarityChances(room.level);
+            const job = game.armoryJob;
+            const leftMin = job ? Math.max(0, Math.ceil((job.endsAt - Date.now()) / 60_000)) : 0;
+            const pct = job
+              ? Math.min(100, Math.max(0, ((Date.now() - job.startedAt) / Math.max(1, job.endsAt - job.startedAt)) * 100))
+              : 0;
+            return (
+              <div className="mt-1">
+                <p className="text-lg leading-5 text-[#cdbcf5]">
+                  {lang === "en"
+                    ? `Random gear in ~${minutes} min: ${chances.comun}% common · ${chances.poco_comun}% uncommon · ${chances.raro}% rare${room.level >= 5 ? ` · ${chances.epico}% epic · ${chances.legendario}% legendary` : ""}. ${room.level >= 5 ? "Mythic is gold-shop only; epic/legendary are shop gear with that tiny lv5 chance here." : "Epic, legendary and mythic are gold-shop only (lv5 armory gets a tiny epic/legendary chance)."}`
+                    : `Equipo al azar en ~${minutes} min: ${chances.comun}% común · ${chances.poco_comun}% no común · ${chances.raro}% raro${room.level >= 5 ? ` · ${chances.epico}% épico · ${chances.legendario}% legendario` : ""}. ${room.level >= 5 ? "Mítico solo en la tienda en oro; épico/legendario son de tienda con esa probabilidad mínima aquí a nv5." : "Épico, legendario y mítico solo en la tienda en oro (la armería nv5 tiene una probabilidad mínima de épico/legendario)."}`}
+                </p>
+                {job ? (
+                  <>
+                    <div className="mt-2"><Bar value={pct} max={100} color="#f2b83b" /></div>
+                    <p className="mt-1 text-xl leading-6 text-[#ffcd75]" role="status">
+                      {lang === "en" ? `Crafting a random piece… ~${leftMin} min left` : `Fabricando una pieza al azar… quedan ~${leftMin} min`}
+                    </p>
+                  </>
+                ) : (
+                  <button type="button" className="px-btn px-btn-gold mt-2 w-full justify-between"
+                    disabled={game.resources.hierro < cost.hierro || game.resources.minerales < cost.minerales}
+                    aria-label={lang === "en" ? `Craft random gear, ${minutes} minutes` : `Fabricar equipo al azar, ${minutes} minutos`}
+                    onClick={() => onRoomAction((st) => startArmoryCraft(st))}>
+                    <span>{lang === "en" ? `Craft random gear (~${minutes} min)` : `Fabricar equipo al azar (~${minutes} min)`}</span>
+                    <span>{cost.hierro} Fe · {cost.minerales} min</span>
                   </button>
-                );
-              })}
+                )}
+              </div>
+            );
+          })()}
+          {room.type === "laboratorio" && (() => {
+            const minutes = LAB_POTION_MIN[room.level] ?? 60;
+            const pool = labPotionPool(room.level);
+            const leftMin = game.labNextAt
+              ? Math.max(0, Math.ceil((game.labNextAt - Date.now()) / 60_000)) : minutes;
+            const hasWorker = workers.some((o) => orcArrived(o) && !orcOnBreak(o));
+            return (
+              <div className="mt-1">
+                <p className="text-lg leading-5 text-[#cdbcf5]">
+                  {lang === "en"
+                    ? `Brews a random potion every ~${minutes} min into your inventory: ${pool.map((id) => shopName(lang, id)).join(", ")}.`
+                    : `Produce una poción al azar cada ~${minutes} min al inventario: ${pool.map((id) => shopName(lang, id)).join(", ")}.`}
+                </p>
+                <p className="mt-1 text-xl leading-6 text-[#7bf0a0]" role="status">
+                  {hasWorker
+                    ? (lang === "en" ? `Next potion in ~${leftMin} min` : `Próxima poción en ~${leftMin} min`)
+                    : (lang === "en" ? "Needs an orc working here to brew." : "Necesita un orco trabajando aquí para producir.")}
+                </p>
+                {(game.labBoostUntil ?? 0) > Date.now() && (
+                  <p className="text-lg leading-5 text-[#ffcd75]">{lang === "en" ? "+20% production active" : "+20% de producción activo"}</p>
+                )}
+                {(game.guardBoostUntil ?? 0) > Date.now() && (
+                  <p className="text-lg leading-5 text-[#ffcd75]">{lang === "en" ? "Guard elixir active: defenders +25% damage" : "Elixir de guardia activo: defensores +25% de daño"}</p>
+                )}
+              </div>
+            );
+          })()}
+          {room.type === "templo" && (
+            <div className="mt-1">
+              <p className="text-lg leading-5 text-[#cdbcf5]">
+                {lang === "en"
+                  ? "Orcs come every so often to confess, pray or attend mass and leave happier."
+                  : "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices."}
+              </p>
+              {occupants.filter((o) => o.templeVisitUntil != null).map((o) => (
+                <p key={o.id} className="text-xl leading-6 text-[#ffcd75]" role="status">
+                  {o.name}: {o.templeVisitKind === "confesion"
+                    ? (lang === "en" ? "confessing" : "confesándose")
+                    : o.templeVisitKind === "pedir"
+                      ? (lang === "en" ? "praying for the tribe" : "pidiendo por la tribu")
+                      : (lang === "en" ? "at mass" : "en misa")}
+                </p>
+              ))}
+              {onTempleBlessing && (
+                <button type="button" className="px-btn px-btn-gold mt-2" disabled={game.resources.oro < 5 || burnBusy}
+                  onClick={onTempleBlessing}>
+                  {lang === "en" ? "Blessing: +20 happiness for all (5 gold, burned in Bank)" : "Bendición: +20 felicidad a todos (5 oro, quemado en el Banco)"}
+                </button>
+              )}
             </div>
           )}
-          {room.type === "laboratorio" && onRoomAction && (
-            <button type="button" className="px-btn px-btn-gold mt-1"
-              disabled={(game.labBoostUntil ?? 0) > Date.now() || game.resources.minerales < 60}
-              onClick={() => onRoomAction((st) => brewLabPotion(st))}>
-              {(game.labBoostUntil ?? 0) > Date.now()
-                ? (lang === "en" ? "+20% production active" : "+20% de producción activo")
-                : (lang === "en" ? `Brew potion: +20% production ${30 * room.level} min (60 minerals)` : `Poción: +20% producción ${30 * room.level} min (60 minerales)`)}
-            </button>
-          )}
-          {room.type === "templo" && onTempleBlessing && (
-            <button type="button" className="px-btn px-btn-gold mt-1" disabled={game.resources.oro < 5 || burnBusy}
-              onClick={onTempleBlessing}>
-              {lang === "en" ? "Blessing: +20 happiness for all (5 gold, burned in Bank)" : "Bendición: +20 felicidad a todos (5 oro, quemado en el Banco)"}
-            </button>
-          )}
-          {room.type === "guarderia" && onRoomAction && (
-            <button type="button" className="px-btn px-btn-gold mt-1"
-              disabled={Date.now() < (game.nurseryReadyAt ?? 0) || game.resources.comida < 100}
-              onClick={() => onRoomAction((st) => nurseryBreed(st))}>
-              {Date.now() < (game.nurseryReadyAt ?? 0)
-                ? (lang === "en" ? "Nursery busy (1 pup per day)" : "Guardería ocupada (1 cría al día)")
-                : (lang === "en" ? "Raise a pup with inherited stats (100 food)" : "Criar un orco con stats heredados (100 comida)")}
-            </button>
-          )}
+          {room.type === "guarderia" && onRoomAction && (() => {
+            const baby = game.nurseryBaby;
+            const mother = baby?.motherId != null
+              ? game.orcs.find((o) => o.id === baby.motherId) : undefined;
+            const leftMin = baby
+              ? Math.max(0, Math.ceil(((baby.born ? baby.readyAt : (baby.bornAt ?? baby.readyAt)) - Date.now()) / 60_000))
+              : 0;
+            return (
+              <div className="mt-1">
+                <p className="text-lg leading-5 text-[#cdbcf5]">
+                  {lang === "en"
+                    ? "Orcs are mammals: the mother gets pregnant, cannot work until she gives birth, then cares for the baby in the crib until it is old enough and returns to her post."
+                    : "Los orcos son mamíferos: la madre queda embarazada, no trabaja hasta dar a luz y luego cuida al bebé en la cuna hasta que tiene edad adecuada y vuelve a su puesto."}
+                </p>
+                {baby ? (
+                  <p className="mt-1 text-xl leading-6 text-[#ffb3d9]" role="status">
+                    {baby.born
+                      ? (lang === "en"
+                          ? `${baby.parents[0]} cares for her baby in the crib (~${leftMin} min until it joins the tribe)`
+                          : `${baby.parents[0]} cuida a su bebé en la cuna (~${leftMin} min para que se una a la tribu)`)
+                      : (lang === "en"
+                          ? `${baby.parents[0]} is pregnant (~${leftMin} min to give birth) and cannot work`
+                          : `${baby.parents[0]} está embarazada (~${leftMin} min para dar a luz) y no puede trabajar`)}
+                    {mother ? "" : ""}
+                  </p>
+                ) : (
+                  <button type="button" className="px-btn px-btn-gold mt-2"
+                    disabled={Date.now() < (game.nurseryReadyAt ?? 0) || game.resources.comida < 100}
+                    onClick={() => onRoomAction((st) => nurseryBreed(st))}>
+                    {Date.now() < (game.nurseryReadyAt ?? 0)
+                      ? (lang === "en" ? "Nursery busy (1 baby per day)" : "Guardería ocupada (1 bebé al día)")
+                      : (lang === "en" ? `Pregnancy and baby care (100 food, ~${NURSERY_GROW_MIN[room.level] ?? 180} min)` : `Embarazo y crianza (100 comida, ~${NURSERY_GROW_MIN[room.level] ?? 180} min)`)}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
           {room.type === "prision" && onRoomAction && (
             <div className="mt-1 flex flex-col gap-1.5">
               <p className="text-xl leading-6 text-[#cdbcf5]">
@@ -5011,18 +5149,78 @@ function RoomSheet({
               </button>
             </div>
           )}
-          {room.type === "tesoreria" && (
-            <p className="text-xl leading-6 text-[#a7f070]">
-              {lang === "en"
-                ? `Interest on stored gold · goblin theft protection ${20 * room.level}%`
-                : `Interés sobre el oro guardado · protección anti-robo goblin ${20 * room.level}%`}
-            </p>
-          )}
+          {room.type === "tesoreria" && onRoomAction && (() => {
+            const stored = Math.floor(game.treasuryIron ?? 0);
+            const loose = Math.floor(game.resources.hierro);
+            const amount = Math.floor(Number(treasuryAmount) || 0);
+            const dailyPct = (treasuryIronInterestPerDay(room.level) * 100).toFixed(1).replace(".", lang === "es" ? "," : ".");
+            return (
+              <div className="mt-1">
+                <p className="text-xl leading-6 text-[#a7f070]">
+                  {lang === "en"
+                    ? `Stored iron: ${stored} · loose iron: ${loose}`
+                    : `Hierro guardado: ${stored} · hierro suelto: ${loose}`}
+                </p>
+                <p className="text-lg leading-5 text-[#cdbcf5]">
+                  {lang === "en"
+                    ? `Deposited iron is theft-proof and earns ${dailyPct}% interest per day. Gold interest and goblin-theft protection ${20 * room.level}% also apply.`
+                    : `El hierro depositado está protegido del robo y genera ${dailyPct}% de interés al día. También interés del oro y protección anti-robo goblin ${20 * room.level}%.`}
+                </p>
+                <div className="mt-2 flex gap-1.5">
+                  <input
+                    type="number" inputMode="numeric" min={1} value={treasuryAmount}
+                    onChange={(e) => setTreasuryAmount(e.target.value)}
+                    placeholder={lang === "en" ? "Iron amount" : "Cantidad de hierro"}
+                    aria-label={lang === "en" ? "Iron amount to deposit or withdraw" : "Cantidad de hierro a depositar o retirar"}
+                    className="min-w-0 flex-1 border-[3px] border-black bg-[#100c26] px-2.5 py-2 text-xl text-white outline-none focus:border-[#ffcd75]"
+                  />
+                  <button type="button" className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2 text-[8px] text-[#100c26]"
+                    disabled={amount <= 0 || amount > loose}
+                    aria-label={lang === "en" ? "Deposit iron" : "Depositar hierro"}
+                    onClick={() => onRoomAction((st) => depositIron(st, amount))}>
+                    {lang === "en" ? "DEPOSIT" : "DEPOSITAR"}
+                  </button>
+                  <button type="button" className="px-btn font-pixel shrink-0 bg-[#f2b83b] px-2.5 py-2 text-[8px] text-[#100c26]"
+                    disabled={amount <= 0 || amount > stored}
+                    aria-label={lang === "en" ? "Withdraw iron" : "Retirar hierro"}
+                    onClick={() => onRoomAction((st) => withdrawIron(st, amount))}>
+                    {lang === "en" ? "WITHDRAW" : "RETIRAR"}
+                  </button>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {[100, 500, 1000].map((n) => (
+                    <button key={n} type="button" className="px-btn font-pixel bg-[#3b2d7a] px-2 py-1.5 text-[8px] text-white"
+                      aria-label={`${n}`}
+                      onClick={() => setTreasuryAmount(String(n))}>{n}</button>
+                  ))}
+                  <button type="button" className="px-btn font-pixel bg-[#3b2d7a] px-2 py-1.5 text-[8px] text-white"
+                    disabled={loose <= 0}
+                    aria-label={lang === "en" ? "Deposit all loose iron" : "Depositar todo el hierro suelto"}
+                    onClick={() => onRoomAction((st) => depositIron(st, Math.floor(st.resources.hierro)))}>
+                    {lang === "en" ? "DEPOSIT ALL" : "DEPOSITAR TODO"}
+                  </button>
+                  <button type="button" className="px-btn font-pixel bg-[#3b2d7a] px-2 py-1.5 text-[8px] text-white"
+                    disabled={stored <= 0}
+                    aria-label={lang === "en" ? "Withdraw all stored iron" : "Retirar todo el hierro guardado"}
+                    onClick={() => onRoomAction((st) => withdrawIron(st, Math.floor(st.treasuryIron ?? 0)))}>
+                    {lang === "en" ? "WITHDRAW ALL" : "RETIRAR TODO"}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
           {room.type === "torre" && (
             <p className="text-xl leading-6 text-[#a7f070]">
               {lang === "en"
-                ? `+${4 * room.level}s invasion warning · lookouts attack from above`
-                : `+${4 * room.level}s de aviso de invasión · los vigías atacan desde arriba`}
+                ? `+${4 * room.level}s invasion warning · lookouts patrol corridors and rooms; if a room has no defenders they run armed to defend it`
+                : `+${4 * room.level}s de aviso de invasión · los vigías patrullan pasillos y salas; si una sala no tiene defensores corren armados a defenderla`}
+            </p>
+          )}
+          {room.type === "estar" && (
+            <p className="text-xl leading-6 text-[#a7f070]">
+              {lang === "en"
+                ? `Not a job: orcs on break come here on their own (fits ${loungeCapacity(room.level)}). No work assignment.`
+                : `No es un trabajo: los orcos de break vienen solos (caben ${loungeCapacity(room.level)}). Sin asignación laboral.`}
             </p>
           )}
           {room.type === "cerveceria" && (
@@ -5347,7 +5545,7 @@ function RoomSheet({
           ? "trainingHead"
           : room.type === "biblioteca"
             ? "studyingHead"
-            : room.type === "dormitorio"
+            : room.type === "dormitorio" || room.type === "estar"
               ? "restingHead"
               : "working";
         const renderOccupant = (orc: Orc, detail: "room" | "heal") => (
@@ -5394,6 +5592,7 @@ function RoomSheet({
                       </span>
                     </button>
                   )}
+                  {room.type !== "estar" && !orcMothering(orc) && (
                   <button
                     type="button"
                     onClick={() => onUnassign(orc.id)}
@@ -5402,6 +5601,7 @@ function RoomSheet({
                   >
                     {t(lang, "remove")}
                   </button>
+                  )}
                 </span>
               )
             }
@@ -5435,10 +5635,10 @@ function RoomSheet({
             ) : (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-                  {pxText(t(lang, headingKey, { n: presentWorkers.length, max: MAX_WORKERS }))}
+                  {pxText(t(lang, headingKey, { n: room.type === "estar" ? occupants.length : presentWorkers.length, max: room.type === "estar" ? loungeCapacity(room.level) : MAX_WORKERS }))}
                 </h3>
                 {occupants.length === 0 ? (
-                  <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyWorking")}</p>
+                  <p className="text-xl leading-6 text-[#ffcd75]">{room.type === "estar" ? (lang === "en" ? "Nobody on break right now." : "Nadie de break ahora mismo.") : t(lang, "nobodyWorking")}</p>
                 ) : (
                   <ul className="space-y-2">
                     {occupants.map((orc) => renderOccupant(orc, "room"))}
@@ -5577,7 +5777,7 @@ function RoomSheet({
                 )}
               </>
             )}
-            {occupants.length < MAX_WORKERS && idleForAssign.length > 0 && (
+            {room.type !== "estar" && occupants.length < MAX_WORKERS && idleForAssign.length > 0 && (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
                 {isTrainingRoom(room.type) && (
@@ -5631,7 +5831,7 @@ function RoomSheet({
                 </ul>
               </>
             )}
-            {room.type !== "fundicion" &&
+            {room.type !== "fundicion" && room.type !== "estar" &&
               occupants.length < MAX_WORKERS && idleForAssign.length === 0 && (
               <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
                 {t(lang, "allAssigned")}
@@ -5781,7 +5981,7 @@ function OrcSheet({
   );
   const roomsWithSpace = game.cells
     .map((r, i) => ({ r, i }))
-    .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && i !== orc.room && roomOrcs(game, i).length < MAX_WORKERS);
+    .filter(({ r, i }) => r && !r.ruined && r.type !== "almacen" && r.type !== "estar" && i !== orc.room && roomOrcs(game, i).length < MAX_WORKERS);
 
   return (
     <div>
@@ -5946,6 +6146,26 @@ function OrcSheet({
         </div>
       )}
 
+      {orcMothering(orc) && (
+        <div className="px-frame mt-4 bg-[#2c1428] px-3 py-3"
+          style={{ ["--frame" as string]: "#c026d3" }} role="status">
+          <p className="font-pixel text-center text-[10px] leading-5 text-[#ffb3d9]">
+            {pxText(orcPregnant(orc)
+              ? (lang === "en" ? "PREGNANT" : "EMBARAZADA")
+              : (lang === "en" ? "CARING FOR HER BABY" : "CUIDANDO A SU BEBE"))}
+          </p>
+          <p className="mt-2 text-center text-xl leading-6 text-[#f4f4f4]">
+            {orcPregnant(orc)
+              ? (lang === "en"
+                  ? `${orc.name} is pregnant in the nursery and cannot work until she gives birth (~${Math.max(0, Math.ceil(((orc.pregnantUntil ?? Date.now()) - Date.now()) / 60_000))} min), then she cares for her baby.`
+                  : `${orc.name} está embarazada en la guardería y no puede trabajar hasta dar a luz (~${Math.max(0, Math.ceil(((orc.pregnantUntil ?? Date.now()) - Date.now()) / 60_000))} min); luego cuidará a su bebé.`)
+              : (lang === "en"
+                  ? `${orc.name} cares for her baby in the nursery (~${Math.max(0, Math.ceil(((orc.caringUntil ?? Date.now()) - Date.now()) / 60_000))} min) and then returns to her post or becomes available.`
+                  : `${orc.name} cuida a su bebé en la guardería (~${Math.max(0, Math.ceil(((orc.caringUntil ?? Date.now()) - Date.now()) / 60_000))} min) y luego vuelve a su puesto o queda disponible.`)}
+          </p>
+        </div>
+      )}
+
       {orc.medical && (
         <div
           className="px-frame mt-4 bg-[#10261f] px-3 py-3"
@@ -5983,7 +6203,7 @@ function OrcSheet({
             {pxText(t(lang, "wakeBtn", { n: WAKE_HAPPINESS_PENALTY }))}
           </button>
         </div>
-      ) : room && !room.ruined && room.type !== "dormitorio" && !orc.down && !orc.medical && !orcLocked(orc, Date.now()) ? (
+      ) : room && !room.ruined && room.type !== "dormitorio" && room.type !== "estar" && !orc.down && !orc.medical && !orcMothering(orc) && !orcLocked(orc, Date.now()) ? (
         <button
           type="button"
           onClick={onBreak}
@@ -6074,7 +6294,7 @@ function OrcSheet({
         <button
           type="button"
           onClick={onAssignMode}
-          disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
+          disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical || orcMothering(orc)}
           className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[9px] leading-4 text-[#100c26]"
         >
           {t(lang, "assignToRoom")}
@@ -6083,7 +6303,7 @@ function OrcSheet({
           <button
             type="button"
             onClick={onUnassign}
-            disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
+            disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical || orcMothering(orc)}
             aria-label={t(lang, "removeFromRoomAria", { name: orc.name })}
             className="px-btn font-pixel bg-[#b13e53] px-3 py-3 text-[9px] text-white"
           >
@@ -6109,7 +6329,7 @@ function OrcSheet({
         <>
           <button
             type="button"
-            disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical}
+            disabled={orcLocked(orc, Date.now()) || !!orc.down || !!orc.medical || orcMothering(orc)}
             onClick={() => setConfirmBanish(true)}
             aria-label={t(lang, "banishAria", { name: orc.name })}
             className="px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 bg-[#7a1e2e] py-3 text-[10px] text-white"
@@ -7735,6 +7955,7 @@ function TiendaSheet({
   const gold = Math.floor(game.resources.oro);
   const q = query.trim().toLowerCase();
   const items = SHOP.filter((item) =>
+    !item.armoryOnly && !item.labOnly &&
     (category === "todo" || item.category === category) &&
     (!q || shopName(lang, item.id).toLowerCase().includes(q) ||
       shopDesc(lang, item.id).toLowerCase().includes(q)),
@@ -7944,6 +8165,11 @@ function TiendaSheet({
               <div className="min-w-0 flex-1">
                 <p className="font-pixel text-[9px] leading-4 text-white">
                   {pxText(shopName(lang, item.id).toUpperCase())}
+                  {item.rarity && (
+                    <span className="ml-2 px-1 py-px text-[7px]" style={{ backgroundColor: RARITY_COLORS[item.rarity], color: "#100c26" }}>
+                      {pxText(rarityName(lang, item.rarity).toUpperCase())}
+                    </span>
+                  )}
                   {owned > 0 && (
                     <span className="ml-2 text-[#a7f070]">
                       {item.kind === "mejora"
@@ -8270,6 +8496,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "14:57",
+    title: { es: "v0.268 — Patrullas, bebés y armería", en: "v0.268 — Patrols, babies and armory" },
+    body: {
+      es: "Vigilancia patrulla, tesorería con depósito y scroll suave.",
+      en: "Watch patrols, treasury deposits and smooth scrolling.",
+    },
+  },
   {
     date: "2026-12-22", time: "14:06",
     title: { es: "v0.258 — Ascensor eliminado", en: "v0.258 — Elevator removed" },
@@ -9620,12 +9854,30 @@ function PerfilSheet({
         <button
           type="button"
           onClick={() => onSaveName(name.trim())}
+          disabled={!name.trim() || name.trim() === game.playerName ||
+            (nameChangeState(game, Date.now()).nextAt != null)}
           aria-label={t(lang, "saveNameAria")}
           className="px-btn font-pixel shrink-0 bg-[#38b764] px-3 py-2.5 text-[9px] leading-4 text-[#100c26]"
         >
           {t(lang, "saveName")}
         </button>
       </div>
+      {(() => {
+        const st = nameChangeState(game, Date.now());
+        return (
+          <p className="mt-1.5 text-lg leading-5 text-[#cdbcf5]" role="status">
+            {st.cost === 0
+              ? (lang === "en" ? "Your first username is free." : "Tu primer nombre de usuario es gratis.")
+              : st.nextAt
+                ? (lang === "en"
+                    ? `Changing it costs ${st.cost} gold, once every 7 days. Next change: ${new Date(st.nextAt).toLocaleDateString("en-GB")}.`
+                    : `Cambiarlo cuesta ${st.cost} de oro, una vez cada 7 días. Próximo cambio: ${new Date(st.nextAt).toLocaleDateString("es-ES")}.`)
+                : (lang === "en"
+                    ? `Changing it costs ${st.cost} gold (burned in the Bank), once every 7 days.`
+                    : `Cambiarlo cuesta ${st.cost} de oro (quemado en el Banco), una vez cada 7 días.`)}
+          </p>
+        );
+      })()}
 
       <WalletPanel
         lang={lang}

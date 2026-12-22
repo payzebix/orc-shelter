@@ -76,16 +76,16 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // break caminan aquí, se sientan, dialogan y recuperan
   // cansancio/felicidad más rápido; al terminar vuelven a su
   // puesto anterior o quedan sin trabajo si ya no está.
-  estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "Los orcos de break vienen aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
+  estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "No es un trabajo y no se asignan orcos: los de break vienen solos aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
-  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Vigías tras la mirilla de roca con catalejo y campana de alarma: detectan invasiones antes (más aviso según nivel) y ayudan en cualquier sala atacada." },
-  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo con hierro y minerales desde su panel; niveles altos abaratan la forja." },
+  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación." },
+  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 30 min; nv5: 10 min) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario." },
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco)." },
-  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Pociones con minerales: +20% de producción temporal desde su panel (30 min por nivel)." },
-  tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Interés lento sobre tu oro guardado y protección contra el robo goblin (20% por nivel)." },
-  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Cría un orco joven con stats heredados de tus dos orcos con más carisma (una vez al día, cuesta comida)." },
-  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Bendición por oro quemado en el Banco: +20 de felicidad a todos los orcos." },
+  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 60 min; nv5: cada 25 min) y las guarda en el inventario: vigor, alegría, producción y guardia." },
+  tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel)." },
+  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos: la orca madre queda embarazada y no trabaja hasta dar a luz; luego cuida al bebé en la cuna hasta que tiene edad adecuada y vuelve a su puesto. El bebé hereda los stats de tus dos orcos con más carisma (una vez al día, cuesta comida)." },
+  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos." },
   prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel." },
   cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
@@ -271,6 +271,15 @@ export const OFFLINE_RATE = 0.5;
 
 export type ShopCategory = "equipo" | "consumibles" | "recursos" | "cajas" | "mejoras";
 
+/** Rareza del equipo (v0.268): común, no común y raro salen de
+ *  la armería; épico, legendario y mítico solo de la tienda en
+ *  oro (salvo el % muy bajo de épico/legendario en armería nv5). */
+export type Rarity = "comun" | "poco_comun" | "raro" | "epico" | "legendario" | "mitico";
+export const RARITY_NAMES: Record<Rarity, string> = {
+  comun: "Común", poco_comun: "No común", raro: "Raro",
+  epico: "Épico", legendario: "Legendario", mitico: "Mítico",
+};
+
 export interface ShopItem {
   id: string;
   name: string;
@@ -297,6 +306,12 @@ export interface ShopItem {
   rare?: boolean;
   /** Consumible que se usa sobre UN orco (desde su ficha). */
   targetOrc?: boolean;
+  /** Rareza (solo equipo). */
+  rarity?: Rarity;
+  /** No se vende en la tienda: sale de la armería (v0.268). */
+  armoryOnly?: boolean;
+  /** No se vende en la tienda: lo produce el laboratorio. */
+  labOnly?: boolean;
 }
 
 /**
@@ -336,22 +351,51 @@ export interface ShopItem {
 // permanentes, no gasto diario. Tabla final oro/ETH en /docs.
 export const SHOP: ShopItem[] = [
   // Equipo +2 (clásico) y variantes con efectos distintos
-  { id: "hacha_hierro", name: "Hacha de hierro", price: 8, desc: "+2 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", rare: true },
-  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 8, desc: "+2 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", rare: true },
-  { id: "botas_rapidas", name: "Botas rápidas", price: 8, desc: "+2 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", rare: true },
-  { id: "collar_jefe", name: "Collar de jefe", price: 8, desc: "+2 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", rare: true },
-  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 7, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" },
-  { id: "guantes_obrero", name: "Guantes de obrero", price: 8, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" },
-  { id: "escudo_hueso", name: "Escudo de hueso", price: 10, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 },
-  { id: "tambor_guerra", name: "Tambor de guerra", price: 8, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 },
+  { id: "hacha_hierro", name: "Hacha de hierro", price: 8, desc: "+2 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", rare: true , rarity: "poco_comun", armoryOnly: true },
+  { id: "amuleto_chaman", name: "Amuleto de chamán", price: 8, desc: "+2 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", rare: true , rarity: "poco_comun", armoryOnly: true },
+  { id: "botas_rapidas", name: "Botas rápidas", price: 8, desc: "+2 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", rare: true , rarity: "poco_comun", armoryOnly: true },
+  { id: "collar_jefe", name: "Collar de jefe", price: 8, desc: "+2 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", rare: true , rarity: "poco_comun", armoryOnly: true },
+  { id: "colmillo_suerte", name: "Colmillo de la suerte", price: 7, desc: "+2 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE" , rarity: "poco_comun", armoryOnly: true },
+  { id: "guantes_obrero", name: "Guantes de obrero", price: 8, desc: "+2 Eficiencia al orco que los lleve (+4% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI" , rarity: "poco_comun", armoryOnly: true },
+  { id: "escudo_hueso", name: "Escudo de hueso", price: 10, desc: "+1 FUE y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "escudo", stat: "FUE", bonus: 1, maxHealthBonus: 40 , rarity: "raro", armoryOnly: true },
+  { id: "tambor_guerra", name: "Tambor de guerra", price: 8, desc: "+1 CAR y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "tambor", stat: "CAR", bonus: 1, happinessBonus: 10 , rarity: "raro", armoryOnly: true },
   // Equipo superior +3
-  { id: "hacha_guerra", name: "Hacha de guerra", price: 18, desc: "+3 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 3 },
-  { id: "cetro_arcano", name: "Cetro arcano", price: 18, desc: "+3 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 3 },
-  { id: "botas_viento", name: "Botas del viento", price: 18, desc: "+3 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 3 },
-  { id: "manto_jefe", name: "Manto de jefe", price: 18, desc: "+3 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 3 },
+  { id: "hacha_guerra", name: "Hacha de guerra", price: 18, desc: "+3 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 3 , rarity: "epico" },
+  { id: "cetro_arcano", name: "Cetro arcano", price: 18, desc: "+3 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 3 , rarity: "epico" },
+  { id: "botas_viento", name: "Botas del viento", price: 18, desc: "+3 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 3 , rarity: "epico" },
+  { id: "manto_jefe", name: "Manto de jefe", price: 18, desc: "+3 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 3 , rarity: "epico" },
+  // Equipo común +1 (solo armería, v0.268)
+  { id: "hacha_tosca", name: "Hacha tosca", price: 4, desc: "+1 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 1, rarity: "comun", armoryOnly: true },
+  { id: "amuleto_hueso", name: "Amuleto de hueso", price: 4, desc: "+1 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "amuleto", stat: "INT", bonus: 1, rarity: "comun", armoryOnly: true },
+  { id: "botas_cuero", name: "Botas de cuero", price: 4, desc: "+1 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 1, rarity: "comun", armoryOnly: true },
+  { id: "collar_dientes", name: "Collar de dientes", price: 4, desc: "+1 CAR al orco que lo lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 1, rarity: "comun", armoryOnly: true },
+  { id: "colmillo_roto", name: "Colmillo roto", price: 4, desc: "+1 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE", bonus: 1, rarity: "comun", armoryOnly: true },
+  { id: "guantes_remendados", name: "Guantes remendados", price: 4, desc: "+1 Eficiencia al orco que los lleve (+2% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI", bonus: 1, rarity: "comun", armoryOnly: true },
+  // Equipo raro con extra (solo armería, v0.268)
+  { id: "hacha_reforzada", name: "Hacha reforzada", price: 12, desc: "+2 FUE y +25 de vida máxima mientras la lleve puesta", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 2, maxHealthBonus: 25, rarity: "raro", armoryOnly: true },
+  { id: "cetro_cristal", name: "Cetro de cristal", price: 12, desc: "+2 INT y +10 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 2, happinessBonus: 10, rarity: "raro", armoryOnly: true },
+  { id: "botas_sombra", name: "Botas de sombra", price: 12, desc: "+2 AGI y +10 de felicidad al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 2, happinessBonus: 10, rarity: "raro", armoryOnly: true },
+  { id: "manto_piel", name: "Manto de piel", price: 12, desc: "+2 CAR y +25 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 2, maxHealthBonus: 25, rarity: "raro", armoryOnly: true },
+  // Equipo legendario +4 y mítico +5 (solo tienda en oro, v0.268)
+  { id: "hacha_ancestral", name: "Hacha ancestral", price: 42, desc: "+4 FUE al orco que la lleve", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 4, rarity: "legendario" },
+  { id: "cetro_vacio", name: "Cetro del vacío", price: 42, desc: "+4 INT al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 4, rarity: "legendario" },
+  { id: "botas_tormenta", name: "Botas de tormenta", price: 42, desc: "+4 AGI al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 4, rarity: "legendario" },
+  { id: "corona_jefe", name: "Corona del jefe", price: 42, desc: "+4 CAR al orco que la lleve", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 4, rarity: "legendario" },
+  { id: "guantes_titan", name: "Guantes de titán", price: 42, desc: "+4 Eficiencia al orco que los lleve (+8% de producción en cualquier sala)", kind: "equipo", category: "equipo", icon: "guantes", stat: "EFI", bonus: 4, rarity: "legendario" },
+  { id: "colmillo_dragon", name: "Colmillo de dragón", price: 42, desc: "+4 SUE al orco que lo lleve (más botín al derrotar enemigos)", kind: "equipo", category: "equipo", icon: "colmillo", stat: "SUE", bonus: 4, rarity: "legendario" },
+  { id: "hacha_montana", name: "Hacha de la montaña", price: 95, desc: "+5 FUE y +40 de vida máxima mientras la lleve puesta", kind: "equipo", category: "equipo", icon: "hacha", stat: "FUE", bonus: 5, maxHealthBonus: 40, rarity: "mitico" },
+  { id: "cetro_estrella", name: "Cetro de estrella", price: 95, desc: "+5 INT y +15 de felicidad al orco que lo lleve", kind: "equipo", category: "equipo", icon: "cetro", stat: "INT", bonus: 5, happinessBonus: 15, rarity: "mitico" },
+  { id: "botas_vacio", name: "Botas del vacío", price: 95, desc: "+5 AGI y +15 de felicidad al orco que las lleve", kind: "equipo", category: "equipo", icon: "botas", stat: "AGI", bonus: 5, happinessBonus: 15, rarity: "mitico" },
+  { id: "manto_rey", name: "Manto del rey orco", price: 95, desc: "+5 CAR y +40 de vida máxima mientras lo lleve puesto", kind: "equipo", category: "equipo", icon: "collar", stat: "CAR", bonus: 5, maxHealthBonus: 40, rarity: "mitico" },
   // Consumibles (inventario; se usan desde la ficha del orco o la tienda)
   { id: "pocion_salud", name: "Poción de salud", price: 2, desc: "+50 de salud a un orco (desde su ficha). Revive a un orco caído con el 15% de vida", kind: "pocion", category: "consumibles", icon: "pocion", targetOrc: true },
   { id: "pocion_mayor", name: "Poción mayor", price: 4, desc: "+120 de salud y +20 de felicidad a un orco (desde su ficha). Revive a un caído con el 30% de vida", kind: "consumible", category: "consumibles", icon: "pocion", targetOrc: true },
+  // Pociones del laboratorio (v0.268): no se venden, las produce
+  // la sala cada cierto tiempo y quedan en el inventario.
+  { id: "pocion_vigor", name: "Poción de vigor", price: 3, desc: "Un orco pierde 50 de cansancio y 30 de sueño (desde su ficha)", kind: "consumible", category: "consumibles", icon: "pocion", targetOrc: true, labOnly: true },
+  { id: "pocion_alegria", name: "Poción de alegría", price: 3, desc: "+30 de felicidad a un orco (desde su ficha)", kind: "consumible", category: "consumibles", icon: "pocion", targetOrc: true, labOnly: true },
+  { id: "pocion_produccion", name: "Poción de producción", price: 5, desc: "+20% de producción de todas las salas durante 30 min (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "pocion", labOnly: true },
+  { id: "elixir_guardia", name: "Elixir de guardia", price: 5, desc: "Los defensores hacen +25% de daño a los enemigos durante 30 min (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "pocion", labOnly: true },
   // Tónico de XP retirado 2026-12-21: rompía la regla del jugador
   // «XP solo trabajando». Los que queden en inventarios se
   // convierten en 180 de oro en ensureState, sin perder valor.
@@ -822,6 +866,32 @@ export interface Orc {
   /** Tras despertarlo a la fuerza no vuelve a dormirse hasta
    *  este instante (trabaja con sueño, más lento). */
   sleepCooldownUntil?: number | null;
+  /** Patrulla de vigilancia (v0.268): el vigía sigue asignado a
+   *  la estación (room) pero camina por pasillos y salas buscando
+   *  enemigos ocultos. patrolCell = sala que revisa; los instantes
+   *  marcan salir, llegar, marcharse y volver a la estación. */
+  patrolCell?: number | null;
+  patrolStartAt?: number | null;
+  patrolArriveAt?: number | null;
+  patrolLeaveAt?: number | null;
+  patrolBackAt?: number | null;
+  /** Próxima patrulla (descanso en la estación entre rondas). */
+  patrolNextAt?: number | null;
+  patrolSearched?: boolean;
+  /** Corriendo a defender una sala atacada sin defensores
+   *  (v0.268): returnRoom guarda la estación de vigilancia. */
+  defending?: boolean;
+  /** De visita en el templo (v0.268): confesarse, pedir o misa
+   *  hasta templeVisitUntil; returnRoom guarda su puesto. */
+  templeVisitUntil?: number | null;
+  templeVisitKind?: "confesion" | "pedir" | "misa" | null;
+  /** Embarazada (v0.268): no puede trabajar hasta dar a luz;
+   *  está en la guardería y returnRoom guarda su puesto. */
+  pregnantUntil?: number | null;
+  /** Cuidando a su bebé en la guardería hasta que tenga edad
+   *  adecuada (v0.268): tampoco trabaja; luego vuelve a su
+   *  puesto anterior o queda disponible. */
+  caringUntil?: number | null;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -1306,8 +1376,11 @@ export interface GameState {
   /** Próxima charla entre orcos (instante). Se programa cada
    *  20-45 s si hay una sala con 2+ orcos presentes. */
   nextChatAt?: number;
-  /** Nombre de usuario del jugador (editable en su perfil). */
+  /** Nombre de usuario del jugador (editable en su perfil).
+   *  El primero es gratis; cambiarlo cuesta oro y solo se puede
+   *  cada 7 días (v0.268). */
   playerName?: string;
+  playerNameChangedAt?: number;
   /** Wallet del navegador (Base Sepolia testnet) vinculada a la partida.
    *  Solo identidad/prueba: no afecta a la economía. */
   walletAddress?: string;
@@ -1438,7 +1511,32 @@ export interface GameState {
   clanDefensePct?: number;
   prisoners?: number;
   labBoostUntil?: number;
+  /** Elixir de guardia activo hasta este instante (+25% daño). */
+  guardBoostUntil?: number;
+  /** Próxima poción que produce el laboratorio (v0.268). */
+  labNextAt?: number;
   nurseryReadyAt?: number;
+  /** Bebé orco en la cuna (v0.268, mamíferos): crece hasta
+   *  readyAt y entonces se une a la tribu con stats heredados. */
+  nurseryBaby?: {
+    readyAt: number;
+    bornAt?: number;
+    born?: boolean;
+    motherId?: number;
+    parents: [string, string];
+    stats: Record<Stat, number>;
+    skin: number;
+    hair: number;
+  } | null;
+  /** Fabricación en curso en la armería (v0.268): equipo al
+   *  azar al terminar, rareza según el nivel guardado. */
+  armoryJob?: { startedAt: number; endsAt: number; level: number } | null;
+  /** Hierro depositado en la tesorería (v0.268): protegido del
+   *  robo y con interés lento; se retira desde su panel. */
+  treasuryIron?: number;
+  treasuryIronAcc?: number;
+  /** Próxima visita de un orco al templo (v0.268). */
+  nextTempleVisitAt?: number;
   treasuryAcc?: number;
   /** Día UTC y oro ya pagado hoy por interés de tesorería (v0.255). */
   treasuryDay?: string;
@@ -1934,6 +2032,15 @@ export function ensureState(s: GameState): GameState {
   }
   s.trainFx ??= [];
   s.playerName ??= "";
+  // v0.268: tesorería, armería, laboratorio, bebé y nombre.
+  s.treasuryIron = Math.max(0, s.treasuryIron ?? 0);
+  s.treasuryIronAcc = Math.max(0, s.treasuryIronAcc ?? 0);
+  s.armoryJob ??= null;
+  s.nurseryBaby ??= null;
+  if (s.nurseryBaby && s.nurseryBaby.motherId != null &&
+      !s.orcs.some((o) => o.id === s.nurseryBaby!.motherId)) {
+    s.nurseryBaby = null;
+  }
   s.walletAddress ??= "";
   // Oro generado (referidos): partidas anteriores arrancan en lo ya
   // producido por forja/taller; el servidor fija la base en el
@@ -2397,7 +2504,7 @@ export function roomOrcs(s: GameState, cell: number): Orc[] {
  *  pacientes. Un caído no cuenta como trabajador y un paciente
  *  no cura a otros: solo ocupa camilla. */
 export function roomWorkers(s: GameState, cell: number): Orc[] {
-  return s.orcs.filter((o) => o.room === cell && !o.down && !o.medical && !orcSleeping(o));
+  return s.orcs.filter((o) => o.room === cell && !o.down && !o.medical && !orcSleeping(o) && !orcMothering(o));
 }
 
 /** ¿Ya entró físicamente a su sala? Mientras camina por pasillos
@@ -2655,7 +2762,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // pacientes): son los únicos que producen y encienden la sala.
   const workersByCell = new Map<number, Orc[]>();
   for (const o of s.orcs) {
-    if (o.room === null || o.down || o.medical || orcOnBreak(o) || !orcArrived(o, now)) continue;
+    if (o.room === null || o.down || o.medical || orcOnBreak(o) || orcSleeping(o) || orcMothering(o) || o.templeVisitUntil != null || !orcArrived(o, now)) continue;
     const list = workersByCell.get(o.room) ?? [];
     list.push(o);
     workersByCell.set(o.room, list);
@@ -3365,6 +3472,11 @@ export function startTraining(
   if (orc.medical) {
     return { ok: false, msg: `${orc.name} está en la enfermería curándose: volverá a su sala al recuperarse.` };
   }
+  if (orcMothering(orc)) {
+    return { ok: false, msg: orcPregnant(orc)
+      ? `${orc.name} está embarazada: no puede trabajar hasta dar a luz y cuidar a su bebé en la guardería.`
+      : `${orc.name} está cuidando a su bebé en la guardería: volverá a su puesto cuando tenga edad adecuada.` };
+  }
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
   }
@@ -3609,6 +3721,14 @@ export function tick(s: GameState, dt: number, now: number) {
   ensureMissions(s, now);
   advanceDigs(s, dt / 60, now);
   resolveExpeditions(s, now);
+  // Salas con reloj propio (v0.268): armería, laboratorio y bebé.
+  resolveArmoryCraft(s, now);
+  resolveLabProduction(s, now);
+  resolveNurseryBaby(s, now);
+  // Vigilancia patrulla / corre a defender y visitas al templo.
+  updateGuardDefense(s, now);
+  updatePatrols(s, now);
+  updateTempleVisits(s, now);
   s.combatFx = (s.combatFx ?? []).filter((fx) => now - fx.at < 2500);
   s.enemyFx = (s.enemyFx ?? []).filter((fx) => now - fx.at < 2500);
   s.roomFx = (s.roomFx ?? []).filter((fx) => now - fx.at < 2500);
@@ -3648,6 +3768,17 @@ export function tick(s: GameState, dt: number, now: number) {
       s.treasuryPaidToday = (s.treasuryPaidToday ?? 0) + whole;
       addGold(s, whole);
       logEvent(s, `La tesorería genera ${whole} de oro de interés.`);
+    }
+  }
+  // Tesorería (v0.268): interés lento del hierro depositado.
+  if (tesLevel > 0 && (s.treasuryIron ?? 0) > 0) {
+    s.treasuryIronAcc = (s.treasuryIronAcc ?? 0) +
+      (s.treasuryIron ?? 0) * treasuryIronInterestPerDay(tesLevel) * (min / 1440);
+    if ((s.treasuryIronAcc ?? 0) >= 1) {
+      const whole = Math.floor(s.treasuryIronAcc ?? 0);
+      s.treasuryIronAcc = (s.treasuryIronAcc ?? 0) - whole;
+      s.treasuryIron = (s.treasuryIron ?? 0) + whole;
+      logEvent(s, `La tesorería genera ${whole} de hierro de interés sobre lo depositado.`);
     }
   }
   const cervLevel = roomLevelOf(s, "cerveceria");
@@ -3748,7 +3879,9 @@ export function tick(s: GameState, dt: number, now: number) {
     if (
       room && powered && arrived && !underAttack &&
       !orc.down && !orc.medical && !orcOnBreak(orc) &&
-      room.type !== "dormitorio"
+      !orcSleeping(orc) && !orcMothering(orc) &&
+      orc.templeVisitUntil == null &&
+      room.type !== "dormitorio" && room.type !== "estar"
     ) {
       gainXp(
         s, orc,
@@ -4074,7 +4207,7 @@ export function tick(s: GameState, dt: number, now: number) {
       const hp = Math.round(def.hp * scale * lvl.hpMult);
       // El enemigo entra caminando y baja/sube por las escaleras
       // hasta la sala: el combate (y el plazo) empieza al llegar.
-      const arriveMs = 2600 + Math.floor(cell / GRID_COLS) * 900 + (cell % GRID_COLS) * 220 + roomLevelOf(s, "torre") * 4000;
+      const arriveMs = 1500 + Math.floor(cell / GRID_COLS) * 500 + (cell % GRID_COLS) * 130 + roomLevelOf(s, "torre") * 4000; // v0.268: enemigos más rápidos
       s.incident = {
         type, cell, hp, maxHp: hp, level,
         phase: "arriving",
@@ -4172,7 +4305,9 @@ export function tick(s: GameState, dt: number, now: number) {
           Math.round(orcDamage(o) * (0.85 + Math.random() * 0.3) *
             // Defensa aliada del clan (v0.242): +1% por miembro
             // aliado hasta +20%, fijado por el servidor social.
-            (1 + Math.min(20, Math.max(0, s.clanDefensePct ?? 0)) / 100)),
+            (1 + Math.min(20, Math.max(0, s.clanDefensePct ?? 0)) / 100) *
+            // Elixir de guardia del laboratorio (v0.268).
+            ((s.guardBoostUntil ?? 0) > now ? 1.25 : 1)),
         );
         inc.hp -= dmg;
         s.combatFx = [
@@ -4687,7 +4822,9 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       }
       if (
         room && powered && arrived && !orc.down && !orc.medical &&
-        !orcOnBreak(orc) && room.type !== "dormitorio"
+        !orcOnBreak(orc) && !orcSleeping(orc) && !orcMothering(orc) &&
+        orc.templeVisitUntil == null &&
+        room.type !== "dormitorio" && room.type !== "estar"
       ) {
         const xp = step *
           (isTrainingRoom(room.type) ? TRAIN_XP_PER_MIN : ORC_XP_PER_MIN) *
@@ -4814,6 +4951,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   // 3 h que la producción; las expediciones vencidas vuelven.
   advanceDigs(s, minutes, now);
   resolveExpeditions(s, now);
+  // Armería y bebé siguen su reloj offline (v0.268); el
+  // laboratorio produce como mucho una poción al volver.
+  resolveArmoryCraft(s, now);
+  resolveNurseryBaby(s, now);
+  if (s.labNextAt != null && s.labNextAt < now) s.labNextAt = now;
   if (overflowGold > 0) {
     s.resources.hierro += overflowGold;
     addGeneratedIron(s, overflowGold);
@@ -4861,8 +5003,13 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     const previousRoom = new Map(s.orcs.map((o) => [o.id, o.room]));
     for (const orc of s.orcs) {
       // El caído sigue tirado en su sala tras la ausencia larga:
-      // solo lo levanta una poción de vida.
-      if (orc.down) continue;
+      // solo lo levanta una poción de vida. La madre embarazada
+      // o cuidando a su bebé se queda en la guardería (v0.268).
+      if (orc.down || orcMothering(orc)) continue;
+      orc.patrolCell = null;
+      orc.defending = false;
+      orc.templeVisitUntil = null;
+      orc.templeVisitKind = null;
       orc.room = null;
       orc.arrivesAt = null;
       orc.medical = null;
@@ -4876,11 +5023,11 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       orc.workProgress = 0;
     }
     for (const orc of s.orcs) {
-      if (orc.down) continue;
+      if (orc.down || orcMothering(orc)) continue;
       const back = previousRoom.get(orc.id);
       if (back === null || back === undefined) continue;
       const room = s.cells[back];
-      if (!room || room.ruined || room.type === "almacen") continue;
+      if (!room || room.ruined || room.type === "almacen" || room.type === "estar") continue;
       if (room.type === "fundicion" && !fundicionOrcCheck(orc).ok) continue;
       if (roomOrcs(s, back).length >= MAX_WORKERS) continue;
       orc.room = back;
@@ -4989,7 +5136,7 @@ export function availableDiggers(s: GameState, now: number): Orc[] {
     .filter((o) =>
       o.room === null && !o.down && !o.medical && !orcLocked(o, now) &&
       o.digCell == null && o.expeditionId == null &&
-      !orcOnBreak(o) && !orcSleeping(o))
+      !orcOnBreak(o) && !orcSleeping(o) && !orcMothering(o))
     .sort((a, b) =>
       effectiveStat(b, "FUE") - effectiveStat(a, "FUE") ||
       digPowerPerMin(b) - digPowerPerMin(a) ||
@@ -5049,7 +5196,7 @@ export function startDig(
   }
   for (const orc of diggers) {
     if (orc.down || orc.medical || orcLocked(orc, now) || orc.digCell != null ||
-      orc.expeditionId != null || orcOnBreak(orc)) {
+      orc.expeditionId != null || orcOnBreak(orc) || orcMothering(orc)) {
       return { ok: false, msg: `${orc.name} no puede excavar ahora (caído, enfermería, entrenamiento, break, expedición u otra excavación).` };
     }
   }
@@ -5447,6 +5594,11 @@ export function assignOrc(
   if (orc.medical) {
     return { ok: false, msg: `${orc.name} está en la enfermería curándose: volverá a su sala al recuperarse.` };
   }
+  if (orcMothering(orc)) {
+    return { ok: false, msg: orcPregnant(orc)
+      ? `${orc.name} está embarazada: no puede trabajar hasta dar a luz y cuidar a su bebé en la guardería.`
+      : `${orc.name} está cuidando a su bebé en la guardería: volverá a su puesto cuando tenga edad adecuada.` };
+  }
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
   }
@@ -5533,6 +5685,16 @@ export const SLEEP_RECOVER_OTHER = 2;
 export const SLEEP_WAKE_PENALTY = 8;
 export function orcSleeping(orc: Orc): boolean {
   return orc.sleeping === true && !orc.down && !orc.medical;
+}
+/** Embarazada o cuidando a su bebé (v0.268): no trabaja. */
+export function orcPregnant(orc: Orc): boolean {
+  return orc.pregnantUntil != null && !orc.down;
+}
+export function orcCaringBaby(orc: Orc): boolean {
+  return orc.caringUntil != null && !orc.down;
+}
+export function orcMothering(orc: Orc): boolean {
+  return orcPregnant(orc) || orcCaringBaby(orc);
 }
 /** Factor de velocidad por sueño: a 100 rinde al 60%. */
 export function sleepFactor(orc: Orc): number {
@@ -5653,6 +5815,7 @@ export function returnFromBreak(
 export function startBreak(
   s: GameState, orc: Orc, now: number, manual = false,
 ): ActionResult {
+  if (orcMothering(orc)) return { ok: false, msg: `${orc.name} está en la guardería con su bebé: no necesita break.` };
   if (orc.down) return { ok: false, msg: `${orc.name} está caído.` };
   if (orc.medical) return { ok: false, msg: `${orc.name} está en la enfermería curándose.` };
   if (orcLocked(orc, now)) {
@@ -5752,6 +5915,9 @@ export function banishOrc(
   }
   if (orc.medical) {
     return { ok: false, msg: `${orc.name} está en la enfermería curándose: no se puede desterrar ahora.` };
+  }
+  if (orcMothering(orc)) {
+    return { ok: false, msg: `${orc.name} está ${orcPregnant(orc) ? "embarazada" : "cuidando a su bebé"} en la guardería: no se puede desterrar ahora.` };
   }
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
@@ -5916,6 +6082,12 @@ export function buyItem(
 ): ActionResult {
   const item = SHOP.find((i) => i.id === itemId);
   if (!item) return { ok: false, msg: "Ítem no encontrado." };
+  if (item.armoryOnly) {
+    return { ok: false, msg: `${item.name} (${item.rarity ? RARITY_NAMES[item.rarity].toLowerCase() : ""}) no se vende: sale de la armería.` };
+  }
+  if (item.labOnly) {
+    return { ok: false, msg: `${item.name} no se vende: la produce el laboratorio.` };
+  }
   ensureState(s);
   const n = Math.max(1, Math.min(MAX_BUY_QTY, Math.floor(qty) || 1));
   // Precio total real: las mejoras tardías encarecen cada compra.
@@ -6013,7 +6185,38 @@ export function useItem(
     if (orc.down) {
       return { ok: false, msg: `${orc.name} está caído: solo una poción de salud puede revivirlo.` };
     }
+    // Pociones del laboratorio sobre un orco (v0.268).
+    if (item.id === "pocion_vigor") {
+      consume();
+      orc.fatigue = Math.max(0, (orc.fatigue ?? 0) - 50);
+      orc.sleepiness = Math.max(0, (orc.sleepiness ?? 0) - 30);
+      return { ok: true, msg: `${orc.name} recupera fuerzas: -50 cansancio y -30 sueño.` };
+    }
+    if (item.id === "pocion_alegria") {
+      consume();
+      orc.happiness = Math.min(100, orc.happiness + 30);
+      return { ok: true, msg: `${orc.name} gana +30 de felicidad.` };
+    }
     return { ok: false, msg: "Eso no se puede usar." };
+  }
+  // Pociones del laboratorio para toda la tribu (v0.268).
+  if (item.id === "pocion_produccion") {
+    if ((s.labBoostUntil ?? 0) > now) {
+      return { ok: false, msg: "La poción de producción anterior aún hace efecto." };
+    }
+    consume();
+    s.labBoostUntil = now + 30 * 60_000;
+    logEvent(s, "Poción de producción: +20% de producción durante 30 min.");
+    return { ok: true, msg: "+20% de producción durante 30 min." };
+  }
+  if (item.id === "elixir_guardia") {
+    if ((s.guardBoostUntil ?? 0) > now) {
+      return { ok: false, msg: "El elixir de guardia anterior aún hace efecto." };
+    }
+    consume();
+    s.guardBoostUntil = now + 30 * 60_000;
+    logEvent(s, "Elixir de guardia: los defensores hacen +25% de daño durante 30 min.");
+    return { ok: true, msg: "Defensores +25% de daño durante 30 min." };
   }
   if (item.id === "festin_tribu") {
     consume();
@@ -7104,41 +7307,133 @@ export function missionSimulation(): MissionSimulationRow[] {
   });
 }
 
-/** Armería (v0.242): fabrica equipo con hierro y minerales. */
-export const ARMORY_RECIPES = [
-  { item: "hacha_hierro", hierro: 120, minerales: 40 },
-  { item: "escudo_hueso", hierro: 100, minerales: 30 },
-  { item: "colmillo_suerte", hierro: 60, minerales: 80 },
-] as const;
-export function craftInArmory(s: GameState, itemId: string): ActionResult {
+/** Armería (v0.268): fabricación aleatoria y tardía según el
+ *  nivel. Una pieza cada vez; al terminar sale equipo al azar de
+ *  rareza común, no común o raro (mejores probabilidades con el
+ *  nivel). Épico, legendario y mítico quedan para la tienda en
+ *  oro, salvo en nv5: 1% épico y 0,1% legendario. */
+export const ARMORY_CRAFT_MIN: Record<number, number> = {
+  1: 30, 2: 24, 3: 18, 4: 14, 5: 10,
+};
+export function armoryCraftCost(level: number): { hierro: number; minerales: number } {
+  const discount = 1 - 0.08 * (Math.max(1, Math.min(5, level)) - 1);
+  return {
+    hierro: Math.ceil(140 * discount),
+    minerales: Math.ceil(50 * discount),
+  };
+}
+/** Probabilidades de rareza por nivel de armería (suman 100). */
+export function armoryRarityChances(level: number): Record<Rarity, number> {
+  const lv = Math.max(1, Math.min(5, level));
+  const table: Record<number, Record<Rarity, number>> = {
+    1: { comun: 70, poco_comun: 25, raro: 5, epico: 0, legendario: 0, mitico: 0 },
+    2: { comun: 60, poco_comun: 32, raro: 8, epico: 0, legendario: 0, mitico: 0 },
+    3: { comun: 50, poco_comun: 38, raro: 12, epico: 0, legendario: 0, mitico: 0 },
+    4: { comun: 42, poco_comun: 40, raro: 18, epico: 0, legendario: 0, mitico: 0 },
+    5: { comun: 35, poco_comun: 40, raro: 23.9, epico: 1, legendario: 0.1, mitico: 0 },
+  };
+  return table[lv]!;
+}
+export function rollArmoryRarity(level: number, rand: () => number = Math.random): Rarity {
+  const chances = armoryRarityChances(level);
+  let roll = rand() * 100;
+  for (const rarity of ["legendario", "epico", "raro", "poco_comun", "comun"] as Rarity[]) {
+    roll -= chances[rarity];
+    if (roll < 0) return rarity;
+  }
+  return "comun";
+}
+export function armoryPool(rarity: Rarity): ShopItem[] {
+  return SHOP.filter((i) => i.kind === "equipo" && i.rarity === rarity);
+}
+export function startArmoryCraft(
+  s: GameState, now: number = Date.now(),
+): ActionResult {
   const level = roomLevelOf(s, "armeria");
   if (!level) return { ok: false, msg: "Necesitas una armería." };
-  const recipe = ARMORY_RECIPES.find((r) => r.item === itemId);
-  if (!recipe) return { ok: false, msg: "Esa receta no existe." };
-  const discount = 1 - 0.08 * (level - 1);
-  const hierro = Math.ceil(recipe.hierro * discount);
-  const minerales = Math.ceil(recipe.minerales * discount);
-  if (s.resources.hierro < hierro || s.resources.minerales < minerales) {
-    return { ok: false, msg: `Faltan recursos: ${hierro} hierro y ${minerales} minerales.` };
+  if (s.armoryJob) {
+    return { ok: false, msg: "La armería ya está fabricando una pieza." };
   }
-  s.resources.hierro -= hierro;
-  s.resources.minerales -= minerales;
-  s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
-  logEvent(s, `La armería fabrica ${itemId.replace(/_/g, " ")} (-${hierro} hierro, -${minerales} minerales).`);
-  return { ok: true, msg: "Equipo fabricado y guardado en el inventario." };
+  const cost = armoryCraftCost(level);
+  if (s.resources.hierro < cost.hierro || s.resources.minerales < cost.minerales) {
+    return { ok: false, msg: `Faltan recursos: ${cost.hierro} hierro y ${cost.minerales} minerales.` };
+  }
+  s.resources.hierro -= cost.hierro;
+  s.resources.minerales -= cost.minerales;
+  const minutes = ARMORY_CRAFT_MIN[level] ?? 30;
+  s.armoryJob = { startedAt: now, endsAt: now + minutes * 60_000, level };
+  logEvent(s, `La armería empieza a fabricar una pieza al azar (-${cost.hierro} hierro, -${cost.minerales} minerales). Tarda ~${minutes} min.`);
+  return { ok: true, msg: `Fabricando… listo en ~${minutes} min.` };
+}
+/** Termina la fabricación si venció: pieza al azar al inventario. */
+export function resolveArmoryCraft(
+  s: GameState, now: number, rand: () => number = Math.random,
+): boolean {
+  const job = s.armoryJob;
+  if (!job || now < job.endsAt) return false;
+  s.armoryJob = null;
+  const rarity = rollArmoryRarity(job.level, rand);
+  const pool = armoryPool(rarity);
+  const item = pool[Math.floor(rand() * pool.length)] ?? pool[0];
+  if (!item) return false;
+  s.inventory[item.id] = (s.inventory[item.id] ?? 0) + 1;
+  logEvent(s, `La armería terminó: ${item.name} (${RARITY_NAMES[rarity].toLowerCase()}) al inventario.`);
+  return true;
+}
+/** Compatibilidad: la fabricación ya no elige receta (v0.268). */
+export const ARMORY_RECIPES = [] as const;
+export function craftInArmory(s: GameState, _itemId?: string): ActionResult {
+  return startArmoryCraft(s);
 }
 
-/** Laboratorio (v0.242): poción de producción +20%. */
+/** Laboratorio (v0.268): produce pociones de varios tipos cada
+ *  cierto tiempo según el nivel y las guarda en el inventario.
+ *  Necesita al menos un orco trabajando en la sala. */
+export const LAB_POTION_MIN: Record<number, number> = {
+  1: 60, 2: 50, 3: 40, 4: 32, 5: 25,
+};
+/** Pociones que puede producir según el nivel (se desbloquean). */
+export function labPotionPool(level: number): string[] {
+  const pool = ["pocion_vigor", "pocion_alegria"];
+  if (level >= 2) pool.push("pocion_produccion");
+  if (level >= 3) pool.push("elixir_guardia", "pocion_salud");
+  if (level >= 5) pool.push("pocion_mayor");
+  return pool;
+}
+export function resolveLabProduction(
+  s: GameState, now: number, rand: () => number = Math.random,
+): boolean {
+  const cell = s.cells.findIndex((r) => r?.type === "laboratorio" && !r.ruined);
+  if (cell < 0) return false;
+  const room = s.cells[cell]!;
+  const workers = roomWorkers(s, cell).filter(
+    (o) => orcArrived(o, now) && !orcOnBreak(o),
+  );
+  if (workers.length === 0) {
+    // Sin alquimistas no produce; el reloj se rearma al volver.
+    s.labNextAt = now + (LAB_POTION_MIN[room.level] ?? 60) * 60_000;
+    return false;
+  }
+  if (s.labNextAt == null) {
+    s.labNextAt = now + (LAB_POTION_MIN[room.level] ?? 60) * 60_000;
+    return false;
+  }
+  if (now < s.labNextAt) return false;
+  const pool = labPotionPool(room.level);
+  const itemId = pool[Math.floor(rand() * pool.length)] ?? pool[0]!;
+  s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
+  const item = SHOP.find((i) => i.id === itemId);
+  logEvent(s, `El laboratorio produce ${item?.name ?? itemId} y la guarda en el inventario.`);
+  s.labNextAt = now + (LAB_POTION_MIN[room.level] ?? 60) * 60_000;
+  return true;
+}
+/** Compatibilidad: ya no se elabora a mano (v0.268). */
 export function brewLabPotion(s: GameState, now: number = Date.now()): ActionResult {
-  const level = roomLevelOf(s, "laboratorio");
-  if (!level) return { ok: false, msg: "Necesitas un laboratorio." };
-  if ((s.labBoostUntil ?? 0) > now) return { ok: false, msg: "La poción anterior aún hace efecto." };
-  const minerales = 60;
-  if (s.resources.minerales < minerales) return { ok: false, msg: `Faltan minerales: ${minerales}.` };
-  s.resources.minerales -= minerales;
-  s.labBoostUntil = now + 30 * level * 60_000;
-  logEvent(s, `Poción del laboratorio: +20% de producción durante ${30 * level} min.`);
-  return { ok: true, msg: `+20% de producción durante ${30 * level} min.` };
+  if (!roomLevelOf(s, "laboratorio")) return { ok: false, msg: "Necesitas un laboratorio." };
+  s.labNextAt = Math.min(s.labNextAt ?? now, now);
+  return resolveLabProduction(s, now)
+    ? { ok: true, msg: "Poción producida y guardada en el inventario." }
+    : { ok: false, msg: "El laboratorio necesita un orco trabajando para producir pociones." };
 }
 
 /** Templo (v0.242): bendición por oro quemado en el Banco. */
@@ -7152,28 +7447,112 @@ export function templeBlessing(s: GameState, paidOnChain = 0): ActionResult {
   return { ok: true, msg: "Toda la tribu gana +20 de felicidad." };
 }
 
-/** Guardería (v0.242): cría con stats heredados, 1/día. */
+/** Guardería (v0.268): los orcos son mamíferos. La orca madre
+ *  queda embarazada y NO puede trabajar hasta dar a luz; tras el
+ *  parto cuida al bebé en la cuna hasta que tiene edad adecuada
+ *  y entonces el bebé se une a la tribu y ella vuelve a su
+ *  puesto anterior o queda disponible. Uno al día. */
+export const NURSERY_GROW_MIN: Record<number, number> = {
+  1: 180, 2: 150, 3: 120, 4: 90, 5: 60,
+};
 export function nurseryBreed(s: GameState, now: number = Date.now()): ActionResult {
-  if (!roomLevelOf(s, "guarderia")) return { ok: false, msg: "Necesitas una guardería." };
-  if (now < (s.nurseryReadyAt ?? 0)) return { ok: false, msg: "La guardería aún cuida al último crío (1 al día)." };
+  const cell = s.cells.findIndex((r) => r?.type === "guarderia" && !r.ruined);
+  if (cell < 0) return { ok: false, msg: "Necesitas una guardería." };
+  const level = s.cells[cell]!.level;
+  if (s.nurseryBaby) {
+    return { ok: false, msg: "Ya hay una orca embarazada o cuidando a su bebé en la guardería." };
+  }
+  if (now < (s.nurseryReadyAt ?? 0)) return { ok: false, msg: "La guardería aún cuida al último bebé (1 al día)." };
   const d = derived(s, now);
   if (s.orcs.length >= d.cap) return { ok: false, msg: "Sin cupo: construye o mejora un dormitorio." };
-  if (s.resources.comida < 100) return { ok: false, msg: "La cría cuesta 100 de comida." };
-  const parents = [...s.orcs].filter((o) => !o.down)
+  if (s.resources.comida < 100) return { ok: false, msg: "El embarazo y la crianza cuestan 100 de comida." };
+  const parents = [...s.orcs]
+    .filter((o) => !o.down && !o.medical && !orcMothering(o) && !orcLocked(o, now) &&
+      o.digCell == null && o.expeditionId == null)
     .sort((a, b) => effectiveStat(b, "CAR") - effectiveStat(a, "CAR")).slice(0, 2);
-  if (parents.length < 2) return { ok: false, msg: "Hacen falta dos orcos." };
+  if (parents.length < 2) return { ok: false, msg: "Hacen falta dos orcos disponibles." };
+  const mother = parents[0]!;
+  const father = parents[1]!;
   s.resources.comida -= 100;
   const used = new Set(s.orcs.map((o) => o.name));
-  const baby = randomOrc(s.nextOrcId++, used);
+  const baby = randomOrc(s.nextOrcId, used);
   for (const stat of STATS) {
     if (stat === "EFI") continue;
-    const avg = (effectiveStat(parents[0]!, stat) + effectiveStat(parents[1]!, stat)) / 2;
+    const avg = (effectiveStat(mother, stat) + effectiveStat(father, stat)) / 2;
     baby.stats[stat] = Math.max(1, Math.min(10, Math.round(avg + (Math.random() < 0.5 ? 0 : 1))));
   }
-  s.orcs.push(baby);
+  const totalMin = NURSERY_GROW_MIN[level] ?? 180;
+  const pregnantMin = Math.round(totalMin / 2);
+  const bornAt = now + pregnantMin * 60_000;
+  const readyAt = now + totalMin * 60_000;
+  s.nurseryBaby = {
+    readyAt,
+    bornAt,
+    born: false,
+    motherId: mother.id,
+    parents: [mother.name, father.name],
+    stats: baby.stats,
+    skin: baby.skin,
+    hair: baby.hair,
+  };
   s.nurseryReadyAt = now + 24 * 60 * 60_000;
-  logEvent(s, `¡${baby.name} nace en la guardería! Hereda los stats de ${parents[0]!.name} y ${parents[1]!.name}.`);
-  return { ok: true, msg: `${baby.name} se une a la tribu.` };
+  // La madre deja su puesto y se queda en la guardería: primero
+  // embarazada sin trabajar y luego cuidando al bebé.
+  mother.returnRoom = mother.room !== cell ? mother.room : null;
+  mother.room = cell;
+  mother.arrivesAt = now + travelMs(mother.returnRoom, cell);
+  mother.onBreak = false;
+  mother.breakUntil = null;
+  mother.sleeping = false;
+  mother.pregnantUntil = bornAt;
+  mother.caringUntil = readyAt;
+  logEvent(s, `${mother.name} está embarazada de ${father.name}: deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.`);
+  return { ok: true, msg: `${mother.name} está embarazada: no trabajará hasta dar a luz y cuidar al bebé.` };
+}
+/** Parto y crecimiento: al nacer, la madre pasa a cuidar al
+ *  bebé en la cuna; cuando tiene edad adecuada se une a la
+ *  tribu (si hay cupo) y la madre vuelve a su puesto. */
+export function resolveNurseryBaby(s: GameState, now: number): boolean {
+  const baby = s.nurseryBaby;
+  if (!baby) return false;
+  const mother = baby.motherId != null
+    ? s.orcs.find((o) => o.id === baby.motherId)
+    : undefined;
+  if (!baby.born && baby.bornAt != null && now >= baby.bornAt) {
+    baby.born = true;
+    if (mother) mother.pregnantUntil = null;
+    logEvent(s, `¡${baby.parents[0]} dio a luz en la guardería! Cuida a su bebé en la cuna hasta que tenga edad adecuada.`);
+  }
+  if (now < baby.readyAt) return false;
+  const d = derived(s, now);
+  if (s.orcs.length >= d.cap) return false;
+  const used = new Set(s.orcs.map((o) => o.name));
+  const orc = randomOrc(s.nextOrcId++, used);
+  orc.stats = { ...baby.stats };
+  orc.skin = baby.skin;
+  orc.hair = baby.hair;
+  s.orcs.push(orc);
+  s.nurseryBaby = null;
+  logEvent(s, `¡${orc.name} ya tiene edad adecuada y se une a la tribu! Hereda los stats de ${baby.parents[0]} y ${baby.parents[1]}.`);
+  if (mother && !mother.down) {
+    mother.pregnantUntil = null;
+    mother.caringUntil = null;
+    const back = mother.returnRoom;
+    const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
+    mother.returnRoom = null;
+    if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
+        backRoom.type !== "almacen" && backRoom.type !== "estar" &&
+        roomOrcs(s, back).length < MAX_WORKERS) {
+      mother.arrivesAt = now + travelMs(mother.room, back);
+      mother.room = back;
+      logEvent(s, `${mother.name} vuelve a su puesto en ${ROOMS[backRoom.type].name}.`);
+    } else {
+      mother.room = null;
+      mother.arrivesAt = null;
+      logEvent(s, `${mother.name} queda disponible: mándala a trabajar donde quieras.`);
+    }
+  }
+  return true;
 }
 
 /** Prisión (v0.242): convertir o vender prisioneros. */
@@ -7197,4 +7576,271 @@ export function prisonerSell(s: GameState): ActionResult {
   addEarnedIron(s, iron);
   logEvent(s, `Prisionero vendido por ${iron} de hierro.`);
   return { ok: true, msg: `+${iron} de hierro.` };
+}
+
+/** Tesorería (v0.268): depositar y retirar hierro desde su
+ *  panel. El hierro depositado no lo roban los enemigos (el
+ *  robo al vencer el plazo solo toca el hierro suelto) y genera
+ *  interés lento: 0,2% diario por nivel de sala, pagado en
+ *  hierro entero al acumulador. El interés del oro y la
+ *  protección anti-robo goblin ya existían y se mantienen. */
+export function treasuryIronInterestPerDay(level: number): number {
+  return 0.002 * Math.max(0, Math.min(5, level));
+}
+export function depositIron(s: GameState, amount: number): ActionResult {
+  if (!roomLevelOf(s, "tesoreria")) return { ok: false, msg: "Necesitas una tesorería." };
+  const n = Math.floor(amount);
+  if (!(n > 0)) return { ok: false, msg: "Escribe cuánto hierro quieres depositar." };
+  if (s.resources.hierro < n) {
+    return { ok: false, msg: `Solo tienes ${Math.floor(s.resources.hierro)} de hierro suelto.` };
+  }
+  s.resources.hierro -= n;
+  s.treasuryIron = (s.treasuryIron ?? 0) + n;
+  logEvent(s, `Depositas ${n} de hierro en la tesorería (total guardado: ${Math.floor(s.treasuryIron)}).`);
+  return { ok: true, msg: `${n} de hierro depositado y protegido.` };
+}
+export function withdrawIron(s: GameState, amount: number): ActionResult {
+  if (!roomLevelOf(s, "tesoreria")) return { ok: false, msg: "Necesitas una tesorería." };
+  const n = Math.floor(amount);
+  if (!(n > 0)) return { ok: false, msg: "Escribe cuánto hierro quieres retirar." };
+  if ((s.treasuryIron ?? 0) < n) {
+    return { ok: false, msg: `Solo hay ${Math.floor(s.treasuryIron ?? 0)} de hierro guardado.` };
+  }
+  s.treasuryIron = (s.treasuryIron ?? 0) - n;
+  s.resources.hierro += n;
+  logEvent(s, `Retiras ${n} de hierro de la tesorería (quedan ${Math.floor(s.treasuryIron)} guardados).`);
+  return { ok: true, msg: `${n} de hierro retirado.` };
+}
+
+/** Nombre de usuario (v0.268): el primero es gratis; cambiarlo
+ *  cuesta oro (quemado en el Banco) y solo se puede cada 7 días. */
+export const NAME_CHANGE_GOLD_COST = 5;
+export const NAME_CHANGE_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
+export function nameChangeState(
+  s: GameState, now: number = Date.now(),
+): { free: boolean; cost: number; nextAt: number | null } {
+  const hasName = Boolean(s.playerName?.trim());
+  if (!hasName) return { free: true, cost: 0, nextAt: null };
+  const changedAt = s.playerNameChangedAt ?? 0;
+  const nextAt = changedAt > 0 && changedAt + NAME_CHANGE_COOLDOWN_MS > now
+    ? changedAt + NAME_CHANGE_COOLDOWN_MS
+    : null;
+  return { free: false, cost: NAME_CHANGE_GOLD_COST, nextAt };
+}
+export function renamePlayer(
+  s: GameState, name: string, now: number = Date.now(), paidOnChain = 0,
+): ActionResult {
+  const clean = name.trim().slice(0, 24);
+  if (!clean) return { ok: false, msg: "Escribe un nombre de usuario." };
+  if (clean === (s.playerName ?? "").trim()) {
+    return { ok: true, msg: "Ese ya es tu nombre de usuario." };
+  }
+  const state = nameChangeState(s, now);
+  if (!state.free) {
+    if (state.nextAt !== null && now < state.nextAt) {
+      const days = Math.ceil((state.nextAt - now) / 86_400_000);
+      return {
+        ok: false,
+        msg: `Solo puedes cambiar tu nombre cada 7 días: espera ${days} día${days === 1 ? "" : "s"} más.`,
+      };
+    }
+    if (s.resources.oro < state.cost) {
+      return { ok: false, msg: `Cambiar tu nombre cuesta ${state.cost} de oro.` };
+    }
+    burnGold(s, state.cost, "item", paidOnChain);
+  }
+  s.playerName = clean;
+  s.playerNameChangedAt = now;
+  logEvent(s, state.free
+    ? `Nombre de usuario creado: ${clean}.`
+    : `Nombre de usuario cambiado a ${clean} (-${state.cost} de oro).`);
+  return {
+    ok: true,
+    msg: state.free
+      ? "Nombre de usuario guardado."
+      : `Nombre cambiado (-${state.cost} de oro). Podrás cambiarlo otra vez en 7 días.`,
+  };
+}
+
+/** Patrulla de vigilancia (v0.268): los vigías caminan por
+ *  pasillos y salas buscando enemigos ocultos. Siguen asignados
+ *  a la estación; la patrulla es su ronda de trabajo. Al revisar
+ *  una sala a veces encuentran un escondite de saqueadores. */
+export function orcPatrolling(orc: Orc, now: number = Date.now()): boolean {
+  return orc.patrolCell != null &&
+    (orc.patrolBackAt ?? 0) > now && !orc.defending;
+}
+function clearPatrol(orc: Orc) {
+  orc.patrolCell = null;
+  orc.patrolStartAt = null;
+  orc.patrolArriveAt = null;
+  orc.patrolLeaveAt = null;
+  orc.patrolBackAt = null;
+}
+export function updatePatrols(s: GameState, now: number) {
+  const torreCell = s.cells.findIndex((r) => r?.type === "torre" && !r.ruined);
+  for (const orc of s.orcs) {
+    const isGuard = torreCell >= 0 && orc.room === torreCell &&
+      !orc.down && !orc.medical && !orcOnBreak(orc) && !orcSleeping(orc) &&
+      !orc.defending && orc.digCell == null && orc.expeditionId == null &&
+      orc.templeVisitUntil == null && !orcMothering(orc);
+    if (!isGuard) {
+      if (orc.patrolCell != null && orc.room !== torreCell) clearPatrol(orc);
+      continue;
+    }
+    if (s.incident) {
+      // Con enemigo en camino o peleando, la ronda se corta:
+      // el vigía vuelve a su puesto (o corre a defender).
+      clearPatrol(orc);
+      continue;
+    }
+    if (orc.patrolCell != null) {
+      // Llegó a la sala que revisa: buscar enemigos ocultos.
+      if (
+        orc.patrolArriveAt != null && now >= orc.patrolArriveAt &&
+        orc.patrolLeaveAt != null && now < orc.patrolLeaveAt &&
+        !orc.patrolSearched
+      ) {
+        orc.patrolSearched = true;
+        if (Math.random() < 0.08) {
+          const loot = 30 + Math.floor(Math.random() * 51);
+          s.resources.hierro += loot;
+          addGeneratedIron(s, loot);
+          addEarnedIron(s, loot);
+          const room = s.cells[orc.patrolCell];
+          logEvent(s, `${orc.name} patrulla ${room ? ROOMS[room.type].name : "los pasillos"} y descubre un escondite de saqueadores: +${loot} de hierro.`);
+        }
+      }
+      if (now >= (orc.patrolBackAt ?? 0)) {
+        clearPatrol(orc);
+        orc.patrolSearched = false;
+        orc.patrolNextAt = now + (10 + Math.random() * 15) * 1000;
+      }
+      continue;
+    }
+    if (!orcArrived(orc, now)) continue;
+    if (now < (orc.patrolNextAt ?? 0)) continue;
+    const built = s.cells
+      .map((r, i) => (r && !r.ruined && i !== torreCell ? i : -1))
+      .filter((i) => i >= 0);
+    if (built.length === 0) {
+      orc.patrolNextAt = now + 20_000;
+      continue;
+    }
+    const target = built[Math.floor(Math.random() * built.length)]!;
+    const goMs = Math.max(1800, travelMs(torreCell, target) * 1.6);
+    const searchMs = 7000 + Math.random() * 5000;
+    orc.patrolCell = target;
+    orc.patrolStartAt = now;
+    orc.patrolArriveAt = now + goMs;
+    orc.patrolLeaveAt = now + goMs + searchMs;
+    orc.patrolBackAt = now + goMs * 2 + searchMs;
+    orc.patrolSearched = false;
+  }
+}
+
+/** Defensa corrida (v0.268): si atacan una sala sin defensores,
+ *  los vigías salen corriendo con sus armas a defenderla. Al
+ *  terminar el incidente vuelven a la estación. */
+export function updateGuardDefense(s: GameState, now: number) {
+  const inc = s.incident;
+  if (!inc || inc.phase === "arriving") {
+    if (!inc) {
+      for (const orc of s.orcs) {
+        if (!orc.defending) continue;
+        orc.defending = false;
+        const back = orc.returnRoom;
+        const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
+        orc.returnRoom = null;
+        if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
+            backRoom.type === "torre") {
+          orc.arrivesAt = now + travelMs(orc.room, back);
+          orc.room = back;
+          orc.patrolNextAt = now + 8000;
+        }
+      }
+    }
+    return;
+  }
+  const defenders = roomWorkers(s, inc.cell).filter(
+    (o) => o.health > 0 && orcArrived(o, now),
+  );
+  if (defenders.length > 0) return;
+  const torreCell = s.cells.findIndex((r) => r?.type === "torre" && !r.ruined);
+  if (torreCell < 0 || torreCell === inc.cell) return;
+  const guards = roomWorkers(s, torreCell).filter(
+    (o) => o.health > 0 && !o.defending && !orcOnBreak(o) && !orcSleeping(o),
+  );
+  if (guards.length === 0) return;
+  for (const guard of guards) {
+    clearPatrol(guard);
+    guard.defending = true;
+    guard.returnRoom = torreCell;
+    guard.onBreak = false;
+    guard.breakUntil = null;
+    // Corre: llega mucho antes que caminando a un puesto nuevo.
+    guard.arrivesAt = now + Math.max(900, travelMs(torreCell, inc.cell) / 1.8);
+    guard.room = inc.cell;
+  }
+  const room = s.cells[inc.cell];
+  logEvent(s, `¡${guards.map((g) => g.name).join(", ")} ${guards.length === 1 ? "sale corriendo" : "salen corriendo"} con sus armas a defender ${room ? ROOMS[room.type].name : "la sala atacada"}, que no tenía defensores!`);
+}
+
+/** Templo (v0.268): cada cierto tiempo un orco va a confesarse,
+ *  pedir o asistir a misa; vuelve a su puesto más feliz. */
+export function updateTempleVisits(s: GameState, now: number) {
+  const temploCell = s.cells.findIndex((r) => r?.type === "templo" && !r.ruined);
+  for (const orc of s.orcs) {
+    if (orc.templeVisitUntil == null) continue;
+    if (now < orc.templeVisitUntil && !s.incident) continue;
+    const kind = orc.templeVisitKind;
+    const level = temploCell >= 0 ? (s.cells[temploCell]?.level ?? 1) : 1;
+    if (!s.incident && orcArrived(orc, now)) {
+      orc.happiness = clamp(orc.happiness + 8 + 2 * level, 0, 100);
+      logEvent(s, kind === "confesion"
+        ? `${orc.name} se confesó en el templo y vuelve más tranquilo.`
+        : kind === "pedir"
+          ? `${orc.name} fue al templo a pedir por la tribu y vuelve con ánimo.`
+          : `${orc.name} asistió a misa en el templo y vuelve más feliz.`);
+    }
+    orc.templeVisitUntil = null;
+    orc.templeVisitKind = null;
+    const back = orc.returnRoom;
+    const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
+    orc.returnRoom = null;
+    if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
+        backRoom.type !== "almacen" && backRoom.type !== "estar" &&
+        roomOrcs(s, back).length < MAX_WORKERS) {
+      orc.arrivesAt = now + travelMs(orc.room, back);
+      orc.room = back;
+    } else if (orc.room === temploCell) {
+      orc.room = null;
+      orc.arrivesAt = null;
+    }
+  }
+  if (temploCell < 0 || s.incident) return;
+  if (s.nextTempleVisitAt == null) {
+    s.nextTempleVisitAt = now + (2 + Math.random() * 3) * 60_000;
+    return;
+  }
+  if (now < s.nextTempleVisitAt) return;
+  s.nextTempleVisitAt = now + (3 + Math.random() * 4) * 60_000;
+  if (roomOrcs(s, temploCell).length >= MAX_WORKERS) return;
+  const eligible = s.orcs.filter((o) =>
+    o.room !== null && o.room !== temploCell && !o.down && !o.medical &&
+    !orcOnBreak(o) && !orcSleeping(o) && !orcLocked(o, now) &&
+    o.digCell == null && o.expeditionId == null && !o.defending && !orcMothering(o) &&
+    o.templeVisitUntil == null && orcArrived(o, now) &&
+    s.cells[o.room]?.type !== "estar" && s.cells[o.room]?.type !== "dormitorio",
+  );
+  if (eligible.length === 0) return;
+  const orc = eligible[Math.floor(Math.random() * eligible.length)]!;
+  const kinds = ["confesion", "pedir", "misa"] as const;
+  orc.templeVisitKind = kinds[Math.floor(Math.random() * kinds.length)]!;
+  orc.returnRoom = orc.room;
+  clearPatrol(orc);
+  const travel = travelMs(orc.room, temploCell);
+  orc.arrivesAt = now + travel;
+  orc.room = temploCell;
+  orc.templeVisitUntil = now + travel + (60 + Math.random() * 45) * 1000;
 }

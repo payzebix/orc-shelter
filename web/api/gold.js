@@ -3749,6 +3749,12 @@ const TRADEABLE_ITEMS = new Set([
   "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
   "colmillo_suerte", "guantes_obrero", "escudo_hueso", "tambor_guerra",
   "hacha_guerra", "cetro_arcano", "botas_viento", "manto_jefe",
+  "hacha_tosca", "amuleto_hueso", "botas_cuero", "collar_dientes",
+  "colmillo_roto", "guantes_remendados", "hacha_reforzada",
+  "cetro_cristal", "botas_sombra", "manto_piel",
+  "hacha_ancestral", "cetro_vacio", "botas_tormenta", "corona_jefe",
+  "guantes_titan", "colmillo_dragon",
+  "hacha_montana", "cetro_estrella", "botas_vacio", "manto_rey",
   "pocion_salud", "pocion_mayor", "festin_tribu", "kit_reparacion",
   "antena_imant", "caja_comida", "caja_agua",
 ]);
@@ -3774,6 +3780,10 @@ function sanitizeBurnDescriptor(raw) {
       return { type: "rerollCandidates" };
     case "templeBlessing":
       return { type: "templeBlessing" };
+    case "renamePlayer": {
+      const name = String(raw.name || "").trim().slice(0, 24);
+      return name ? { type: "renamePlayer", name } : null;
+    }
     case "accelerateDig":
       return Number.isInteger(cell) && cell >= 0 && cell < 210
         ? { type: "accelerateDig", cell } : null;
@@ -3843,11 +3853,15 @@ const FUNDICION_UPGRADE_GOLD = { 1: 10, 2: 15, 3: 25, 4: 40 };
 // [precio base, precio máximo posible] por ítem (crecientes
 // y festín según tribu incluidos).
 const SHOP_GOLD_RANGE = {
-  hacha_hierro: [8, 8], amuleto_chaman: [8, 8], botas_rapidas: [8, 8],
-  collar_jefe: [8, 8], colmillo_suerte: [7, 7], guantes_obrero: [8, 8],
-  escudo_hueso: [10, 10], tambor_guerra: [8, 8],
+  // Común/no común/raro NO se venden (v0.268): salen de la
+  // armería; sin rango servidor no se puede comprarlos en oro.
   hacha_guerra: [18, 18], cetro_arcano: [18, 18],
   botas_viento: [18, 18], manto_jefe: [18, 18],
+  hacha_ancestral: [42, 42], cetro_vacio: [42, 42],
+  botas_tormenta: [42, 42], corona_jefe: [42, 42],
+  guantes_titan: [42, 42], colmillo_dragon: [42, 42],
+  hacha_montana: [95, 95], cetro_estrella: [95, 95],
+  botas_vacio: [95, 95], manto_rey: [95, 95],
   pocion_salud: [2, 2], pocion_mayor: [4, 4], festin_tribu: [5, 12],
   kit_reparacion: [10, 10], antena_imant: [15, 15],
   caja_comida: [3, 3], caja_agua: [3, 3], caja_energia: [3, 3],
@@ -3883,6 +3897,7 @@ function burnDescriptorPriceRange(descriptor) {
     }
     case "rerollCandidates": return [2, 2];
     case "templeBlessing": return [5, 5];
+    case "renamePlayer": return [5, 5];
     case "accelerateDig": return [1, 10];
     case "trade": return [descriptor.priceGold, descriptor.priceGold];
     case "reviveGold": return [3, 3];

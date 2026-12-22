@@ -491,7 +491,26 @@
 // Es normal: +0,001 => 0.258, anuncio 24 h exacto
 // «v0.258 — Ascensor eliminado» / «La sala Ascensor ya no
 // existe; reembolso si la tenías.»
-export const GAME_VERSION = "0.258";
+// La ronda grande de patrullas y bebés (2026-12-22, órdenes del
+// usuario): los vigías patrullan pasillos y salas buscando
+// enemigos ocultos y corren armados a defender una sala sin
+// defensores; los orcos son mamíferos (madre embarazada que no
+// trabaja, parto y cuidado del bebé en la cuna hasta edad
+// adecuada); tesorería con depósito/retiro de hierro protegido
+// e interés; armería aleatoria con tiempo y rarezas común/no
+// común/raro (épico/legendario/mítico en tienda en oro, salvo
+// % muy bajo de épico/legendario a nivel 5); templo con
+// confesión/pedir/misa; sala de estar sin asignación laboral;
+// enemigos más rápidos; laboratorio con pociones variadas por
+// nivel; fundición sin coste de excavar si ya existe una;
+// scroll optimizado para cuevas grandes; primer nombre gratis
+// y cambio por oro cada 7 días.
+// Es grande: +0,01 => 0.268, anuncio 24 h
+// «v0.268 — Patrullas, bebés y armería» / «Vigilancia patrulla,
+// tesorería con depósito y scroll suave.» (el título inicial
+// decía «huevos»; la corrección posterior «los orcos son
+// mamíferos» lo cambió a «bebés»).
+export const GAME_VERSION = "0.268";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

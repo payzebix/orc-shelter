@@ -141,9 +141,17 @@ export function Shelter({
   sizeRef.current = { w: size.w, h: size.h, cols };
 
   const animTimeRef = useRef(0);
-  const qualityRef = useRef(2); // 2 alta, 1 media, 0 baja
-  const [quality, setQuality] = useState(2);
-  const staticRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
+  // Scroll suave (v0.268): en táctil se empieza en calidad media
+  // (DPR <= 1,5) en vez de alta; el adaptativo sigue bajando si
+  // los fotogramas se resienten.
+  const coarsePointer = typeof window !== "undefined" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  const qualityRef = useRef(coarsePointer ? 1 : 2); // 2 alta, 1 media, 0 baja
+  const [quality, setQuality] = useState(coarsePointer ? 1 : 2);
+  // Caché de bandas estáticas (v0.268): varias bandas, no una,
+  // para que al cruzar filas en scroll no se reconstruya con
+  // blur en cada paso.
+  const staticRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const burstSeenRef = useRef<Set<number>>(new Set());
   const burstFxRef = useRef<{ cell: number; kind: string; start: number; seed: number }[]>([]);
   const walkerStartRef = useRef<Map<number, number>>(new Map());
@@ -218,7 +226,13 @@ export function Shelter({
       const bandSig = g.cells.slice(bandFirst, bandLast)
         .map((r) => (r ? `${r.type}:${r.level}` : "rock")).join("|");
       const key = `${Math.round(W)}x${Math.round(bandH)}@${dpr.toFixed(2)}:${bandFirst}:${bandSig}:bg${bgVersion}`;
-      if (staticRef.current?.key === key) return staticRef.current.canvas;
+      const cachedBand = staticRef.current.get(key);
+      if (cachedBand) {
+        // LRU sencillo: reinsertar marca la banda como reciente.
+        staticRef.current.delete(key);
+        staticRef.current.set(key, cachedBand);
+        return cachedBand;
+      }
       const off = document.createElement("canvas");
       off.width = Math.round(W * dpr);
       off.height = Math.round(bandH * dpr);
@@ -311,7 +325,12 @@ export function Shelter({
         c.fillStyle = "#c08a44";
         for (let y = bandTop + 6; y < bandTop + bandH; y += 14) c.fillRect(shaftX, y, 12, 3);
       }
-      staticRef.current = { key, canvas: off };
+      staticRef.current.set(key, off);
+      while (staticRef.current.size > 6) {
+        const oldest = staticRef.current.keys().next().value;
+        if (oldest === undefined) break;
+        staticRef.current.delete(oldest);
+      }
       return off;
     };
 
@@ -350,6 +369,34 @@ export function Shelter({
       const sx = (cell: number, sceneX: number) => cellXY(cell).x + (sceneX / 128) * cellW;
       const sy = (cell: number, sceneY: number) => cellXY(cell).y + (sceneY / 96) * cellH;
 
+      // Precalculo por fotograma (v0.268, scroll con 68 orcos):
+      // orcos por celda, puesto de cada orco y fx por orco, una
+      // sola vez; antes roomOrcs se llamaba dentro del comparador
+      // de ordenación y los fx se recorrían por cada orco.
+      const orcsByCell = new Map<number, Orc[]>();
+      const orcIndex = new Map<number, number>();
+      for (const o of g.orcs) {
+        if (o.room === null) continue;
+        const list = orcsByCell.get(o.room);
+        if (list) { orcIndex.set(o.id, list.length); list.push(o); }
+        else { orcIndex.set(o.id, 0); orcsByCell.set(o.room, [o]); }
+      }
+      const chatByOrc = new Map<number, NonNullable<GameState["chatFx"]>>();
+      for (const fx of g.chatFx ?? []) {
+        const list = chatByOrc.get(fx.orcId);
+        if (list) list.push(fx); else chatByOrc.set(fx.orcId, [fx]);
+      }
+      const enemyFxByOrc = new Map<number, NonNullable<GameState["enemyFx"]>>();
+      for (const fx of g.enemyFx ?? []) {
+        const list = enemyFxByOrc.get(fx.orcId);
+        if (list) list.push(fx); else enemyFxByOrc.set(fx.orcId, [fx]);
+      }
+      const trainFxByOrc = new Map<number, NonNullable<GameState["trainFx"]>>();
+      for (const fx of g.trainFx ?? []) {
+        const list = trainFxByOrc.get(fx.orcId);
+        if (list) list.push(fx); else trainFxByOrc.set(fx.orcId, [fx]);
+      }
+
       // --- Ambiente por sala: solo filas visibles.
       const firstCell = Math.max(0, Math.floor(visTop / cellH) * cols);
       const lastCell = Math.min(TOTAL_CELLS, Math.ceil(visBot / cellH) * cols);
@@ -359,7 +406,7 @@ export function Shelter({
         if (!inView(cellY)) return;
         // Presentes de verdad (llegados, incluidos caído/paciente):
         // quien aún camina hacia la sala no la enciende ni produce.
-        const workers = roomOrcs(g, cell).filter((o) => orcArrived(o));
+        const workers = (orcsByCell.get(cell) ?? []).filter((o) => orcArrived(o));
         const working = workers.length > 0;
         const phase = cell * 1.37;
 
@@ -791,15 +838,10 @@ export function Shelter({
 
       // Orden de pintado por profundidad: primero los del fondo.
       const sortedOrcs = g.orcs
-        .filter((o) => o.room !== null && o.room >= firstCell - cols && o.room < lastCell + cols)
-        .sort((a, b) => {
-        const depthOf = (o: Orc) => {
-          if (o.room === null) return 0;
-          const idx = roomOrcs(g, o.room).findIndex((w) => w.id === o.id);
-          return postFrac(Math.max(0, idx)).feet;
-        };
-        return depthOf(a) - depthOf(b);
-      });
+        .filter((o) => o.room !== null && o.room >= firstCell - cols && o.room < lastCell + cols &&
+          o.patrolCell == null)
+        .sort((a, b) =>
+          postFrac(orcIndex.get(a.id) ?? 0).feet - postFrac(orcIndex.get(b.id) ?? 0).feet);
       sortedOrcs.forEach((orc) => {
         if (orc.room === null || walkingIds.has(orc.id)) return;
         const room = g.cells[orc.room] ??
@@ -807,8 +849,7 @@ export function Shelter({
             ? { type: "mina" as RoomType, level: 1 }
             : null);
         if (!room) return;
-        const workers = roomOrcs(g, orc.room);
-        const idx = workers.findIndex((o) => o.id === orc.id);
+        const idx = orcIndex.get(orc.id) ?? 0;
         const { x: cellX, y: cellY } = cellXY(orc.room);
         if (!inView(cellY)) return;
         const post = postFrac(Math.max(0, idx));
@@ -1160,7 +1201,7 @@ export function Shelter({
           ctx.fillRect(bx, by, bw * frac, 3);
         }
         // Burbuja de charla con otro orco (frase corta, ~2,8 s).
-        for (const fx of g.chatFx ?? []) {
+        for (const fx of chatByOrc.get(orc.id) ?? []) {
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 2800) continue;
@@ -1265,7 +1306,7 @@ export function Shelter({
         }
         // Golpes del enemigo: destello y daño flotante rojo sobre el
         // orco golpeado.
-        for (const fx of g.enemyFx ?? []) {
+        for (const fx of enemyFxByOrc.get(orc.id) ?? []) {
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 1300) continue;
@@ -1290,7 +1331,7 @@ export function Shelter({
         }
         // Flotante de mejora de entrenamiento/estudio: +N STAT
         // subiendo sobre el orco durante ~1,8 s.
-        for (const fx of g.trainFx ?? []) {
+        for (const fx of trainFxByOrc.get(orc.id) ?? []) {
           if (fx.orcId !== orc.id) continue;
           const age = Date.now() - fx.at;
           if (age < 0 || age > 1800) continue;
@@ -1320,6 +1361,105 @@ export function Shelter({
           ctx.strokeRect(cx - cellW * 0.12 - pad, feetY - orcH - pad, cellW * 0.24 + pad * 2, orcH + pad * 2);
         }
       });
+
+      // --- Vigías de patrulla (v0.268): caminan por pasillos y
+      // escalera hasta la sala que revisan, buscan unos segundos
+      // y vuelven a la estación. Pose de caminar con su arma.
+      for (const orc of g.orcs) {
+        if (orc.patrolCell == null || orc.room === null || orc.down) continue;
+        const nowMs = Date.now();
+        const from = cellXY(orc.room);
+        const to = cellXY(orc.patrolCell);
+        const fromX = from.x + cellW * 0.5;
+        const fromY = from.y + cellH * 0.92;
+        const toX = to.x + cellW * 0.5;
+        const toY = to.y + cellH * 0.92;
+        let k = 0;
+        let searching = false;
+        if (orc.patrolArriveAt != null && nowMs < orc.patrolArriveAt) {
+          const span = Math.max(1, orc.patrolArriveAt - (orc.patrolStartAt ?? nowMs));
+          k = Math.max(0, Math.min(1, 1 - (orc.patrolArriveAt - nowMs) / span));
+        } else if (orc.patrolLeaveAt != null && nowMs < orc.patrolLeaveAt) {
+          k = 1;
+          searching = true;
+        } else if (orc.patrolBackAt != null) {
+          const span = Math.max(1, orc.patrolBackAt - (orc.patrolLeaveAt ?? nowMs));
+          k = Math.max(0, Math.min(1, (orc.patrolBackAt - nowMs) / span));
+        }
+        // Ruta con escalera: sale a la derecha, baja/sube por el
+        // pozo y entra en la sala revisada.
+        const shaftX = W - 15;
+        const seg = (a: number, b: number, u: number) => a + (b - a) * u;
+        let px: number;
+        let py: number;
+        if (k < 0.25) { px = seg(fromX, shaftX, k / 0.25); py = fromY; }
+        else if (k < 0.55) { px = shaftX; py = seg(fromY, toY, (k - 0.25) / 0.3); }
+        else if (k < 0.8) { px = seg(shaftX, toX, (k - 0.55) / 0.25); py = toY; }
+        else { px = toX + Math.sin(t * 0.002 + orc.id) * cellW * 0.14; py = toY; }
+        if (!inView(py - cellH)) continue;
+        const frame = Math.floor(t / 150 + orc.id) % 4;
+        const flip = k >= 0.55 && k < 0.8 ? toX > shaftX : searching
+          ? Math.cos(t * 0.002 + orc.id) > 0
+          : k < 0.25;
+        drawOrcAt(
+          orc.skin, orc.hair, ROOMS.torre.frame, searching ? 0 : frame,
+          "torre", orc.id % 3, searching ? "work" : "walk", px, py, flip,
+        );
+        if (searching) {
+          ctx.font = `${Math.max(10, Math.round(cellW * 0.07))}px "Press Start 2P", monospace`;
+          ctx.textAlign = "center";
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "#0b0820";
+          const label = "?";
+          ctx.strokeText(label, px, py - cellH * 0.34);
+          ctx.fillStyle = "#ffcd75";
+          ctx.fillText(label, px, py - cellH * 0.34);
+          ctx.textAlign = "left";
+        }
+      }
+
+      // --- Guardería (v0.268): bebé orco mamífero en su cuna,
+      // con su madre cerca cuidándolo tras el parto.
+      if (g.nurseryBaby?.born) {
+        const cell = g.cells.findIndex((r) => r?.type === "guarderia");
+        if (cell >= 0) {
+          const { x: cellX, y: cellY } = cellXY(cell);
+          if (inView(cellY)) {
+            const cx = cellX + cellW * 0.5;
+            const baseY = cellY + cellH * 0.92;
+            const cw = cellW * 0.34;
+            const ch = cellH * 0.16;
+            // Cuna de madera con barrotes.
+            ctx.fillStyle = "#6b4423";
+            ctx.fillRect(cx - cw / 2, baseY - ch, cw, ch * 0.72);
+            ctx.fillStyle = "#8a5a2b";
+            for (let i = 0; i <= 6; i++) {
+              ctx.fillRect(cx - cw / 2 + (cw / 6) * i - 1.5, baseY - ch, 3, ch * 0.72);
+            }
+            ctx.fillStyle = "#4a2d12";
+            ctx.fillRect(cx - cw / 2 - 3, baseY - ch - 3, cw + 6, 4);
+            ctx.fillRect(cx - cw / 2 + 4, baseY - ch * 0.28, 4, ch * 0.28);
+            ctx.fillRect(cx + cw / 2 - 8, baseY - ch * 0.28, 4, ch * 0.28);
+            // Mantita y bebé asomando.
+            ctx.fillStyle = "#ff8fb3";
+            ctx.fillRect(cx - cw * 0.36, baseY - ch - 2, cw * 0.72, 5);
+            const baby = g.nurseryBaby;
+            drawOrcAt(
+              baby.skin, baby.hair, "#ff8fb3", 0, null, 0, "rest",
+              cx, baseY - ch + 4, false, 0.42,
+            );
+            ctx.font = `${Math.max(8, Math.round(cellW * 0.05))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "#0b0820";
+            const label = drawLang === "en" ? "BABY" : "BEBE";
+            ctx.strokeText(label, cx, baseY - ch - cellH * 0.16);
+            ctx.fillStyle = "#ffb3d9";
+            ctx.fillText(label, cx, baseY - ch - cellH * 0.16);
+            ctx.textAlign = "left";
+          }
+        }
+      }
 
       // --- Enemigo del incidente: sprite propio, barra de vida con
       // cifras y números de daño flotantes por golpe.
@@ -1370,7 +1510,7 @@ export function Shelter({
           ex -= lunge;
         }
         if (inView(feet - cellH)) {
-          const frame = Math.floor(t / (arriving ? 150 : 190)) % 4;
+          const frame = Math.floor(t / (arriving ? 105 : 190)) % 4; // llegada más rápida (v0.268)
           const eLevel = enemyLevelOf(inc);
           // Nivel 2 más grande; JEFE mucho más grande.
           const levelScale = eLevel === 3 ? 1.38 : eLevel === 2 ? 1.18 : 1;
@@ -1881,7 +2021,7 @@ export function Shelter({
   return (
     <div
       ref={wrapRef}
-      className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden"
+      className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
       style={{ WebkitOverflowScrolling: "touch" }}
       onScroll={(e) => {
         const top = e.currentTarget.scrollTop;
@@ -1939,12 +2079,10 @@ export function Shelter({
             }
             lang={lang}
             onTap={onCellTap}
-            style={{
-              left: `${((cell % cols) / cols) * 100}%`,
-              top: `${Math.floor(cell / cols) * cellHpx}px`,
-              width: `${100 / cols}%`,
-              height: `${cellHpx}px`,
-            }}
+            leftPct={((cell % cols) / cols) * 100}
+            topPx={Math.floor(cell / cols) * cellHpx}
+            widthPct={100 / cols}
+            heightPx={cellHpx}
           />
             );
           })}
@@ -1987,9 +2125,13 @@ export function Shelter({
 
 const CellOverlay = memo(function CellOverlay({
   cell, cols, roomType, level, workers, block, ruined, powered,
-  incidentType, adjacent, candidates, lang, onTap, digPct, style,
+  incidentType, adjacent, candidates, lang, onTap, digPct,
+  leftPct, topPx, widthPct, heightPx,
 }: {
-  style: CSSProperties;
+  leftPct: number;
+  topPx: number;
+  widthPct: number;
+  heightPx: number;
   cell: number;
   candidates: number;
   lang: Lang;
@@ -2008,6 +2150,10 @@ const CellOverlay = memo(function CellOverlay({
 }) {
   const row = Math.floor(cell / cols) + 1;
   const col = (cell % cols) + 1;
+  const style: CSSProperties = {
+    left: `${leftPct}%`, top: `${topPx}px`,
+    width: `${widthPct}%`, height: `${heightPx}px`,
+  };
 
   if (!roomType) {
     // Sin botón sólido: la pared de roca se ve entera (estratos,

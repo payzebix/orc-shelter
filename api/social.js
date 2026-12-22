@@ -34,6 +34,12 @@ const TRADEABLE_ITEMS = new Set([
   "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
   "colmillo_suerte", "guantes_obrero", "escudo_hueso", "tambor_guerra",
   "hacha_guerra", "cetro_arcano", "botas_viento", "manto_jefe",
+  "hacha_tosca", "amuleto_hueso", "botas_cuero", "collar_dientes",
+  "colmillo_roto", "guantes_remendados", "hacha_reforzada",
+  "cetro_cristal", "botas_sombra", "manto_piel",
+  "hacha_ancestral", "cetro_vacio", "botas_tormenta", "corona_jefe",
+  "guantes_titan", "colmillo_dragon",
+  "hacha_montana", "cetro_estrella", "botas_vacio", "manto_rey",
   "pocion_salud", "pocion_mayor", "festin_tribu", "kit_reparacion",
   "antena_imant", "caja_comida", "caja_agua",
 ]);

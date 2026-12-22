@@ -983,6 +983,7 @@ export type BurnDescriptor =
   | { type: "buyItem"; itemId: string; qty: number }
   | { type: "rerollMissions"; period: "daily" | "weekly" }
   | { type: "templeBlessing" }
+  | { type: "renamePlayer"; name: string }
   | { type: "accelerateDig"; cell: number }
   | { type: "trade"; listingId: string; seller: string;
       itemId: string; priceGold: number };

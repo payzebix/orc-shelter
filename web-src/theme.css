@@ -61,7 +61,7 @@
 
 body {
   background: radial-gradient(120% 60% at 50% 0%, #2a1e5e 0%, #171233 45%, #0b0820 100%);
-  background-attachment: fixed;
+  /* Sin fondo fijo (v0.268): repintaba en cada scroll en móvil. */
   font-family: "VT323", "Courier New", monospace;
 }
 

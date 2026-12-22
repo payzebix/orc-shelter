@@ -8,7 +8,7 @@ import {
   ENEMY_ATTACKS, MISSION_POOL, OBJECTIVES, RESOURCE_NAMES, ROOMS, SHOP, STAT_NAMES,
   formatMissionText, missionDef,
   type EnemyLevel, type EnemyType, type IncidentType, type MissionPeriod,
-  type MissionType, type Resource, type RoomType, type Stat,
+  type MissionType, type Rarity, type Resource, type RoomType, type Stat,
 } from "./engine";
 
 export type Lang = "en" | "es";
@@ -1407,16 +1407,16 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   radio: { name: "Radio", desc: "Attracts tribe candidates (max 5 waiting; one CHA 5 orc takes ~20 min per candidate). Scales with CHA.", short: "RADIO" },
   almacen: { name: "Storage", desc: "+50 storage per level. No work posts.", short: "STORAGE" },
   mina: { name: "Mine", desc: "Extracts minerals. Scales with STR. Sell them at the market for iron coins.", short: "MINE" },
-  torre: { name: "Watch Station", desc: "Lookouts behind the rock peephole with spyglass and alarm bell: they spot invasions earlier (more warning by level) and help in any room under attack.", short: "WATCH ST." },
-  armeria: { name: "Armory", desc: "Crafts gear with iron and minerals from its panel; higher levels make forging cheaper.", short: "ARMORY" },
+  torre: { name: "Watch Station", desc: "Lookouts patrol corridors and rooms searching for hidden enemies and spot invasions earlier (more warning by level). If a room with no defenders is attacked, they run armed to defend it; otherwise they help from the station.", short: "WATCH ST." },
+  armeria: { name: "Armory", desc: "Crafts random gear with iron and minerals: it takes time by level (lv1: 30 min; lv5: 10 min) and comes out common, uncommon or rare. Epic, legendary and mythic are gold-shop only, except at lv5 with a very low epic/legendary chance.", short: "ARMORY" },
   invernadero: { name: "Greenhouse", desc: "Grows food and herbs under crystal light. Scales with AGI and uses water (0.3/min per orc).", short: "GREENHOUSE" },
-  laboratorio: { name: "Laboratory", desc: "Mineral potions: +20% temporary production from its panel (30 min per level).", short: "LAB" },
-  tesoreria: { name: "Treasury", desc: "Slow interest on your stored gold and protection against goblin theft (20% per level).", short: "TREASURY" },
-  guarderia: { name: "Nursery", desc: "Raises a young orc with stats inherited from your two highest-CAR orcs (once a day, costs food).", short: "NURSERY" },
-  templo: { name: "Temple", desc: "Blessing for gold burned in the Bank: +20 happiness for every orc.", short: "TEMPLE" },
+  laboratorio: { name: "Laboratory", desc: "Brews varied potions every so often by level (lv1: every 60 min; lv5: every 25 min) into your inventory: vigor, joy, production and guard.", short: "LAB" },
+  tesoreria: { name: "Treasury", desc: "Deposit and withdraw iron from its panel: deposited iron is theft-proof and earns slow interest. Also slow interest on stored gold and goblin-theft protection (20% per level).", short: "TREASURY" },
+  guarderia: { name: "Nursery", desc: "Orcs are mammals: the mother gets pregnant and cannot work until she gives birth; then she cares for the baby in the crib until it is old enough and returns to her post. The baby inherits stats from your two highest-CAR orcs (once a day, costs food).", short: "NURSERY" },
+  templo: { name: "Temple", desc: "Orcs come every so often to confess, pray or attend mass and leave happier. Blessing for gold burned in the Bank: +20 happiness for every orc.", short: "TEMPLE" },
   prision: { name: "Prison", desc: "Captures raiders who come to steal (goblin or orc raider) when defeated: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
   cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water.", short: "BREWERY" },
-  estar: { name: "Lounge", desc: "Orcs on break come here to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
+  estar: { name: "Lounge", desc: "Not a job and orcs are not assigned here: orcs on break come on their own to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
   fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 6+ with at least 5 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
 };
 
@@ -1455,13 +1455,13 @@ const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
   radio: { es: "Atrae candidatos · CAR", en: "Attracts candidates · CHA" },
   almacen: { es: "+50 almacenamiento por nivel", en: "+50 storage per level" },
   mina: { es: "Extrae minerales · FUE", en: "Extracts minerals · STR" },
-  torre: { es: "Vigías con catalejo · CAR", en: "Lookouts with spyglass · CHA" },
-  armeria: { es: "Fabrica equipo", en: "Crafts gear" },
+  torre: { es: "Patrullan y defienden · CAR", en: "Patrol and defend · CHA" },
+  armeria: { es: "Equipo al azar con tiempo", en: "Random timed gear" },
   invernadero: { es: "Comida y hierbas · AGI", en: "Food and herbs · AGI" },
-  laboratorio: { es: "Pociones de producción", en: "Production potions" },
-  tesoreria: { es: "Interés y anti-robo", en: "Interest and anti-theft" },
-  guarderia: { es: "Cría un orco al día", en: "Raises one orc a day" },
-  templo: { es: "Bendición: +20 felicidad", en: "Blessing: +20 happiness" },
+  laboratorio: { es: "Pociones variadas", en: "Varied potions" },
+  tesoreria: { es: "Depósito de hierro e interés", en: "Iron deposit and interest" },
+  guarderia: { es: "Bebé orco en la cuna", en: "Baby orc in the crib" },
+  templo: { es: "Misa, confesión y bendición", en: "Mass, confession, blessing" },
   prision: { es: "Captura saqueadores", en: "Captures raiders" },
   cerveceria: { es: "Felicidad y breaks cortos", en: "Happiness, shorter breaks" },
   estar: { es: "Descanso en el break", en: "Rest during breaks" },
@@ -1530,7 +1530,47 @@ const SHOP_EN: Record<string, { name: string; desc: string }> = {
   almacen_reforzado: { name: "Reinforced Storage", desc: "Permanent: +100 storage for every resource (max 5, rising price)" },
   sala_trofeos: { name: "Trophy Room", desc: "Permanent: +2% iron production (forge and workshop) (max 5, rising price)" },
   corazon_montana: { name: "Heart of the Mountain", desc: "Permanent: +10% production in every room (max 3, rising price)" },
+  hacha_tosca: { name: "Crude Axe", desc: "+1 STR to the orc carrying it" },
+  amuleto_hueso: { name: "Bone Amulet", desc: "+1 INT to the orc carrying it" },
+  botas_cuero: { name: "Leather Boots", desc: "+1 AGI to the orc wearing them" },
+  collar_dientes: { name: "Tooth Collar", desc: "+1 CHA to the orc wearing it" },
+  colmillo_roto: { name: "Broken Fang", desc: "+1 LCK to the orc carrying it (more loot from defeated enemies)" },
+  guantes_remendados: { name: "Patched Gloves", desc: "+1 Efficiency to the orc wearing them (+2% production in any room)" },
+  hacha_reforzada: { name: "Reinforced Axe", desc: "+2 STR and +25 max health while worn" },
+  cetro_cristal: { name: "Crystal Scepter", desc: "+2 INT and +10 happiness to the orc carrying it" },
+  botas_sombra: { name: "Shadow Boots", desc: "+2 AGI and +10 happiness to the orc wearing them" },
+  manto_piel: { name: "Hide Mantle", desc: "+2 CHA and +25 max health while worn" },
+  hacha_ancestral: { name: "Ancestral Axe", desc: "+4 STR to the orc carrying it" },
+  cetro_vacio: { name: "Void Scepter", desc: "+4 INT to the orc carrying it" },
+  botas_tormenta: { name: "Storm Boots", desc: "+4 AGI to the orc wearing them" },
+  corona_jefe: { name: "Chief's Crown", desc: "+4 CHA to the orc wearing it" },
+  guantes_titan: { name: "Titan Gloves", desc: "+4 Efficiency to the orc wearing them (+8% production in any room)" },
+  colmillo_dragon: { name: "Dragon Fang", desc: "+4 LCK to the orc carrying it (more loot from defeated enemies)" },
+  hacha_montana: { name: "Mountain Axe", desc: "+5 STR and +40 max health while worn" },
+  cetro_estrella: { name: "Star Scepter", desc: "+5 INT and +15 happiness to the orc carrying it" },
+  botas_vacio: { name: "Void Boots", desc: "+5 AGI and +15 happiness to the orc wearing them" },
+  manto_rey: { name: "Orc King Mantle", desc: "+5 CHA and +40 max health while worn" },
+  pocion_vigor: { name: "Vigor Potion", desc: "An orc loses 50 fatigue and 30 sleepiness (from its card)" },
+  pocion_alegria: { name: "Joy Potion", desc: "+30 happiness to an orc (from its card)" },
+  pocion_produccion: { name: "Production Potion", desc: "+20% production in every room for 30 min (used from the shop)" },
+  elixir_guardia: { name: "Guard Elixir", desc: "Defenders deal +25% damage to enemies for 30 min (used from the shop)" },
 };
+const RARITY_EN: Record<Rarity, string> = {
+  comun: "Common", poco_comun: "Uncommon", raro: "Rare",
+  epico: "Epic", legendario: "Legendary", mitico: "Mythic",
+};
+const RARITY_ES: Record<Rarity, string> = {
+  comun: "Común", poco_comun: "No común", raro: "Raro",
+  epico: "Épico", legendario: "Legendario", mitico: "Mítico",
+};
+export function rarityName(lang: Lang, rarity: Rarity): string {
+  return lang === "en" ? RARITY_EN[rarity] : RARITY_ES[rarity];
+}
+export const RARITY_COLORS: Record<Rarity, string> = {
+  comun: "#a8b8e8", poco_comun: "#38b764", raro: "#41a6f6",
+  epico: "#c026d3", legendario: "#f2b83b", mitico: "#ff5a4e",
+};
+
 export function shopName(lang: Lang, id: string): string {
   if (lang === "en") return SHOP_EN[id]?.name ?? id;
   return SHOP.find((i) => i.id === id)?.name ?? id;

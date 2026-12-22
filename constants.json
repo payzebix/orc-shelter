@@ -3197,5 +3197,21 @@
     "ascensor_eliminado": "la sala Ascensor ya no existe: fuera de EXCAVAR SALA, docs y constantes (sin factor de viaje rapido entre pisos)",
     "reembolso": "una partida que ya lo tenga construido lo demuele automaticamente al cargar con reembolso del 75% del hierro invertido; excavacion o sala pendiente de Ascensor se cancelan con el mismo 75%",
     "anuncio": "v0.258 — Ascensor eliminado / La sala Ascensor ya no existe; reembolso si la tenías."
+  },
+  "actualizacion_0_268": {
+    "version": "0.268",
+    "tipo": "grande (+0.01)",
+    "vigilancia": "los vigias patrullan pasillos y salas buscando enemigos ocultos (a veces escondite de saqueadores con hierro); si atacan una sala sin defensores corren armados a defenderla, si ya hay defensores ayudan desde la estacion",
+    "guarderia_mamifera": "los orcos son mamiferos, nada de huevos: la madre queda embarazada y no trabaja hasta dar a luz, luego cuida al bebe en la cuna hasta edad adecuada y vuelve a su puesto o queda disponible; el bebe hereda stats de los dos orcos con mas CAR; 1 al dia, 100 comida, tiempo total nv1 180 min a nv5 60 min",
+    "tesoreria": "panel depositar/retirar hierro; depositado protegido del robo e interes 0,2% diario por nivel (max 1% nv5); se mantienen interes del oro y proteccion anti-robo goblin",
+    "armeria": "fabricacion aleatoria con tiempo segun nivel (nv1 30 min, nv5 10 min), coste 140 hierro y 50 minerales con 8% de descuento por nivel extra; rarezas comun/no comun/raro con probabilidades por nivel; epico/legendario/mitico solo tienda en oro (epico 18, legendario 42, mitico 95), salvo nv5 con 1% epico y 0,1% legendario; nunca mitico en armeria",
+    "templo": "los orcos van cada cierto tiempo a confesarse, pedir o asistir a misa y vuelven a su puesto mas felices segun nivel; se mantiene la bendicion por oro",
+    "sala_de_estar": "no es un trabajo: sin asignacion laboral, los orcos van solos de break",
+    "enemigos": "llegan mas rapido (base 1500 ms + 500/fila + 130/columna; aviso de vigilancia intacto)",
+    "laboratorio": "produce pociones variadas al inventario cada cierto tiempo segun nivel (nv1 60 min, nv5 25 min) con orco trabajando: vigor, alegria, produccion, elixir de guardia y salud a niveles altos",
+    "fundicion": "no muestra coste de excavar si ya existe una (solo 1 por cueva)",
+    "scroll": "optimizado para cuevas grandes: precalculo por fotograma de orcos/fx, cache de varias bandas estaticas, calidad media de inicio en tactil, sin fondo fijo",
+    "nombre_usuario": "primer nombre gratis; cambiarlo cuesta 5 de oro quemado en el Banco y solo cada 7 dias",
+    "anuncio": "v0.268 — Patrullas, bebés y armería / Vigilancia patrulla, tesorería con depósito y scroll suave."
   }
 }
