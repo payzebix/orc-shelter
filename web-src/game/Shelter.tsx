@@ -9,7 +9,7 @@
 // pausado con la pestaña oculta o el juego en pausa, y calidad
 // adaptativa: si el FPS cae se reducen partículas y resolución.
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
 MAX_WORKERS, ROOMS, TOTAL_CELLS, digJobAt, enemyLevelOf, enemyOf, floorOfCell, neighborCells, orcArrived, orcOnBreak, orcSleeping, roomMaxHp, roomOrcs, roomStatus, roomUnderAttack, roomWorkers, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
@@ -61,9 +61,11 @@ interface Props {
   onPerf: (perf: PerfInfo) => void;
 }
 
-// v0.242: 63 celdas (7x9, tres pisos) con scroll vertical:
-// el tablero mide tres pantallas de alto y se desliza hacia
-// abajo; HUD y botones quedan fijos fuera del scroll.
+// v0.255: 210 celdas (7x30, diez pisos) con scroll vertical.
+// El tablero ya NO es un canvas gigante: el lienzo es pegajoso
+// (solo la ventana visible), la capa estática cachea una banda
+// de filas y los overlays DOM se virtualizan por filas. Así el
+// móvil no paga 210 celdas ni un bitmap de miles de píxeles.
 
 function colsForWidth(w: number): number {
   return w >= 900 ? 7 : 3;
@@ -107,6 +109,8 @@ export function Shelter({
   const [avail, setAvail] = useState({ w: 0, h: 0 });
   const cols = colsForAspect(avail.w, avail.h);
   const rows = TOTAL_CELLS / cols;
+  const [scrollTop, setScrollTop] = useState(0);
+  const scrollRef = useRef(0);
   // El tablero ocupa TODO el hueco disponible (ancho y alto) en
   // cualquier pantalla: antes el ancho se limitaba por el alto
   // (aspecto 4:3 por celda) y en el teléfono quedaban márgenes
@@ -114,7 +118,19 @@ export function Shelter({
   // escenas de sala se dibujan por fracciones de celda, así que
   // estirar la celda estira la sala sin deformar la jugabilidad.
   const innerW = avail.w;
-  const size = { w: avail.w, h: avail.h * 3 };
+  // Alto de celda por aspecto legible (antes avail.h*3 repartido
+  // entre todas las filas comprimía las salas en el teléfono).
+  const cellWpx = avail.w ? avail.w / cols : 0;
+  const cellHpx = cellWpx
+    ? Math.round(Math.max(88, Math.min(176, cellWpx * 0.78)))
+    : 0;
+  const size = { w: avail.w, h: cellHpx * rows };
+  const firstRow = cellHpx ? Math.floor(scrollTop / cellHpx) : 0;
+  const visibleRows = cellHpx && avail.h
+    ? Math.ceil(avail.h / cellHpx) + 4
+    : rows;
+  const renderFirstRow = Math.max(0, firstRow - 2);
+  const renderLastRow = Math.min(rows - 1, firstRow + visibleRows);
 
   // Referencias vivas para el bucle (sin reiniciarlo en cada render).
   const stateRef = useRef({ game, lang, powered, assigning, paused, walkers, bursts });
@@ -155,7 +171,10 @@ export function Shelter({
     return () => ro.disconnect();
   }, []);
 
-  const cellsSig = game.cells.map((r) => (r ? `${r.type}:${r.level}` : "rock")).join("|");
+  const cellsSig = game.cells
+    .slice(renderFirstRow * cols, (renderLastRow + 1) * cols)
+    .map((r) => (r ? `${r.type}:${r.level}` : "rock"))
+    .join("|");
   // Fondos de sala cargados (carga perezosa): al llegar una imagen
   // se reconstruye la capa estática con el fondo real.
   const [bgVersion, setBgVersion] = useState(0);
@@ -169,14 +188,15 @@ export function Shelter({
     if (!ctx) return;
 
     const { w: W, h: H } = size;
-    const area = Math.max(1, W * H);
+    const viewH = Math.max(1, avail.h || H);
+    const area = Math.max(1, W * viewH);
     const qualityCap = quality === 2 ? 2 : quality === 1 ? 1.5 : 1.25;
     const dpr = Math.max(
       1,
       Math.min(qualityCap, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / area)),
     );
     canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
+    canvas.height = Math.round(viewH * dpr);
 
     let raf = 0;
     const gradCache = new Map<string, CanvasGradient>();
@@ -186,20 +206,28 @@ export function Shelter({
     let fpsWindowStart = performance.now();
     let slowFrames = 0;
 
-    const buildStatic = (): HTMLCanvasElement => {
-      const key = `${Math.round(W)}x${Math.round(H)}@${dpr.toFixed(2)}:${cellsSig}:bg${bgVersion}`;
+    const buildStatic = (bandTop: number, bandH: number): HTMLCanvasElement => {
+      const cellW = W / cols;
+      const cellH = H / (TOTAL_CELLS / cols);
+      const bandFirst = Math.max(0, Math.floor(bandTop / cellH) * cols);
+      const bandLast = Math.min(
+        TOTAL_CELLS,
+        Math.ceil((bandTop + bandH) / cellH) * cols,
+      );
+      const { game: g } = stateRef.current;
+      const bandSig = g.cells.slice(bandFirst, bandLast)
+        .map((r) => (r ? `${r.type}:${r.level}` : "rock")).join("|");
+      const key = `${Math.round(W)}x${Math.round(bandH)}@${dpr.toFixed(2)}:${bandFirst}:${bandSig}:bg${bgVersion}`;
       if (staticRef.current?.key === key) return staticRef.current.canvas;
       const off = document.createElement("canvas");
       off.width = Math.round(W * dpr);
-      off.height = Math.round(H * dpr);
+      off.height = Math.round(bandH * dpr);
       const c = off.getContext("2d");
       if (c) {
-        c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        c.setTransform(dpr, 0, 0, dpr, 0, -bandTop * dpr);
         c.imageSmoothingEnabled = false;
-        const cellW = W / cols;
-        const cellH = H / (TOTAL_CELLS / cols);
-        const { game: g } = stateRef.current;
-        g.cells.forEach((room, cell) => {
+        g.cells.slice(bandFirst, bandLast).forEach((room, offset) => {
+          const cell = bandFirst + offset;
           const x = (cell % cols) * cellW;
           const y = Math.floor(cell / cols) * cellH;
           // Fondo completo de sala (imagen pixel art por tipo);
@@ -266,22 +294,22 @@ export function Shelter({
         // Costuras de roca oscuras entre celdas (nada de bordes cian):
         // la pared se lee continua, con sombra y un filo tenue.
         c.fillStyle = "rgba(11,8,32,0.55)";
-        for (let i = 1; i < cols; i++) c.fillRect(i * cellW - 1, 0, 2, H);
-        for (let i = 1; i < TOTAL_CELLS / cols; i++) c.fillRect(0, i * cellH - 1, W, 2);
+        for (let i = 1; i < cols; i++) c.fillRect(i * cellW - 1, bandTop, 2, bandH);
+        for (let i = Math.floor(bandTop / cellH); i < Math.ceil((bandTop + bandH) / cellH); i++) c.fillRect(0, i * cellH - 1, W, 2);
         c.fillStyle = "rgba(168,184,232,0.10)";
-        for (let i = 1; i < cols; i++) c.fillRect(i * cellW + 1, 0, 1, H);
-        for (let i = 1; i < TOTAL_CELLS / cols; i++) c.fillRect(0, i * cellH + 1, W, 1);
+        for (let i = 1; i < cols; i++) c.fillRect(i * cellW + 1, bandTop, 1, bandH);
+        for (let i = Math.floor(bandTop / cellH); i < Math.ceil((bandTop + bandH) / cellH); i++) c.fillRect(0, i * cellH + 1, W, 1);
         // Pozo de escalera a la derecha: por ahí suben y bajan los orcos.
         const shaftX = W - 15;
         c.globalAlpha = 0.85;
         c.fillStyle = "#141033";
-        c.fillRect(shaftX - 3, 0, 18, H);
+        c.fillRect(shaftX - 3, bandTop, 18, bandH);
         c.globalAlpha = 1;
         c.fillStyle = "#7a4a20";
-        c.fillRect(shaftX, 0, 3, H);
-        c.fillRect(shaftX + 9, 0, 3, H);
+        c.fillRect(shaftX, bandTop, 3, bandH);
+        c.fillRect(shaftX + 9, bandTop, 3, bandH);
         c.fillStyle = "#c08a44";
-        for (let y = 6; y < H; y += 14) c.fillRect(shaftX, y, 12, 3);
+        for (let y = bandTop + 6; y < bandTop + bandH; y += 14) c.fillRect(shaftX, y, 12, 3);
       }
       staticRef.current = { key, canvas: off };
       return off;
@@ -294,24 +322,25 @@ export function Shelter({
       const cellH = H / (TOTAL_CELLS / cols);
       const q = qualityRef.current;
 
-      // Franja visible (con margen): el resto no se redibuja.
-      const rect = canvas.getBoundingClientRect();
-      const visTop = Math.max(0, -rect.top - 180);
-      const visBot = Math.min(H, window.innerHeight - rect.top + 180);
+      // Franja visible (con margen de una fila): el resto no se
+      // redibuja ni se itera. El canvas es pegajoso y solo mide
+      // la ventana; las coordenadas siguen siendo del tablero.
+      const viewTop = Math.max(0, Math.min(scrollRef.current, Math.max(0, H - viewH)));
+      const visTop = Math.max(0, viewTop - cellH);
+      const visBot = Math.min(H, viewTop + viewH + cellH);
       if (visBot <= visTop) return;
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, -viewTop * dpr);
       ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, viewTop, W, viewH);
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, visTop, W, visBot - visTop);
       ctx.clip();
-      const staticLayer = buildStatic();
-      ctx.drawImage(
-        staticLayer,
-        0, visTop * dpr, W * dpr, (visBot - visTop) * dpr,
-        0, visTop, W, visBot - visTop,
-      );
+      const bandTop = Math.floor(visTop / cellH) * cellH;
+      const bandH = Math.ceil((visBot - bandTop) / cellH) * cellH;
+      const staticLayer = buildStatic(bandTop, bandH);
+      ctx.drawImage(staticLayer, 0, bandTop, W, bandH);
 
       const cellXY = (cell: number) => ({
         x: (cell % cols) * cellW,
@@ -321,8 +350,11 @@ export function Shelter({
       const sx = (cell: number, sceneX: number) => cellXY(cell).x + (sceneX / 128) * cellW;
       const sy = (cell: number, sceneY: number) => cellXY(cell).y + (sceneY / 96) * cellH;
 
-      // --- Ambiente por sala: llamas, humo, cristales, efectos de oficio
-      g.cells.forEach((room, cell) => {
+      // --- Ambiente por sala: solo filas visibles.
+      const firstCell = Math.max(0, Math.floor(visTop / cellH) * cols);
+      const lastCell = Math.min(TOTAL_CELLS, Math.ceil(visBot / cellH) * cols);
+      g.cells.slice(firstCell, lastCell).forEach((room, offset) => {
+        const cell = firstCell + offset;
         const { y: cellY } = cellXY(cell);
         if (!inView(cellY)) return;
         // Presentes de verdad (llegados, incluidos caído/paciente):
@@ -683,8 +715,8 @@ export function Shelter({
             const cyc = ((t * 0.0002 + cell * 0.618) % 1 + 1) % 1; // ciclo de 5 s
             if (cyc < 0.44) { // visible ~2,2 s
               const k = cyc / 0.44;
-              const bx = sx(cell, 64);
-              const by = sy(cell, 40) - k * cellH * 0.30;
+              const bx = sx(cell, 104);
+              const by = sy(cell, 58) - k * cellH * 0.16;
               const label = `+${per5 >= 1 ? per5.toFixed(1) : per5.toFixed(2)}`;
               ctx.globalAlpha = k < 0.14 ? k / 0.14 : 1 - Math.max(0, k - 0.62) / 0.38;
               const iconSize = Math.max(14, cellW * 0.11);
@@ -708,7 +740,7 @@ export function Shelter({
         const seedX = ((i * 137.5) % 100) / 100;
         const seedY = ((i * 89.3) % 100) / 100;
         const px = seedX * W + Math.sin(t * 0.0004 + i * 1.7) * 16;
-        const py = seedY * H + Math.cos(t * 0.00031 + i * 2.3) * 12;
+        const py = visTop + seedY * (visBot - visTop) + Math.cos(t * 0.00031 + i * 2.3) * 12;
         if (py < visTop || py > visBot) continue;
         ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 0.003 + i * 2.1));
         ctx.fillStyle = i % 3 === 0 ? "#a7f070" : i % 3 === 1 ? "#ffcd75" : "#5ce1ff";
@@ -718,7 +750,8 @@ export function Shelter({
 
       // --- Sombra de contacto sobre el suelo del fondo (tras los
       // orcos): banda suave que asienta los pies sin tapar la sala.
-      g.cells.forEach((room, cell) => {
+      g.cells.slice(firstCell, lastCell).forEach((room, offset) => {
+        const cell = firstCell + offset;
         if (!room) return;
         const { x: cellX, y: cellY } = cellXY(cell);
         if (!inView(cellY)) return;
@@ -757,7 +790,9 @@ export function Shelter({
       };
 
       // Orden de pintado por profundidad: primero los del fondo.
-      const sortedOrcs = [...g.orcs].sort((a, b) => {
+      const sortedOrcs = g.orcs
+        .filter((o) => o.room !== null && o.room >= firstCell - cols && o.room < lastCell + cols)
+        .sort((a, b) => {
         const depthOf = (o: Orc) => {
           if (o.room === null) return 0;
           const idx = roomOrcs(g, o.room).findIndex((w) => w.id === o.id);
@@ -1678,7 +1713,7 @@ export function Shelter({
       // --- Primer plano (profundidad): estalactitas oscuras y cadenas
       // colgando por delante de cada fila, con balanceo lento.
       const rowCount = Math.ceil(TOTAL_CELLS / cols);
-      for (let row = 0; row < rowCount; row++) {
+      for (let row = Math.max(0, Math.floor(visTop / cellH)); row < Math.min(rowCount, Math.ceil(visBot / cellH)); row++) {
         const topY = row * cellH;
         if (!inView(topY)) continue;
         // Solo sobre celdas de roca: las salas construidas (también en
@@ -1760,12 +1795,13 @@ export function Shelter({
         ctx.globalAlpha = 1;
       }
       // Viñeta de cueva profunda sobre los bordes.
-      let vig = gradCache.get("vig");
+      const vigKey = `vig-${Math.round(viewTop / 240)}`;
+      let vig = gradCache.get(vigKey);
       if (!vig) {
-        vig = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.42, W / 2, H / 2, Math.max(W, H) * 0.72);
+        vig = ctx.createRadialGradient(W / 2, viewTop + viewH / 2, Math.min(W, viewH) * 0.42, W / 2, viewTop + viewH / 2, Math.max(W, viewH) * 0.72);
         vig.addColorStop(0, "rgba(11,8,32,0)");
         vig.addColorStop(1, "rgba(11,8,32,0.42)");
-        gradCache.set("vig", vig);
+        gradCache.set(vigKey, vig);
       }
       ctx.fillStyle = vig;
       ctx.fillRect(0, visTop, W, visBot - visTop);
@@ -1835,10 +1871,23 @@ export function Shelter({
     };
     // cellsSig entra vía buildStatic; el bucle lee el estado por refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, cols, quality, cellsSig, reducedMotion, paused, bgVersion]);
+  }, [size.w, size.h, avail.h, cols, quality, cellsSig, reducedMotion, paused, bgVersion]);
 
   return (
-    <div ref={wrapRef} className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden" style={{ WebkitOverflowScrolling: "touch", scrollBehavior: "smooth" }}>
+    <div
+      ref={wrapRef}
+      className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden"
+      style={{ WebkitOverflowScrolling: "touch" }}
+      onScroll={(e) => {
+        const top = e.currentTarget.scrollTop;
+        scrollRef.current = top;
+        // Solo re-render cuando cambia la fila: virtualizar sin
+        // pagar un render por píxel de scroll.
+        if (cellHpx && Math.abs(top - scrollTop) >= cellHpx) {
+          setScrollTop(top);
+        }
+      }}
+    >
     <div
       className="relative bg-[#141033]"
       style={{
@@ -1849,19 +1898,20 @@ export function Shelter({
     >
       <canvas
         ref={canvasRef}
-        className="pixelated pointer-events-none absolute inset-0 h-full w-full"
+        className="pixelated pointer-events-none sticky top-0 block w-full"
+        style={{ height: avail.h ? `${avail.h}px` : undefined }}
         aria-hidden
       />
       <div
-        className="relative z-10 grid h-full gap-0"
-        style={{
-          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-        }}
+        className="absolute inset-0 z-10"
         role="group"
         aria-label={t(lang, "shelterAria")}
       >
-        {game.cells.map((room, cell) => (
+        {game.cells
+          .slice(renderFirstRow * cols, (renderLastRow + 1) * cols)
+          .map((room, offset) => {
+            const cell = renderFirstRow * cols + offset;
+            return (
           <CellOverlay
             key={cell}
             cell={cell}
@@ -1877,22 +1927,28 @@ export function Shelter({
             floor={floorOfCell(cell)}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             adjacent={
-              !room &&
-              [cell - 1, cell + 1, cell - cols, cell + cols].some(
-                (n) =>
-                  n >= 0 && n < TOTAL_CELLS &&
-                  Math.abs((n % cols) - (cell % cols)) <= 1 &&
-                  game.cells[n],
-              )
+              // Adyacencia LÓGICA (7 columnas del motor), no la de
+              // pantalla: en vertical se muestran 3 columnas y la
+              // vecina visual no es la vecina excavable.
+              !room && neighborCells(cell).some((n) => game.cells[n])
             }
             lang={lang}
             onTap={onCellTap}
+            style={{
+              left: `${((cell % cols) / cols) * 100}%`,
+              top: `${Math.floor(cell / cols) * cellHpx}px`,
+              width: `${100 / cols}%`,
+              height: `${cellHpx}px`,
+            }}
           />
-        ))}
+            );
+          })}
       </div>
       {/* Botones táctiles de los orcos sobre el lienzo */}
       {game.orcs
-        .filter((orc) => orc.room !== null)
+        .filter((orc) => orc.room !== null &&
+          Math.floor(orc.room / cols) >= renderFirstRow &&
+          Math.floor(orc.room / cols) <= renderLastRow)
         .map((orc) => {
           const cell = orc.room as number;
           const workers = roomOrcs(game, cell);
@@ -1926,8 +1982,9 @@ export function Shelter({
 
 const CellOverlay = memo(function CellOverlay({
   cell, cols, roomType, level, workers, block, ruined, powered,
-  incidentType, adjacent, candidates, lang, onTap, digPct,
+  incidentType, adjacent, candidates, lang, onTap, digPct, style,
 }: {
+  style: CSSProperties;
   cell: number;
   candidates: number;
   lang: Lang;
@@ -1953,7 +2010,7 @@ const CellOverlay = memo(function CellOverlay({
     // celda solo insinúa un contorno pulsante y un velo semitrans-
     // parente al pasar el dedo/ratón por encima.
     return (
-      <div className="cell-box relative h-full">
+      <div className="cell-box absolute" style={style}>
         <button
           type="button"
           onClick={() => onTap(cell)}
@@ -1983,7 +2040,7 @@ const CellOverlay = memo(function CellOverlay({
   const noPower = !powered && def.energy > 0 && workers > 0;
 
   return (
-    <div className="cell-box relative h-full">
+    <div className="cell-box absolute" style={style}>
       <button
         type="button"
         onClick={() => onTap(cell)}
@@ -2019,7 +2076,7 @@ const CellOverlay = memo(function CellOverlay({
         </span>
       )}
       {!ruined && workers === 0 && roomType !== "almacen" && (
-        <span className="iron-badge font-pixel cell-badge pointer-events-none absolute bottom-[16%] left-1 px-1.5 py-0.5 text-[#ffcd75]">
+        <span className="iron-badge font-pixel cell-badge pointer-events-none absolute left-1 top-7 px-1.5 py-0.5 text-[#ffcd75]">
           {t(lang, "noOrcsBadge")}
         </span>
       )}

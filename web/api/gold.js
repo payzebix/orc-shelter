@@ -620,29 +620,26 @@ function rateLimited(key, max, nowMs = Date.now()) {
     (at) => nowMs - at < RATE_WINDOW_MS,
   );
   if (bucket.length >= max) {
+    rateBuckets.delete(key);
     rateBuckets.set(key, bucket);
     return true;
   }
-  // Tope duro de buckets (v0.220): con el mapa lleno, una
-  // clave nueva se rechaza en vez de crecer sin fin ni
-  // escanear todo el mapa en cada petición (DoS cuadrático).
-  // La limpieza es amortizada: como mucho 64 entradas por
-  // llamada, desde la más antigua (orden de inserción).
-  if (!existing && rateBuckets.size >= RATE_MAX_BUCKETS) {
-    let scanned = 0;
-    for (const [k, v] of rateBuckets) {
-      if (scanned++ >= 64) break;
-      if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS)
-        rateBuckets.delete(k);
+  // Expulsión LRU (v0.255): con el mapa lleno se expulsan
+  // las claves más antiguas en vez de denegar para siempre a
+  // clientes nuevos cuando 5000 claves se acumulan.
+  if (!existing) {
+    while (rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest === undefined) break;
+      rateBuckets.delete(oldest);
     }
-    if (rateBuckets.size >= RATE_MAX_BUCKETS) return true;
   }
   bucket.push(nowMs);
-  // Reinsertar mueve la clave al final (LRU aproximado).
   rateBuckets.delete(key);
   rateBuckets.set(key, bucket);
   return false;
 }
+
 function clientIp(req) {
   // Cabeceras que pone la plataforma (Vercel sobrescribe
   // x-forwarded-for y añade x-vercel-forwarded-for/x-real-ip):
@@ -734,31 +731,51 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
 // el emitido. La primera presentación lo marca visto; las
 // siguientes reutilizan la sesión hasta caducar/revocar.
 const SESSION_CHALLENGE_TTL_MS = 10 * 60_000;
+function sessionChallengeSecret() {
+  const raw = process.env.GHORZUN_SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.BLOB_READ_WRITE_TOKEN || "";
+  if (!raw) return null;
+  return crypto.createHash("sha256")
+    .update(`ghorzun-session-challenge:${raw}`).digest();
+}
+function statelessChallengeNonce(address, issuedAt, expiresAt) {
+  const secret = sessionChallengeSecret();
+  if (!secret) return null;
+  return crypto.createHmac("sha256", secret)
+    .update(`${lower(address)}|${issuedAt}|${expiresAt}`)
+    .digest("hex").slice(0, 32);
+}
 function issueSessionChallengeDb(db, address, nowMs = Date.now()) {
+  const issuedAt = nowMs;
+  const expiresAt = issuedAt + SESSION_MAX_TTL_MS;
+  const stateless = statelessChallengeNonce(address, issuedAt, expiresAt);
+  if (stateless) return { nonce: stateless, issuedAt, expiresAt };
   db.sessionChallenges =
     db.sessionChallenges && typeof db.sessionChallenges === "object"
       ? db.sessionChallenges : {};
   for (const [k, v] of Object.entries(db.sessionChallenges)) {
-    if (!v || (v.expiresAt || 0) <= nowMs) delete db.sessionChallenges[k];
+    if (!v || (v.expiresAt || 0) <= nowMs ||
+        (!v.seenAt && (v.signBy || 0) <= nowMs))
+      delete db.sessionChallenges[k];
   }
-  // Tope de challenges vivos: pedirlos sin firmar no infla
-  // el Blob sin fin.
-  if (Object.keys(db.sessionChallenges).length >= 5000)
+  const mine = Object.values(db.sessionChallenges)
+    .filter((v) => v && v.userId === lower(address) && !v.seenAt);
+  if (mine.length >= 3 ||
+      Object.keys(db.sessionChallenges).length >= 2000)
     throw new Error("rate_limited: demasiados challenges, espera un minuto");
   const nonce = crypto.randomBytes(16).toString("hex");
-  const issuedAt = nowMs;
-  const expiresAt = issuedAt + SESSION_MAX_TTL_MS;
   db.sessionChallenges[sessionNonceHash(nonce, address)] = {
     userId: lower(address), issuedAt, expiresAt,
     signBy: nowMs + SESSION_CHALLENGE_TTL_MS, seenAt: null,
   };
   return { nonce, issuedAt, expiresAt };
 }
-
-/** Comprueba el challenge de una sesión presentada. Muta db
- *  solo en la primera presentación (seenAt); devuelve
- *  "ok" | "seen" | null (inválido). */
-function checkSessionChallengeDb(db, session, nowMs = Date.now()) {
+function peekSessionChallengeDb(db, session, nowMs = Date.now()) {
+  const expected = statelessChallengeNonce(
+    session.userId, session.issuedAt, session.expiresAt,
+  );
+  if (expected && expected === session.nonce) return "stateless";
   const challenges =
     db.sessionChallenges && typeof db.sessionChallenges === "object"
       ? db.sessionChallenges : {};
@@ -768,8 +785,16 @@ function checkSessionChallengeDb(db, session, nowMs = Date.now()) {
       rec.expiresAt !== session.expiresAt) return null;
   if (rec.seenAt) return "seen";
   if (nowMs > (rec.signBy || 0)) return null;
-  rec.seenAt = nowMs;
   return "ok";
+}
+function checkSessionChallengeDb(db, session, nowMs = Date.now()) {
+  const state = peekSessionChallengeDb(db, session, nowMs);
+  if (state === "ok") {
+    const rec = db.sessionChallenges[
+      sessionNonceHash(session.nonce, session.userId)];
+    if (rec) rec.seenAt = nowMs;
+  }
+  return state;
 }
 
 // ------------------------------------------------------------------
@@ -979,7 +1004,7 @@ const SESSION_DOMAINS = new Set([
  *  servidor (SESSION_DOMAINS); Origin/Referer no cuentan.
  *  Devuelve
  *  { userId, domain, nonce, issuedAt, expiresAt }. */
-function verifyWalletToken(token, req) {
+function parseWalletToken(token, req) {
   if (!token || typeof token !== "string" || token.length > 8192)
     throw new Error("no_token");
   let payload;
@@ -1015,6 +1040,11 @@ function verifyWalletToken(token, req) {
   if (expiresAt <= now) throw new Error("expired");
   if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
     throw new Error("bad_token");
+  return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
+}
+function verifyParsedWalletToken(session) {
+  const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
+    session;
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -1035,6 +1065,9 @@ function verifyWalletToken(token, req) {
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
   return { userId: address, domain, nonce, issuedAt, expiresAt };
+}
+function verifyWalletToken(token, req) {
+  return verifyParsedWalletToken(parseWalletToken(token, req));
 }
 
 
@@ -2467,12 +2500,59 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
       ledger.initial = round2(
         (ledger.initial || 0) + (legacyLedger.initial || 0),
       );
+      // Fusión completa de economía (v0.255): obligaciones y
+      // derechos legacy no se pierden al migrar a un ledger
+      // existente (pending burn, entitlements, inventario...).
+      const eco = ensureEconomy(ledger);
+      const legacyEco = ensureEconomy(legacyLedger);
+      const sumFields = [
+        "pendingBurnItem", "pendingBurnUpgrade", "pendingSmelteryMint",
+        "smelteryMintedOnChain", "burnedOnChain", "earnedEntitlement",
+        "earnedMinted", "nettedBurn", "soldOnChain",
+        "legacyBurnedVerified", "startCredit", "migrationMinted",
+        "migrationReducedTotal", "consumptionDebited",
+        "bankPurchasedGold", "v4PurchasedGold", "v5PurchasedGold",
+        "v6PurchasedGold", "v7PurchasedGold", "tradeEarnedTotal",
+        "intentCoverageApplied",
+      ];
+      for (const f of sumFields)
+        eco[f] = round2((eco[f] || 0) + (legacyEco[f] || 0));
+      if (typeof legacyEco.migrationEntitlement === "number")
+        eco.migrationEntitlement = round2(Math.min(MIGRATION_CAP,
+          (typeof eco.migrationEntitlement === "number"
+            ? eco.migrationEntitlement : 0) +
+          legacyEco.migrationEntitlement));
+      for (const f of ["smelteryVerified", "smelteryBuildPaid"])
+        eco[f] = eco[f] === true || legacyEco[f] === true;
+      for (const mapName of ["tradeInventory", "tradeEquipped"]) {
+        eco[mapName] = eco[mapName] && typeof eco[mapName] === "object"
+          ? eco[mapName] : {};
+        for (const [item, qty] of Object.entries(legacyEco[mapName] || {}))
+          eco[mapName][item] = (eco[mapName][item] || 0) + (Number(qty) || 0);
+      }
+      eco.tradeEscrows = { ...(legacyEco.tradeEscrows || {}),
+        ...(eco.tradeEscrows || {}) };
+      eco.tradeConsumeLog = [
+        ...(Array.isArray(eco.tradeConsumeLog) ? eco.tradeConsumeLog : []),
+        ...(Array.isArray(legacyEco.tradeConsumeLog)
+          ? legacyEco.tradeConsumeLog : []),
+      ].slice(-100);
+      ledger.earnAllowance = Math.max(
+        ledger.earnAllowance || 0, legacyLedger.earnAllowance || 0);
+      ledger.ironAllowance = Math.max(
+        ledger.ironAllowance || 0, legacyLedger.ironAllowance || 0);
     } else {
       db.balances[userId] = legacyLedger;
     }
     delete db.balances[legacyUserId];
   }
   for (const purchase of legacyPurchases) purchase.userId = userId;
+  for (const intent of Object.values(db.burnIntents || {})) {
+    if (intent && intent.userId === legacyUserId) intent.userId = userId;
+  }
+  for (const tx of Object.values(db.economyTxs || {})) {
+    if (tx && tx.userId === legacyUserId) tx.userId = userId;
+  }
   for (const key of Object.keys(db.intents)) {
     if (key.startsWith(legacyUserId + ":")) {
       db.intents[userId + key.slice(legacyUserId.length)] = db.intents[key];
@@ -2790,8 +2870,13 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     typeof db.globalCaps.earnedNewByDay === "object"
       ? db.globalCaps.earnedNewByDay : {};
   const earnedNewToday = db.globalCaps.earnedNewByDay[earnDayKey] || 0;
+  if (eco.earnedDayKey !== earnDayKey) {
+    eco.earnedDayKey = earnDayKey;
+    eco.earnedCreditedToday = 0;
+  }
   const creditedEarned = round2(Math.min(
     pendingEarned,
+    Math.max(0, 15 - (eco.earnedCreditedToday || 0)),
     Math.max(0, ledger.earnAllowance || 0),
     Math.max(0, EARN_GLOBAL_DAILY_CAP - earnedGlobalToday),
     isNewAccount
@@ -2813,6 +2898,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       if (k < earnDayKey) delete db.globalCaps.earnedNewByDay[k];
     }
   }
+  eco.earnedCreditedToday = round2(
+    (eco.earnedCreditedToday || 0) + creditedEarned,
+  );
   ledger.earnAllowance = round2((ledger.earnAllowance || 0) - creditedEarned);
   ledger.balance = round2(ledger.balance + creditedEarned);
   ledger.totalEarned = round2((ledger.totalEarned || 0) + creditedEarned);
@@ -2849,8 +2937,8 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     fundQualified >= 1 && fundQualified <= fundWorkers &&
     fundWorkers >= 1 && fundWorkers <= 4 &&
     (fundPopulation === null ||
-      (fundPopulation >= fundWorkers && fundPopulation <= 64)) &&
-    (fundRooms === null || (fundRooms >= 1 && fundRooms <= 21)),
+      (fundPopulation >= fundWorkers && fundPopulation <= 512)) &&
+    (fundRooms === null || (fundRooms >= 1 && fundRooms <= 210)),
   );
   const dayKey = utcDayKey(nowMs);
   eco.smelteryAcceptedByDay =
@@ -2864,18 +2952,24 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // historial de Fundición. Sin eso, el snapshot autodeclarado
   // tiene coste Sybil: tope 1/día y subtope global compartido.
   if (!eco.smelteryVerified && fundValid) {
-    const grandfathered =
-      (ledger.initialAt || nowMs) < SMELTERY_GRANDFATHER_CUTOFF_MS &&
-      ((eco.smelteryMintedOnChain || 0) > 0 ||
-        (eco.pendingSmelteryMint || 0) > 0 ||
-        Boolean(eco.fundicionSnapshot));
-    const burnProven = Object.values(db.burnIntents || {}).some(
-      (i) => i && i.userId === userId &&
-        (i.status === "claimed" || i.status === "burned") &&
-        i.descriptor && i.descriptor.type === "build" &&
-        i.descriptor.roomType === "fundicion",
-    );
-    if (grandfathered || burnProven) eco.smelteryVerified = true;
+    // v0.255: snapshot autodeclarado ya no verifica. Hace
+    // falta construcción pagada (quema en cadena o cobertura
+    // consumida al reclamar) + snapshot continuo en servidor
+    // (nivel sin saltos) ; quien ya estaba verificado lo sigue.
+    const burnProven = eco.smelteryBuildPaid === true ||
+      Object.values(db.burnIntents || {}).some(
+        (i) => i && i.userId === userId && i.status === "claimed" &&
+          i.descriptor && i.descriptor.type === "build" &&
+          i.descriptor.roomType === "fundicion" &&
+          (Boolean(i.txHash) || (i.coverageConsumed || 0) > 0),
+      );
+    const prevSnap = eco.fundicionSnapshot &&
+      typeof eco.fundicionSnapshot === "object"
+      ? eco.fundicionSnapshot : null;
+    const continuous = prevSnap &&
+      Math.abs((prevSnap.level || fundLevel) - fundLevel) <= 1 &&
+      fundPlayerLevel >= (prevSnap.playerLevel || fundPlayerLevel) - 1;
+    if (burnProven && continuous) eco.smelteryVerified = true;
   }
   const smelteryVerified = eco.smelteryVerified === true;
   const dailyCap = fundValid
@@ -2990,9 +3084,25 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // El gasto se capa al reclamo real ANTES de aplicarlo
   // (v0.220): un saldo manufacturado no se gasta primero y se
   // recorta después.
+  const unmintedForCap = unmintedEntitlement(eco);
+  const earnedFlightAmt = eco.earnedCreditInFlight &&
+    typeof eco.earnedCreditInFlight.amount === "number"
+    ? eco.earnedCreditInFlight.amount : 0;
+  const migrationForCap = migrationOnChain
+    ? Math.max(0, Math.min(
+        unmintedForCap.migration,
+        migrationOnChain.entitlement - migrationOnChain.claimed +
+          Math.max(0, (eco.legacyBurnedVerified || 0) -
+            (eco.migrationReducedTotal || 0) -
+            (eco.migrationMinted || 0)),
+      ))
+    : unmintedForCap.migration;
   const claimCapBeforeSpent = ggoldBalance !== null || bankBalance !== null
     ? Math.max(0, (bankBalance || 0) + (ggoldBalance || 0) +
-        unmintedEntitlement(eco).total +
+        Math.max(0, unmintedForCap.earned - earnedFlightAmt) +
+        unmintedForCap.smeltery + unmintedForCap.bankMigration +
+        migrationForCap -
+        reservedBurnCoverage(db, userId) +
         Math.max(0, eco.startCredit || 0) +
         Math.min(
           legacyGgoldBalance || 0,
@@ -3056,13 +3166,31 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         migrationOnChain.claimed,
       ),
     ));
-    const backed = Math.max(
-      typeof eco.migrationEntitlement === "number"
-        ? eco.migrationEntitlement : 0,
+    // Sin resurrección (v0.255): el derecho es lo respaldado
+    // en cadena o por quema legacy verificada, MENOS todo lo
+    // ya reducido (neteado, cobertura consumida, baja legacy
+    // y reducciones del operator observadas en cadena). El
+    // entitlement anterior obsoleto ya no manda.
+    const prevOnChainEnt = typeof eco.migrationOnChainEntitlementPrev ===
+      "number" ? eco.migrationOnChainEntitlementPrev : null;
+    if (prevOnChainEnt !== null &&
+        migrationOnChain.entitlement < prevOnChainEnt - 0.001)
+      eco.migrationReducedTotal = round2(
+        (eco.migrationReducedTotal || 0) +
+          (prevOnChainEnt - migrationOnChain.entitlement),
+      );
+    eco.migrationOnChainEntitlementPrev = migrationOnChain.entitlement;
+    const grossBacked = Math.max(
       migrationOnChain.entitlement,
       eco.legacyBurnedVerified || 0,
     );
-    eco.migrationEntitlement = round2(Math.min(MIGRATION_CAP, backed));
+    eco.migrationEntitlement = round2(Math.min(
+      MIGRATION_CAP,
+      Math.max(
+        eco.migrationMinted || 0,
+        grossBacked - (eco.migrationReducedTotal || 0),
+      ),
+    ));
     eco.reconciledV183 = true;
     eco.reconciledV184 = true;
     eco.reconciledV208 = true;
@@ -3073,7 +3201,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     // Sin lectura on-chain no nace derecho: solo lo quemado
     // del legacy ya verificado. Fail closed.
     eco.migrationEntitlement = round2(Math.min(
-      MIGRATION_CAP, eco.legacyBurnedVerified || 0,
+      MIGRATION_CAP,
+      Math.max(0, (eco.legacyBurnedVerified || 0) -
+        (eco.migrationReducedTotal || 0)),
     ));
   }
   // Baja del saldo legacy debita el derecho no minteado
@@ -3112,6 +3242,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         eco.migrationEntitlement - debit,
       ));
       eco.legacyDropDebited = round2((eco.legacyDropDebited || 0) + debit);
+      eco.migrationReducedTotal = round2(
+        (eco.migrationReducedTotal || 0) + debit,
+      );
     }
   }
   if (legacyGgoldBalance !== null)
@@ -3139,6 +3272,27 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   {
     let burnLeft =
       (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0);
+    // Cobertura ya consumida al reclamar intenciones
+    // (v0.255): limpia la quema pendiente reportada sin
+    // volver a netear el mismo derecho.
+    const consumedAvail = Math.max(0,
+      (eco.intentCoverageConsumed || 0) -
+        (eco.intentCoverageApplied || 0));
+    const clearedByIntent = round2(Math.min(burnLeft, consumedAvail));
+    if (clearedByIntent > 0) {
+      eco.intentCoverageApplied = round2(
+        (eco.intentCoverageApplied || 0) + clearedByIntent,
+      );
+      let clear = clearedByIntent;
+      const ci = Math.min(clear, eco.pendingBurnItem || 0);
+      eco.pendingBurnItem = round2((eco.pendingBurnItem || 0) - ci);
+      clear = round2(clear - ci);
+      eco.pendingBurnUpgrade = round2(
+        Math.max(0, (eco.pendingBurnUpgrade || 0) - clear),
+      );
+      burnLeft = round2(burnLeft - clearedByIntent);
+      netted = round2(netted + clearedByIntent);
+    }
     const unminted = unmintedEntitlement(eco);
     const onChainUnclaimed = migrationOnChain
       ? Math.max(
@@ -3148,12 +3302,27 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     const nettableMigration = migrationOnChain
       ? Math.max(0, unminted.migration - onChainUnclaimed)
       : 0;
-    netted = round2(Math.min(
-      burnLeft,
-      unminted.earned + (eco.pendingSmelteryMint || 0) + nettableMigration,
+    const earnedFlight = eco.earnedCreditInFlight &&
+      typeof eco.earnedCreditInFlight.amount === "number"
+      ? eco.earnedCreditInFlight.amount : 0;
+    const earnedNettable = Math.max(0, unminted.earned - earnedFlight);
+    const consumptionFlightTotal = ["upkeep", "steal"].reduce(
+      (sum, k) => sum + (eco.consumptionInFlight &&
+        eco.consumptionInFlight[k] &&
+        typeof eco.consumptionInFlight[k].amount === "number"
+        ? eco.consumptionInFlight[k].amount : 0), 0,
+    );
+    // Reservas de intenciones vivas y vuelos en curso no se
+    // netean (v0.255): ese derecho ya está comprometido.
+    const nettableTotal = Math.max(0,
+      earnedNettable + (eco.pendingSmelteryMint || 0) +
+        nettableMigration - reservedBurnCoverage(db, userId));
+    const nettedNow = round2(Math.min(
+      Math.max(0, burnLeft - consumptionFlightTotal),
+      nettableTotal,
     ));
-    let toNet = netted;
-    const netEarned = Math.min(toNet, unminted.earned);
+    let toNet = nettedNow;
+    const netEarned = Math.min(toNet, earnedNettable);
     eco.earnedEntitlement = round2(
       Math.max(eco.earnedMinted || 0, (eco.earnedEntitlement || 0) - netEarned),
     );
@@ -3164,19 +3333,24 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     );
     toNet = round2(toNet - netSmeltery);
     if (toNet > 0 && typeof eco.migrationEntitlement === "number") {
+      const useMig = Math.min(toNet, nettableMigration);
       eco.migrationEntitlement = round2(Math.max(
         eco.migrationMinted || 0,
-        eco.migrationEntitlement - Math.min(toNet, nettableMigration),
+        eco.migrationEntitlement - useMig,
       ));
+      eco.migrationReducedTotal = round2(
+        (eco.migrationReducedTotal || 0) + useMig,
+      );
     }
-    let burnToClear = netted;
+    let burnToClear = nettedNow;
     const clearItem = Math.min(burnToClear, eco.pendingBurnItem || 0);
     eco.pendingBurnItem = round2((eco.pendingBurnItem || 0) - clearItem);
     burnToClear -= clearItem;
     eco.pendingBurnUpgrade = round2(
       Math.max(0, (eco.pendingBurnUpgrade || 0) - burnToClear),
     );
-    eco.nettedBurn = round2((eco.nettedBurn || 0) + netted);
+    netted = round2(netted + nettedNow);
+    eco.nettedBurn = round2((eco.nettedBurn || 0) + nettedNow);
   }
   // Invariante de fuente única (C3): con GGOLD leído, el saldo
   // nunca supera el reclamo. Mover GGOLD fuera lo recorta.
@@ -3285,7 +3459,11 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     consumptionSettled: consumptionSettledByNetting,
     consumptionCandidate,
     earnedUncredited: round2(Math.max(
-      0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0),
+      0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0) -
+        (eco.earnedCreditInFlight &&
+          typeof eco.earnedCreditInFlight.amount === "number"
+          ? eco.earnedCreditInFlight.amount : 0) -
+        reservedBurnCoverage(db, userId),
     )),
     // Tope diario del nivel validado y día UTC (v0.210): el
     // mint en cadena pasa ese tope a mintSmeltery.
@@ -3300,10 +3478,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   };
 }
 
-async function blobReadRaw() {
+async function blobReadRaw(pathname = BLOB_PATHNAME) {
   const { token, storeId } = blobAuth();
   if (!token || !storeId) throw new Error("blob_not_configured");
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${pathname}?cache=0&ts=${Date.now()}-${Math.random()}`;
   const res = await fetch(url, {
     headers: {
       authorization: `Bearer ${token}`,
@@ -3311,7 +3489,7 @@ async function blobReadRaw() {
       pragma: "no-cache",
     },
   });
-  if (res.status === 404) return { db: emptyDb(), etag: null };
+  if (res.status === 404) return { db: pathname === BLOB_PATHNAME ? emptyDb() : null, etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
   let db;
   try {
@@ -3319,7 +3497,7 @@ async function blobReadRaw() {
   } catch {
     throw new Error("blob_corrupt");
   }
-  return { db: normalizeDb(db), etag: res.headers.get("etag") };
+  return { db: pathname === BLOB_PATHNAME ? normalizeDb(db) : db, etag: res.headers.get("etag") };
 }
 
 function etagVariants(etag) {
@@ -3386,9 +3564,9 @@ function supabaseDocHeaders(cfg, extra = {}) {
     ...extra,
   };
 }
-async function supabaseDocRead(cfg) {
+async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&select=doc,version`,
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
     { headers: supabaseDocHeaders(cfg) },
   );
   if (res.status === 404 || res.status === 400) {
@@ -3441,12 +3619,16 @@ async function blobRead(opts = {}) {
       Date.now() - docCache.at < DOC_CACHE_TTL_MS)
     return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
   const cfg = supabaseConfig();
-  if (cfg && !(docProbe.ready === false &&
-      Date.now() - docProbe.at < 60_000)) {
+  if (cfg) {
+    // Fail-closed (v0.255): con Supabase configurado, un fallo
+    // NO cae al Blob viejo (split-brain que resucita estado
+    // vendido/revocado). Blob solo si Supabase no está
+    // configurado; la importación única inicial se conserva.
     try {
       const { row, missing } = await supabaseDocRead(cfg);
       if (missing) {
         docProbe = { ready: false, at: Date.now() };
+        throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
       } else {
         docProbe = { ready: true, at: Date.now() };
         if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
@@ -3463,9 +3645,8 @@ async function blobRead(opts = {}) {
         return cacheDoc(db, 1, "supabase");
       }
     } catch (error) {
-      // Supabase caído: respaldo Blob esta vez, sin perder la
-      // petición; el probe reintenta en la siguiente.
-      if (!blobAuth().token) throw error;
+      docProbe = { ready: false, at: Date.now() };
+      throw error;
     }
   }
   const raw = await blobReadRaw();
@@ -3557,28 +3738,45 @@ function userPurchases(db, userId) {
 const BURN_INTENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const BURN_KINDS = new Set(["burnItem", "burnUpgrade"]);
 
+const ROOM_TYPES = new Set([
+  "cocina", "destileria", "generador", "granja", "forja", "taller",
+  "dormitorio", "entrenamiento", "biblioteca", "enfermeria", "radio",
+  "almacen", "mina", "estar", "torre", "armeria", "invernadero",
+  "laboratorio", "tesoreria", "guarderia", "templo", "prision",
+  "ascensor", "cerveceria", "fundicion",
+]);
+const TRADEABLE_ITEMS = new Set([
+  "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
+  "colmillo_suerte", "guantes_obrero", "escudo_hueso", "tambor_guerra",
+  "hacha_guerra", "cetro_arcano", "botas_viento", "manto_jefe",
+  "pocion_salud", "pocion_mayor", "festin_tribu", "kit_reparacion",
+  "antena_imant", "caja_comida", "caja_agua",
+]);
 function sanitizeBurnDescriptor(raw) {
   if (!raw || typeof raw !== "object") return null;
   const cell = Math.floor(Number(raw.cell));
   const orcId = Math.floor(Number(raw.orcId));
   switch (raw.type) {
     case "build":
-      return Number.isInteger(cell) && cell >= 0 && cell < 21 &&
-        /^[a-z_]{3,20}$/.test(String(raw.roomType || ""))
+      return Number.isInteger(cell) && cell >= 0 && cell < 210 &&
+        ROOM_TYPES.has(String(raw.roomType || ""))
         ? { type: "build", cell, roomType: String(raw.roomType) }
         : null;
     case "upgrade": {
-      // v0.220: roomType+level para que el servidor fije el
-      // precio exacto (antes el cliente declaraba el importe).
       const level = Math.floor(Number(raw.level));
-      return Number.isInteger(cell) && cell >= 0 && cell < 21 &&
-        /^[a-z_]{3,20}$/.test(String(raw.roomType || "")) &&
+      return Number.isInteger(cell) && cell >= 0 && cell < 210 &&
+        ROOM_TYPES.has(String(raw.roomType || "")) &&
         level >= 1 && level <= 4
         ? { type: "upgrade", cell, roomType: String(raw.roomType), level }
         : null;
     }
     case "rerollCandidates":
       return { type: "rerollCandidates" };
+    case "templeBlessing":
+      return { type: "templeBlessing" };
+    case "accelerateDig":
+      return Number.isInteger(cell) && cell >= 0 && cell < 210
+        ? { type: "accelerateDig", cell } : null;
     case "reviveGold":
       return Number.isInteger(orcId) && orcId >= 0
         ? { type: "reviveGold", orcId } : null;
@@ -3595,6 +3793,18 @@ function sanitizeBurnDescriptor(raw) {
     case "rerollMissions":
       return raw.period === "daily" || raw.period === "weekly"
         ? { type: "rerollMissions", period: raw.period } : null;
+    case "trade": {
+      const price = Math.round(Number(raw.priceGold) || 0);
+      const seller = lower(raw.seller || "");
+      const listingId = String(raw.listingId || "");
+      return /^lst_[0-9a-f]{16}$/.test(listingId) &&
+        /^0x[0-9a-f]{40}$/.test(seller) &&
+        TRADEABLE_ITEMS.has(String(raw.itemId || "")) &&
+        price >= 1 && price <= 240
+        ? { type: "trade", listingId, seller,
+            itemId: String(raw.itemId), priceGold: price }
+        : null;
+    }
     default:
       return null;
   }
@@ -3625,7 +3835,9 @@ const ROOM_LEVEL5_GOLD = {
   cocina: 10, destileria: 10, generador: 12, granja: 8,
   forja: 17, taller: 15, dormitorio: 9, entrenamiento: 15,
   biblioteca: 15, enfermeria: 16, radio: 20, almacen: 7,
-  mina: 25, fundicion: 40,
+  mina: 25, estar: 11, torre: 14, armeria: 18, invernadero: 13,
+  laboratorio: 20, tesoreria: 22, guarderia: 16, templo: 17,
+  prision: 15, ascensor: 19, cerveceria: 14, fundicion: 40,
 };
 const FUNDICION_UPGRADE_GOLD = { 1: 10, 2: 15, 3: 25, 4: 40 };
 // [precio base, precio máximo posible] por ítem (crecientes
@@ -3661,12 +3873,18 @@ function burnDescriptorPriceRange(descriptor) {
         return p ? [p, p] : null;
       }
       if (descriptor.level === 4) {
-        const p = ROOM_LEVEL5_GOLD[descriptor.roomType];
-        return p ? [p, p] : null;
+        const p = Object.prototype.hasOwnProperty.call(
+          ROOM_LEVEL5_GOLD, descriptor.roomType,
+        ) ? ROOM_LEVEL5_GOLD[descriptor.roomType] : null;
+        return typeof p === "number" && Number.isFinite(p) && p > 0
+          ? [p, p] : null;
       }
       return null;
     }
     case "rerollCandidates": return [2, 2];
+    case "templeBlessing": return [5, 5];
+    case "accelerateDig": return [1, 10];
+    case "trade": return [descriptor.priceGold, descriptor.priceGold];
     case "reviveGold": return [3, 3];
     case "finishTrain": return [3, 3];
     case "rerollMissions":
@@ -3687,6 +3905,119 @@ function burnDescriptorPriceRange(descriptor) {
 const BURN_INTENT_MAX_ACTIVE_PER_WALLET = 20;
 const BURN_INTENT_MAX_TOTAL = 20000;
 
+
+/** Reserva de cobertura de intenciones vivas (issued, sin
+ *  quema requerida o ya quemadas sin reclamar): ese derecho
+ *  NO puede netearse en sync ni acreditarse por flush hasta
+ *  reclamar/cancelar la intención (v0.255, doble gasto). */
+function reservedBurnCoverage(db, userId, excludeId = null) {
+  let total = 0;
+  for (const intent of Object.values(db.burnIntents || {})) {
+    if (!intent || intent.userId !== userId || intent.id === excludeId)
+      continue;
+    if (intent.status === "issued" ||
+        intent.status === "no_burn_required" ||
+        intent.status === "burned")
+      total += Math.max(0, (intent.amount || 0) - (intent.onChainAmount || 0));
+  }
+  return round2(total);
+}
+function reservedBurnOnChain(db, userId, excludeId = null) {
+  let total = 0;
+  for (const intent of Object.values(db.burnIntents || {})) {
+    if (!intent || intent.userId !== userId || intent.id === excludeId)
+      continue;
+    if (intent.status === "issued" || intent.status === "burned")
+      total += Math.max(0, intent.onChainAmount || 0);
+  }
+  return round2(total);
+}
+/** Cobertura neteable actual del libro (sin contar lo ya
+ *  reservado por otras intenciones ni el vuelo earned). */
+function burnCoverageAvailable(db, userId, ledger, excludeId = null) {
+  const eco = ensureEconomy(ledger);
+  const unminted = unmintedEntitlement(eco);
+  const flight = eco.earnedCreditInFlight &&
+    typeof eco.earnedCreditInFlight.amount === "number"
+    ? eco.earnedCreditInFlight.amount : 0;
+  const earned = Math.max(0, unminted.earned - flight);
+  const nettableMigration = Math.max(
+    0, unminted.migration - (eco.migrationOnChainUnclaimed || 0),
+  );
+  const coverage = Math.max(0, eco.startCredit || 0) + earned +
+    Math.max(0, eco.pendingSmelteryMint || 0) + nettableMigration;
+  return {
+    eco, earned, nettableMigration,
+    available: Math.max(
+      0, coverage - reservedBurnCoverage(db, userId, excludeId),
+    ),
+  };
+}
+/** Consume el resto no quemado de una intención al reclamarla
+ *  (v0.255): startCredit, ganado sin mintear, fundición
+ *  pendiente y migración neteable bajan de verdad; reclamar
+ *  ya no entrega gratis ni deja la cobertura reutilizable.
+ *  El importe consumido se recuerda para que la sync que
+ *  reporta el gasto no netee el mismo derecho dos veces. */
+function consumeBurnIntentCoverageDb(db, userId, intent) {
+  const remainder = round2(Math.max(
+    0, (intent.amount || 0) - (intent.onChainAmount || 0),
+  ));
+  if (!(remainder > 0)) return 0;
+  if (intent.coverageConsumed) return intent.coverageConsumed;
+  const ledger = db.balances[userId];
+  if (!ledger) throw new Error("sync_required");
+  const { eco, earned, nettableMigration, available } =
+    burnCoverageAvailable(db, userId, ledger, intent.id);
+  if (remainder > available + 0.001)
+    throw new Error("burn_intent_uncovered");
+  let left = remainder;
+  const fromStart = Math.min(left, Math.max(0, eco.startCredit || 0));
+  eco.startCredit = round2((eco.startCredit || 0) - fromStart);
+  left = round2(left - fromStart);
+  const fromEarned = Math.min(left, earned);
+  if (fromEarned > 0)
+    eco.earnedEntitlement = round2(Math.max(
+      eco.earnedMinted || 0, (eco.earnedEntitlement || 0) - fromEarned,
+    ));
+  left = round2(left - fromEarned);
+  const fromSmeltery = Math.min(
+    left, Math.max(0, eco.pendingSmelteryMint || 0),
+  );
+  eco.pendingSmelteryMint = round2(
+    (eco.pendingSmelteryMint || 0) - fromSmeltery,
+  );
+  left = round2(left - fromSmeltery);
+  if (left > 0 && typeof eco.migrationEntitlement === "number") {
+    const use = Math.min(left, nettableMigration);
+    eco.migrationEntitlement = round2(Math.max(
+      eco.migrationMinted || 0, eco.migrationEntitlement - use,
+    ));
+    eco.migrationCoverageConsumed = round2(
+      (eco.migrationCoverageConsumed || 0) + use,
+    );
+    eco.migrationReducedTotal = round2(
+      (eco.migrationReducedTotal || 0) + use,
+    );
+    left = round2(left - use);
+  }
+  if (left > 0.001) throw new Error("burn_intent_uncovered");
+  eco.intentCoverageConsumed = round2(
+    (eco.intentCoverageConsumed || 0) + remainder,
+  );
+  intent.coverageConsumed = remainder;
+  return remainder;
+}
+function tradeInventoryOf(eco) {
+  eco.tradeInventory =
+    eco.tradeInventory && typeof eco.tradeInventory === "object"
+      ? eco.tradeInventory : {};
+  eco.tradeEquipped =
+    eco.tradeEquipped && typeof eco.tradeEquipped === "object"
+      ? eco.tradeEquipped : {};
+  return eco.tradeInventory;
+}
+
 function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
   const kind = String(body.kind || "");
   const amount = round2(Math.max(0, Number(body.amount) || 0));
@@ -3699,6 +4030,14 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
   const priceRange = burnDescriptorPriceRange(descriptor);
   if (!priceRange || amount < priceRange[0] - 0.001 ||
       amount > priceRange[1] + 0.001)
+    throw new Error("bad_burn_intent_price");
+  // Comercio (v0.255): el precio entero se quema en el Banco
+  // (spendGold) ligado a listing/vendedor/ítem; nada de
+  // cobertura off-chain para pagar a otro jugador.
+  if (descriptor.type === "trade" &&
+      (kind !== "burnItem" || descriptor.seller === userId ||
+       Math.abs(amount - descriptor.priceGold) > 0.001 ||
+       Math.abs(onChainAmount - descriptor.priceGold) > 0.001))
     throw new Error("bad_burn_intent_price");
   const ledger = db.balances[userId];
   if (!ledger) throw new Error("sync_required");
@@ -3713,7 +4052,14 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
     if (!intent) { delete db.burnIntents[id]; continue; }
     const expiresAt = intent.expiresAt ||
       (intent.createdAt || 0) + BURN_INTENT_TTL_MS;
-    if (intent.status === "burned") {
+    if (intent.status === "cancelled") {
+      delete db.burnIntents[id];
+    } else if (intent.status === "claimed") {
+      // Reclamada: 24 h de gracia y fuera (v0.255, el bucle
+      // crear-cancelar/reclamar no llena el almacén global).
+      if (nowMs > (intent.claimedAt || intent.createdAt || 0) + 24 * 3600_000)
+        delete db.burnIntents[id];
+    } else if (intent.status === "burned") {
       if (nowMs > expiresAt + BURN_INTENT_TTL_MS)
         delete db.burnIntents[id];
     } else if (nowMs > expiresAt) {
@@ -3723,9 +4069,11 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
   const mine = Object.values(db.burnIntents)
     .filter((i) => i && i.userId === userId);
   const active = mine.filter(
-    (i) => i.status === "issued" || i.status === "no_burn_required",
+    (i) => i.status === "issued" || i.status === "no_burn_required" ||
+      i.status === "burned",
   );
-  if (active.length >= BURN_INTENT_MAX_ACTIVE_PER_WALLET)
+  if (active.length >= BURN_INTENT_MAX_ACTIVE_PER_WALLET ||
+      mine.length >= 100)
     throw new Error("burn_intent_limit");
   if (Object.keys(db.burnIntents).length >= BURN_INTENT_MAX_TOTAL)
     throw new Error("burn_intent_limit");
@@ -3735,28 +4083,14 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
   // + migración NO registrada en cadena), descontando lo ya
   // reservado por intenciones activas. onChainAmount=0 solo
   // entrega con cobertura completa probada.
-  const eco = ensureEconomy(ledger);
-  const unminted = unmintedEntitlement(eco);
-  const nettableMigration = Math.max(
-    0,
-    unminted.migration - (eco.migrationOnChainUnclaimed || 0),
-  );
-  const coverage =
-    Math.max(0, eco.startCredit || 0) + unminted.earned +
-    (eco.pendingSmelteryMint || 0) + nettableMigration;
-  const reserved = active.reduce(
-    (sum, i) => sum + Math.max(0, (i.amount || 0) - (i.onChainAmount || 0)),
-    0,
-  );
+  const { eco, available } = burnCoverageAvailable(db, userId, ledger);
   const remainder = round2(amount - onChainAmount);
-  if (remainder > Math.max(0, coverage - reserved) + 0.001)
+  if (remainder > available + 0.001)
     throw new Error("burn_intent_uncovered");
   // La parte on-chain sale del saldo único del Banco
   // (v0.232): no puede superar el último saldo conocido
   // menos lo reservado por intenciones activas.
-  const reservedOnChain = active.reduce(
-    (sum, i) => sum + Math.max(0, i.onChainAmount || 0), 0,
-  );
+  const reservedOnChain = reservedBurnOnChain(db, userId);
   if (typeof eco.lastBankBalance === "number" &&
       onChainAmount > Math.max(0, eco.lastBankBalance - reservedOnChain) + 0.001)
     throw new Error("burn_intent_uncovered");
@@ -3894,9 +4228,14 @@ function parseBankLogs(logs, userId) {
 }
 
 const bankBytes32Word = (id) => {
-  const clean = String(id || "").replace(/^0x/, "").toLowerCase();
-  return /^[0-9a-f]{1,64}$/.test(clean)
-    ? clean.padStart(64, "0") : "0".repeat(64);
+  const clean = String(id || "").replace(/^0x/, "").replace(/-/g, "")
+    .toLowerCase();
+  if (/^[0-9a-f]{1,64}$/.test(clean) && /[1-9a-f]/.test(clean))
+    return clean.padStart(64, "0");
+  // Nunca bytes32 cero (el Banco lo rechaza): ids no hex se
+  // derivan por hash determinista, idempotente por id.
+  return crypto.createHash("sha256").update(String(id || "ghorzun"))
+    .digest("hex");
 };
 const bankAddressWord = (address) =>
   lower(address).replace(/^0x/, "").padStart(64, "0");
@@ -3943,12 +4282,29 @@ function bankDebitConsumptionCalldata(player, amountGold, category, debitId) {
 async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   if (!operatorPrivateKey(deps)) return null;
   const allocateNonce = (chainNonce) => mutateDb((db) => {
+    db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
+      ? db.operatorAbandonedNonces.filter(
+          (n) => Number(n) >= Number(chainNonce)) : [];
+    if (db.operatorAbandonedNonces.length) {
+      db.operatorAbandonedNonces.sort((a, b) => a - b);
+      return db.operatorAbandonedNonces.shift();
+    }
     const next = Math.max(
       Number(db.operatorNextNonce) || 0, Number(chainNonce),
     );
     db.operatorNextNonce = next + 1;
     return next;
   });
+  const abandonNonce = async (nonce) => {
+    if (typeof nonce !== "number") return;
+    await mutateDb((db) => {
+      db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
+        ? db.operatorAbandonedNonces : [];
+      if (!db.operatorAbandonedNonces.includes(nonce))
+        db.operatorAbandonedNonces.push(nonce);
+      return { abandoned: nonce };
+    }).catch(() => undefined);
+  };
   let earnedCredit = null;
   let consumptionSettledExtra = 0;
   let bankBalance = syncResult.bankBalance ?? null;
@@ -3956,6 +4312,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   // --- Oro ganado -> saldo vendible del Banco ---
   const earnedWanted = Math.max(0, syncResult.earnedUncredited || 0);
   if (earnedWanted >= 1) {
+    let earnedFlight = null;
     try {
       const latest = await rpc("eth_getBlockByNumber", ["latest", false], deps);
       const blockTs = latest && latest.timestamp
@@ -3984,7 +4341,8 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           if (eco.earnedCreditInFlight && eco.earnedCreditInFlight.rawTx)
             return { ...eco.earnedCreditInFlight };
           const uncredited = round2(Math.max(
-            0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0),
+            0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0) -
+              reservedBurnCoverage(db, userId),
           ));
           const reserved = round2(Math.min(amount, uncredited));
           if (reserved < 1) return null;
@@ -3994,6 +4352,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           };
           return { ...eco.earnedCreditInFlight };
         });
+        earnedFlight = flight;
         if (flight) {
           if (!flight.rawTx) {
             const prepared = await prepareBankOperatorTx({
@@ -4001,6 +4360,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
               allocateNonce,
             }, deps);
             flight = { ...flight, ...prepared };
+            earnedFlight = flight;
             await mutateDb((db) => {
               const eco = ensureEconomy(db.balances[userId]);
               if (eco.earnedCreditInFlight &&
@@ -4021,6 +4381,14 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
                 (eco.earnedMinted || 0) + flight.amount,
               );
               eco.earnedCreditInFlight = null;
+              db.economyTxs = db.economyTxs &&
+                typeof db.economyTxs === "object" ? db.economyTxs : {};
+              if (flight.txHash && !db.economyTxs[lower(flight.txHash)])
+                db.economyTxs[lower(flight.txHash)] = {
+                  userId, kind: "earnedMint", amount: flight.amount,
+                  at: Date.now(),
+                  events: [{ kind: "earnedMint", amount: flight.amount }],
+                };
             }
             return { finalized: true };
           });
@@ -4029,9 +4397,30 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             bankBalance = round2(bankBalance + flight.amount);
         }
       }
-    } catch {
-      // Queda sin acreditar; la próxima sync reintenta la
-      // misma tx reservada.
+    } catch (error) {
+      // Revertida en cadena (v0.255): no reintentar la misma
+      // rawTx para siempre; se libera el vuelo y la próxima
+      // sync firma una nueva. El derecho queda intacto.
+      if (error && error.sent === false && earnedFlight &&
+          earnedFlight.rawTx) {
+        await mutateDb((db) => {
+          const eco = ensureEconomy(db.balances[userId]);
+          if (eco.earnedCreditInFlight &&
+              eco.earnedCreditInFlight.id === earnedFlight.id)
+            eco.earnedCreditInFlight = null;
+          db.economyTxs = db.economyTxs &&
+            typeof db.economyTxs === "object" ? db.economyTxs : {};
+          if (earnedFlight.txHash)
+            db.economyTxs[lower(earnedFlight.txHash)] = {
+              userId, kind: "earnedMintFailed",
+              amount: earnedFlight.amount, at: Date.now(), events: [],
+            };
+          return { failed: true };
+        }).catch(() => undefined);
+      } else if (earnedFlight && !earnedFlight.rawTx &&
+          typeof earnedFlight.nonce === "number") {
+        await abandonNonce(earnedFlight.nonce);
+      }
     }
   }
 
@@ -4040,6 +4429,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   for (const [key, category] of [["upkeep", 3], ["steal", 4]]) {
     const wanted = round2(Math.max(0, candidate[key] || 0));
     if (!(wanted > 0)) continue;
+    let consumptionFlight = null;
     try {
       const latest = await rpc("eth_getBlockByNumber", ["latest", false], deps);
       const blockTs = latest && latest.timestamp
@@ -4081,6 +4471,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         };
         return { ...eco.consumptionInFlight[key] };
       });
+      consumptionFlight = flight;
       if (!flight) continue;
       if (!flight.rawTx) {
         const prepared = await prepareBankOperatorTx({
@@ -4090,6 +4481,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           allocateNonce,
         }, deps);
         flight = { ...flight, ...prepared };
+        consumptionFlight = flight;
         await mutateDb((db) => {
           const eco = ensureEconomy(db.balances[userId]);
           if (eco.consumptionInFlight &&
@@ -4125,6 +4517,14 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             eco.lastBankBalance = round2(Math.max(
               0, eco.lastBankBalance - flight.amount,
             ));
+          db.economyTxs = db.economyTxs &&
+            typeof db.economyTxs === "object" ? db.economyTxs : {};
+          if (flight.txHash && !db.economyTxs[lower(flight.txHash)])
+            db.economyTxs[lower(flight.txHash)] = {
+              userId, kind: "consumption", amount: flight.amount,
+              at: Date.now(),
+              events: [{ kind: "consumption", amount: flight.amount }],
+            };
         }
         return { finalized: true };
       });
@@ -4133,9 +4533,28 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
       );
       if (bankBalance !== null)
         bankBalance = round2(Math.max(0, bankBalance - flight.amount));
-    } catch {
-      // Queda pendiente; la próxima sync reintenta la misma
-      // tx reservada sin debitar dos veces.
+    } catch (error) {
+      if (error && error.sent === false && consumptionFlight &&
+          consumptionFlight.rawTx) {
+        await mutateDb((db) => {
+          const eco = ensureEconomy(db.balances[userId]);
+          if (eco.consumptionInFlight &&
+              eco.consumptionInFlight[key] &&
+              eco.consumptionInFlight[key].id === consumptionFlight.id)
+            eco.consumptionInFlight[key] = null;
+          db.economyTxs = db.economyTxs &&
+            typeof db.economyTxs === "object" ? db.economyTxs : {};
+          if (consumptionFlight.txHash)
+            db.economyTxs[lower(consumptionFlight.txHash)] = {
+              userId, kind: "consumptionFailed",
+              amount: consumptionFlight.amount, at: Date.now(), events: [],
+            };
+          return { failed: true };
+        }).catch(() => undefined);
+      } else if (consumptionFlight && !consumptionFlight.rawTx &&
+          typeof consumptionFlight.nonce === "number") {
+        await abandonNonce(consumptionFlight.nonce);
+      }
     }
   }
 
@@ -4151,6 +4570,25 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   };
 }
 
+async function legacyMigrationBoundElsewhere(legacyUserId, userId) {
+  // Gold y referrals migran a la MISMA wallet (v0.255): si
+  // referrals ya ligó el legacy a otra wallet, gold no migra.
+  const cfg = supabaseConfig();
+  try {
+    let doc = null;
+    if (cfg) {
+      const { row, missing } = await supabaseDocRead(cfg, "referrals");
+      if (missing) return true;
+      doc = row ? row.doc : null;
+    } else {
+      doc = (await blobReadRaw("ghorzun/referrals.json")).db;
+    }
+    const bound = doc?.migrated?.[legacyUserId];
+    return Boolean(bound && bound !== userId);
+  } catch {
+    return Boolean(cfg);
+  }
+}
 async function handleAction(userId, body, session = null, deps = {}) {
   // Migración de la cuenta anterior reclamada (v0.146): se
   // aplica antes de cualquier acción para que historial,
@@ -4160,7 +4598,8 @@ async function handleAction(userId, body, session = null, deps = {}) {
   if (
     legacyUserId &&
     legacyUserId !== userId &&
-    (await verifyLegacyProof(legacyUserId, String(body.legacyProof || "")))
+    (await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))) &&
+    !(await legacyMigrationBoundElsewhere(legacyUserId, userId))
   ) {
     legacyMigrated = await mutateDb((db) => {
       const done = migrateLegacyDb(
@@ -4183,6 +4622,7 @@ async function handleAction(userId, body, session = null, deps = {}) {
 const GOLD_ACTIONS = new Set([
   "revokeSession", "burnIntent", "burnIntentStatus", "burnIntents",
   "claimBurnIntent", "cancelBurnIntent", "history", "intent",
+  "inventoryConsume", "inventoryRelease", "tradeInventory",
   "syncBalance", "confirmApplied", "verify", "verifyEconomyTx",
   "bankStatus", "verifyBankTx",
 ]);
@@ -4269,23 +4709,97 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           if (intent.status === "no_burn_required" &&
               intent.expiresAt && now > intent.expiresAt)
             throw new Error("burn_intent_expired");
+          // Consumir cobertura ANTES de entregar (v0.255).
+          consumeBurnIntentCoverageDb(db, userId, intent);
           intent.status = "claimed";
           intent.claimedAt = now;
-          // Construir la Fundición pagando su quema verifica
-          // la sala para el coste Sybil (v0.220).
-          if (intent.descriptor && intent.descriptor.type === "build" &&
-              intent.descriptor.roomType === "fundicion" &&
-              db.balances[userId]) {
-            ensureEconomy(db.balances[userId]).smelteryVerified = true;
+          const ledger = db.balances[userId];
+          if (ledger && intent.descriptor) {
+            const eco = ensureEconomy(ledger);
+            // Fundición pagada (quema en cadena o cobertura
+            // consumida): marca de pago; la verificación de
+            // sala la hace la sync con snapshot continuo.
+            if (intent.descriptor.type === "build" &&
+                intent.descriptor.roomType === "fundicion" &&
+                ((intent.onChainAmount || 0) > 0 && intent.txHash ||
+                 (intent.coverageConsumed || 0) > 0 ||
+                 Math.abs((intent.amount || 0) -
+                   (intent.onChainAmount || 0)) < 0.001 && intent.txHash))
+              eco.smelteryBuildPaid = true;
+            // Procedencia comerciable (v0.255): comprar en la
+            // tienda con intención reclamada acredita el
+            // inventario servidor que escrow el comercio.
+            if (intent.descriptor.type === "buyItem" &&
+                TRADEABLE_ITEMS.has(intent.descriptor.itemId)) {
+              const inv = tradeInventoryOf(eco);
+              inv[intent.descriptor.itemId] =
+                (inv[intent.descriptor.itemId] || 0) +
+                Math.max(1, Math.min(5, intent.descriptor.qty || 1));
+            }
           }
         } else if (intent.status !== "claimed") {
           throw new Error("burn_intent_not_burned");
         }
       } else if (intent.status === "issued" ||
           intent.status === "no_burn_required") {
-        intent.status = "cancelled";
+        // Cancelar borra (v0.255): sin tombstones de 7 días
+        // que llenen el almacén global en bucle.
+        delete db.burnIntents[intent.id];
+        return { intent: { ...publicBurnIntent(intent),
+          status: "cancelled" }, ...clockFields(now) };
       }
       return { intent: publicBurnIntent(intent), ...clockFields(now) };
+    });
+  }
+  if (action === "tradeInventory") {
+    const { db } = await blobRead({ cached: true });
+    const eco = db.balances[userId]
+      ? ensureEconomy(db.balances[userId]) : {};
+    return { inventory: eco.tradeInventory || {},
+      equipped: eco.tradeEquipped || {}, ...clockFields(Date.now()) };
+  }
+  if (action === "inventoryConsume" || action === "inventoryRelease") {
+    const itemId = String(body.itemId || "");
+    if (!TRADEABLE_ITEMS.has(itemId)) throw new Error("bad_item");
+    return mutateDb((db) => {
+      const ledger = db.balances[userId];
+      if (!ledger) return { consumed: false, legacy: true };
+      const eco = ensureEconomy(ledger);
+      const inv = tradeInventoryOf(eco);
+      eco.tradeConsumeLog = Array.isArray(eco.tradeConsumeLog)
+        ? eco.tradeConsumeLog.slice(-100) : [];
+      if (action === "inventoryConsume") {
+        if (!((inv[itemId] || 0) > 0))
+          return { consumed: false, legacy: true };
+        inv[itemId] -= 1;
+        const consumeId = crypto.randomUUID();
+        eco.tradeConsumeLog.push({
+          id: consumeId, itemId, at: Date.now(),
+          equip: body.equip === true, refunded: false,
+        });
+        if (body.equip === true)
+          eco.tradeEquipped[itemId] =
+            (eco.tradeEquipped[itemId] || 0) + 1;
+        return { consumed: true, legacy: false, consumeId };
+      }
+      // Release: desequipar (equipped -> inventory) o
+      // reembolso de un consumo reciente no aplicado.
+      if ((eco.tradeEquipped[itemId] || 0) > 0) {
+        eco.tradeEquipped[itemId] -= 1;
+        inv[itemId] = (inv[itemId] || 0) + 1;
+        return { released: true };
+      }
+      const rec = eco.tradeConsumeLog.find(
+        (r) => r && r.id === String(body.consumeId || "") &&
+          r.itemId === itemId && !r.refunded && !r.equip &&
+          Date.now() - (r.at || 0) < 10 * 60_000,
+      );
+      if (rec) {
+        rec.refunded = true;
+        inv[itemId] = (inv[itemId] || 0) + 1;
+        return { released: true };
+      }
+      return { released: false, legacy: true };
     });
   }
   if (action === "history") {
@@ -4535,6 +5049,13 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         player: userId, amount: claim.total,
         dailyCap: claim.dailyCap, creditId: claimId,
         allocateNonce: (chainNonce) => mutateDb((db) => {
+          db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
+            ? db.operatorAbandonedNonces.filter(
+                (n) => Number(n) >= Number(chainNonce)) : [];
+          if (db.operatorAbandonedNonces.length) {
+            db.operatorAbandonedNonces.sort((a, b) => a - b);
+            return db.operatorAbandonedNonces.shift();
+          }
           const next = Math.max(
             Number(db.operatorNextNonce) || 0, Number(chainNonce),
           );
@@ -4905,6 +5426,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const isLegacyBurnConsume =
       body.legacyBurn === true && !intentId && legacyKinds.length > 0 &&
       legacyKinds.every((k) => k === "burnItem" || k === "burnUpgrade") &&
+      blockTs !== null && blockTs < LEGACY_LOG_CUTOFF_MS &&
       Object.keys(amounts).every(
         (k) => (amounts[k] || 0) === (legacyAmounts[k] || 0),
       );
@@ -5018,9 +5540,9 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           eco.migrationEntitlement = round2(Math.min(
             MIGRATION_CAP,
             Math.max(
-              typeof eco.migrationEntitlement === "number"
-                ? eco.migrationEntitlement : 0,
-              eco.legacyBurnedVerified,
+              eco.migrationMinted || 0,
+              eco.legacyBurnedVerified -
+                (eco.migrationReducedTotal || 0),
             ),
           ));
         }
@@ -5167,8 +5689,8 @@ module.exports = async (req, res) => {
   // Global primero (v0.220): una IP nueva no crea bucket si
   // el global ya está saturado.
   if (
-    rateLimited("preauth-global", 900) ||
-    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP)
+    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
+    rateLimited("preauth-global", 5000)
   ) {
     return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
   }
@@ -5201,6 +5723,9 @@ module.exports = async (req, res) => {
     const address = lower(body.address);
     if (!/^0x[0-9a-f]{40}$/.test(address))
       return send(res, 400, { error: "bad_address" });
+    if (rateLimited(`challenge-ip:${clientIp(req)}`, 20) ||
+        rateLimited(`challenge-addr:${address}`, 10))
+      return send(res, 429, { error: "rate_limited: demasiados challenges, espera un minuto" });
     try {
       const challenge = await mutateDb((db) =>
         issueSessionChallengeDb(db, address));
@@ -5213,13 +5738,13 @@ module.exports = async (req, res) => {
   }
   const auth = String(req.headers.authorization || "");
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  let session;
+  let parsedSession;
   try {
-    session = verifyWalletToken(token, req);
+    parsedSession = parseWalletToken(token, req);
   } catch (error) {
     return send(res, 401, { error: String(error.message || "unauthorized") });
   }
-  const userId = session.userId;
+  const userId = parsedSession.userId;
   try {
     // Gate de SOLO LECTURA (v0.220, DoS): antes cada petición
     // reescribía el Blob entero, incluso las rate-limited.
@@ -5229,17 +5754,28 @@ module.exports = async (req, res) => {
     // (wallet/IP/global), acotado; el preauth ya limita la
     // inundación antes de verificar firmas.
     if (
-      rateLimited("postauth-global", 900) ||
-      rateLimited(`wallet:${userId}`, 60) ||
-      rateLimited(`postauth-ip:${clientIp(req)}`, 180)
+      rateLimited(`postauth-ip:${clientIp(req)}`, 180) ||
+      rateLimited("postauth-global", 5000)
     )
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
-    const { db: gateDb } = await blobRead({ cached: true });
-    if (body.action !== "revokeSession" && sessionRevoked(gateDb, session))
+    // Comprobaciones baratas ANTES de ECDSA (v0.255):
+    // revocación y challenge sobre el token parseado; la
+    // firma se verifica después y solo entonces se marca
+    // visto / se consume el bucket de la wallet.
+    const { db: gateDb } = await blobRead();
+    if (sessionRevoked(gateDb, parsedSession))
       return send(res, 401, { error: "session_revoked" });
-    const challengeState = checkSessionChallengeDb(gateDb, session);
+    const challengeState = peekSessionChallengeDb(gateDb, parsedSession);
     if (!challengeState)
       return send(res, 401, { error: "bad_session_challenge" });
+    let session;
+    try {
+      session = verifyParsedWalletToken(parsedSession);
+    } catch (error) {
+      return send(res, 401, { error: String(error.message || "unauthorized") });
+    }
+    if (rateLimited(`wallet:${userId}`, 60))
+      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     if (challengeState === "ok") {
       const persisted = await mutateDb((db) => {
         const state = checkSessionChallengeDb(db, session);

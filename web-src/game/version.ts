@@ -431,7 +431,23 @@
 // BD. Es normal: +0,001 => 0.245, anuncio 24 h exacto
 // «v0.245 — Carga por wallet corregida» / «Tu progreso de la
 // BD manda sobre el guardado local.»
-export const GAME_VERSION = "0.245";
+// La ronda de auditoría corregida + profundidad (2026-12-22,
+// órdenes del usuario «las salas están mal optimizadas y
+// agrega mucha más profundidad» y «Corrige críticos, altos y
+// medios» sobre la auditoría run-2): comercio con escrow
+// servidor y pago quemado ligado a listing/comprador/precio,
+// revokes SQL de migración legacy, rutas V5/V6/V7 cerradas,
+// GhorzunBankV2 corregido probado SIN desplegar, doble gasto/
+// resurrección de oro cerrados, fundición verificada, bypass
+// roomType, tesorería con cap diario, sesiones/revocación
+// unificadas, split-brain Blob fail-closed, clanes no
+// farmeables, welcome diferido y DoS acotado. Salas con
+// render virtualizado por filas y 10 pisos (210 celdas) con
+// minerales +75%/piso, enemigos +45%/piso y jefes más duros.
+// Es GRANDE: +0,01 => 0.255, anuncio 24 h exacto
+// «v0.255 — Auditoría corregida y más profundidad» /
+// «Comercio seguro, salas optimizadas y pisos más profundos.»
+export const GAME_VERSION = "0.255";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -227,7 +227,7 @@ const SESSION_DOMAINS = new Set([
  *  El dominio firmado debe estar en la allow-list del
  *  servidor; Origin/Referer no cuentan. Devuelve
  *  { userId, domain, nonce, issuedAt, expiresAt }. */
-function verifyWalletToken(token, req) {
+function parseWalletToken(token, req) {
   if (!token || typeof token !== "string" || token.length > 8192)
     throw new Error("no_token");
   let payload;
@@ -260,6 +260,11 @@ function verifyWalletToken(token, req) {
   if (expiresAt <= now) throw new Error("expired");
   if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
     throw new Error("bad_token");
+  return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
+}
+function verifyParsedWalletToken(session) {
+  const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
+    session;
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -281,6 +286,9 @@ function verifyWalletToken(token, req) {
     throw new Error("bad_signature");
   return { userId: address, domain, nonce, issuedAt, expiresAt };
 }
+function verifyWalletToken(token, req) {
+  return verifyParsedWalletToken(parseWalletToken(token, req));
+}
 
 
 // ------------------------------------------------------------------
@@ -290,7 +298,7 @@ function saveProgress(raw) {
   try {
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.cells) ||
-        ![21, 24, 63].includes(parsed.cells.length) ||
+        ![21, 24, 63, 210].includes(parsed.cells.length) ||
         !Array.isArray(parsed.orcs))
       return null;
     const rooms = parsed.cells.filter(Boolean);
@@ -376,17 +384,31 @@ async function maybeRestoreSave(wallet, storedState) {
 const RATE_WINDOW_MS = 60_000;
 const rateBuckets = new Map();
 function rateLimited(key, max, nowMs = Date.now()) {
-  const bucket = (rateBuckets.get(key) || [])
-    .filter((at) => nowMs - at < RATE_WINDOW_MS);
+  const existing = rateBuckets.get(key);
+  const bucket = (existing || []).filter(
+    (at) => nowMs - at < RATE_WINDOW_MS,
+  );
   if (bucket.length >= max) {
+    rateBuckets.delete(key);
     rateBuckets.set(key, bucket);
     return true;
   }
-  if (rateBuckets.size >= 5000 && !rateBuckets.has(key)) return true;
+  // Expulsión LRU (v0.255): con el mapa lleno se expulsan
+  // las claves más antiguas en vez de denegar para siempre a
+  // clientes nuevos cuando 5000 claves se acumulan.
+  if (!existing) {
+    while (rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest === undefined) break;
+      rateBuckets.delete(oldest);
+    }
+  }
   bucket.push(nowMs);
+  rateBuckets.delete(key);
   rateBuckets.set(key, bucket);
   return false;
 }
+
 function clientIp(req) {
   const headers = (req && req.headers) || {};
   const platform = String(
@@ -563,8 +585,6 @@ function blobSaveEntry(db, wallet) {
 // ghorzun_docs con caché de 30 s; Blob solo de respaldo).
 let goldDocCache = { db: null, at: 0 };
 async function readGoldDoc() {
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 30_000)
-    return goldDocCache.db;
   const cfg = supabaseConfig();
   if (cfg) {
     try {
@@ -572,14 +592,14 @@ async function readGoldDoc() {
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
         { headers: supabaseHeaders(cfg) },
       );
-      if (res.ok) {
-        const rows = await res.json().catch(() => []);
-        if (Array.isArray(rows) && rows.length && rows[0].doc) {
-          goldDocCache = { db: rows[0].doc, at: Date.now() };
-          return goldDocCache.db;
-        }
+      if (!res.ok) return null;
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length && rows[0].doc) {
+        goldDocCache = { db: rows[0].doc, at: Date.now() };
+        return goldDocCache.db;
       }
-    } catch { /* respaldo Blob abajo */ }
+      return null;
+    } catch { return null; }
   }
   try {
     const { db } = await blobDocRead("ghorzun/gold-purchases.json");
@@ -590,6 +610,19 @@ async function readGoldDoc() {
   } catch { /* sin registro de seguridad */ }
   return null;
 }
+function statelessChallengeOk(session) {
+  const raw = process.env.GHORZUN_SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.BLOB_READ_WRITE_TOKEN || "";
+  if (!raw) return false;
+  const secret = crypto.createHash("sha256")
+    .update(`ghorzun-session-challenge:${raw}`).digest();
+  const expected = crypto.createHmac("sha256", secret)
+    .update(`${String(session.userId).toLowerCase()}|${session.issuedAt}|${session.expiresAt}`)
+    .digest("hex").slice(0, 32);
+  return expected === session.nonce;
+}
+
 function sessionNonceHash(nonce, userId) {
   return crypto.createHash("sha256")
     .update(`${String(userId).toLowerCase()}:${String(nonce)}`)
@@ -604,6 +637,7 @@ function sessionGateOk(goldDb, session) {
   if (revoked[hash] || revoked[legacyHash]) return false;
   const epoch = Number((goldDb.sessionEpochs || {})[session.userId]) || 0;
   if (epoch > 0 && session.issuedAt <= epoch) return false;
+  if (statelessChallengeOk(session)) return true;
   const rec = (goldDb.sessionChallenges || {})[hash];
   if (!rec || rec.userId !== session.userId ||
       rec.issuedAt !== session.issuedAt ||
@@ -617,11 +651,11 @@ function sessionGateOk(goldDb, session) {
 // ------------------------------------------------------------------
 async function loadSave(wallet) {
   const cfg = supabaseConfig();
-  if (cfg && !(savesProbe.ready === false &&
-      Date.now() - savesProbe.at < 60_000)) {
+  if (cfg) {
     const { row, missing } = await supabaseSaveRow(cfg, wallet);
     if (missing) {
       savesProbe = { ready: false, at: Date.now() };
+      throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
     } else {
       savesProbe = { ready: true, at: Date.now() };
       if (row) {
@@ -630,18 +664,6 @@ async function loadSave(wallet) {
         // el respaldo Blob sin gastar cuota en cada carga:
         // si ahí hay progreso de esta wallet, gana el respaldo
         // y el próximo autoguardado lo sube a la BD.
-        const rowProgress = saveProgress(row.state);
-        if (wallet === RESTORE_244_WALLET &&
-            (!rowProgress || rowProgress.fresh)) {
-          try {
-            const { db } = await blobDocRead(BLOB_PATHNAME);
-            const entry = blobSaveEntry(db, wallet);
-            const entryProgress = entry ? saveProgress(entry.state) : null;
-            if (entry && entryProgress && !entryProgress.fresh)
-              return { state: entry.state, backend: "blob",
-                updatedAt: entry.updatedAt || null };
-          } catch { /* sin respaldo: manda la fila fresca */ }
-        }
         return { state: row.state, backend: "supabase",
           updatedAt: row.updated_at || null };
       }
@@ -668,13 +690,12 @@ async function loadSave(wallet) {
 
 async function storeSave(wallet, state, progress) {
   const cfg = supabaseConfig();
-  if (cfg && !(savesProbe.ready === false &&
-      Date.now() - savesProbe.at < 60_000)) {
+  if (cfg) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const { row, rows, missing } = await supabaseSaveRow(cfg, wallet);
       if (missing) {
         savesProbe = { ready: false, at: Date.now() };
-        break;
+        throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
       }
       savesProbe = { ready: true, at: Date.now() };
       // `row` es la mejor entre TODAS las variantes de caso:
@@ -692,7 +713,7 @@ async function storeSave(wallet, state, progress) {
         cfg, wallet, state, progress, version, row, duplicates))
         return { backend: "supabase", version };
     }
-    if (savesProbe.ready) throw new Error("save_conflict");
+    throw new Error("save_conflict");
   }
   // Respaldo Blob: documento único con CAS, solo si cambió.
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -733,8 +754,8 @@ function send(res, status, obj) {
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
-  if (rateLimited("save-preauth-global", 900) ||
-      rateLimited(`save-preauth-ip:${clientIp(req)}`, 180))
+  if (rateLimited(`save-preauth-ip:${clientIp(req)}`, 180) ||
+      rateLimited("save-preauth-global", 5000))
     return send(res, 429, { error: "rate_limited" });
   let body = req.body;
   if (typeof body === "string") {
@@ -758,17 +779,23 @@ module.exports = async (req, res) => {
     return send(res, 400, { error: "bad_action" });
   const auth = String(req.headers.authorization || "");
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  let session;
-  try { session = verifyWalletToken(token, req); }
+  let parsedSession;
+  try { parsedSession = parseWalletToken(token, req); }
   catch (error) {
     return send(res, 401, { error: String(error.message || "unauthorized") });
   }
-  const wallet = session.userId.toLowerCase();
-  if (rateLimited(`save-wallet:${wallet}`, 120))
-    return send(res, 429, { error: "rate_limited" });
+  const wallet = parsedSession.userId.toLowerCase();
   try {
-    if (!sessionGateOk(await readGoldDoc(), session))
+    if (!sessionGateOk(await readGoldDoc(), parsedSession))
       return send(res, 401, { error: "bad_session_challenge" });
+    let session;
+    try { session = verifyParsedWalletToken(parsedSession); }
+    catch (error) {
+      return send(res, 401, { error: String(error.message || "unauthorized") });
+    }
+    void session;
+    if (rateLimited(`save-wallet:${wallet}`, 120))
+      return send(res, 429, { error: "rate_limited" });
     if (body.action === "load") {
       const loaded = await loadSave(wallet);
       const restored = await maybeRestoreSave(wallet, loaded.state);
@@ -786,6 +813,8 @@ module.exports = async (req, res) => {
       return send(res, 400, { error: "bad_state" });
     const progress = saveProgress(state);
     if (!progress) return send(res, 400, { error: "bad_state" });
+    if (progress.owner !== wallet && !progress.fresh)
+      return send(res, 400, { error: "owner_mismatch" });
     if (progress.owner && progress.owner !== wallet)
       return send(res, 400, { error: "owner_mismatch" });
     // v0.244: el autoguardado de la partida borrada de la

@@ -21,7 +21,7 @@ function validSave(raw: string | null): raw is string {
         .every((v) => typeof v === "string");
     }
     return parsed.version === 1 && Array.isArray(parsed.cells) &&
-      [21, 24, 63].includes(parsed.cells.length);
+      [21, 24, 63, 210].includes(parsed.cells.length);
   } catch {
     return false;
   }
@@ -34,7 +34,7 @@ function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
       counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.cells) ||
-        ![21, 24, 63].includes(parsed.cells.length) ||
+        ![21, 24, 63, 210].includes(parsed.cells.length) ||
         !Array.isArray(parsed.orcs)) return null;
     const rooms = parsed.cells.filter(Boolean) as { level?: unknown }[];
     const roomLevelSum = rooms.reduce(
@@ -305,6 +305,7 @@ import {
   loadPendingBurnVerifies, loadPendingGoldPurchase,
   payGoldPackage, quoteSellDetailedGold, registerGoldIntent,
   savePendingBurnDelivery, savePendingBurnVerify,
+  inventoryConsume, inventoryRelease,
   sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
   type BankTransaction, type BurnDescriptor,
@@ -318,6 +319,7 @@ import {
 import { migrateWalletGoldOnChain } from "./game/gold";
 import {
   buyTradeListing, cancelTradeListing, claimClanMission, confirmSocialDeliveries,
+  reserveTradeListing,
   createClan, fetchSocialState, joinClan, leaveClan, listTradeItem,
   reportClanKills, type SocialState,
 } from "./game/social";
@@ -867,9 +869,31 @@ export function App() {
           return "";
         }
       };
+      // Tombstone de adopción (v0.255): una partida ya
+      // adoptada no resucita por unión de libros ni se copia
+      // a otra wallet en este navegador.
+      const adoptedHashes = (() => {
+        try {
+          const parsed = JSON.parse(
+            window.localStorage.getItem("ghorzun-adopted-saves-v1") ?? "[]",
+          ) as unknown;
+          return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+        } catch { return new Set<string>(); }
+      })();
+      const saveHash = (rawSave: string) => {
+        let h = 2166136261;
+        for (let i = 0; i < rawSave.length; i++) {
+          h ^= rawSave.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return String(h >>> 0);
+      };
       const candidates = Object.entries(saves)
         .filter(([key, value]) => {
           if (key === currentUserId) return false;
+          if (adoptedHashes.has(saveHash(value)) &&
+              ownerOf(value) !== currentUserId &&
+              !(claim && key === claim.userId)) return false;
           if (claim && key === claim.userId) return true;
           if (key === "__legacy__") return true;
           if (ownerOf(value) === currentUserId) return true;
@@ -892,6 +916,13 @@ export function App() {
         claimedLegacy = true;
         recovered = !!rawProgress?.fresh && !best.progress!.fresh;
         delete saves[best.key];
+        try {
+          adoptedHashes.add(saveHash(best.value));
+          window.localStorage.setItem(
+            "ghorzun-adopted-saves-v1",
+            JSON.stringify([...adoptedHashes].slice(-50)),
+          );
+        } catch { /* sin almacenamiento: la clave ya se borró */ }
       }
     }
     const now = Date.now();
@@ -1779,6 +1810,10 @@ export function App() {
               return rerollMissions(
                 state, descriptor.period, now, paidOnChain,
               );
+            case "trade":
+              // Comercio se liquida en /api/social contra la
+              // quema; aquí no se entrega nada local.
+              return { ok: false, msg: "trade" };
           }
         })();
         if (result.ok) {
@@ -3230,11 +3265,23 @@ export function App() {
                 setSheet(null);
               }}
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
-              onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
+              onEquip={(itemId) => void (async () => {
+                const orc = game.orcs.find((o) => o.id === sheet.id);
+                const item = SHOP.find((i) => i.id === itemId);
+                const previous = orc && item?.stat ? orc.equip[item.stat] : null;
+                const consumed = await inventoryConsume(itemId, true)
+                  .catch(() => ({ consumed: false, legacy: true }));
+                void consumed;
+                if (previous) void inventoryRelease(previous).catch(() => undefined);
+                update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" });
+              })()}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
               onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "reviveGold", orcId: sheet.id } })}
               onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "finishTrain", orcId: sheet.id } })}
-              onUseItem={(itemId) => update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" })}
+              onUseItem={(itemId) => void (async () => {
+                await inventoryConsume(itemId, false).catch(() => undefined);
+                update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" });
+              })()}
               onBreak={() => update((s) => {
                 const target = s.orcs.find((o) => o.id === sheet.id);
                 return target
@@ -3243,6 +3290,10 @@ export function App() {
               }, { sfx: "assign" })}
               onWake={() => update((s) => wakeOrc(s, sheet.id, Date.now()), { sfx: "assign" })}
               onBanish={() => {
+                const orc = game.orcs.find((o) => o.id === sheet.id);
+                for (const itemId of Object.values(orc?.equip ?? {})) {
+                  if (itemId) void inventoryRelease(itemId).catch(() => undefined);
+                }
                 update((s) => banishOrc(s, sheet.id, Date.now()), { sfx: "demolish" });
                 if (assigning === sheet.id) setAssigning(null);
                 setSheet(null);
@@ -3270,7 +3321,10 @@ export function App() {
                   { sfx: "buy", skipConfirm: true, descriptor: { type: "buyItem", itemId: id, qty } },
                 );
               }}
-              onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })}
+              onUse={(id) => void (async () => {
+                await inventoryConsume(id, false).catch(() => undefined);
+                update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" });
+              })()}
             />
           )}
           {sheet.kind === "oro" && (
@@ -3791,6 +3845,10 @@ function SocialSheet({
         applied.add(d.id);
         if (d.kind === "item" && d.itemId) {
           s.inventory[d.itemId] = (s.inventory[d.itemId] ?? 0) + 1;
+        } else if (d.kind === "trade_gold") {
+          // Oro de comercio ya acreditado en servidor como
+          // derecho ganado (v0.255): no sumar local o duplica;
+          // la sync del libro mayor trae el saldo.
         } else if (d.kind === "gold" && d.gold > 0) {
           addGold(s, d.gold);
         } else if (d.kind === "iron" && d.iron > 0) {
@@ -3859,8 +3917,8 @@ function SocialSheet({
         <div>
           <p className="text-lg leading-5 text-[#cdbcf5]">
             {es
-              ? "Vende ítems y equipo a otras wallets por oro. Comisión del 10% quemada en el Banco; el servidor valida que cada ítem se vende una sola vez."
-              : "Sell items and gear to other wallets for gold. 10% fee burned in the Bank; the server validates each item sells only once."}
+              ? "Vende ítems y equipo a otras wallets por oro. El ítem queda en escrow del servidor (solo ítems con procedencia verificada) y el comprador quema el precio entero en el Banco; comisión del 10% quemada."
+              : "Sell items and gear to other wallets for gold. The item is held in server escrow (verified-provenance items only) and the buyer burns the full price in the Bank; 10% fee burned."}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <label className="text-lg text-[#cdbcf5]">
@@ -3915,9 +3973,44 @@ function SocialSheet({
                   <button type="button" disabled={busy || game.resources.oro < l.priceGold}
                     aria-label={es ? `Comprar por ${l.priceGold} de oro` : `Buy for ${l.priceGold} gold`}
                     onClick={() => void run(async () => {
-                      const next = await buyTradeListing(l.id);
+                      // Comercio seguro (v0.255): reserva ->
+                      // intención ligada a listing/vendedor/
+                      // precio -> spendGold completo en el
+                      // Banco -> verificación -> buyListing
+                      // liquida contra esa quema una sola vez.
+                      const wallet = game.ownerUserId ?? "";
+                      if (!wallet) throw new Error("no_session");
+                      const reserved = await reserveTradeListing(l.id);
+                      const listing = reserved.listing;
+                      if (!listing) throw new Error("listing_gone");
+                      const bank = (await fetchBankBalance(wallet)) ?? 0;
+                      if (bank + 0.001 < listing.priceGold)
+                        throw new Error(es
+                          ? "Saldo del Banco insuficiente para pagar el precio entero."
+                          : "Bank balance is not enough to pay the full price.");
+                      const intent = await createBurnIntent({
+                        kind: "burnItem",
+                        amount: listing.priceGold,
+                        onChainAmount: listing.priceGold,
+                        descriptor: { type: "trade", listingId: listing.id,
+                          seller: listing.seller, itemId: listing.itemId,
+                          priceGold: listing.priceGold },
+                      });
+                      try {
+                        const hash = await burnGoldOnChain(
+                          "item", listing.priceGold, wallet, {
+                            category: BANK_SPEND_CATEGORY.premium,
+                            itemCount: 1, refId: intent.id,
+                          });
+                        await waitForReceipt(hash);
+                        await verifyEconomyTx(hash, { intentId: intent.id });
+                      } catch (e) {
+                        await cancelBurnIntent(intent.id);
+                        throw e;
+                      }
+                      const next = await buyTradeListing(l.id, intent.id);
                       onGame((s) => {
-                        burnGold(s, l.priceGold, "item");
+                        burnGold(s, listing.priceGold, "item", listing.priceGold);
                         return { ok: true, msg: es ? "Compra hecha: oro quemado en el Banco." : "Bought: gold burned in the Bank." };
                       });
                       return next;
@@ -8050,6 +8143,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "13:10",
+    title: { es: "v0.255 — Auditoría corregida y más profundidad", en: "v0.255 — Audit fixed and deeper floors" },
+    body: {
+      es: "Comercio seguro, salas optimizadas y pisos más profundos.",
+      en: "Safe trading, optimized rooms and deeper floors.",
+    },
+  },
   {
     date: "2026-12-22", time: "11:34",
     title: { es: "v0.245 — Carga por wallet corregida", en: "v0.245 — Wallet save loading fixed" },

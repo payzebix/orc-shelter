@@ -983,7 +983,9 @@ export type BurnDescriptor =
   | { type: "buyItem"; itemId: string; qty: number }
   | { type: "rerollMissions"; period: "daily" | "weekly" }
   | { type: "templeBlessing" }
-  | { type: "accelerateDig"; cell: number };
+  | { type: "accelerateDig"; cell: number }
+  | { type: "trade"; listingId: string; seller: string;
+      itemId: string; priceGold: number };
 
 export interface BurnIntent {
   id: string;
@@ -1044,6 +1046,34 @@ export async function claimBurnIntent(intentId: string): Promise<void> {
 
 export async function cancelBurnIntent(intentId: string): Promise<void> {
   await callGoldApi("cancelBurnIntent", { intentId }).catch(() => undefined);
+}
+
+// Inventario comerciable servidor (v0.255): procedencia
+// verificada para escrow; equipar/usar debita, desequipar
+// libera. legacy=true: ítem anterior sin procedencia.
+export async function inventoryConsume(
+  itemId: string, equip: boolean,
+): Promise<{ consumed: boolean; legacy: boolean; consumeId?: string }> {
+  const data = await callGoldApi("inventoryConsume", { itemId, equip });
+  return { consumed: data.consumed === true,
+    legacy: data.legacy === true,
+    consumeId: typeof data.consumeId === "string" ? data.consumeId : undefined };
+}
+export async function inventoryRelease(
+  itemId: string, consumeId?: string,
+): Promise<{ released: boolean; legacy?: boolean }> {
+  const data = await callGoldApi("inventoryRelease",
+    { itemId, ...(consumeId ? { consumeId } : {}) });
+  return { released: data.released === true, legacy: data.legacy === true };
+}
+export async function fetchTradeInventory(): Promise<{
+  inventory: Record<string, number>; equipped: Record<string, number>;
+}> {
+  const data = await callGoldApi("tradeInventory");
+  return {
+    inventory: (data.inventory ?? {}) as Record<string, number>,
+    equipped: (data.equipped ?? {}) as Record<string, number>,
+  };
 }
 
 // Entrega pendiente guardada localmente antes de firmar: si

@@ -952,6 +952,16 @@ global.fetch = async (url, opts = {}) => {
       }),
       /legacy_log_closed/,
     );
+    // v0.255: legacyBurn tras el corte también se cierra
+    // (antes creaba entitlement fuera de snapshot).
+    await assert.rejects(
+      handleAction(USER, {
+        action: "verifyEconomyTx", txHash: "0x" + "6a".repeat(32),
+        legacyBurn: true,
+      }),
+      /legacy_log_closed/,
+    );
+    mockBlockSec = Math.floor(LEGACY_LOG_CUTOFF_MS / 1000) - 3600;
     const legacyBurn = await handleAction(USER, {
       action: "verifyEconomyTx", txHash: "0x" + "6a".repeat(32),
       legacyBurn: true,
@@ -1104,15 +1114,16 @@ global.fetch = async (url, opts = {}) => {
     }, t + 60_000);
     assert.equal(second.acceptedSmelteryMint, 0);
     assert.equal(second.economy.migrationEntitlement, 0);
-    // A los 10 min el allowance cubre >= 1: el reclamo acepta
-    // 1,83 (tope de tiempo) y entra en saldo + cola de mint.
+    // A los 10 min el allowance cubre >= 1: sin construcción
+    // pagada verificada (v0.255) el tope no verificado es
+    // 1/día, aunque el allowance de tiempo cubra 1,83.
     const claimed = syncBalanceDb(ecoDb, USER, {
       pendingEarned: 0, pendingSpent: 0,
       pendingSmelteryMint: 8, smelteryClaim: true, snapshot: fundSnap,
     }, t + 600_000);
-    assert.equal(claimed.acceptedSmelteryMint, 1.83);
-    assert.equal(claimed.balance, 11.83);
-    assert.equal(claimed.economy.pendingSmelteryMint, 1.83);
+    assert.equal(claimed.acceptedSmelteryMint, 1);
+    assert.equal(claimed.balance, 11);
+    assert.equal(claimed.economy.pendingSmelteryMint, 1);
     // Sin requisitos (sin sala/nivel/orcos) acepta 0 (A4).
     const noReq = syncBalanceDb(ecoDb, OTHER, {
       pendingSmelteryMint: 12, smelteryClaim: true, snapshot: {},
@@ -1130,7 +1141,7 @@ global.fetch = async (url, opts = {}) => {
       pendingBurnItem: 15, pendingBurnUpgrade: 0, snapshot: fundSnap,
     }, t + 660_000);
     assert.equal(spend.balance, 0);
-    assert.equal(spend.nettedBurn, 1.83);
+    assert.equal(spend.nettedBurn, 1);
     assert.equal(spend.economy.pendingBurnItem, 0);
     assert.equal(spend.economy.pendingSmelteryMint, 0);
     assert.equal(spend.economy.migrationEntitlement, 0);
@@ -1389,8 +1400,11 @@ global.fetch = async (url, opts = {}) => {
     const ch = issueSessionChallengeDb(chDb, USER, tCh);
     const sess = { userId: USER.toLowerCase(), nonce: ch.nonce,
       issuedAt: ch.issuedAt, expiresAt: ch.expiresAt };
-    assert.equal(checkSessionChallengeDb(chDb, sess, tCh + 1000), "ok");
-    assert.equal(checkSessionChallengeDb(chDb, sess, tCh + 2000), "seen");
+    // v0.255: con secreto, challenge stateless HMAC sin
+    // escribir en el documento (anti-DoS de challenges).
+    assert.equal(checkSessionChallengeDb(chDb, sess, tCh + 1000), "stateless");
+    assert.equal(checkSessionChallengeDb(chDb, sess, tCh + 2000), "stateless");
+    assert.deepEqual(chDb, {});
     assert.equal(checkSessionChallengeDb(chDb,
       { ...sess, userId: OTHER.toLowerCase() }, tCh + 1000), null);
     assert.equal(checkSessionChallengeDb(chDb,
@@ -1399,7 +1413,7 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(checkSessionChallengeDb(chDb,
       { userId: USER.toLowerCase(), nonce: ch2.nonce,
         issuedAt: ch2.issuedAt, expiresAt: ch2.expiresAt },
-      tCh + 11 * 60_000), null); // firmado tarde: fuera
+      tCh + 11 * 60_000), "stateless"); // válido hasta expiresAt
     // A1 Sybil Fundición: 20 wallets fabricadas sin quema de
     // construir no agotan el global 240: cap 1/wallet y
     // subtope compartido 12/día.
@@ -1489,12 +1503,11 @@ global.fetch = async (url, opts = {}) => {
       kind: "burnItem", amount: 2, onChainAmount: 0,
       descriptor: { type: "buyItem", itemId: "pocion_salud", qty: 1 },
     }, tS), /burn_intent_uncovered/);
-    // Rate buckets con tope duro: clave nueva con el mapa
-    // lleno se corta en vez de crecer sin fin.
-    let cut = false;
-    for (let i = 0; i < 6000 && !cut; i++)
-      cut = rateLimited("flood:" + i, 1000, tS);
-    assert.equal(cut, true);
+    // Rate buckets LRU (v0.255): con el mapa lleno se
+    // expulsan claves viejas; un cliente nuevo no queda
+    // denegado para siempre ni el mapa crece sin fin.
+    for (let i = 0; i < 6000; i++) rateLimited("flood:" + i, 1000, tS);
+    assert.equal(rateLimited("flood:nuevo", 1000, tS), false);
   }
 
   // ---- v0.232 contrato Banco GhorzunBank ACTIVO

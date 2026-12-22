@@ -90,7 +90,9 @@ function cleanName(v, max) {
 }
 function publicState(db, userId, now) {
   const listings = Object.values(db.listings)
-    .filter((l) => l && l.status === "open")
+    .filter((l) => l && l.escrowed === true &&
+      (l.status === "open" ||
+       (l.status === "reserved" && l.reservedBy === userId)))
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, 100)
     .map((l) => ({
@@ -138,53 +140,16 @@ const actions = {
   me(db, userId, body, now) {
     return publicState(db, userId, now);
   },
-  listItem(db, userId, body, now) {
-    const itemId = String(body.itemId || "");
-    const price = Math.round(Number(body.priceGold) || 0);
-    if (!TRADEABLE_ITEMS.has(itemId)) return { error: "bad_item" };
-    if (price < TRADE_MIN_GOLD || price > TRADE_MAX_GOLD) return { error: "bad_price" };
-    const mine = Object.values(db.listings)
-      .filter((l) => l.seller === userId && l.status === "open").length;
-    if (mine >= MAX_LISTINGS_PER_WALLET) return { error: "too_many_listings" };
-    const id = `lst_${crypto.randomBytes(8).toString("hex")}`;
-    db.listings[id] = { id, itemId, priceGold: price, seller: userId,
-      status: "open", createdAt: now };
-    return { listingId: id, ...publicState(db, userId, now) };
-  },
-  cancelListing(db, userId, body, now) {
-    const l = db.listings[String(body.listingId || "")];
-    if (!l || l.status !== "open") return { error: "listing_gone" };
-    if (l.seller !== userId) return { error: "not_yours" };
-    l.status = "cancelled";
-    const cid = `${userId}:return:${l.id}`;
-    db.claims[cid] = { id: cid, userId, kind: "item", itemId: l.itemId, applied: false };
-    return publicState(db, userId, now);
-  },
-  buyListing(db, userId, body, now) {
-    const l = db.listings[String(body.listingId || "")];
-    if (!l || l.status !== "open") return { error: "listing_gone" };
-    if (l.seller === userId) return { error: "own_listing" };
-    // Venta atómica: el estado pasa a sold en la misma mutación
-    // que crea las entregas; otro comprador verá listing_gone.
-    l.status = "sold";
-    l.buyer = userId;
-    l.soldAt = now;
-    const fee = Math.max(0.01, Math.round(l.priceGold * TRADE_FEE_RATE * 100) / 100);
-    const sellerGold = Math.round((l.priceGold - fee) * 100) / 100;
-    const itemClaim = `${userId}:item:${l.id}`;
-    db.claims[itemClaim] = { id: itemClaim, userId, kind: "item",
-      itemId: l.itemId, applied: false };
-    const goldClaim = `${l.seller}:gold:${l.id}`;
-    db.claims[goldClaim] = { id: goldClaim, userId: l.seller, kind: "gold",
-      gold: sellerGold, applied: false };
-    return { bought: { itemId: l.itemId, priceGold: l.priceGold, fee },
-      ...publicState(db, userId, now) };
-  },
+  listItem() { return { error: "trade_async" }; },
+  reserveListing() { return { error: "trade_async" }; },
+  cancelListing() { return { error: "trade_async" }; },
+  buyListing() { return { error: "trade_async" }; },
   createClan(db, userId, body, now) {
     if (db.members[userId]?.clanId) return { error: "already_in_clan" };
     const name = cleanName(body.name, 24);
     const tag = cleanName(body.tag, 5).toUpperCase();
     if (name.length < 3 || tag.length < 2) return { error: "bad_clan_name" };
+    if (Object.keys(db.clans).length >= 5000) return { error: "clan_cap" };
     if (Object.values(db.clans).some((c) => c.name.toLowerCase() === name.toLowerCase()))
       return { error: "clan_name_taken" };
     const id = `clan_${crypto.randomBytes(6).toString("hex")}`;
@@ -212,18 +177,59 @@ const actions = {
     if (!m?.clanId) return publicState(db, userId, now);
     const total = Math.max(0, Math.floor(Number(body.incidentsWon) || 0));
     const wk = weekKey(now);
-    if (m.weekKey !== wk) { m.weekKey = wk; m.weekKills = 0; m.killsBase = total; }
-    if (m.killsBase === null || m.killsBase === undefined) m.killsBase = total;
-    // Solo cuenta el incremento desde la base, con tope semanal
-    // por miembro para que editar la partida no complete solo.
-    m.weekKills = Math.min(50, Math.max(m.weekKills || 0, total - m.killsBase));
+    if (m.weekKey !== wk) {
+      m.weekKey = wk; m.weekKills = 0;
+      m.killsBase = total; m.killsHighWater = total;
+      m.lastKillReportAt = now;
+    }
+    if (m.killsBase === null || m.killsBase === undefined) {
+      m.killsBase = total; m.killsHighWater = total;
+      m.lastKillReportAt = now;
+    }
+    // Anti-forja (v0.255): solo incrementos sobre el máximo
+    // visto (bajar el total no resetea la base), acotados por
+    // tiempo servidor (2/hora) y tope semanal 25 por miembro.
+    const high = Math.max(m.killsHighWater ?? m.killsBase, m.killsBase);
+    if (total > high) {
+      const hours = Math.max(0,
+        (now - (m.lastKillReportAt || m.joinedAt || now)) / 3_600_000);
+      const allowed = Math.max(1, Math.floor(hours * 2));
+      const add = Math.min(total - high, allowed,
+        Math.max(0, 25 - (m.weekKills || 0)));
+      m.weekKills = (m.weekKills || 0) + add;
+      m.killsHighWater = high + add;
+    }
+    m.lastKillReportAt = now;
     if (cleanName(body.playerName, 24)) m.name = cleanName(body.playerName, 24);
+    const clan = db.clans[m.clanId];
+    if (clan) {
+      const kills = Object.values(db.members)
+        .filter((x) => x.clanId === m.clanId && x.weekKey === wk)
+        .reduce((a, x) => a + (x.weekKills || 0), 0);
+      if (kills >= CLAN_MISSION_TARGET &&
+          clan.missionWeek !== wk) {
+        clan.missionWeek = wk;
+        clan.missionCompletedAt = now;
+      }
+    }
     return publicState(db, userId, now);
   },
   claimClanMission(db, userId, body, now) {
     const state = publicState(db, userId, now);
     if (!state.clan) return { error: "no_clan" };
     if (state.clan.mission.kills < CLAN_MISSION_TARGET) return { error: "mission_incomplete" };
+    const member = db.members[userId];
+    const clanRec = db.clans[member?.clanId];
+    // Anti-Sybil (v0.255): entró antes de completarse, lleva
+    // >=12 h en el clan y contribuyó >=5 kills esta semana.
+    if (!member || (member.weekKills || 0) < 5)
+      return { error: "mission_contribution_required" };
+    if (now - (member.joinedAt || now) < 12 * 3_600_000)
+      return { error: "mission_membership_too_new" };
+    if (clanRec?.missionWeek === weekKey(now) &&
+        clanRec.missionCompletedAt &&
+        (member.joinedAt || 0) >= clanRec.missionCompletedAt)
+      return { error: "mission_joined_after_completion" };
     const cid = `${userId}:clan:${weekKey(now)}`;
     if (db.claims[cid]) return { error: "already_claimed" };
     db.claims[cid] = { id: cid, userId, kind: "iron",
@@ -234,7 +240,7 @@ const actions = {
     const ids = Array.isArray(body.ids) ? body.ids.slice(0, 50) : [];
     for (const id of ids) {
       const c = db.claims[String(id)];
-      if (c && c.userId === userId) c.applied = true;
+      if (c && c.userId === userId) { c.applied = true; c.appliedAt = now; }
     }
     return publicState(db, userId, now);
   },
@@ -430,7 +436,7 @@ const SESSION_DOMAINS = new Set([
  *  El dominio firmado debe estar en la allow-list del
  *  servidor; Origin/Referer no cuentan. Devuelve
  *  { userId, domain, nonce, issuedAt, expiresAt }. */
-function verifyWalletToken(token, req) {
+function parseWalletToken(token, req) {
   if (!token || typeof token !== "string" || token.length > 8192)
     throw new Error("no_token");
   let payload;
@@ -463,6 +469,11 @@ function verifyWalletToken(token, req) {
   if (expiresAt <= now) throw new Error("expired");
   if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
     throw new Error("bad_token");
+  return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
+}
+function verifyParsedWalletToken(session) {
+  const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
+    session;
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -483,6 +494,9 @@ function verifyWalletToken(token, req) {
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
   return { userId: address, domain, nonce, issuedAt, expiresAt };
+}
+function verifyWalletToken(token, req) {
+  return verifyParsedWalletToken(parseWalletToken(token, req));
 }
 
 
@@ -506,12 +520,12 @@ function blobAuth() {
   return { token, storeId };
 }
 
-async function blobReadRaw() {
+async function blobReadRaw(pathname = BLOB_PATHNAME) {
   const { token, storeId } = blobAuth();
   if (!token || !storeId) throw new Error("blob_not_configured");
   // Cache-busting único + no-cache: una lectura obsoleta devuelve
   // un etag viejo y TODAS las escrituras dan 412 (blob_conflict).
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
+  const url = `https://${storeId}.private.blob.vercel-storage.com/${pathname}?cache=0&ts=${Date.now()}-${Math.random()}`;
   const res = await fetch(url, {
     headers: {
       authorization: `Bearer ${token}`,
@@ -519,7 +533,7 @@ async function blobReadRaw() {
       pragma: "no-cache",
     },
   });
-  if (res.status === 404) return { db: emptyDb(), etag: null };
+  if (res.status === 404) return { db: pathname === BLOB_PATHNAME ? emptyDb() : null, etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
   const text = await res.text();
   let db;
@@ -528,7 +542,7 @@ async function blobReadRaw() {
   } catch {
     throw new Error("blob_corrupt");
   }
-  return { db: normalizeDb(db), etag: res.headers.get("etag") };
+  return { db: pathname === BLOB_PATHNAME ? normalizeDb(db) : db, etag: res.headers.get("etag") };
 }
 
 function etagVariants(etag) {
@@ -537,9 +551,9 @@ function etagVariants(etag) {
   return stripped === etag ? [etag] : [etag, stripped];
 }
 
-async function blobWrite(db, etag) {
+async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
   const { token, storeId } = blobAuth();
-  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`;
+  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(pathname)}`;
   const headers = {
     authorization: `Bearer ${token}`,
     "x-api-version": "13",
@@ -595,9 +609,9 @@ function supabaseDocHeaders(cfg, extra = {}) {
     ...extra,
   };
 }
-async function supabaseDocRead(cfg) {
+async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&select=doc,version`,
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
     { headers: supabaseDocHeaders(cfg) },
   );
   if (res.status === 404 || res.status === 400) {
@@ -622,9 +636,9 @@ async function supabaseDocInsert(cfg, db) {
   const rows = await res.json().catch(() => []);
   return Array.isArray(rows) && rows.length ? rows[0] : null;
 }
-async function supabaseDocWrite(cfg, db, version) {
+async function supabaseDocWrite(cfg, db, version, key = DOC_KEY) {
   const res = await fetch(
-    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&version=eq.${encodeURIComponent(version)}`,
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&version=eq.${encodeURIComponent(version)}`,
     {
       method: "PATCH",
       headers: supabaseDocHeaders(cfg, { prefer: "return=representation" }),
@@ -650,12 +664,16 @@ async function blobRead(opts = {}) {
       Date.now() - docCache.at < DOC_CACHE_TTL_MS)
     return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
   const cfg = supabaseConfig();
-  if (cfg && !(docProbe.ready === false &&
-      Date.now() - docProbe.at < 60_000)) {
+  if (cfg) {
+    // Fail-closed (v0.255): con Supabase configurado, un fallo
+    // NO cae al Blob viejo (split-brain que resucita estado
+    // vendido/revocado). Blob solo si Supabase no está
+    // configurado; la importación única inicial se conserva.
     try {
       const { row, missing } = await supabaseDocRead(cfg);
       if (missing) {
         docProbe = { ready: false, at: Date.now() };
+        throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
       } else {
         docProbe = { ready: true, at: Date.now() };
         if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
@@ -672,9 +690,8 @@ async function blobRead(opts = {}) {
         return cacheDoc(db, 1, "supabase");
       }
     } catch (error) {
-      // Supabase caído: respaldo Blob esta vez, sin perder la
-      // petición; el probe reintenta en la siguiente.
-      if (!blobAuth().token) throw error;
+      docProbe = { ready: false, at: Date.now() };
+      throw error;
     }
   }
   const raw = await blobReadRaw();
@@ -709,6 +726,7 @@ async function mutateDb(mutator) {
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
     const db = JSON.parse(before);
+    pruneSocialDb(db, Date.now());
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
     // Solo se escribe si cambió de verdad (v0.243).
@@ -720,6 +738,310 @@ async function mutateDb(mutator) {
     );
   }
   throw new Error("blob_conflict: reintenta la acción");
+}
+
+
+function pruneSocialDb(db, now) {
+  const DAY = 24 * 3600_000;
+  for (const [id, l] of Object.entries(db.listings || {})) {
+    if (!l) { delete db.listings[id]; continue; }
+    if ((l.status === "sold" || l.status === "cancelled") &&
+        now - (l.soldAt || l.cancelledAt || l.createdAt || 0) > 30 * DAY)
+      delete db.listings[id];
+    else if (l.status === "escrow_pending" && !l.escrowed &&
+        now - (l.createdAt || 0) > 3600_000)
+      delete db.listings[id];
+    else if (l.status === "reserved" &&
+        (l.reservedUntil || 0) <= now && !l.paymentIntentId) {
+      l.status = "open"; delete l.reservedBy; delete l.reservedUntil;
+    }
+  }
+  for (const [id, c] of Object.entries(db.claims || {})) {
+    if (!c) { delete db.claims[id]; continue; }
+    if (c.applied && (!c.appliedAt || now - c.appliedAt > 30 * DAY))
+      delete db.claims[id];
+  }
+  for (const [k, issuedAt] of Object.entries(db.sessionFirstSeen || {})) {
+    if (Number(issuedAt) + SESSION_MAX_TTL_MS <= now)
+      delete db.sessionFirstSeen[k];
+  }
+  for (const [k, rec] of Object.entries(db.sessionRevocations || {})) {
+    const at = typeof rec === "number" ? rec : Number(rec?.at) || 0;
+    if (at && at + SESSION_MAX_TTL_MS <= now)
+      delete db.sessionRevocations[k];
+  }
+  for (const [k, at] of Object.entries(db.sessionEpochs || {})) {
+    if (Number(at) + SESSION_MAX_TTL_MS <= now)
+      delete db.sessionEpochs[k];
+  }
+}
+// --- Comercio seguro cross-doc (v0.255) ---
+// El inventario y el pago viven en el documento gold; social
+// solo lista lo que gold escrow y solo vende tras verificar
+// en gold una quema ligada a listing/comprador/precio.
+const GOLD_DOC_KEY = "gold";
+async function mutateGoldDoc(mutator) {
+  const cfg = supabaseConfig();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let raw = null, etag = null, backend = "blob";
+    if (cfg) {
+      const { row, missing } = await supabaseDocRead(cfg, GOLD_DOC_KEY);
+      if (missing || !row) throw new Error("gold_backend_unavailable");
+      raw = row.doc; etag = row.version; backend = "supabase";
+    } else {
+      const read = await blobReadRaw(GOLD_BLOB_PATHNAME);
+      if (!read.db) throw new Error("gold_backend_unavailable");
+      raw = read.db; etag = read.etag;
+    }
+    const before = JSON.stringify(raw);
+    const db = JSON.parse(before);
+    db.balances = db.balances && typeof db.balances === "object" ? db.balances : {};
+    db.burnIntents = db.burnIntents && typeof db.burnIntents === "object" ? db.burnIntents : {};
+    const result = mutator(db);
+    if (result && result.__noWrite) return result.value;
+    if (JSON.stringify(db) === before) return result;
+    let ok = false;
+    if (backend === "supabase") ok = await supabaseDocWrite(cfg, db, etag, GOLD_DOC_KEY);
+    else {
+      for (const variant of etagVariants(etag)) {
+        if (await blobWrite(db, variant, GOLD_BLOB_PATHNAME)) { ok = true; break; }
+      }
+    }
+    if (ok) return result;
+    await new Promise((r) => setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)));
+  }
+  throw new Error("gold_conflict: reintenta la acción");
+}
+function goldEco(db, wallet) {
+  const ledger = db.balances[wallet];
+  if (!ledger) return null;
+  ledger.economy = ledger.economy && typeof ledger.economy === "object"
+    ? ledger.economy : {};
+  const eco = ledger.economy;
+  eco.tradeInventory = eco.tradeInventory && typeof eco.tradeInventory === "object"
+    ? eco.tradeInventory : {};
+  eco.tradeEquipped = eco.tradeEquipped && typeof eco.tradeEquipped === "object"
+    ? eco.tradeEquipped : {};
+  eco.tradeEscrows = eco.tradeEscrows && typeof eco.tradeEscrows === "object"
+    ? eco.tradeEscrows : {};
+  return { ledger, eco };
+}
+const round2 = (n) => Math.round(n * 100) / 100;
+async function escrowTradeItem(listing) {
+  return mutateGoldDoc((db) => {
+    const found = goldEco(db, listing.seller);
+    if (!found) return { ok: false, error: "item_not_in_server_inventory" };
+    const { eco } = found;
+    const prev = eco.tradeEscrows[listing.id];
+    if (prev && prev.status === "escrowed" && prev.itemId === listing.itemId)
+      return { ok: true, already: true };
+    if (prev) return { ok: false, error: "escrow_conflict" };
+    if (!((eco.tradeInventory[listing.itemId] || 0) > 0))
+      return { ok: false, error: "item_not_in_server_inventory" };
+    eco.tradeInventory[listing.itemId] -= 1;
+    eco.tradeEscrows[listing.id] = {
+      itemId: listing.itemId, seller: listing.seller,
+      status: "escrowed", at: Date.now(),
+    };
+    return { ok: true };
+  });
+}
+async function releaseTradeEscrow(listing, toWallet, status) {
+  return mutateGoldDoc((db) => {
+    const found = goldEco(db, listing.seller);
+    if (!found) return { ok: false, error: "no_escrow" };
+    const { eco } = found;
+    const rec = eco.tradeEscrows[listing.id];
+    if (!rec || rec.status !== "escrowed" || rec.itemId !== listing.itemId)
+      return { ok: false, error: "no_escrow" };
+    const dest = goldEco(db, toWallet);
+    if (!dest) return { ok: false, error: "no_ledger" };
+    dest.eco.tradeInventory[listing.itemId] =
+      (dest.eco.tradeInventory[listing.itemId] || 0) + 1;
+    rec.status = status;
+    rec.releasedTo = toWallet;
+    rec.releasedAt = Date.now();
+    return { ok: true };
+  });
+}
+async function settleTradePayment(listing, buyer, paymentIntentId) {
+  return mutateGoldDoc((db) => {
+    const intent = db.burnIntents[String(paymentIntentId || "")];
+    const d = intent?.descriptor;
+    if (!intent || intent.userId !== buyer || !d ||
+        d.type !== "trade" || d.listingId !== listing.id ||
+        d.seller !== listing.seller || d.itemId !== listing.itemId ||
+        d.priceGold !== listing.priceGold ||
+        Math.abs((intent.amount || 0) - listing.priceGold) > 0.001 ||
+        Math.abs((intent.onChainAmount || 0) - listing.priceGold) > 0.001 ||
+        !(intent.status === "burned" || intent.status === "claimed") ||
+        !intent.txHash)
+      return { ok: false, error: "payment_not_verified" };
+    if (intent.tradeSettledAt)
+      return { ok: false, error: "payment_already_used" };
+    const seller = goldEco(db, listing.seller);
+    const buyerEco = goldEco(db, buyer);
+    if (!seller || !buyerEco) return { ok: false, error: "no_ledger" };
+    const rec = seller.eco.tradeEscrows[listing.id];
+    if (!rec || rec.status !== "escrowed" || rec.itemId !== listing.itemId)
+      return { ok: false, error: "no_escrow" };
+    const fee = Math.max(0.01,
+      Math.round(listing.priceGold * TRADE_FEE_RATE * 100) / 100);
+    const sellerGold = round2(listing.priceGold - fee);
+    intent.tradeSettledAt = Date.now();
+    intent.status = "claimed";
+    intent.claimedAt = intent.claimedAt || Date.now();
+    rec.status = "sold";
+    rec.releasedTo = buyer;
+    rec.releasedAt = Date.now();
+    buyerEco.eco.tradeInventory[listing.itemId] =
+      (buyerEco.eco.tradeInventory[listing.itemId] || 0) + 1;
+    // Vendedor: 90% como derecho ganado (saldo libro sube ya;
+    // el mint al Banco sigue sujeto al cap earned diario).
+    seller.ledger.balance = round2((seller.ledger.balance || 0) + sellerGold);
+    seller.ledger.totalEarned = round2((seller.ledger.totalEarned || 0) + sellerGold);
+    seller.eco.earnedEntitlement =
+      round2((seller.eco.earnedEntitlement || 0) + sellerGold);
+    seller.eco.tradeEarnedTotal =
+      round2((seller.eco.tradeEarnedTotal || 0) + sellerGold);
+    return { ok: true, fee, sellerGold };
+  });
+}
+async function handleTradeAction(action, userId, body, now) {
+  if (action === "listItem") {
+    const itemId = String(body.itemId || "");
+    const price = Math.round(Number(body.priceGold) || 0);
+    if (!TRADEABLE_ITEMS.has(itemId)) return { error: "bad_item" };
+    if (price < TRADE_MIN_GOLD || price > TRADE_MAX_GOLD)
+      return { error: "bad_price" };
+    const id = `lst_${crypto.randomBytes(8).toString("hex")}`;
+    const listing = { id, itemId, priceGold: price, seller: userId,
+      status: "escrow_pending", escrowed: false, createdAt: now };
+    const created = await mutateDb((db) => {
+      const mine = Object.values(db.listings).filter((l) =>
+        l.seller === userId &&
+        ["open", "reserved", "escrow_pending", "settling"].includes(l.status)).length;
+      if (mine >= MAX_LISTINGS_PER_WALLET) return { error: "too_many_listings" };
+      const open = Object.values(db.listings)
+        .filter((l) => l.status === "open").length;
+      if (open >= 5000) return { error: "listing_cap" };
+      db.listings[id] = listing;
+      return { ok: true };
+    });
+    if (created.error) return created;
+    const escrow = await escrowTradeItem(listing);
+    if (!escrow.ok) {
+      await mutateDb((db) => { delete db.listings[id]; return { ok: true }; });
+      return { error: escrow.error || "item_not_in_server_inventory" };
+    }
+    return mutateDb((db) => {
+      const l = db.listings[id];
+      if (!l) return { error: "listing_gone" };
+      l.status = "open"; l.escrowed = true;
+      return { listingId: id, ...publicState(db, userId, now) };
+    });
+  }
+  if (action === "reserveListing") {
+    return mutateDb((db) => {
+      const l = db.listings[String(body.listingId || "")];
+      if (!l || l.escrowed !== true) return { error: "listing_gone" };
+      if (l.seller === userId) return { error: "own_listing" };
+      if (l.status === "reserved" && l.reservedBy !== userId &&
+          (l.reservedUntil || 0) > now) return { error: "listing_reserved" };
+      if (l.status !== "open" && l.status !== "reserved")
+        return { error: "listing_gone" };
+      l.status = "reserved";
+      l.reservedBy = userId;
+      l.reservedUntil = now + 10 * 60_000;
+      return { listing: { id: l.id, itemId: l.itemId,
+        priceGold: l.priceGold, seller: l.seller,
+        reservedUntil: l.reservedUntil },
+        ...publicState(db, userId, now) };
+    });
+  }
+  if (action === "cancelListing") {
+    const listingId = String(body.listingId || "");
+    const checked = await mutateDb((db) => {
+      const l = db.listings[listingId];
+      if (!l || !["open", "reserved"].includes(l.status))
+        return { error: "listing_gone" };
+      if (l.seller !== userId) return { error: "not_yours" };
+      if (l.status === "reserved" && (l.reservedUntil || 0) > now)
+        return { error: "listing_reserved" };
+      if (l.paymentIntentId) return { error: "listing_settling" };
+      l.status = "cancelling";
+      return { listing: { ...l } };
+    });
+    if (checked.error) return checked;
+    const listing = checked.listing;
+    let returned = false;
+    if (listing.escrowed === true) {
+      const rel = await releaseTradeEscrow(listing, userId, "returned");
+      returned = rel.ok === true;
+    }
+    return mutateDb((db) => {
+      const l = db.listings[listingId];
+      if (l) { l.status = "cancelled"; l.cancelledAt = now; }
+      // Solo devuelve ítem si hubo escrow real (v0.255).
+      if (returned) {
+        const cid = `${userId}:return:${listingId}`;
+        db.claims[cid] = { id: cid, userId, kind: "item",
+          itemId: listing.itemId, applied: false, createdAt: now };
+      }
+      return publicState(db, userId, now);
+    });
+  }
+  if (action === "buyListing") {
+    const listingId = String(body.listingId || "");
+    const paymentIntentId = String(body.paymentIntentId || "");
+    if (!paymentIntentId) return { error: "payment_required" };
+    const checked = await mutateDb((db) => {
+      const l = db.listings[listingId];
+      if (!l || l.escrowed !== true) return { error: "listing_gone" };
+      if (l.seller === userId) return { error: "own_listing" };
+      if (l.status === "reserved" && l.reservedBy !== userId &&
+          (l.reservedUntil || 0) > now) return { error: "listing_reserved" };
+      if (!["open", "reserved"].includes(l.status))
+        return { error: "listing_gone" };
+      if (Object.values(db.listings).some((x) =>
+          x.paymentIntentId === paymentIntentId && x.id !== listingId))
+        return { error: "payment_already_used" };
+      l.status = "settling";
+      l.buyer = userId;
+      l.paymentIntentId = paymentIntentId;
+      return { listing: { ...l } };
+    });
+    if (checked.error) return checked;
+    const listing = checked.listing;
+    const settled = await settleTradePayment(listing, userId, paymentIntentId);
+    if (!settled.ok) {
+      await mutateDb((db) => {
+        const l = db.listings[listingId];
+        if (l && l.status === "settling") {
+          l.status = "reserved"; l.reservedBy = userId;
+          l.reservedUntil = now + 10 * 60_000;
+          delete l.paymentIntentId; delete l.buyer;
+        }
+        return { ok: true };
+      });
+      return { error: settled.error || "payment_not_verified" };
+    }
+    return mutateDb((db) => {
+      const l = db.listings[listingId];
+      if (l) { l.status = "sold"; l.soldAt = now; }
+      const itemClaim = `${userId}:item:${listingId}`;
+      db.claims[itemClaim] = { id: itemClaim, userId, kind: "item",
+        itemId: listing.itemId, applied: false, createdAt: now };
+      const goldClaim = `${listing.seller}:gold:${listingId}`;
+      db.claims[goldClaim] = { id: goldClaim, userId: listing.seller,
+        kind: "trade_gold", gold: settled.sellerGold,
+        applied: false, createdAt: now };
+      return { bought: { itemId: listing.itemId,
+        priceGold: listing.priceGold, fee: settled.fee },
+        ...publicState(db, userId, now) };
+    });
+  }
+  return { error: "bad_action" };
 }
 
 // ------------------------------------------------------------------
@@ -740,24 +1062,26 @@ function rateLimited(key, max, nowMs = Date.now()) {
     (at) => nowMs - at < RATE_WINDOW_MS,
   );
   if (bucket.length >= max) {
+    rateBuckets.delete(key);
     rateBuckets.set(key, bucket);
     return true;
   }
-  // Tope duro + limpieza amortizada (v0.220, DoS).
-  if (!existing && rateBuckets.size >= RATE_MAX_BUCKETS) {
-    let scanned = 0;
-    for (const [k, v] of rateBuckets) {
-      if (scanned++ >= 64) break;
-      if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS)
-        rateBuckets.delete(k);
+  // Expulsión LRU (v0.255): con el mapa lleno se expulsan
+  // las claves más antiguas en vez de denegar para siempre a
+  // clientes nuevos cuando 5000 claves se acumulan.
+  if (!existing) {
+    while (rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest === undefined) break;
+      rateBuckets.delete(oldest);
     }
-    if (rateBuckets.size >= RATE_MAX_BUCKETS) return true;
   }
   bucket.push(nowMs);
   rateBuckets.delete(key);
   rateBuckets.set(key, bucket);
   return false;
 }
+
 function clientIp(req) {
   // Cabeceras de plataforma primero (v0.206), como en gold.js.
   const headers = (req && req.headers) || {};
@@ -836,8 +1160,9 @@ const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
 // (ghorzun_docs) con caché de 30 s; Blob solo de respaldo.
 let goldDocCache = { db: null, at: 0 };
 async function readGoldDoc() {
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 30_000)
-    return goldDocCache.db;
+  // Fresco y fail-closed (v0.255): revocaciones de gold se
+  // consultan siempre; con Supabase configurado un fallo no
+  // cae al Blob viejo ni a caché de 30 s.
   const cfg = supabaseConfig();
   if (cfg) {
     try {
@@ -845,14 +1170,14 @@ async function readGoldDoc() {
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
         { headers: supabaseDocHeaders(cfg) },
       );
-      if (res.ok) {
-        const rows = await res.json().catch(() => []);
-        if (Array.isArray(rows) && rows.length && rows[0].doc) {
-          goldDocCache = { db: rows[0].doc, at: Date.now() };
-          return goldDocCache.db;
-        }
+      if (!res.ok) return null;
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length && rows[0].doc) {
+        goldDocCache = { db: rows[0].doc, at: Date.now() };
+        return goldDocCache.db;
       }
-    } catch { /* respaldo Blob abajo */ }
+      return null;
+    } catch { return null; }
   }
   const { token, storeId } = blobAuth();
   if (!token || !storeId) return null;
@@ -873,14 +1198,35 @@ async function readGoldDoc() {
     return null;
   }
 }
-async function verifySessionChallenge(db, session) {
+
+function statelessChallengeOk(session) {
+  const raw = process.env.GHORZUN_SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.BLOB_READ_WRITE_TOKEN || "";
+  if (!raw) return false;
+  const secret = crypto.createHash("sha256")
+    .update(`ghorzun-session-challenge:${raw}`).digest();
+  const expected = crypto.createHmac("sha256", secret)
+    .update(`${String(session.userId).toLowerCase()}|${session.issuedAt}|${session.expiresAt}`)
+    .digest("hex").slice(0, 32);
+  return expected === session.nonce;
+}
+function goldSessionRevoked(goldDb, session) {
+  if (!goldDb) return true;
   const hash = sessionNonceHash(session.nonce, session.userId);
-  const seen =
-    db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
-      ? db.sessionFirstSeen : {};
-  if (seen[hash] === session.issuedAt) return "seen";
+  const revoked = goldDb.sessionRevocations || {};
+  const legacyHash = crypto.createHash("sha256")
+    .update(String(session.nonce)).digest("hex");
+  if (revoked[hash] || revoked[legacyHash]) return true;
+  const epoch = Number((goldDb.sessionEpochs || {})[session.userId]) || 0;
+  return epoch > 0 && session.issuedAt <= epoch;
+}
+async function verifySessionChallenge(db, session) {
+  void db;
   const goldDb = await readGoldDoc();
-  if (!goldDb) return null;
+  if (!goldDb || goldSessionRevoked(goldDb, session)) return null;
+  if (statelessChallengeOk(session)) return "ok";
+  const hash = sessionNonceHash(session.nonce, session.userId);
   const challenges =
     goldDb.sessionChallenges &&
     typeof goldDb.sessionChallenges === "object"
@@ -917,8 +1263,8 @@ function send(res, status, obj) {
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
-  if (rateLimited("social-preauth-global", 900) ||
-      rateLimited(`social-preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP))
+  if (rateLimited(`social-preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
+      rateLimited("social-preauth-global", 5000))
     return send(res, 429, { error: "rate_limited" });
   let body = req.body;
   if (typeof body === "string") {
@@ -936,36 +1282,42 @@ module.exports = async (req, res) => {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     } catch { return send(res, 400, { error: "bad_json" }); }
   }
-  const SOCIAL_ACTIONS = new Set(Object.keys(actions));
+  const SOCIAL_ACTIONS = new Set([...Object.keys(actions), "revokeSession"]);
   if (typeof body.action !== "string" || !SOCIAL_ACTIONS.has(body.action))
     return send(res, 400, { error: "bad_action" });
   const auth = String(req.headers.authorization || "");
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  let session;
-  try { session = verifyWalletToken(token, req); }
+  let parsedSession;
+  try { parsedSession = parseWalletToken(token, req); }
   catch (error) { return send(res, 401, { error: String(error.message || "unauthorized") }); }
-  const userId = session.userId;
+  const userId = parsedSession.userId;
   try {
+    let gateDb;
+    try { ({ db: gateDb } = await blobRead()); }
+    catch { return send(res, 503, { error: "security_registry_unavailable" }); }
+    if (sessionRevoked(gateDb, parsedSession))
+      return send(res, 401, { error: "session_revoked" });
+    const challengeState = await verifySessionChallenge(gateDb, parsedSession);
+    if (!challengeState) return send(res, 401, { error: "bad_session_challenge" });
+    let session;
+    try { session = verifyParsedWalletToken(parsedSession); }
+    catch (error) { return send(res, 401, { error: String(error.message || "unauthorized") }); }
     if (rateLimited(`social-wallet:${userId}`, RATE_MAX_PER_WALLET * 2))
       return send(res, 429, { error: "rate_limited" });
-    let gateDb;
-    try { ({ db: gateDb } = await blobRead({ cached: true })); }
-    catch { return send(res, 503, { error: "security_registry_unavailable" }); }
-    if (sessionRevoked(gateDb, session))
-      return send(res, 401, { error: "session_revoked" });
-    const challengeState = await verifySessionChallenge(gateDb, session);
-    if (!challengeState) return send(res, 401, { error: "bad_session_challenge" });
-    const result = await mutateDb((db) => {
-      if (challengeState === "ok") {
-        db.sessionFirstSeen[sessionNonceHash(session.nonce, session.userId)] =
-          session.issuedAt;
-      }
-      return actions[body.action](db, userId, body, Date.now());
-    });
+    if (body.action === "revokeSession") {
+      const result = await mutateDb((db) =>
+        revokeSessionDb(db, session, body.all === true));
+      return send(res, 200, { ok: true, ...result });
+    }
+    const result = ["listItem", "reserveListing", "cancelListing", "buyListing"]
+      .includes(body.action)
+      ? await handleTradeAction(body.action, userId, body, Date.now())
+      : await mutateDb((db) =>
+          actions[body.action](db, userId, body, Date.now()));
     if (result && result.error) return send(res, 400, result);
     return send(res, 200, { ok: true, ...result });
   } catch (error) {
     return send(res, 500, { error: String(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey };
+module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction };

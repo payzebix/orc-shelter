@@ -108,19 +108,21 @@ export const BUILD_ORDER: RoomType[] = [
  *  8x3 = 24; se eliminó la columna lateral para agrandar las salas).
  *  Las partidas de 24 celdas se migran en ensureState. */
 export const GRID_COLS = 7;
-/** v0.242: el refugio crece hacia abajo: 9 filas = 3 pisos de
- *  3 filas (piso 1 filas 0-2, piso 2 filas 3-5, piso 3 filas
- *  6-8). Las partidas de 21 celdas se migran rellenando roca
- *  debajo: ninguna sala ni orco cambia de celda. */
-export const GRID_ROWS = 9;
+/** v0.255: mucha más profundidad: 30 filas = 10 pisos de 3
+ *  filas (210 celdas). Las partidas de 21/63 celdas se migran
+ *  rellenando roca debajo: ninguna sala ni orco cambia de
+ *  celda. Cada piso nuevo tiene su jefe guardián, minerales
+ *  mejores en la mina y enemigos más duros. */
+export const GRID_ROWS = 30;
 export const TOTAL_CELLS = GRID_COLS * GRID_ROWS;
 /** Tamaños de rejilla que una partida guardada puede traer:
- *  24 (8x3 antigua), 21 (7x3) y 63 (7x9, v0.242). v0.243:
+ *  24 (8x3 antigua), 21 (7x3), 63 (7x9, v0.242) y 210
+ *  (7x30, v0.255). v0.243:
  *  la carga aceptaba solo 21/24, así que una partida ya
  *  migrada a 63 se rechazaba, nacía una nueva y el
  *  autoguardado pisaba la buena. Toda validación de partida
  *  usa esta lista, nunca tamaños sueltos. */
-export const VALID_CELL_COUNTS = [21, 24, TOTAL_CELLS] as const;
+export const VALID_CELL_COUNTS = [21, 24, 63, TOTAL_CELLS] as const;
 export function isValidCellCount(n: unknown): boolean {
   return typeof n === "number" &&
     (VALID_CELL_COUNTS as readonly number[]).includes(n);
@@ -198,14 +200,14 @@ export function wouldOverwriteProgress(
 }
 export const FLOOR_ROWS = 3;
 export const FLOOR_COUNT = GRID_ROWS / FLOOR_ROWS;
-/** Piso de una celda: 0 = el de siempre, 1 y 2 = profundos. */
+/** Piso de una celda: 0 = el de siempre, 1..9 = profundos. */
 export function floorOfCell(cell: number): number {
   return Math.floor(Math.floor(cell / GRID_COLS) / FLOOR_ROWS);
 }
-/** Minerales mejores en profundidad (v0.242): una mina rinde
- *  +60% por piso bajo el primero. */
+/** Minerales mejores en profundidad (v0.255): una mina rinde
+ *  +75% por piso bajo el primero (piso 10: x7,75). */
 export function depthMineralMult(cell: number): number {
-  return 1 + 0.6 * floorOfCell(cell);
+  return 1 + 0.75 * floorOfCell(cell);
 }
 /** Piso más profundo con sala construida (enemigos más fuertes). */
 export function deepestFloor(s: GameState): number {
@@ -1414,7 +1416,7 @@ export interface GameState {
   digs?: DigJob[];
   /** Expediciones fuera del refugio (v0.242). */
   expeditions?: Expedition[];
-  /** Pisos profundos ya liberados de su jefe (1 y 2). */
+  /** Pisos profundos ya liberados de su jefe (1..9). */
   floorsCleared?: number[];
   /** Sala esperando a que caiga el jefe de su piso. */
   pendingFloorRoom?: { cell: number; type: RoomType; ironCost: number; goldCost: number } | null;
@@ -1430,6 +1432,9 @@ export interface GameState {
   labBoostUntil?: number;
   nurseryReadyAt?: number;
   treasuryAcc?: number;
+  /** Día UTC y oro ya pagado hoy por interés de tesorería (v0.255). */
+  treasuryDay?: string;
+  treasuryPaidToday?: number;
   /** Entregas sociales ya aplicadas (comercio/clan, idempotencia). */
   socialAppliedIds?: string[];
   settings?: {
@@ -2394,8 +2399,8 @@ export function roomProduction(
   );
   // Corazón de la montaña (mejora tardía): +10% por compra.
   const corazon = 1 + 0.1 * Math.min(3, s.upgrades?.["corazon_montana"] ?? 0);
-  // Pisos profundos (v0.242): la mina extrae minerales mejores
-  // cuanto más abajo esté (+60% por piso).
+  // Pisos profundos: la mina extrae minerales mejores
+  // cuanto más abajo esté (+75% por piso, v0.255).
   const depth = room.type === "mina" ? depthMineralMult(cell) : 1;
   const lab = room.type !== "fundicion" && (s.labBoostUntil ?? 0) > now ? 1.2 : 1;
   return def.base * PROD_MULT * Math.pow(UPGRADE_PROD_MULT, room.level - 1) * sum * corazon * depth * lab;
@@ -3502,15 +3507,34 @@ export function tick(s: GameState, dt: number, now: number) {
   );
   const d = derived(s, now);
   const min = dt / 60;
-  // Tesorería (v0.242): interés lento sobre el oro guardado
-  // (0,05%/min por nivel sobre el saldo, tope 2/día vía acumulador)
-  // y cervecería: felicidad para todos si tiene trabajadores.
+  // Tesorería: interés lento con TOPE DIARIO REAL (v0.255,
+  // auditoría: antes el acumulador crecía sin cap y componía
+  // hasta 0,25%/min). Máximo 1 oro/día UTC por nivel de sala;
+  // el acumulador no pasa del resto del día ni se hereda entre
+  // días por encima de 1.
   const tesLevel = roomLevelOf(s, "tesoreria");
   if (tesLevel > 0 && s.resources.oro > 0) {
-    s.treasuryAcc = (s.treasuryAcc ?? 0) + s.resources.oro * 0.0005 * tesLevel * min;
-    if ((s.treasuryAcc ?? 0) >= 1) {
-      const whole = Math.min(2, Math.floor(s.treasuryAcc ?? 0));
+    const treasuryDay = new Date(now).toISOString().slice(0, 10);
+    if (s.treasuryDay !== treasuryDay) {
+      s.treasuryDay = treasuryDay;
+      s.treasuryPaidToday = 0;
+      s.treasuryAcc = Math.min(s.treasuryAcc ?? 0, 0.999999);
+    }
+    const treasuryRemaining = Math.max(
+      0, tesLevel - (s.treasuryPaidToday ?? 0),
+    );
+    s.treasuryAcc = treasuryRemaining > 0
+      ? Math.min(
+          treasuryRemaining,
+          (s.treasuryAcc ?? 0) + s.resources.oro * 0.0005 * tesLevel * min,
+        )
+      : 0;
+    if ((s.treasuryAcc ?? 0) >= 1 && treasuryRemaining >= 1) {
+      const whole = Math.min(
+        2, Math.floor(s.treasuryAcc ?? 0), Math.floor(treasuryRemaining),
+      );
       s.treasuryAcc = (s.treasuryAcc ?? 0) - whole;
+      s.treasuryPaidToday = (s.treasuryPaidToday ?? 0) + whole;
       addGold(s, whole);
       logEvent(s, `La tesorería genera ${whole} de oro de interés.`);
     }
@@ -3930,8 +3954,8 @@ export function tick(s: GameState, dt: number, now: number) {
       const def = ENEMIES[type];
       const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
       // Pisos profundos (v0.242): excavar hondo atrae enemigos
-      // más fuertes (+35% de escala por piso abierto).
-      const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + deepestFloor(s) * 0.35;
+      // más fuertes (+45% de escala por piso abierto, v0.255).
+      const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + deepestFloor(s) * 0.45;
       // Nivel de dificultad según el avance (1/2/3 JEFE): multiplica
       // vida, ataque, botín y plazo sobre la escala de progreso.
       const level = rollEnemyLevel(roomsBuilt, s.orcs.length, playerLevel(s));
@@ -4965,7 +4989,7 @@ export function spawnFloorBoss(s: GameState, now: number): boolean {
   if ((s.floorsCleared ?? []).includes(floor)) return false;
   const roomsBuilt = s.cells.filter(Boolean).length;
   const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
-  const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + floor * 0.5;
+  const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + floor * 0.65;
   const def = ENEMIES.troll;
   const lvl = ENEMY_LEVELS[3];
   const hp = Math.round(def.hp * scale * lvl.hpMult);

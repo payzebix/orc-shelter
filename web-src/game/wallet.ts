@@ -720,7 +720,8 @@ async function revokeSessionOnServers(
   token: string,
   all = false,
 ): Promise<void> {
-  const urls = [GOLD_API_URL, REFERRALS_API_URL];
+  const urls = [GOLD_API_URL, REFERRALS_API_URL,
+    "https://orc-shelter.vercel.app/api/social"];
   await Promise.allSettled(urls.map(async (url) => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5_000);

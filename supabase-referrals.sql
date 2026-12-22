@@ -242,7 +242,7 @@ begin
     values (
       p_user_id,
       p_body->>'code',
-      coalesce(p_body->>'name', ''),
+      left(coalesce(p_body->>'name', ''), 24),
       coalesce(to_timestamp((p_body->>'createdAt')::bigint / 1000.0), now()),
       p_body->>'referredBy',
       coalesce((p_body->>'pending')::numeric, 0),
@@ -287,15 +287,15 @@ begin
         select 1 from public.ghorzun_users where code = new_code);
     end loop;
     insert into public.ghorzun_users (user_id, code, name)
-    values (p_user_id, new_code, coalesce(p_body->>'name', ''))
+    values (p_user_id, new_code, left(coalesce(p_body->>'name', ''), 24))
     on conflict (user_id) do nothing;
     select * into u from public.ghorzun_users
       where user_id = p_user_id for update;
   else
     update public.ghorzun_users set
       email = '',
-      name = case when coalesce(p_body->>'name', '') <> ''
-        then p_body->>'name' else name end
+      name = case when left(coalesce(p_body->>'name', ''), 24) <> ''
+        then left(p_body->>'name', 24) else name end
     where user_id = p_user_id;
   end if;
 
@@ -500,6 +500,10 @@ revoke all on function public.ghorzun_referral_action(text, text, jsonb)
   from public, anon, authenticated;
 revoke all on function public.ghorzun_referral_state(text)
   from public, anon, authenticated;
+grant execute on function public.ghorzun_referral_action(text, text, jsonb)
+  to service_role;
+grant execute on function public.ghorzun_referral_state(text)
+  to service_role;
 
 -- =====================================================================
 -- v0.220 (2026-12-22, auditoría Cloudflare: altos y medios).
@@ -648,7 +652,7 @@ begin
     values (
       p_user_id,
       coalesce(nullif(p_record->>'code', ''), 'LEGACY'),
-      coalesce(p_record->>'name', ''),
+      left(coalesce(p_record->>'name', ''), 24),
       coalesce(to_timestamp((p_record->>'createdAt')::bigint / 1000.0),
         now()),
       case when p_record->>'referredBy' = p_user_id then null
@@ -725,3 +729,23 @@ create table if not exists public.ghorzun_docs (
   updated_at timestamptz not null default now()
 );
 alter table public.ghorzun_docs enable row level security;
+
+
+-- =====================================================================
+-- v0.255 (auditoría run-2, crítico C2): las RPC de migración
+-- legacy son SECURITY DEFINER; sin revoke, public/anon/
+-- authenticated podían ejecutarlas y acuñar saldos o robar
+-- cuentas. Solo service_role (el servidor) puede ejecutarlas.
+-- Idempotente: re-pegar este archivo entero en Supabase.
+-- =====================================================================
+revoke all on function public.ghorzun_migrate_legacy(text, text)
+  from public, anon, authenticated;
+revoke all on function public.ghorzun_migrate_legacy_blob(text, text, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.ghorzun_migrate_legacy(text, text)
+  to service_role;
+grant execute on function public.ghorzun_migrate_legacy_blob(text, text, jsonb)
+  to service_role;
+-- Nombres visibles ya guardados: truncar a 24 (v0.255).
+update public.ghorzun_users set name = left(name, 24)
+  where length(name) > 24;

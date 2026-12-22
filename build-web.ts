@@ -176,7 +176,7 @@ function validSave(raw: string | null): raw is string {
         .every((v) => typeof v === "string");
     }
     return parsed.version === 1 && Array.isArray(parsed.cells) &&
-      [21, 24, 63].includes(parsed.cells.length);
+      [21, 24, 63, 210].includes(parsed.cells.length);
   } catch {
     return false;
   }
@@ -189,7 +189,7 @@ function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
       counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.cells) ||
-        ![21, 24, 63].includes(parsed.cells.length) ||
+        ![21, 24, 63, 210].includes(parsed.cells.length) ||
         !Array.isArray(parsed.orcs)) return null;
     const rooms = parsed.cells.filter(Boolean) as { level?: unknown }[];
     const roomLevelSum = rooms.reduce(
@@ -1300,14 +1300,14 @@ function docsBody(lang: Lang): string {
   // ------------------------------------------------- v0.242 excavar
   const deepSec = sec("deep", T(lang, "Digging down, clans & expeditions (v0.242)", "Excavar hacia abajo, clanes y expediciones (v0.242)"), [
     p(T(lang,
-      `<b>Vertical view:</b> the shelter now plays in portrait and landscape. Scroll down to dig deeper: there are <b>3 floors (63 cells)</b> under each other, with the HUD and buttons always on screen. Existing saves keep every room and orc; the new floors start as rock.`,
-      `<b>Vista vertical:</b> el refugio se juega en vertical y en horizontal. Desliza hacia abajo para excavar más hondo: hay <b>3 pisos (63 celdas)</b> uno bajo otro, con el HUD y los botones siempre visibles. Las partidas existentes conservan salas y orcos; los pisos nuevos empiezan como roca.`)),
+      `<b>Vertical view:</b> the shelter now plays in portrait and landscape. Scroll down to dig deeper: there are <b>10 floors (210 cells)</b> under each other, with the HUD and buttons always on screen. Existing saves keep every room and orc; the new floors start as rock.`,
+      `<b>Vista vertical:</b> el refugio se juega en vertical y en horizontal. Desliza hacia abajo para excavar más hondo: hay <b>10 pisos (210 celdas)</b> uno bajo otro, con el HUD y los botones siempre visibles. Las partidas existentes conservan salas y orcos; los pisos nuevos empiezan como roca.`)),
     p(T(lang,
       `<b>Digging takes time:</b> building a room is no longer instant. Pick 1-4 orcs to dig (you see them pickaxing with a progress bar); speed depends on how many dig and their STR/efficiency, health, fatigue and sleepiness. The iron cost is the same as before. You can <b>speed it up with gold</b> (burned in the Bank, 1-10 by remaining work) or <b>cancel for half the iron back</b>. Digging advances offline within the usual 3-hour cap, and the diggers stay as workers in the finished room.`,
       `<b>Excavar lleva tiempo:</b> construir una sala ya no es instantáneo. Elige 1-4 orcos para excavar (se les ve picando con barra de progreso); la velocidad depende de cuántos pican y su FUE/eficiencia, vida, cansancio y sueño. El coste en hierro es el de antes. Puedes <b>acelerarlo con oro</b> (quemado en el Banco, 1-10 según lo que falte) o <b>cancelar recuperando la mitad del hierro</b>. La excavación avanza offline dentro del tope de 3 horas, y los excavadores se quedan trabajando en la sala terminada.`)),
     p(T(lang,
-      `<b>Deep floors:</b> a Mine digs <b>+60% minerals per floor</b> below the first, but enemies scale stronger (+35% per open floor). The first room dug on a new floor wakes its <b>floor boss</b>: defeat the guardian (neighbors can help) before building anything else there; the pending room is built the moment it falls.`,
-      `<b>Pisos profundos:</b> una Mina extrae <b>+60% de minerales por piso</b> bajo el primero, pero los enemigos escalan más fuerte (+35% por piso abierto). La primera sala excavada en un piso nuevo despierta a su <b>jefe de piso</b>: derrota al guardián (los vecinos pueden ayudar) antes de construir nada más ahí; la sala pendiente se construye al caer.`)),
+      `<b>Deep floors:</b> a Mine digs <b>+75% minerals per floor</b> below the first, but enemies scale stronger (+45% per open floor). The first room dug on a new floor wakes its <b>floor boss</b>: defeat the guardian (neighbors can help) before building anything else there; the pending room is built the moment it falls.`,
+      `<b>Pisos profundos:</b> una Mina extrae <b>+75% de minerales por piso</b> bajo el primero, pero los enemigos escalan más fuerte (+45% por piso abierto). La primera sala excavada en un piso nuevo despierta a su <b>jefe de piso</b>: derrota al guardián (los vecinos pueden ayudar) antes de construir nada más ahí; la sala pendiente se construye al caer.`)),
     p(T(lang,
       `<b>Lounge & sleep:</b> orcs on break walk to the <b>Lounge</b> if there is room, sit, chat and recover fatigue/happiness faster by level, then walk back to their post (if it is gone or full, they stay unassigned). Orcs also get <b>sleepy</b> while working: at very high sleepiness they leave their post and sleep in the Dormitory (Zzz, sleep bar on their card), working slower before that; waking them by tapping costs -8 happiness, like interrupting a break.`,
       `<b>Sala de estar y sueño:</b> los orcos de break caminan a la <b>Sala de estar</b> si hay sitio, se sientan, dialogan y recuperan cansancio/felicidad más rápido según el nivel, y vuelven caminando a su puesto (si ya no está o está lleno, quedan sin trabajo). Los orcos también acumulan <b>sueño</b> trabajando: con sueño muy alto dejan su puesto y duermen en el Dormitorio (Zzz y barra de sueño en su ficha), rindiendo menos antes de irse; despertarlos tocándolos cuesta -8 de felicidad, como interrumpir el break.`)),

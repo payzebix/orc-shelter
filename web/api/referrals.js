@@ -343,7 +343,7 @@ const SESSION_DOMAINS = new Set([
  *  El dominio firmado debe estar en la allow-list del
  *  servidor; Origin/Referer no cuentan. Devuelve
  *  { userId, domain, nonce, issuedAt, expiresAt }. */
-function verifyWalletToken(token, req) {
+function parseWalletToken(token, req) {
   if (!token || typeof token !== "string" || token.length > 8192)
     throw new Error("no_token");
   let payload;
@@ -376,6 +376,11 @@ function verifyWalletToken(token, req) {
   if (expiresAt <= now) throw new Error("expired");
   if (expiresAt - issuedAt > SESSION_MAX_TTL_MS + 60_000)
     throw new Error("bad_token");
+  return { userId: address, domain, nonce, issuedAt, expiresAt, signature };
+}
+function verifyParsedWalletToken(session) {
+  const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
+    session;
   const message = [
     "Ghorzun login",
     `Domain: ${domain}`,
@@ -396,6 +401,9 @@ function verifyWalletToken(token, req) {
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
   return { userId: address, domain, nonce, issuedAt, expiresAt };
+}
+function verifyWalletToken(token, req) {
+  return verifyParsedWalletToken(parseWalletToken(token, req));
 }
 
 
@@ -643,12 +651,16 @@ async function blobRead(opts = {}) {
       Date.now() - docCache.at < DOC_CACHE_TTL_MS)
     return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
   const cfg = supabaseConfig();
-  if (cfg && !(docProbe.ready === false &&
-      Date.now() - docProbe.at < 60_000)) {
+  if (cfg) {
+    // Fail-closed (v0.255): con Supabase configurado, un fallo
+    // NO cae al Blob viejo (split-brain que resucita estado
+    // vendido/revocado). Blob solo si Supabase no está
+    // configurado; la importación única inicial se conserva.
     try {
       const { row, missing } = await supabaseDocRead(cfg);
       if (missing) {
         docProbe = { ready: false, at: Date.now() };
+        throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
       } else {
         docProbe = { ready: true, at: Date.now() };
         if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
@@ -665,9 +677,8 @@ async function blobRead(opts = {}) {
         return cacheDoc(db, 1, "supabase");
       }
     } catch (error) {
-      // Supabase caído: respaldo Blob esta vez, sin perder la
-      // petición; el probe reintenta en la siguiente.
-      if (!blobAuth().token) throw error;
+      docProbe = { ready: false, at: Date.now() };
+      throw error;
     }
   }
   const raw = await blobReadRaw();
@@ -791,7 +802,9 @@ async function supabaseUserRow(cfg, userId) {
     );
     return { ...other, user_id: key };
   } catch {
-    return other;
+    // Fail-closed (v0.255): devolver la fila checksum hacía
+    // que el RPC creara otra identidad en minúsculas.
+    throw new Error("referral_backend_unavailable: identidad duplicada por mayúsculas");
   }
 }
 
@@ -892,6 +905,11 @@ async function migrateLegacy(userId, body) {
   if (!legacyUserId || legacyUserId === userId) return false;
   if (!(await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))))
     return false;
+  // Ligadura gold/referrals (v0.255): misma wallet destino.
+  const goldDb = await readGoldDoc();
+  if (supabaseConfig() && !goldDb) return false;
+  const bound = goldDb?.migrated?.[legacyUserId];
+  if (bound && bound !== userId) return false;
   if (supabaseConfig()) {
     return (await migrateLegacySupabase(userId, legacyUserId)) === true;
   }
@@ -990,28 +1008,10 @@ async function supabaseAction(userId, action, body) {
       );
       const ownerId = owners[0] && owners[0].user_id;
       if (ownerId && ownerId !== userId) {
-        // Tope anti-alt (v0.134): máximo 3 bienvenidas por
-        // referidor y día UTC también en la vía Supabase.
-        const todayIso = new Date().toISOString().slice(0, 10) + "T00:00:00Z";
-        const todays = await supabaseGet(
-          cfg,
-          `ghorzun_users?referred_by=eq.${encodeURIComponent(ownerId)}&created_at=gte.${encodeURIComponent(todayIso)}&select=user_id`,
-        );
-        if (todays.length >= MAX_WELCOMES_PER_REFERRER_DAY) {
-          delete body.refCode;
-          refErrorOverride = "ref_daily_cap";
-        }
-        // Tope global de bienvenidas/día (A4, v0.183).
-        if (!refErrorOverride) {
-          const globalToday = await supabaseGet(
-            cfg,
-            `ghorzun_users?created_at=gte.${encodeURIComponent(todayIso)}&referred_by=not.is.null&select=user_id`,
-          );
-          if (globalToday.length >= MAX_WELCOMES_GLOBAL_DAY) {
-            delete body.refCode;
-            refErrorOverride = "ref_daily_cap";
-          }
-        }
+        // Topes welcome: los aplica el SQL con advisory locks
+        // y welcome_deferred (v0.255). Borrar refCode aquí
+        // nacía la wallet sin referred_by y bloqueaba la
+        // bienvenida para siempre; ya no se borra por cap.
       }
       if (ownerId && ownerId !== userId && !refErrorOverride &&
           row &&
@@ -1103,7 +1103,7 @@ function normalizeState(state) {
   // elimina aquí para que nunca salga del servidor.
   if (Array.isArray(state.referrals)) {
     state.referrals = state.referrals.map((r) => ({
-      name: typeof r.name === "string" ? r.name : "",
+      name: cleanProfile({ name: r.name }).name,
       registeredAt: r.registeredAt,
       generated: round2(Number(r.generated) || 0),
       earned: round2(Number(r.earned) || 0),
@@ -1403,7 +1403,8 @@ function cleanProfile(body) {
   // Solo el nombre de usuario visible de la propia wallet. El
   // email no se acepta del body: la identidad es la firma.
   const name =
-    typeof body.name === "string" ? body.name.trim().slice(0, 24) : "";
+    typeof body.name === "string"
+      ? body.name.replace(/[<>&"']/g, "").trim().slice(0, 24) : "";
   return { name };
 }
 
@@ -1635,24 +1636,26 @@ function rateLimited(key, max, nowMs = Date.now()) {
     (at) => nowMs - at < RATE_WINDOW_MS,
   );
   if (bucket.length >= max) {
+    rateBuckets.delete(key);
     rateBuckets.set(key, bucket);
     return true;
   }
-  // Tope duro + limpieza amortizada (v0.220, DoS).
-  if (!existing && rateBuckets.size >= RATE_MAX_BUCKETS) {
-    let scanned = 0;
-    for (const [k, v] of rateBuckets) {
-      if (scanned++ >= 64) break;
-      if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS)
-        rateBuckets.delete(k);
+  // Expulsión LRU (v0.255): con el mapa lleno se expulsan
+  // las claves más antiguas en vez de denegar para siempre a
+  // clientes nuevos cuando 5000 claves se acumulan.
+  if (!existing) {
+    while (rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest === undefined) break;
+      rateBuckets.delete(oldest);
     }
-    if (rateBuckets.size >= RATE_MAX_BUCKETS) return true;
   }
   bucket.push(nowMs);
   rateBuckets.delete(key);
   rateBuckets.set(key, bucket);
   return false;
 }
+
 function clientIp(req) {
   // Cabeceras de plataforma primero (v0.206), como en gold.js.
   const headers = (req && req.headers) || {};
@@ -1731,8 +1734,9 @@ const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
 // (ghorzun_docs) con caché de 30 s; Blob solo de respaldo.
 let goldDocCache = { db: null, at: 0 };
 async function readGoldDoc() {
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 30_000)
-    return goldDocCache.db;
+  // Fresco y fail-closed (v0.255): revocaciones de gold se
+  // consultan siempre; con Supabase configurado un fallo no
+  // cae al Blob viejo ni a caché de 30 s.
   const cfg = supabaseConfig();
   if (cfg) {
     try {
@@ -1740,14 +1744,14 @@ async function readGoldDoc() {
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
         { headers: supabaseDocHeaders(cfg) },
       );
-      if (res.ok) {
-        const rows = await res.json().catch(() => []);
-        if (Array.isArray(rows) && rows.length && rows[0].doc) {
-          goldDocCache = { db: rows[0].doc, at: Date.now() };
-          return goldDocCache.db;
-        }
+      if (!res.ok) return null;
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length && rows[0].doc) {
+        goldDocCache = { db: rows[0].doc, at: Date.now() };
+        return goldDocCache.db;
       }
-    } catch { /* respaldo Blob abajo */ }
+      return null;
+    } catch { return null; }
   }
   const { token, storeId } = blobAuth();
   if (!token || !storeId) return null;
@@ -1768,14 +1772,35 @@ async function readGoldDoc() {
     return null;
   }
 }
-async function verifySessionChallenge(db, session) {
+
+function statelessChallengeOk(session) {
+  const raw = process.env.GHORZUN_SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.BLOB_READ_WRITE_TOKEN || "";
+  if (!raw) return false;
+  const secret = crypto.createHash("sha256")
+    .update(`ghorzun-session-challenge:${raw}`).digest();
+  const expected = crypto.createHmac("sha256", secret)
+    .update(`${String(session.userId).toLowerCase()}|${session.issuedAt}|${session.expiresAt}`)
+    .digest("hex").slice(0, 32);
+  return expected === session.nonce;
+}
+function goldSessionRevoked(goldDb, session) {
+  if (!goldDb) return true;
   const hash = sessionNonceHash(session.nonce, session.userId);
-  const seen =
-    db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
-      ? db.sessionFirstSeen : {};
-  if (seen[hash] === session.issuedAt) return "seen";
+  const revoked = goldDb.sessionRevocations || {};
+  const legacyHash = crypto.createHash("sha256")
+    .update(String(session.nonce)).digest("hex");
+  if (revoked[hash] || revoked[legacyHash]) return true;
+  const epoch = Number((goldDb.sessionEpochs || {})[session.userId]) || 0;
+  return epoch > 0 && session.issuedAt <= epoch;
+}
+async function verifySessionChallenge(db, session) {
+  void db;
   const goldDb = await readGoldDoc();
-  if (!goldDb) return null;
+  if (!goldDb || goldSessionRevoked(goldDb, session)) return null;
+  if (statelessChallengeOk(session)) return "ok";
+  const hash = sessionNonceHash(session.nonce, session.userId);
   const challenges =
     goldDb.sessionChallenges &&
     typeof goldDb.sessionChallenges === "object"
@@ -1807,8 +1832,8 @@ module.exports = async (req, res) => {
   // Rate-limit ANTES de verificar la firma; global primero
   // (v0.220).
   if (
-    rateLimited("preauth-global", 900) ||
-    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP)
+    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
+    rateLimited("preauth-global", 5000)
   ) {
     return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
   }
@@ -1848,50 +1873,42 @@ module.exports = async (req, res) => {
   const action = isRevoke ? null : actions[body.action];
   const auth = String(req.headers.authorization || "");
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  let session;
+  let parsedSession;
   try {
-    session = verifyWalletToken(token, req);
+    parsedSession = parseWalletToken(token, req);
   } catch (error) {
     return send(res, 401, { error: String(error.message || "unauthorized") });
   }
-  const userId = session.userId;
+  const userId = parsedSession.userId;
   try {
     // Gate FAIL-CLOSED y de solo lectura (v0.220): sin
     // registro de seguridad Blob no se acepta la sesión (una
     // revocada no resucita por falta de configuración), y la
     // petición normal ya no reescribe el Blob entero.
     if (
-      rateLimited("postauth-global", 900) ||
-      rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET * 2) ||
-      rateLimited(`postauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP * 2)
+      rateLimited(`postauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP * 2) ||
+      rateLimited("postauth-global", 5000)
     )
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let gateDb;
     try {
-      ({ db: gateDb } = await blobRead({ cached: true }));
+      ({ db: gateDb } = await blobRead());
     } catch {
       return send(res, 503, { error: "security_registry_unavailable" });
     }
-    if (!isRevoke && sessionRevoked(gateDb, session))
+    if (sessionRevoked(gateDb, parsedSession))
       return send(res, 401, { error: "session_revoked" });
-    const challengeState = await verifySessionChallenge(gateDb, session);
+    const challengeState = await verifySessionChallenge(gateDb, parsedSession);
     if (!challengeState)
       return send(res, 401, { error: "bad_session_challenge" });
-    if (challengeState === "ok") {
-      await mutateDb((db) => {
-        db.sessionFirstSeen =
-          db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
-            ? db.sessionFirstSeen : {};
-        db.sessionFirstSeen[
-          sessionNonceHash(session.nonce, session.userId)
-        ] = session.issuedAt;
-        for (const [k, issuedAt] of Object.entries(db.sessionFirstSeen)) {
-          if (Number(issuedAt) + SESSION_MAX_TTL_MS <= Date.now())
-            delete db.sessionFirstSeen[k];
-        }
-        return { ok: true };
-      });
+    let session;
+    try {
+      session = verifyParsedWalletToken(parsedSession);
+    } catch (error) {
+      return send(res, 401, { error: String(error.message || "unauthorized") });
     }
+    if (rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET * 2))
+      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     if (isRevoke) {
       // Revocar reporta éxito SOLO si se persistió (v0.220).
       try {
