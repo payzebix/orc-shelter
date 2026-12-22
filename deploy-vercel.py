@@ -68,6 +68,11 @@ gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), en
 # firmada por wallet, mismo store Blob privado; build-web.ts lo
 # copia a web/api/). Web regenerada version.json 0.242.
 social_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/social.js'), encoding='utf-8').read()
+# v0.243: partidas por wallet /api/save (Supabase ghorzun_saves
+# principal, Blob solo respaldo; gold/referrals/social tambien
+# a Supabase ghorzun_docs). Web regenerada version.json 0.243.
+# Requiere pegar el bloque v0.243 de supabase-referrals.sql.
+save_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/save.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del
 # navegador (EIP-1193, sin WalletConnect); no hay bundle que
 # subir ni páginas de callback.
@@ -120,6 +125,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'api/gold.js', 'data': gold_fn},
               {'file': 'api/social.js', 'data': social_fn},
+              {'file': 'api/save.js', 'data': save_fn},
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))

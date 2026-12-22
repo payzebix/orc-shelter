@@ -114,6 +114,82 @@ export const GRID_COLS = 7;
  *  debajo: ninguna sala ni orco cambia de celda. */
 export const GRID_ROWS = 9;
 export const TOTAL_CELLS = GRID_COLS * GRID_ROWS;
+/** Tamaños de rejilla que una partida guardada puede traer:
+ *  24 (8x3 antigua), 21 (7x3) y 63 (7x9, v0.242). v0.243:
+ *  la carga aceptaba solo 21/24, así que una partida ya
+ *  migrada a 63 se rechazaba, nacía una nueva y el
+ *  autoguardado pisaba la buena. Toda validación de partida
+ *  usa esta lista, nunca tamaños sueltos. */
+export const VALID_CELL_COUNTS = [21, 24, TOTAL_CELLS] as const;
+export function isValidCellCount(n: unknown): boolean {
+  return typeof n === "number" &&
+    (VALID_CELL_COUNTS as readonly number[]).includes(n);
+}
+
+export interface SaveProgress {
+  level: number;
+  orcs: number;
+  rooms: number;
+  roomLevelSum: number;
+  lastSeen: number;
+  /** Partida recién creada sin progreso (nivel 1, 6 orcos,
+   *  4 salas iniciales, nada construido ni reclutado). */
+  fresh: boolean;
+  score: number;
+}
+
+/** Progreso de una partida guardada (JSON u objeto), sin
+ *  mutarla. Sirve para elegir la partida buena entre claves
+ *  y para que un autoguardado vacío nunca pise una con
+ *  progreso (v0.243). Null si no es una partida válida. */
+export function saveProgress(raw: unknown): SaveProgress | null {
+  type RawSave = {
+    version?: unknown; cells?: unknown; orcs?: unknown;
+    levelFloor?: unknown; lastSeen?: unknown;
+    counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
+  };
+  let parsed: RawSave | null = null;
+  try {
+    parsed = (typeof raw === "string"
+      ? JSON.parse(raw) as unknown
+      : raw) as RawSave | null;
+  } catch {
+    return null;
+  }
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.cells) ||
+      !isValidCellCount(parsed.cells.length) || !Array.isArray(parsed.orcs))
+    return null;
+  const rooms = parsed.cells.filter(Boolean) as { level?: unknown }[];
+  const roomLevelSum = rooms.reduce(
+    (a, r) => a + (typeof r?.level === "number" ? r.level : 1), 0);
+  const level = typeof parsed.levelFloor === "number" &&
+    Number.isFinite(parsed.levelFloor)
+    ? Math.max(1, Math.floor(parsed.levelFloor)) : 1;
+  const orcs = parsed.orcs.length;
+  const built = Number(parsed.counters?.built) || 0;
+  const recruited = Number(parsed.counters?.recruited) || 0;
+  const upgraded = Number(parsed.counters?.upgraded) || 0;
+  const fresh = level <= 1 && orcs <= 6 && rooms.length <= 4 &&
+    built <= 0 && recruited <= 0 && upgraded <= 0 && roomLevelSum <= 4;
+  return {
+    level, orcs, rooms: rooms.length, roomLevelSum,
+    lastSeen: typeof parsed.lastSeen === "number" ? parsed.lastSeen : 0,
+    fresh,
+    score: level * 100_000 + orcs * 1_000 + rooms.length * 100 +
+      roomLevelSum * 10 + built + recruited,
+  };
+}
+
+/** True si guardar `incoming` pisaría una partida con
+ *  progreso con una recién creada vacía (v0.243). */
+export function wouldOverwriteProgress(
+  existing: unknown, incoming: unknown,
+): boolean {
+  const prev = saveProgress(existing);
+  if (!prev || prev.fresh) return false;
+  const next = saveProgress(incoming);
+  return !next || next.fresh;
+}
 export const FLOOR_ROWS = 3;
 export const FLOOR_COUNT = GRID_ROWS / FLOOR_ROWS;
 /** Piso de una celda: 0 = el de siempre, 1 y 2 = profundos. */

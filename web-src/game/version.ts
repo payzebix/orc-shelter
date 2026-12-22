@@ -380,7 +380,24 @@
 // GRANDE: +0,01 desde 0.223 => 0.232, anuncio 24 h exacto
 // «v0.232 — Banco activo: un solo saldo» / «Comprar, vender
 // e historial en cadena. Reclama tu migración.»
-export const GAME_VERSION = "0.242";
+// La ronda de partidas sincronizadas (2026-12-22, bug del
+// usuario: al conectar su wallet la partida aparecía desde 0):
+// la v0.242 guardaba 63 celdas pero la carga solo aceptaba
+// 21/24, así que nacía una partida nueva y el autoguardado
+// pisaba la buena. Carga por wallet exacta sin importar
+// mayúsculas (21/24/63), recuperación desde otra clave/
+// respaldo/BD si la cargada es vacía y hay una con progreso
+// (con aviso), y autoguardado que nunca pisa progreso con
+// una partida vacía, en cliente, acciones del Space y web.
+// La partida se guarda además en Supabase (tabla
+// ghorzun_saves por wallet, /api/save) como fuente principal
+// con Blob solo de respaldo, y gold/referrals/social pasan a
+// Supabase (ghorzun_docs) con lecturas cacheadas y escritura
+// solo si cambió, para recortar el uso de Vercel Blob.
+// Es normal: +0,001 => 0.243, anuncio 24 h exacto
+// «v0.243 — Partidas sincronizadas» / «Tu partida se carga
+// por wallet, sin empezar de cero.»
+export const GAME_VERSION = "0.243";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

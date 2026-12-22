@@ -21,36 +21,169 @@ function validSave(raw: string | null): raw is string {
         .every((v) => typeof v === "string");
     }
     return parsed.version === 1 && Array.isArray(parsed.cells) &&
-      (parsed.cells.length === 21 || parsed.cells.length === 24);
+      [21, 24, 63].includes(parsed.cells.length);
   } catch {
     return false;
+  }
+}
+function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
+  try {
+    const parsed = JSON.parse(raw) as {
+      version?: unknown; cells?: unknown; orcs?: unknown;
+      levelFloor?: unknown;
+      counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
+    };
+    if (parsed.version !== 1 || !Array.isArray(parsed.cells) ||
+        ![21, 24, 63].includes(parsed.cells.length) ||
+        !Array.isArray(parsed.orcs)) return null;
+    const rooms = parsed.cells.filter(Boolean) as { level?: unknown }[];
+    const roomLevelSum = rooms.reduce(
+      (a, r) => a + (typeof r?.level === "number" ? r.level : 1), 0);
+    const level = typeof parsed.levelFloor === "number"
+      ? Math.max(1, Math.floor(parsed.levelFloor)) : 1;
+    const built = Number(parsed.counters?.built) || 0;
+    const recruited = Number(parsed.counters?.recruited) || 0;
+    const upgraded = Number(parsed.counters?.upgraded) || 0;
+    return {
+      fresh: level <= 1 && parsed.orcs.length <= 6 && rooms.length <= 4 &&
+        built <= 0 && recruited <= 0 && upgraded <= 0 && roomLevelSum <= 4,
+      score: level * 100000 + parsed.orcs.length * 1000 +
+        rooms.length * 100 + roomLevelSum * 10 + built + recruited,
+    };
+  } catch {
+    return null;
   }
 }
 function mergeSaveBooks(
   current: string | null,
   incoming: string,
 ): string {
-  // Fusión por wallet (v0.220): una pestaña obsoleta ya no
-  // borra la partida de otra wallet al autoguardar; las
-  // claves entrantes ganan y las demás se conservan.
+  // Fusión por wallet (v0.220) + protección v0.243: claves de
+  // wallet en minúsculas y una partida vacía recién creada
+  // nunca pisa la guardada con progreso de esa wallet, ni en
+  // el libro principal ni en el respaldo.
   try {
     const inc = JSON.parse(incoming) as {
       v?: unknown; saves?: Record<string, unknown>;
     };
     if (inc.v !== 2 || !inc.saves || typeof inc.saves !== "object")
       return incoming;
-    if (!validSave(current)) return incoming;
-    const cur = JSON.parse(current as string) as {
-      v?: unknown; saves?: Record<string, unknown>;
+    const saves: Record<string, string> = {};
+    const put = (key: string, value: unknown) => {
+      if (typeof value !== "string") return;
+      const k = /^0x[0-9a-fA-F]{40}$/.test(key) ? key.toLowerCase() : key;
+      const prev = saves[k];
+      if (!prev) { saves[k] = value; return; }
+      const prevP = saveProgressOf(prev);
+      const nextP = saveProgressOf(value);
+      if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) return;
+      saves[k] = value;
     };
-    if (cur.v !== 2 || !cur.saves || typeof cur.saves !== "object")
-      return incoming;
-    return JSON.stringify({
-      v: 2,
-      saves: { ...cur.saves, ...inc.saves },
-    });
+    if (validSave(current)) {
+      const cur = JSON.parse(current as string) as {
+        v?: unknown; saves?: Record<string, unknown>; version?: unknown;
+      };
+      if (cur.v === 2 && cur.saves && typeof cur.saves === "object") {
+        for (const [k, v] of Object.entries(cur.saves)) put(k, v);
+      } else if (cur.version === 1) {
+        put("__legacy__", current);
+      }
+    }
+    for (const [k, v] of Object.entries(inc.saves)) put(k, v);
+    return JSON.stringify({ v: 2, saves });
   } catch {
     return incoming;
+  }
+}
+// Sincronización con la BD (v0.243): la partida vive en
+// Supabase (ghorzun_saves por wallet, /api/save) como fuente
+// principal; localStorage es caché/respaldo del navegador.
+// Guardar: debounce + solo si cambió (hash), nada de subir el
+// libro entero en cada tick. Cargar: al conectar, la de la BD
+// se fusiona con protección (progreso gana a vacía).
+let lastSentSaveHash = "";
+let saveSyncTimer: number | undefined = undefined;
+let pendingServerSave: { wallet: string; state: string } | null = null;
+function saveHash(text: string): string {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+  return text.length + ":" + h;
+}
+async function flushServerSave() {
+  const pending = pendingServerSave;
+  pendingServerSave = null;
+  if (!pending) return;
+  const token = getWalletToken();
+  if (!token) return;
+  try {
+    const res = await fetch("api/save", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify({ action: "save", state: pending.state }),
+      keepalive: true,
+    });
+    if (res.status === 409) {
+      // La BD tenía progreso y lo nuestro era vacío: se
+      // recupera la buena en local sin pisar nada.
+      const data = (await res.json().catch(() => null)) as
+        { state?: unknown } | null;
+      if (data && typeof data.state === "string") {
+        const book = JSON.stringify({
+          v: 2, saves: { [pending.wallet]: data.state },
+        });
+        try {
+          const current = window.localStorage.getItem(SAVE_KEY);
+          window.localStorage.setItem(SAVE_KEY, mergeSaveBooks(current, book));
+          window.localStorage.setItem(
+            SAVE_BACKUP_KEY,
+            mergeSaveBooks(window.localStorage.getItem(SAVE_BACKUP_KEY), book),
+          );
+        } catch { /* sin almacenamiento */ }
+        window.dispatchEvent(new CustomEvent("ghorzun-save-recovered"));
+      }
+      return;
+    }
+    if (res.ok) lastSentSaveHash = saveHash(pending.state);
+  } catch {
+    // Sin red: la copia local queda y el próximo autoguardado
+    // con cambios reintenta; nunca se pierde la partida.
+  }
+}
+function scheduleServerSave(bookJson: string) {
+  try {
+    const parsed = JSON.parse(bookJson) as { saves?: Record<string, string> };
+    const wallet = currentWalletAddress();
+    const own = wallet ? parsed.saves?.[wallet] : undefined;
+    if (!wallet || !own) return;
+    if (saveHash(own) === lastSentSaveHash) return;
+    pendingServerSave = { wallet, state: own };
+    window.clearTimeout(saveSyncTimer);
+    saveSyncTimer = window.setTimeout(() => void flushServerSave(), 2500);
+  } catch { /* libro ilegible: no se sube nada */ }
+}
+async function loadServerSave(wallet: string): Promise<string | null> {
+  const token = getWalletToken();
+  if (!token || !wallet) return null;
+  try {
+    const res = await fetch("api/save", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify({ action: "load" }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as
+      { state?: unknown } | null;
+    if (!data || typeof data.state !== "string") return null;
+    lastSentSaveHash = saveHash(data.state);
+    return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
+  } catch {
+    return null;
   }
 }
 function loadSavedGame(): string | null {
@@ -76,54 +209,64 @@ function loadSavedGame(): string | null {
 function persistGame(state: string) {
   try {
     const current = window.localStorage.getItem(SAVE_KEY);
-    window.localStorage.setItem(SAVE_KEY, mergeSaveBooks(current, state));
+    const merged = mergeSaveBooks(current, state);
+    // Solo se escribe si cambió (v0.243).
+    if (merged !== current) {
+      window.localStorage.setItem(SAVE_KEY, merged);
+      const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+      const mergedBackup = mergeSaveBooks(backup, merged);
+      if (mergedBackup !== backup)
+        window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+    }
   } catch {
     // Almacenamiento no disponible (modo privado/cuota): el juego sigue.
   }
+  scheduleServerSave(state);
 }
 import {
-BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
-FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
-REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
-RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
-SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
-buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
-demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
-buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
-derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
-isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
-rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
-newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
-roomWorkers, sellResource, shopPrice, shopPriceTotal, MAX_BUY_QTY, startBreak, tick, trainCostFor, trainCostFactor,
-trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
-upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
-claimEmergencySalvage, emergencySalvageAvailable,
-EXPEDITION_TIERS, accelerateDig, addGold, burnGold, cancelDig, digAccelerateGoldCost,
-digEtaMin, digJobAt, digPowerPerMin, floorOfCell, orcSleeping,
-startDig, startExpedition, ARMORY_RECIPES, craftInArmory, brewLabPotion,
+  BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
+  FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+  REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
+  RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
+  SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, canTrain,
+  buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
+  demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
+  buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
+  derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
+  isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
+  saveProgress, wouldOverwriteProgress,
+  rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
+  newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
+  roomWorkers, sellResource, shopPrice, shopPriceTotal, MAX_BUY_QTY, startBreak, tick, trainCostFor, trainCostFactor,
+  trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
+  upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
+  claimEmergencySalvage, emergencySalvageAvailable,
+  EXPEDITION_TIERS, accelerateDig, addGold, burnGold, cancelDig, digAccelerateGoldCost,
+  digEtaMin, digJobAt, digPowerPerMin, floorOfCell, orcSleeping,
+  startDig, startExpedition, ARMORY_RECIPES, craftInArmory, brewLabPotion,
   templeBlessing, nurseryBreed, prisonerConvert, prisonerSell,
-WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
-medicSelfHealPerMin,
-type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
-type ShopCategory,
+  WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
+  medicSelfHealPerMin,
+  type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
+  type ShopCategory
 } from "./game/engine";
 import {
-iconSprite, orcPortrait, orcSprite,
+  iconSprite, orcPortrait, orcSprite,
 } from "./game/sprites";
 import { ROOM_BG_URL } from "./game/roomImages";
 import {
-Shelter, type Burst, type PerfInfo, type Walker,
+  Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
 import {
-enemyAttackName, engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
-roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
-type Lang, type Settings,
+  enemyAttackName, engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
+  roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
+  type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
-  disconnectWallet, ensureWalletChain, getWalletToken,
+  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
   isMobileBrowser, legacyClaim, shortAddress, startWallet,
   subscribeWallet, walletErrorDetail, type WalletState,
 } from "./game/wallet";
@@ -405,6 +548,10 @@ export function App() {
   // nada; otra wallet en el mismo navegador empieza la suya.
   const saveBookRef = useRef<Record<string, string>>({});
   const [bookLoaded, setBookLoaded] = useState(false);
+  // v0.243: sube en cada carga/fusión del libro para re-vincular
+  // si llega (BD/local) una partida con progreso y la vinculada
+  // es una recién creada vacía.
+  const [bookVersion, setBookVersion] = useState(0);
   // Cuenta para la que ya cargó el libro: al cambiar de cuenta no
   // se vincula (ni se crea partida nueva) hasta que loadGame de
   // ESA cuenta termina, o se sobrescribiría su partida guardada.
@@ -587,11 +734,16 @@ export function App() {
         };
         if (parsed.v === 2 && parsed.saves && typeof parsed.saves === "object") {
           for (const [k, v] of Object.entries(parsed.saves as Record<string, unknown>)) {
-            if (typeof v === "string") saves[k] = v;
+            if (typeof v !== "string") continue;
+            // Clave por wallet exacta sin importar mayúsculas
+            // (v0.243): 0x8981…5A0a y 0x8981…5a0a son la misma.
+            const key = /^0x[0-9a-fA-F]{40}$/.test(k) ? k.toLowerCase() : k;
+            const prev = saves[key];
+            if (!prev || !wouldOverwriteProgress(prev, v)) saves[key] = v;
           }
         } else if (
           parsed.version === 1 && Array.isArray(parsed.cells) &&
-          (parsed.cells.length === 21 || parsed.cells.length === 24)
+          isValidCellCount(parsed.cells.length)
         ) {
           saves["__legacy__"] = raw;
         }
@@ -599,14 +751,48 @@ export function App() {
         // Libro corrupto: se empieza vacío, sin pisar nada más.
       }
     }
-    saveBookRef.current = { ...saveBookRef.current, ...saves };
+    // Fusión protectora (v0.243): una partida vacía recién
+    // creada nunca pisa la guardada con progreso de esa wallet,
+    // venga de la BD, del respaldo local o de otra pestaña.
+    const merged = { ...saveBookRef.current };
+    for (const [key, value] of Object.entries(saves)) {
+      const prev = merged[key];
+      if (!prev || !wouldOverwriteProgress(prev, value)) merged[key] = value;
+    }
+    saveBookRef.current = merged;
     setBookLoaded(true);
     setLoadedFor(forUserId ?? "__local__");
+    setBookVersion((v) => v + 1);
   }, []);
 
   useEffect(() => {
     initSaveBook(loadSavedGame());
+    const onRecovered = () => initSaveBook(loadSavedGame(), currentUserId || undefined);
+    window.addEventListener("ghorzun-save-recovered", onRecovered);
+    return () => window.removeEventListener("ghorzun-save-recovered", onRecovered);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initSaveBook]);
+  // v0.243: al conectar la wallet se carga su partida de la BD
+  // (Supabase vía /api/save) y se fusiona con protección: si la
+  // local era vacía y la de la BD tiene progreso, se recupera.
+  useEffect(() => {
+    if (!authenticated || !currentUserId) return;
+    let cancelled = false;
+    void loadServerSave(currentUserId).then((book) => {
+      if (cancelled || !book) return;
+      try {
+        const current = window.localStorage.getItem(SAVE_KEY);
+        const merged = mergeSaveBooks(current, book);
+        if (merged !== current) window.localStorage.setItem(SAVE_KEY, merged);
+        const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+        const mergedBackup = mergeSaveBooks(backup, book);
+        if (mergedBackup !== backup)
+          window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+      } catch { /* sin almacenamiento: se fusiona en memoria */ }
+      initSaveBook(book, currentUserId);
+    });
+    return () => { cancelled = true; };
+  }, [authenticated, currentUserId, initSaveBook]);
 
   // Vincula la partida de la wallet que conectó: la suya si
   // existe; si no, adopta la de la cuenta anterior reclamada
@@ -618,7 +804,17 @@ export function App() {
   useEffect(() => {
     if (!bookLoaded || !authenticated || !currentUserId) return;
     if (loadedFor !== currentUserId && loadedFor !== "__local__") return;
-    if (boundUserRef.current === currentUserId && gameRef.current) return;
+    if (boundUserRef.current === currentUserId && gameRef.current) {
+      // Recuperación (v0.243): si lo vinculado es una partida
+      // vacía pero el libro trae una con progreso de esta
+      // wallet (BD/respaldo/otra clave), se re-vincula a la
+      // buena en vez de seguir desde cero.
+      const boundProgress = saveProgress(gameRef.current);
+      const stored = saveBookRef.current[currentUserId];
+      const storedProgress = stored ? saveProgress(stored) : null;
+      if (!(boundProgress?.fresh && storedProgress && !storedProgress.fresh))
+        return;
+    }
     const saves = saveBookRef.current;
     const prevGame = gameRef.current;
     if (prevGame && boundUserRef.current && boundUserRef.current !== currentUserId) {
@@ -626,31 +822,52 @@ export function App() {
     }
     let raw = saves[currentUserId] ?? null;
     let claimedLegacy = false;
-    if (!raw) {
+    let recovered = false;
+    const rawProgress = raw ? saveProgress(raw) : null;
+    if (!raw || !rawProgress || rawProgress.fresh) {
+      // Busca la partida de ESTA wallet bajo cualquier clave
+      // (v0.243): otra capitalización, id de la cuenta anterior
+      // reclamado, __legacy__ o una clave cuyo dueño guardado
+      // sea esta dirección. Si la de su clave es vacía y otra
+      // tiene progreso, gana la de progreso y se avisa.
       const claim = legacyClaim();
-      const adoptKey =
-        claim && saves[claim.userId]
-          ? claim.userId
-          : saves["__legacy__"]
-            ? "__legacy__"
-            : Object.entries(saves)
-                .filter(([key]) => !/^0x[0-9a-f]{40}$/.test(key))
-                .sort((a, b) => {
-                  const seen = (rawSave: string) => {
-                    try {
-                      return Number(
-                        (JSON.parse(rawSave) as { lastSeen?: number }).lastSeen,
-                      ) || 0;
-                    } catch {
-                      return 0;
-                    }
-                  };
-                  return seen(b[1]) - seen(a[1]);
-                })[0]?.[0];
-      if (adoptKey && saves[adoptKey]) {
-        raw = saves[adoptKey];
+      const ownerOf = (rawSave: string): string => {
+        try {
+          const parsed = JSON.parse(rawSave) as {
+            ownerUserId?: unknown; walletAddress?: unknown;
+          };
+          const owner = String(parsed.ownerUserId ?? "").toLowerCase();
+          const wallet = String(parsed.walletAddress ?? "").toLowerCase();
+          return owner || wallet;
+        } catch {
+          return "";
+        }
+      };
+      const candidates = Object.entries(saves)
+        .filter(([key, value]) => {
+          if (key === currentUserId) return false;
+          if (claim && key === claim.userId) return true;
+          if (key === "__legacy__") return true;
+          if (ownerOf(value) === currentUserId) return true;
+          return !/^0x[0-9a-f]{40}$/.test(key) && !ownerOf(value);
+        })
+        .map(([key, value]) => ({ key, value, progress: saveProgress(value) }))
+        .filter((c) => c.progress)
+        .sort((a, b) => {
+          const rank = (c: typeof a) =>
+            claim && c.key === claim.userId ? 0
+            : ownerOf(c.value) === currentUserId ? 1
+            : c.key === "__legacy__" ? 2 : 3;
+          return rank(a) - rank(b) ||
+            (b.progress?.score ?? 0) - (a.progress?.score ?? 0) ||
+            (b.progress?.lastSeen ?? 0) - (a.progress?.lastSeen ?? 0);
+        });
+      const best = candidates[0];
+      if (best && (!rawProgress || best.progress!.score > rawProgress.score)) {
+        raw = best.value;
         claimedLegacy = true;
-        delete saves[adoptKey];
+        recovered = !!rawProgress?.fresh && !best.progress!.fresh;
+        delete saves[best.key];
       }
     }
     const now = Date.now();
@@ -660,8 +877,10 @@ export function App() {
         const parsed = JSON.parse(raw) as GameState;
         if (
           parsed.version === 1 && Array.isArray(parsed.cells) &&
-          (parsed.cells.length === 21 || parsed.cells.length === 24) &&
-          (!parsed.ownerUserId || parsed.ownerUserId === currentUserId || claimedLegacy)
+          isValidCellCount(parsed.cells.length) &&
+          (!parsed.ownerUserId ||
+            parsed.ownerUserId.toLowerCase() === currentUserId ||
+            claimedLegacy)
         ) {
           state = ensureState(parsed);
         }
@@ -673,6 +892,12 @@ export function App() {
       state = newGame(now);
       showToast(t(settingsRef.current.lang, "newGameToast"));
     } else {
+      if (recovered) {
+        const progress = saveProgress(state);
+        showToast(t(settingsRef.current.lang, "saveRecoveredToast", {
+          level: progress?.level ?? 1, orcs: progress?.orcs ?? state.orcs.length,
+        }));
+      }
       const summary = applyOffline(state, now);
       if (summary && summary.minutes >= 5) setOffline(summary);
     }
@@ -692,7 +917,7 @@ export function App() {
     setSheet(null);
     setAssigning(null);
     dirtyRef.current = true;
-  }, [bookLoaded, loadedFor, authenticated, currentUserId, showToast]);
+  }, [bookLoaded, bookVersion, loadedFor, authenticated, currentUserId, showToast]);
 
   // Puerta de wallet: se descubren las extensiones (EIP-6963 +
   // window.ethereum) y se restaura la sesión firmada si la
@@ -1995,6 +2220,15 @@ export function App() {
       // Solo se guarda la partida vinculada a su cuenta, en su
       // clave del libro; las demás cuentas quedan intactas.
       if (!boundUserRef.current || s.ownerUserId !== boundUserRef.current) return;
+      // Protección v0.243: un autoguardado vacío/nuevo jamás
+      // pisa la partida guardada con progreso de esta wallet.
+      const existing = saveBookRef.current[boundUserRef.current];
+      if (existing && wouldOverwriteProgress(existing, s)) {
+        dirtyRef.current = false;
+        showToastRef.current(
+          t(settingsRef.current.lang, "saveProtectedToast"));
+        return;
+      }
       dirtyRef.current = false;
       saveBookRef.current[boundUserRef.current] = JSON.stringify(s);
       persistGame(JSON.stringify({ v: 2, saves: saveBookRef.current }));
@@ -2003,7 +2237,7 @@ export function App() {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(doSave, 12000);
     };
-    const t = window.setInterval(schedule, 12000);
+    const intervalId = window.setInterval(schedule, 12000);
     const onVis = () => {
       if (document.visibilityState === "hidden") doSave();
     };
@@ -2011,7 +2245,7 @@ export function App() {
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("pagehide", doSave);
     return () => {
-      window.clearInterval(t);
+      window.clearInterval(intervalId);
       window.clearTimeout(saveTimerRef.current);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pagehide", doSave);
@@ -7792,6 +8026,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "11:17",
+    title: { es: "v0.243 — Partidas sincronizadas", en: "v0.243 — Saves in sync" },
+    body: {
+      es: "Tu partida se carga por wallet, sin empezar de cero.",
+      en: "Your save loads by wallet, without starting from zero.",
+    },
+  },
   {
     date: "2026-12-22", time: "11:05",
     title: { es: "v0.242 — Excava hacia abajo", en: "v0.242 — Excava hacia abajo" },

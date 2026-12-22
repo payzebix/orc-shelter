@@ -698,3 +698,30 @@ begin
   return jsonb_build_object('migrated', true, 'found', true);
 end;
 $$;
+
+-- =====================================================================
+-- v0.243 — Partidas por wallet + documentos en Supabase (fuente
+-- principal; Vercel Blob solo de respaldo). Idempotente: pegar
+-- este bloque (o el archivo entero) en el SQL Editor de Supabase.
+-- Sin políticas públicas: solo la service key del servidor entra.
+-- =====================================================================
+
+create table if not exists public.ghorzun_saves (
+  wallet text primary key,
+  state text not null,
+  level integer not null default 1,
+  orcs integer not null default 0,
+  rooms integer not null default 0,
+  fresh boolean not null default true,
+  version bigint not null default 1,
+  updated_at timestamptz not null default now()
+);
+alter table public.ghorzun_saves enable row level security;
+
+create table if not exists public.ghorzun_docs (
+  key text primary key,
+  doc jsonb not null,
+  version bigint not null default 1,
+  updated_at timestamptz not null default now()
+);
+alter table public.ghorzun_docs enable row level security;

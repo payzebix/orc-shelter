@@ -3288,7 +3288,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   };
 }
 
-async function blobRead() {
+async function blobReadRaw() {
   const { token, storeId } = blobAuth();
   if (!token || !storeId) throw new Error("blob_not_configured");
   const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
@@ -3343,6 +3343,139 @@ async function blobWrite(db, etag) {
   return true;
 }
 
+// ------------------------------------------------------------------
+// Almacén principal Supabase (v0.243): el documento entero vive
+// en public.ghorzun_docs (key/doc/version, CAS por version) y
+// Vercel Blob queda SOLO como respaldo si Supabase no está
+// configurado o la tabla aún no existe (pegar el SQL nuevo de
+// supabase-referrals.sql). La primera lectura con Supabase
+// importa el documento del Blob una sola vez, sin perder nada.
+// Lecturas de gate/solo-lectura cacheadas unos segundos en la
+// instancia y escritura solo si el documento cambió de verdad:
+// nada de reescribir el almacén entero en cada petición ni en
+// peticiones rate-limited (esas ni llegan aquí).
+// ------------------------------------------------------------------
+const DOC_KEY = "gold";
+const DOC_CACHE_TTL_MS = 5_000;
+let docCache = { db: null, etag: null, backend: null, at: 0 };
+let docProbe = { ready: null, at: 0 };
+
+function supabaseConfig() {
+  const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  return url && key ? { url, key } : null;
+}
+
+function supabaseDocHeaders(cfg, extra = {}) {
+  return {
+    apikey: cfg.key,
+    authorization: `Bearer ${cfg.key}`,
+    "content-type": "application/json",
+    ...extra,
+  };
+}
+async function supabaseDocRead(cfg) {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&select=doc,version`,
+    { headers: supabaseDocHeaders(cfg) },
+  );
+  if (res.status === 404 || res.status === 400) {
+    const detail = await res.text().catch(() => "");
+    if (/ghorzun_docs|PGRST|42P01/.test(detail)) return { missing: true };
+    throw new Error(`supabase_doc_read_${res.status}`);
+  }
+  if (!res.ok) throw new Error(`supabase_doc_read_${res.status}`);
+  const rows = await res.json().catch(() => []);
+  if (!Array.isArray(rows) || !rows.length) return { row: null };
+  return { row: rows[0] };
+}
+async function supabaseDocInsert(cfg, db) {
+  const res = await fetch(`${cfg.url}/rest/v1/ghorzun_docs`, {
+    method: "POST",
+    headers: supabaseDocHeaders(cfg, {
+      prefer: "return=representation,resolution=ignore-duplicates",
+    }),
+    body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
+  });
+  if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
+  const rows = await res.json().catch(() => []);
+  return Array.isArray(rows) && rows.length ? rows[0] : null;
+}
+async function supabaseDocWrite(cfg, db, version) {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&version=eq.${encodeURIComponent(version)}`,
+    {
+      method: "PATCH",
+      headers: supabaseDocHeaders(cfg, { prefer: "return=representation" }),
+      body: JSON.stringify({
+        doc: db, version: Number(version) + 1,
+        updated_at: new Date().toISOString(),
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
+  const rows = await res.json().catch(() => []);
+  return Array.isArray(rows) && rows.length > 0;
+}
+function cacheDoc(db, etag, backend) {
+  docCache = { db, etag, backend, at: Date.now() };
+  return { db, etag, backend };
+}
+/** Lectura del documento: Supabase primero, Blob de respaldo.
+ *  Con {cached:true} (gate y solo-lectura) reutiliza la copia
+ *  de la instancia durante DOC_CACHE_TTL_MS. */
+async function blobRead(opts = {}) {
+  if (opts.cached && docCache.db &&
+      Date.now() - docCache.at < DOC_CACHE_TTL_MS)
+    return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
+  const cfg = supabaseConfig();
+  if (cfg && !(docProbe.ready === false &&
+      Date.now() - docProbe.at < 60_000)) {
+    try {
+      const { row, missing } = await supabaseDocRead(cfg);
+      if (missing) {
+        docProbe = { ready: false, at: Date.now() };
+      } else {
+        docProbe = { ready: true, at: Date.now() };
+        if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
+        // Primera vez: importar el documento del Blob una vez.
+        let imported = null;
+        try { imported = await blobReadRaw(); } catch { imported = null; }
+        const db = imported ? imported.db : emptyDb();
+        const inserted = await supabaseDocInsert(cfg, db);
+        if (inserted)
+          return cacheDoc(normalizeDb(inserted.doc), inserted.version, "supabase");
+        const again = await supabaseDocRead(cfg);
+        if (again.row)
+          return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
+        return cacheDoc(db, 1, "supabase");
+      }
+    } catch (error) {
+      // Supabase caído: respaldo Blob esta vez, sin perder la
+      // petición; el probe reintenta en la siguiente.
+      if (!blobAuth().token) throw error;
+    }
+  }
+  const raw = await blobReadRaw();
+  return cacheDoc(raw.db, raw.etag, "blob");
+}
+async function storeWrite(db, etag, backend) {
+  if (backend === "supabase") {
+    const cfg = supabaseConfig();
+    if (!cfg) return false;
+    const ok = await supabaseDocWrite(cfg, db, etag);
+    if (ok) cacheDoc(db, Number(etag) + 1, "supabase");
+    return ok;
+  }
+  for (const variant of etagVariants(etag)) {
+    if (await blobWrite(db, variant)) {
+      docCache = { db: null, etag: null, backend: null, at: 0 };
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Lee, aplica la mutación y escribe con concurrencia optimista
  *  (A5, v0.183): SIN reescritura incondicional. Si el etag no
  *  casa tras los reintentos se lanza blob_conflict y el cliente
@@ -3351,12 +3484,17 @@ async function blobWrite(db, etag) {
  *  otra petición. */
 async function mutateDb(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const { db, etag } = await blobRead();
+    const read = await blobRead();
+    const { etag, backend } = read;
+    const before = JSON.stringify(read.db);
+    // Copia propia: mutar no contamina la caché de lecturas.
+    const db = JSON.parse(before);
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
-    for (const variant of etagVariants(etag)) {
-      if (await blobWrite(db, variant)) return result;
-    }
+    // Solo se escribe si cambió de verdad (v0.243).
+    if (JSON.stringify(db) === before) return result;
+    if (await storeWrite(db, etag, backend)) return result;
+    docCache = { db: null, etag: null, backend: null, at: 0 };
     await new Promise((r) =>
       setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
     );
@@ -4092,7 +4230,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     }));
   }
   if (action === "burnIntentStatus" || action === "burnIntents") {
-    const { db } = await blobRead();
+    const { db } = await blobRead({ cached: true });
     if (action === "burnIntentStatus") {
       const intent = ownBurnIntent(db, userId, body.intentId);
       if (!intent) throw new Error("bad_burn_intent");
@@ -4139,7 +4277,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     });
   }
   if (action === "history") {
-    const { db } = await blobRead();
+    const { db } = await blobRead({ cached: true });
     const now = Date.now();
     const ledger = db.balances[userId];
     return {
@@ -5084,7 +5222,7 @@ module.exports = async (req, res) => {
       rateLimited(`postauth-ip:${clientIp(req)}`, 180)
     )
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
-    const { db: gateDb } = await blobRead();
+    const { db: gateDb } = await blobRead({ cached: true });
     if (body.action !== "revokeSession" && sessionRevoked(gateDb, session))
       return send(res, 401, { error: "session_revoked" });
     const challengeState = checkSessionChallengeDb(gateDb, session);

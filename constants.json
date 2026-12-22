@@ -3179,5 +3179,16 @@
       "cerveceria"
     ],
     "anuncio": "v0.242 — Excava hacia abajo / Vista vertical, excavación con orcos, pisos profundos, clanes y expediciones."
+  },
+  "actualizacion_0_243": {
+    "version": "0.243",
+    "tipo": "normal (+0.001)",
+    "bug": "v0.242 guardaba 63 celdas pero la carga solo aceptaba 21/24: nacia partida nueva y el autoguardado pisaba la buena",
+    "carga": "por wallet exacta case-insensitive, celdas 21/24/63, recuperacion desde otra clave/respaldo/BD si la cargada es vacia y hay progreso (con aviso)",
+    "proteccion": "autoguardado vacio nunca pisa progreso (cliente, Space, /api/save 409 fresh_overwrite_blocked)",
+    "supabase": "partida en ghorzun_saves por wallet (/api/save) fuente principal; gold/referrals/social en ghorzun_docs CAS; Blob solo fallback/importacion unica",
+    "blob": "lecturas gate cacheadas 5s, escritura solo si cambio, rate-limited no toca almacen, autosave debounce 2.5s + hash solo si cambio",
+    "sql": "bloque v0.243 al final de supabase-referrals.sql (ghorzun_saves + ghorzun_docs, idempotente)",
+    "anuncio": "v0.243 — Partidas sincronizadas / Tu partida se carga por wallet, sin empezar de cero."
   }
 }

@@ -505,7 +505,7 @@ function blobAuth() {
   return { token, storeId };
 }
 
-async function blobRead() {
+async function blobReadRaw() {
   const { token, storeId } = blobAuth();
   if (!token || !storeId) throw new Error("blob_not_configured");
   // Cache-busting único + no-cache: una lectura obsoleta devuelve
@@ -563,6 +563,133 @@ async function blobWrite(db, etag) {
   return true;
 }
 
+// ------------------------------------------------------------------
+// Almacén principal Supabase (v0.243): el documento entero vive
+// en public.ghorzun_docs (key/doc/version, CAS por version) y
+// Vercel Blob queda SOLO como respaldo si Supabase no está
+// configurado o la tabla aún no existe (pegar el SQL nuevo de
+// supabase-referrals.sql). La primera lectura con Supabase
+// importa el documento del Blob una sola vez, sin perder nada.
+// Lecturas de gate/solo-lectura cacheadas unos segundos en la
+// instancia y escritura solo si el documento cambió de verdad:
+// nada de reescribir el almacén entero en cada petición ni en
+// peticiones rate-limited (esas ni llegan aquí).
+// ------------------------------------------------------------------
+const DOC_KEY = "referrals";
+const DOC_CACHE_TTL_MS = 5_000;
+let docCache = { db: null, etag: null, backend: null, at: 0 };
+let docProbe = { ready: null, at: 0 };
+
+function supabaseDocHeaders(cfg, extra = {}) {
+  return {
+    apikey: cfg.key,
+    authorization: `Bearer ${cfg.key}`,
+    "content-type": "application/json",
+    ...extra,
+  };
+}
+async function supabaseDocRead(cfg) {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&select=doc,version`,
+    { headers: supabaseDocHeaders(cfg) },
+  );
+  if (res.status === 404 || res.status === 400) {
+    const detail = await res.text().catch(() => "");
+    if (/ghorzun_docs|PGRST|42P01/.test(detail)) return { missing: true };
+    throw new Error(`supabase_doc_read_${res.status}`);
+  }
+  if (!res.ok) throw new Error(`supabase_doc_read_${res.status}`);
+  const rows = await res.json().catch(() => []);
+  if (!Array.isArray(rows) || !rows.length) return { row: null };
+  return { row: rows[0] };
+}
+async function supabaseDocInsert(cfg, db) {
+  const res = await fetch(`${cfg.url}/rest/v1/ghorzun_docs`, {
+    method: "POST",
+    headers: supabaseDocHeaders(cfg, {
+      prefer: "return=representation,resolution=ignore-duplicates",
+    }),
+    body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
+  });
+  if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
+  const rows = await res.json().catch(() => []);
+  return Array.isArray(rows) && rows.length ? rows[0] : null;
+}
+async function supabaseDocWrite(cfg, db, version) {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(DOC_KEY)}&version=eq.${encodeURIComponent(version)}`,
+    {
+      method: "PATCH",
+      headers: supabaseDocHeaders(cfg, { prefer: "return=representation" }),
+      body: JSON.stringify({
+        doc: db, version: Number(version) + 1,
+        updated_at: new Date().toISOString(),
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
+  const rows = await res.json().catch(() => []);
+  return Array.isArray(rows) && rows.length > 0;
+}
+function cacheDoc(db, etag, backend) {
+  docCache = { db, etag, backend, at: Date.now() };
+  return { db, etag, backend };
+}
+/** Lectura del documento: Supabase primero, Blob de respaldo.
+ *  Con {cached:true} (gate y solo-lectura) reutiliza la copia
+ *  de la instancia durante DOC_CACHE_TTL_MS. */
+async function blobRead(opts = {}) {
+  if (opts.cached && docCache.db &&
+      Date.now() - docCache.at < DOC_CACHE_TTL_MS)
+    return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
+  const cfg = supabaseConfig();
+  if (cfg && !(docProbe.ready === false &&
+      Date.now() - docProbe.at < 60_000)) {
+    try {
+      const { row, missing } = await supabaseDocRead(cfg);
+      if (missing) {
+        docProbe = { ready: false, at: Date.now() };
+      } else {
+        docProbe = { ready: true, at: Date.now() };
+        if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
+        // Primera vez: importar el documento del Blob una vez.
+        let imported = null;
+        try { imported = await blobReadRaw(); } catch { imported = null; }
+        const db = imported ? imported.db : emptyDb();
+        const inserted = await supabaseDocInsert(cfg, db);
+        if (inserted)
+          return cacheDoc(normalizeDb(inserted.doc), inserted.version, "supabase");
+        const again = await supabaseDocRead(cfg);
+        if (again.row)
+          return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
+        return cacheDoc(db, 1, "supabase");
+      }
+    } catch (error) {
+      // Supabase caído: respaldo Blob esta vez, sin perder la
+      // petición; el probe reintenta en la siguiente.
+      if (!blobAuth().token) throw error;
+    }
+  }
+  const raw = await blobReadRaw();
+  return cacheDoc(raw.db, raw.etag, "blob");
+}
+async function storeWrite(db, etag, backend) {
+  if (backend === "supabase") {
+    const cfg = supabaseConfig();
+    if (!cfg) return false;
+    const ok = await supabaseDocWrite(cfg, db, etag);
+    if (ok) cacheDoc(db, Number(etag) + 1, "supabase");
+    return ok;
+  }
+  for (const variant of etagVariants(etag)) {
+    if (await blobWrite(db, variant)) {
+      docCache = { db: null, etag: null, backend: null, at: 0 };
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Lee, aplica la mutación (pura sobre db) y escribe con
  *  concurrencia optimista (A5, v0.183): SIN reescritura
  *  incondicional. Si el etag no casa tras los reintentos se
@@ -570,12 +697,17 @@ async function blobWrite(db, etag) {
  *  se pisa el saldo de otra petición ni se duplica un reclamo. */
 async function mutateDb(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const { db, etag } = await blobRead();
+    const read = await blobRead();
+    const { etag, backend } = read;
+    const before = JSON.stringify(read.db);
+    // Copia propia: mutar no contamina la caché de lecturas.
+    const db = JSON.parse(before);
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
-    for (const variant of etagVariants(etag)) {
-      if (await blobWrite(db, variant)) return result;
-    }
+    // Solo se escribe si cambió de verdad (v0.243).
+    if (JSON.stringify(db) === before) return result;
+    if (await storeWrite(db, etag, backend)) return result;
+    docCache = { db: null, etag: null, backend: null, at: 0 };
     await new Promise((r) =>
       setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
     );
@@ -1562,12 +1694,28 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
 // o nonce inventado no entra, y revocar todo mata las
 // sesiones emitidas antes de la época.
 const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
-async function verifySessionChallenge(db, session) {
-  const hash = sessionNonceHash(session.nonce, session.userId);
-  const seen =
-    db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
-      ? db.sessionFirstSeen : {};
-  if (seen[hash] === session.issuedAt) return "seen";
+// v0.243: el documento de gold se lee de Supabase
+// (ghorzun_docs) con caché de 30 s; Blob solo de respaldo.
+let goldDocCache = { db: null, at: 0 };
+async function readGoldDoc() {
+  if (goldDocCache.db && Date.now() - goldDocCache.at < 30_000)
+    return goldDocCache.db;
+  const cfg = supabaseConfig();
+  if (cfg) {
+    try {
+      const res = await fetch(
+        `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
+        { headers: supabaseDocHeaders(cfg) },
+      );
+      if (res.ok) {
+        const rows = await res.json().catch(() => []);
+        if (Array.isArray(rows) && rows.length && rows[0].doc) {
+          goldDocCache = { db: rows[0].doc, at: Date.now() };
+          return goldDocCache.db;
+        }
+      }
+    } catch { /* respaldo Blob abajo */ }
+  }
   const { token, storeId } = blobAuth();
   if (!token || !storeId) return null;
   const url = `https://${storeId}.private.blob.vercel-storage.com/${GOLD_BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
@@ -1579,12 +1727,22 @@ async function verifySessionChallenge(db, session) {
     },
   });
   if (!res.ok) return null;
-  let goldDb;
   try {
-    goldDb = JSON.parse(await res.text());
+    const db = JSON.parse(await res.text());
+    goldDocCache = { db, at: Date.now() };
+    return db;
   } catch {
     return null;
   }
+}
+async function verifySessionChallenge(db, session) {
+  const hash = sessionNonceHash(session.nonce, session.userId);
+  const seen =
+    db.sessionFirstSeen && typeof db.sessionFirstSeen === "object"
+      ? db.sessionFirstSeen : {};
+  if (seen[hash] === session.issuedAt) return "seen";
+  const goldDb = await readGoldDoc();
+  if (!goldDb) return null;
   const challenges =
     goldDb.sessionChallenges &&
     typeof goldDb.sessionChallenges === "object"
@@ -1677,7 +1835,7 @@ module.exports = async (req, res) => {
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let gateDb;
     try {
-      ({ db: gateDb } = await blobRead());
+      ({ db: gateDb } = await blobRead({ cached: true }));
     } catch {
       return send(res, 503, { error: "security_registry_unavailable" });
     }
