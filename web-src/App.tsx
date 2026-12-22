@@ -9133,6 +9133,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-22", time: "16:20",
+    title: { es: "v0.291 — Documentación nueva", en: "v0.291 — New documentation" },
+    body: {
+      es: "Guía clara con imágenes de salas y enemigos.",
+      en: "A clear guide with pictures of rooms and enemies.",
+    },
+  },
+  {
     date: "2026-12-22", time: "16:03",
     title: { es: "v0.290 — Cuenta de combate", en: "v0.290 — Combat timer" },
     body: {

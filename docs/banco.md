@@ -1,0 +1,14 @@
+# El Banco
+
+El Banco es donde se compran y venden los paquetes de oro. Funciona en la **testnet Base Sepolia**: ese ETH es dinero de prueba, sin valor real.
+
+| Paquete | ETH |
+| --- | --- |
+| ![Oro](assets/icon-oro.png) 20 de oro | 0,1 ETH |
+| ![Oro](assets/icon-oro.png) 110 de oro (+10% extra) | 0,5 ETH |
+| ![Oro](assets/icon-oro.png) 240 de oro (+20% extra) | 1 ETH |
+
+- **Compra** con tu wallet del navegador; el oro llega a tu saldo del Banco.
+- **Retirar** cobra 30%: recibes el 70%. El desglose se muestra antes de confirmar.
+- Un solo saldo de oro en todas partes: barra superior, tienda y Banco.
+

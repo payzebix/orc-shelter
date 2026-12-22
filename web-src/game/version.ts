@@ -569,7 +569,21 @@
 // Es normal: +0,001 => 0.290, anuncio 24 h exacto
 // «v0.290 — Cuenta de combate» / «La cuenta empieza al
 // atacar, como pediste.»
-export const GAME_VERSION = "0.290";
+// La ronda de documentación GitBook (2026-12-22, orden del
+// usuario «la documentación creala con gitbook, trata de no
+// colocar información innecesaria que no necesiten saber los
+// usuarios, agrega las imágenes de las cosas»): /docs pasa a
+// menú lateral por secciones, buscador y páginas cortas solo
+// con lo que el jugador necesita (sin contratos ni economía
+// interna), con imágenes de salas, enemigos NV1/NV2/NV3
+// (escorpión de cristal, babosa ácida, espectro de la mina y
+// arañas incluidos), ítems y orcos, en EN/ES. El JS de la
+// guía va externo (/docs.js): el inline anterior quedaba
+// bloqueado por la CSP del despliegue.
+// Es normal: +0,001 => 0.291, anuncio 24 h exacto
+// «v0.291 — Documentación nueva» / «Guía clara con imágenes
+// de salas y enemigos.»
+export const GAME_VERSION = "0.291";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -26,9 +26,14 @@ docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encodin
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
-# v0.290 cuenta de combate: version fijada y cabeceras de
-# seguridad; el principal redespliega y sube a GitHub.
-assert json.loads(version_json).get('version') == '0.290', f'version.json no es 0.290: {version_json}'
+# v0.291 documentacion GitBook: /docs con menu lateral,
+# buscador y paginas cortas con imagenes; el JS de la guia va
+# externo en /docs.js (la CSP script-src 'self' bloqueaba el
+# script inline anterior). El principal redespliega y sube a
+# GitHub.
+assert json.loads(version_json).get('version') == '0.291', f'version.json no es 0.291: {version_json}'
+docs_js = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.js'), encoding='utf-8').read()
+assert 'docsClient' not in docs_js and 'currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts'
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
 # web/api/). Necesita el store privado de Vercel Blob
@@ -120,6 +125,14 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
     ]}, {
+    'source': '/docs',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-cache'},
+    ]}, {
+    'source': '/docs.js',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-cache'},
+    ]}, {
     'source': '/rooms/(.*)',
     'headers': [
         {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
@@ -132,6 +145,7 @@ s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
+              {'file': 'docs.js', 'data': docs_js},
               {'file': 'version.json', 'data': version_json},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'api/gold.js', 'data': gold_fn},
