@@ -874,6 +874,7 @@ global.fetch = async (url, opts = {}) => {
     mockBlockSec = null;
     db.balances[USER].economy.pendingBurnItem = 50;
     db.balances[USER].economy.lastBankBalance = 100;
+    mockBankWei = 100n * 10n ** 18n; // saldo real del Banco (v0.257)
     const intentRes = await handleAction(USER, {
       action: "burnIntent", kind: "burnItem", amount: 20,
       onChainAmount: 20,
@@ -938,6 +939,68 @@ global.fetch = async (url, opts = {}) => {
       action: "claimBurnIntent", intentId: accelIntent.intent.id,
     });
     assert.equal(accelClaimed.intent.status, "claimed");
+    // v0.257 (captura del usuario): saldo del Banco 15 y
+    // coste 9, sin cobertura off-chain y con la pista del
+    // cliente en 0: la intención se cubre firmando el gasto
+    // premium del Banco por los 9 enteros, se verifica, se
+    // reclama y no se cobra otra vez.
+    db.balances[USER].balance = 15;
+    db.balances[USER].economy.lastBankBalance = 0; // conocido viejo
+    db.balances[USER].economy.startCredit = 0;
+    mockBankWei = 15n * 10n ** 18n; // saldo real en cadena
+    const accel257 = await handleAction(USER, {
+      action: "burnIntent", kind: "burnItem", amount: 9,
+      onChainAmount: 0,
+      descriptor: { type: "accelerateDig", cell: 9 },
+    });
+    assert.equal(accel257.intent.status, "issued");
+    assert.equal(accel257.intent.onChainAmount, 9);
+    assert.equal(accel257.bankBalance, 15);
+    await assert.rejects(
+      handleAction(USER, {
+        action: "burnIntent", kind: "burnItem", amount: 9,
+        onChainAmount: 9,
+        descriptor: { type: "accelerateDig", cell: 9 },
+      }),
+      /burn_intent_duplicate/,
+    );
+    const HASH_ACCEL_257 = "0x" + "6c".repeat(32);
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankAddress, value: "0x0", input: "0x90bcfb57" };
+    mockReceipt = {
+      status: "0x1", to: GOLD_CONFIG.bankAddress, blockNumber: "0x10",
+      logs: [{
+        address: GOLD_CONFIG.bankAddress,
+        topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
+        data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n),
+      }],
+    };
+    const accel257Burn = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_ACCEL_257,
+      intentId: accel257.intent.id,
+    });
+    assert.equal(accel257Burn.intent.status, "burned");
+    const accel257Claim = await handleAction(USER, {
+      action: "claimBurnIntent", intentId: accel257.intent.id,
+    });
+    assert.equal(accel257Claim.intent.status, "claimed");
+    // Reclamar otra vez no cobra ni entrega de nuevo.
+    const accel257Reclaim = await handleAction(USER, {
+      action: "claimBurnIntent", intentId: accel257.intent.id,
+    });
+    assert.equal(accel257Reclaim.intent.status, "claimed");
+    // Comprar un ítem con el mismo saldo (15) y pista en 0:
+    // gasto de ítem del Banco por el precio entero.
+    const item257 = await handleAction(USER, {
+      action: "burnIntent", kind: "burnItem", amount: 10,
+      onChainAmount: 0,
+      descriptor: { type: "buyItem", itemId: "escudo_hueso", qty: 1 },
+    });
+    assert.equal(item257.intent.status, "issued");
+    assert.equal(item257.intent.onChainAmount, 10);
+    await handleAction(USER, {
+      action: "cancelBurnIntent", intentId: item257.intent.id,
+    });
+    mockBankWei = 0n;
     // Todos los logs: quema item + upgrade en una tx se agregan.
     const HASH_MULTI = "0x" + "69".repeat(32);
     mockReceipt = {
@@ -1541,6 +1604,49 @@ global.fetch = async (url, opts = {}) => {
       kind: "burnItem", amount: 2, onChainAmount: 0,
       descriptor: { type: "buyItem", itemId: "pocion_salud", qty: 1 },
     }, tS), /burn_intent_uncovered/);
+    // v0.257: todos los gastos premium se cubren con el
+    // saldo real del Banco (15) aunque el ledger off-chain
+    // no tenga cobertura y la pista del cliente sea 0.
+    for (const [descriptor, amount] of [
+      [{ type: "buyItem", itemId: "escudo_hueso", qty: 1 }, 10],
+      [{ type: "accelerateDig", cell: 3 }, 9],
+      [{ type: "reviveGold", orcId: 1 }, 3],
+      [{ type: "rerollCandidates" }, 2],
+      [{ type: "rerollMissions", period: "daily" }, 3],
+      [{ type: "templeBlessing" }, 5],
+      [{ type: "finishTrain", orcId: 1 }, 3],
+    ]) {
+      const premiumDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+      premiumDb.balances[USER] = {
+        balance: 15, lastSyncAt: tS, totalEarned: 0, totalSpent: 0,
+        totalPurchased: 15, earnAllowance: 0, ironAllowance: 0,
+        lastSnapshot: null,
+        economy: { startCredit: 0, lastBankBalance: 0 },
+      };
+      const premium = createBurnIntentDb(premiumDb, USER, {
+        kind: "burnItem", amount, onChainAmount: 0, descriptor,
+      }, tS, { bankBalance: 15 });
+      assert.equal(premium.status, "issued", descriptor.type);
+      assert.equal(premium.onChainAmount, amount, descriptor.type);
+    }
+    // Ledger por detrás del Banco: se reconcilia respaldado.
+    const behindDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+    behindDb.balances[USER] = {
+      balance: 0, lastSyncAt: tS, totalEarned: 0, totalSpent: 0,
+      totalPurchased: 0, earnAllowance: 0, ironAllowance: 0,
+      lastSnapshot: null, economy: { startCredit: 0 },
+    };
+    const behind = createBurnIntentDb(behindDb, USER, {
+      kind: "burnItem", amount: 9, onChainAmount: 0,
+      descriptor: { type: "accelerateDig", cell: 4 },
+    }, tS, { bankBalance: 15 });
+    assert.equal(behind.onChainAmount, 9);
+    assert.equal(behindDb.balances[USER].balance, 9);
+    // Sin saldo suficiente: error con motivo en claro.
+    assert.throws(() => createBurnIntentDb(behindDb, USER, {
+      kind: "burnItem", amount: 10, onChainAmount: 0,
+      descriptor: { type: "buyItem", itemId: "escudo_hueso", qty: 1 },
+    }, tS, { bankBalance: 5 }), /no tienes oro suficiente en el Banco/);
     // Rate buckets LRU (v0.255): con el mapa lleno se
     // expulsan claves viejas; un cliente nuevo no queda
     // denegado para siempre ni el mapa crece sin fin.

@@ -2054,6 +2054,29 @@ export function playerLevel(s: GameState): number {
   return refreshLevelFloor(s);
 }
 
+/** Progreso de nivel del jugador para el perfil (v0.257):
+ *  XP (puntos de progreso) dentro del nivel actual, XP que
+ *  pide el tramo hasta el siguiente y XP que falta. Con
+ *  levelFloor por encima de los puntos (partida restaurada)
+ *  el tramo se muestra desde 0 y falta lo que reste hasta
+ *  el umbral del siguiente nivel. */
+export function playerLevelProgress(s: GameState): {
+  level: number; points: number; current: number;
+  needed: number; missing: number; pct: number;
+} {
+  const level = playerLevel(s);
+  const points = playerPoints(s);
+  const floor = levelPointsRequired(level);
+  const next = levelPointsRequired(level + 1);
+  const needed = Math.max(1, next - floor);
+  const current = Math.max(0, Math.min(needed, points - floor));
+  const missing = Math.max(0, next - points);
+  return {
+    level, points, current, needed, missing,
+    pct: Math.max(0, Math.min(100, (current / needed) * 100)),
+  };
+}
+
 /** Nivel de usuario requerido para excavar la SIGUIENTE sala.
  *  Con la curva nueva el requisito crece cada 3 salas para no
  *  bloquear la excavación (antes subía en cada sala y la 21ª

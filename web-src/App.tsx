@@ -250,7 +250,7 @@ import {
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
   derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
-  isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
+  isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, playerLevelProgress, pxText,
   saveProgress, wouldOverwriteProgress,
   rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
   newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
@@ -348,6 +348,20 @@ const fmtGoldAmount = (n: number, lang: Lang = "en") =>
     lang === "es" ? "es-ES" : "en-US",
     { maximumFractionDigits: 2 },
   );
+
+/** Error de gasto en lenguaje claro (v0.257): nunca se
+ *  muestra el código técnico (burn_intent_uncovered y
+ *  similares) al jugador. */
+function burnErrorText(lang: Lang, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/signing_rejected|user rejected|rejected the request/i.test(message))
+    return t(lang, "burnRejected");
+  if (/burn_intent_uncovered|insufficient_gold|insufficient|not enough/i.test(message))
+    return t(lang, "burnInsufficient");
+  if (/burn_intent_duplicate/i.test(message))
+    return t(lang, "burnDuplicate");
+  return t(lang, "burnFailed");
+}
 
 /** Ventana emergente de confirmación de transacción (v0.186,
  *  orden del usuario): centrada sobre el juego, sin subir ni
@@ -1557,20 +1571,51 @@ export function App() {
           gameAudio.play("error");
           return false;
         }
-        let ggold: number;
+        // Saldo del Banco: lectura del cliente y espejo de
+        // la sync recién hecha; la mayor de las dos es solo
+        // una pista. Quien decide cuánto se firma es el
+        // servidor con su lectura real en cadena (v0.257):
+        // el oro vive en el Banco, no en el ledger off-chain,
+        // y una lectura local en 0 ya no deja el gasto sin
+        // cobertura.
+        let ggold = Math.max(0, g.ggoldBalance ?? 0);
         try {
-          ggold = (await fetchBankBalance(wallet)) ?? 0;
+          ggold = Math.max(ggold, (await fetchBankBalance(wallet)) ?? 0);
+        } catch {
+          // Sin lectura local se sigue con el espejo: el
+          // servidor lee el saldo real al emitir la intención.
+        }
+        const hintOnChain = Math.min(price, ggold);
+        // Intención de quema del servidor ANTES de confirmar
+        // y firmar (v0.206 + v0.257): cubre el gasto con el
+        // saldo real del Banco (spendGold ítem/mejora/
+        // premium según el descriptor) y devuelve la parte
+        // exacta a firmar. Si no se puede emitir, no se
+        // firma ni se entrega nada, con error en lenguaje
+        // claro. Con intención, cerrar tras quemar ya no
+        // pierde la compra: queda reclamable al volver.
+        const descriptor = opts?.descriptor;
+        if (!descriptor) return false;
+        let intent;
+        try {
+          intent = await createBurnIntent({
+            kind: kind === "item" ? "burnItem" : "burnUpgrade",
+            amount: price,
+            onChainAmount: hintOnChain,
+            descriptor,
+          });
         } catch (error) {
-          showToast(t(lang, "burnFailed", {
-            error: error instanceof Error ? error.message : String(error),
-          }));
+          showToast(burnErrorText(lang, error));
           gameAudio.play("error");
           return false;
         }
-        const onChain = Math.min(price, Math.max(0, ggold));
+        const onChain = Math.min(price, Math.max(0, intent.onChainAmount));
+        if (typeof intent.bankBalance === "number")
+          ggold = intent.bankBalance;
         // Ventana emergente centrada de confirmación (v0.186):
         // qué se firma, coste exacto y saldos resultantes, sin
-        // subir ni hacer scroll. Cancelar no cobra nada.
+        // subir ni hacer scroll. Cancelar borra la intención
+        // y no cobra nada.
         if (!opts?.skipConfirm) {
           const remainder = price - onChain;
           const ok = await requestTxConfirm({
@@ -1599,7 +1644,7 @@ export function App() {
                 : []),
               {
                 label: t(lang, "txBalanceAfter"),
-                value: `${fmtGoldAmount(g.resources.oro - price, lang)} ${t(lang, "txGoldUnit")}`,
+                value: `${fmtGoldAmount(Math.max(g.resources.oro, ggold) - price, lang)} ${t(lang, "txGoldUnit")}`,
               },
               {
                 label: t(lang, "txGgoldAfter"),
@@ -1607,28 +1652,10 @@ export function App() {
               },
             ],
           });
-          if (!ok) return false;
-        }
-        // Intención de quema del servidor ANTES de firmar
-        // (v0.206): si no se puede emitir, no se firma ni se
-        // entrega nada. Con intención, cerrar tras quemar ya
-        // no pierde la compra: queda reclamable al volver.
-        const descriptor = opts?.descriptor;
-        if (!descriptor) return false;
-        let intent;
-        try {
-          intent = await createBurnIntent({
-            kind: kind === "item" ? "burnItem" : "burnUpgrade",
-            amount: price,
-            onChainAmount: onChain,
-            descriptor,
-          });
-        } catch (error) {
-          showToast(t(lang, "burnFailed", {
-            error: error instanceof Error ? error.message : String(error),
-          }));
-          gameAudio.play("error");
-          return false;
+          if (!ok) {
+            await cancelBurnIntent(intent.id);
+            return false;
+          }
         }
         savePendingBurnDelivery({
           intentId: intent.id,
@@ -1674,17 +1701,13 @@ export function App() {
             if (message.startsWith("tx_pending_timeout")) {
               // La quema puede confirmar igual: la intención
               // queda pendiente y se recupera al volver.
-              showToast(t(lang, "burnFailed", { error: message }));
+              showToast(burnErrorText(lang, error));
               gameAudio.play("error");
               return false;
             }
             await cancelBurnIntent(intent.id);
             clearPendingBurnDelivery(intent.id);
-            showToast(
-              message.startsWith("signing_rejected")
-                ? t(lang, "burnRejected")
-                : t(lang, "burnFailed", { error: message }),
-            );
+            showToast(burnErrorText(lang, error));
             gameAudio.play("error");
             return false;
           }
@@ -1715,9 +1738,7 @@ export function App() {
         try {
           await claimBurnIntent(intent.id);
         } catch (error) {
-          showToast(t(lang, "burnFailed", {
-            error: error instanceof Error ? error.message : String(error),
-          }));
+          showToast(burnErrorText(lang, error));
           gameAudio.play("error");
           return false;
         }
@@ -3902,11 +3923,16 @@ function SocialSheet({
     try {
       applyState(await fn());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // Lenguaje claro (v0.257): sin códigos técnicos en
+      // gastos; el resto muestra el motivo tras el código.
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(/burn_intent|insufficient_gold|signing_rejected/.test(msg)
+        ? burnErrorText(lang, e)
+        : msg.includes(": ") ? msg.split(": ").slice(1).join(": ") : msg);
     } finally {
       setBusy(false);
     }
-  }, [applyState]);
+  }, [applyState, lang]);
 
   useEffect(() => {
     void run(async () => {
@@ -4016,7 +4042,10 @@ function SocialSheet({
                       const reserved = await reserveTradeListing(l.id);
                       const listing = reserved.listing;
                       if (!listing) throw new Error("listing_gone");
-                      const bank = (await fetchBankBalance(wallet)) ?? 0;
+                      const bank = Math.max(
+                        game.ggoldBalance ?? 0,
+                        (await fetchBankBalance(wallet).catch(() => null)) ?? 0,
+                      );
                       if (bank + 0.001 < listing.priceGold)
                         throw new Error(es
                           ? "Saldo del Banco insuficiente para pagar el precio entero."
@@ -8247,6 +8276,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-22", time: "13:47",
+    title: { es: "v0.257 — Aceleración corregida", en: "v0.257 — Speed-up fixed" },
+    body: {
+      es: "Acelerar excavación funciona con tu saldo del Banco.",
+      en: "Speeding up digging works with your Bank balance.",
+    },
+  },
+  {
     date: "2026-12-22", time: "13:37",
     title: { es: "v0.256 — Paneles compactos", en: "v0.256 — Compact panels" },
     body: {
@@ -9519,6 +9556,46 @@ function PerfilSheet({
           </p>
         </div>
       </div>
+
+      {/* Barra de nivel (v0.257): XP del tramo actual y la
+          que falta para el siguiente nivel. */}
+      {(() => {
+        const prog = playerLevelProgress(game);
+        return (
+          <div className="mt-4 border-[3px] border-black bg-[#100c26] px-3 py-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="font-pixel text-[10px] leading-4 text-[#a7f070]">
+                {pxText(`${t(lang, "shelterLevel")} ${prog.level}`.toUpperCase())}
+              </p>
+              <p className="text-lg leading-5 text-white">
+                {t(lang, "profileXp", {
+                  current: fmt(prog.current, lang),
+                  needed: fmt(prog.needed, lang),
+                })}
+              </p>
+            </div>
+            <div
+              className="mt-2"
+              role="progressbar"
+              aria-valuenow={Math.round(prog.pct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={t(lang, "profileXpMissing", {
+                missing: fmt(prog.missing, lang),
+                level: prog.level + 1,
+              })}
+            >
+              <Bar value={prog.current} max={prog.needed} color="#38b764" />
+            </div>
+            <p className="mt-1.5 text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, "profileXpMissing", {
+                missing: fmt(prog.missing, lang),
+                level: prog.level + 1,
+              })}
+            </p>
+          </div>
+        );
+      })()}
 
       <label
         htmlFor="player-name"

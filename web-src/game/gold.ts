@@ -997,6 +997,9 @@ export interface BurnIntent {
   createdAt: number;
   expiresAt: number;
   txHash: string | null;
+  /** Saldo real del Banco leído por el servidor al emitir
+   *  la intención (v0.257); null si no pudo leerlo. */
+  bankBalance?: number | null;
 }
 
 function parseBurnIntent(raw: unknown): BurnIntent | null {
@@ -1028,6 +1031,11 @@ export async function createBurnIntent(args: {
   const data = await callGoldApi("burnIntent", { ...args });
   const intent = parseBurnIntent(data.intent);
   if (!intent) throw new Error("bad_burn_intent_response");
+  // El servidor decide cuánto se firma del Banco con su
+  // lectura real del saldo (v0.257): onChainAmount de la
+  // intención manda sobre la estimación del cliente.
+  intent.bankBalance =
+    typeof data.bankBalance === "number" ? data.bankBalance : null;
   return intent;
 }
 

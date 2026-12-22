@@ -465,7 +465,22 @@
 // Es normal: +0,001 => 0.256, anuncio 24 h exacto
 // «v0.256 — Paneles compactos» / «Excavar y Banco sin texto
 // innecesario; aceleración corregida.»
-export const GAME_VERSION = "0.256";
+// La ronda del gasto directo del Banco (2026-12-22, captura
+// del usuario en la 0.256 comprando un ítem: «EL GASTO NO SE
+// CONFIRMO (BURN_INTENT_UNCOVERED)» con 15 de oro y coste 9):
+// el servidor lee el saldo real del Banco en cadena al emitir
+// la intención y cubre ítems, acelerar, revivir y re-roll
+// firmando spendGold (ítem/mejora/premium) por el precio
+// entero si el Banco alcanza, sin exigir cobertura del ledger
+// off-chain; solo el resto no cubierto por el Banco usa
+// derecho neteable. Lo ya pagado se completa sin cobrar otra
+// vez y los errores salen en lenguaje claro, sin códigos.
+// Perfil con barra de nivel: XP del tramo y la que falta
+// para el siguiente nivel.
+// Es normal: +0,001 => 0.257, anuncio 24 h exacto
+// «v0.257 — Aceleración corregida» / «Acelerar excavación
+// funciona con tu saldo del Banco.»
+export const GAME_VERSION = "0.257";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

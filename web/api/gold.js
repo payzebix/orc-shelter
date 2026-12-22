@@ -3970,7 +3970,9 @@ function consumeBurnIntentCoverageDb(db, userId, intent) {
   const { eco, earned, nettableMigration, available } =
     burnCoverageAvailable(db, userId, ledger, intent.id);
   if (remainder > available + 0.001)
-    throw new Error("burn_intent_uncovered");
+    throw new Error(
+      "burn_intent_uncovered: no tienes oro suficiente en el Banco para este gasto",
+    );
   let left = remainder;
   const fromStart = Math.min(left, Math.max(0, eco.startCredit || 0));
   eco.startCredit = round2((eco.startCredit || 0) - fromStart);
@@ -4001,7 +4003,9 @@ function consumeBurnIntentCoverageDb(db, userId, intent) {
     );
     left = round2(left - use);
   }
-  if (left > 0.001) throw new Error("burn_intent_uncovered");
+  if (left > 0.001) throw new Error(
+      "burn_intent_uncovered: no tienes oro suficiente en el Banco para este gasto",
+    );
   eco.intentCoverageConsumed = round2(
     (eco.intentCoverageConsumed || 0) + remainder,
   );
@@ -4018,13 +4022,15 @@ function tradeInventoryOf(eco) {
   return eco.tradeInventory;
 }
 
-function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
+function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const kind = String(body.kind || "");
   const amount = round2(Math.max(0, Number(body.amount) || 0));
-  const onChainAmount = round2(Math.max(0, Number(body.onChainAmount) || 0));
+  const requestedOnChain = round2(
+    Math.max(0, Number(body.onChainAmount) || 0),
+  );
   const descriptor = sanitizeBurnDescriptor(body.descriptor);
   if (!BURN_KINDS.has(kind) || !(amount > 0) || amount > 10000 ||
-      onChainAmount > amount || !descriptor)
+      requestedOnChain > amount || !descriptor)
     throw new Error("bad_burn_intent");
   // Precio del servidor (v0.220).
   const priceRange = burnDescriptorPriceRange(descriptor);
@@ -4037,12 +4043,10 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
   if (descriptor.type === "trade" &&
       (kind !== "burnItem" || descriptor.seller === userId ||
        Math.abs(amount - descriptor.priceGold) > 0.001 ||
-       Math.abs(onChainAmount - descriptor.priceGold) > 0.001))
+       Math.abs(requestedOnChain - descriptor.priceGold) > 0.001))
     throw new Error("bad_burn_intent_price");
   const ledger = db.balances[userId];
   if (!ledger) throw new Error("sync_required");
-  if ((ledger.balance || 0) + 0.001 < amount)
-    throw new Error("insufficient_gold");
   db.burnIntents = db.burnIntents && typeof db.burnIntents === "object"
     ? db.burnIntents : {};
   // Poda con caducidad real (v0.220): expiradas issued/
@@ -4086,23 +4090,60 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
     throw new Error("burn_intent_limit");
   if (Object.keys(db.burnIntents).length >= BURN_INTENT_MAX_TOTAL)
     throw new Error("burn_intent_limit");
-  // Cobertura del resto no quemado (v0.220): amount -
-  // onChainAmount debe estar cubierto por derecho neteable
+  // Gasto directo del Banco (v0.257): el oro del jugador
+  // vive en el saldo único del Banco, no en el ledger
+  // off-chain. El servidor lee ese saldo en cadena al emitir
+  // la intención (opts.bankBalance, lectura fresca del
+  // handler) y cubre el gasto con él primero: ítems,
+  // acelerar, revivir, re-roll y demás premium firman
+  // spendGold por el precio entero si el Banco alcanza, sin
+  // exigir cobertura off-chain. Solo el resto que el Banco
+  // no cubra debe estar cubierto por derecho neteable
   // (startCredit + ganado sin mintear + fundición pendiente
   // + migración NO registrada en cadena), descontando lo ya
-  // reservado por intenciones activas. onChainAmount=0 solo
-  // entrega con cobertura completa probada.
+  // reservado por intenciones activas. Antes, un saldo
+  // conocido viejo o una lectura del cliente en 0 dejaban
+  // onChainAmount corto y el resto sin cobertura rechazaba
+  // la compra aunque el Banco tuviera oro de sobra.
   const { eco, available } = burnCoverageAvailable(db, userId, ledger);
-  const remainder = round2(amount - onChainAmount);
-  if (remainder > available + 0.001)
-    throw new Error("burn_intent_uncovered");
-  // La parte on-chain sale del saldo único del Banco
-  // (v0.232): no puede superar el último saldo conocido
-  // menos lo reservado por intenciones activas.
+  const freshBank = typeof opts.bankBalance === "number" &&
+    Number.isFinite(opts.bankBalance)
+    ? Math.max(0, opts.bankBalance) : null;
+  if (freshBank !== null) eco.lastBankBalance = round2(freshBank);
+  // La lectura fresca manda: un saldo conocido viejo ni
+  // bloquea un gasto que el Banco sí cubre ni autoriza uno
+  // que ya no cubre.
+  const knownBank = freshBank !== null
+    ? freshBank
+    : (typeof eco.lastBankBalance === "number" ? eco.lastBankBalance : 0);
   const reservedOnChain = reservedBurnOnChain(db, userId);
-  if (typeof eco.lastBankBalance === "number" &&
-      onChainAmount > Math.max(0, eco.lastBankBalance - reservedOnChain) + 0.001)
-    throw new Error("burn_intent_uncovered");
+  const bankAvailable = Math.max(0, knownBank - reservedOnChain);
+  // Sin lectura ni saldo conocido se respeta lo pedido: la
+  // entrega exige la quema verificada en cadena, así que una
+  // intención que el Banco no pueda pagar nunca entrega.
+  const onChainAmount = knownBank > 0 || freshBank !== null
+    ? round2(Math.min(amount, bankAvailable))
+    : requestedOnChain;
+  const remainder = round2(amount - onChainAmount);
+  if (descriptor.type === "trade" && remainder > 0.001)
+    throw new Error(
+      "burn_intent_uncovered: no tienes oro suficiente en el Banco para pagar el precio entero",
+    );
+  if (remainder > available + 0.001)
+    throw new Error(
+      "burn_intent_uncovered: no tienes oro suficiente en el Banco para este gasto",
+    );
+  // El ledger puede ir por detrás del Banco (oro ganado o
+  // migrado que la sync aún no reflejó): si Banco + derecho
+  // cubren el gasto, el saldo del libro se reconcilia hasta
+  // el importe, respaldado por ese oro real.
+  if ((ledger.balance || 0) + 0.001 < amount) {
+    if (bankAvailable + available + 0.001 < amount)
+      throw new Error(
+        "insufficient_gold: no tienes oro suficiente en el Banco para este gasto",
+      );
+    ledger.balance = round2(amount);
+  }
   const id = crypto.randomUUID();
   const intent = {
     id, userId, kind, amount, onChainAmount, descriptor,
@@ -4685,8 +4726,14 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   }
   if (action === "burnIntent") {
     const now = Date.now();
+    // Saldo real del Banco leído en cadena (v0.257): el
+    // gasto se cubre con él directamente, sin depender del
+    // ledger off-chain ni de la lectura del cliente.
+    const bankState = await fetchBankState(userId, deps);
+    const bankBalance = bankState.ok ? bankState.balance : null;
     return mutateDb((db) => ({
-      intent: createBurnIntentDb(db, userId, body, now),
+      intent: createBurnIntentDb(db, userId, body, now, { bankBalance }),
+      bankBalance,
       ...clockFields(now),
     }));
   }
