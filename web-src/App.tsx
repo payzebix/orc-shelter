@@ -55,7 +55,7 @@ BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LE
 FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
 REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
 RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
-SHOP, STATS, acceptCandidate, addGold, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
+SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
 demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
 buildGoldCost, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
@@ -65,7 +65,8 @@ rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse
 newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
 roomWorkers, sellResource, shopPrice, shopPriceTotal, MAX_BUY_QTY, startBreak, tick, trainCostFor, trainCostFactor,
 trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
-upgradeRoom, useItem, usePotion, wakeOrc, welcomeGoldBonus, workCycleSec, workSpeedFactor, xpForLevel,
+upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
+claimEmergencySalvage, emergencySalvageAvailable,
 WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
 medicSelfHealPerMin,
 type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
@@ -97,18 +98,22 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  burnGoldOnChain, claimMigrationOnChain, clearPendingBurnVerify,
-  clearPendingGoldPurchase, confirmGoldApplied,
+  burnGoldOnChain, cancelBurnIntent, claimBurnIntent,
+  claimMigrationOnChain, clearPendingBurnDelivery,
+  clearPendingBurnVerify, clearPendingGoldPurchase,
+  confirmGoldApplied, createBurnIntent,
   estimateTransferGasWei, explorerTxUrl,
-  fetchBankTransactions, fetchContractPackages,
+  fetchBankTransactions, fetchBurnIntents, fetchContractPackages,
   fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
-  fetchWalletBalances, loadPendingBurnVerifies,
-  loadPendingGoldPurchase, payGoldPackage,
-  quoteSellGold, registerGoldIntent, savePendingBurnVerify,
+  fetchWalletBalances, loadPendingBurnDeliveries,
+  loadPendingBurnVerifies, loadPendingGoldPurchase,
+  payGoldPackage, quoteSellGold, registerGoldIntent,
+  savePendingBurnDelivery, savePendingBurnVerify,
   sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
-  type BankTransaction, type EconomyChainState,
-  type GoldEconomyServerState, type GoldPurchase,
+  type BankTransaction, type BurnDescriptor,
+  type EconomyChainState, type GoldEconomyServerState,
+  type GoldPurchase,
 } from "./game/gold";
 import {
   GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
@@ -419,6 +424,10 @@ export function App() {
   const onDisconnectWallet = useCallback(async () => {
     setWalletBusy(true);
     try {
+      // Revocar la sesión en el Space antes de borrarla local
+      // (v0.206); disconnectWallet revoca en oro/referidos.
+      const token = getWalletToken();
+      // Web estática: disconnectWallet revoca en /api/gold y /api/referrals.
       await disconnectWallet();
     } finally {
       setReferrals(null);
@@ -689,13 +698,11 @@ export function App() {
         if (ironDelta > 0) {
           const first = welcome.firstRelease !== false && appliedBefore === 0;
           // Dos monedas: el importe de la caja (campo `gold` del
-          // servidor, por compatibilidad) ahora es HIERRO; rara
-          // vez (10%) suma 2-5 de oro, determinista por id, solo
-          // en el primer tramo.
-          const goldBonus = first ? welcomeGoldBonus(welcome.id) : 0;
+          // servidor, por compatibilidad) es HIERRO; sin oro
+          // gratis desde v0.206 (anti-alt).
+          const goldBonus = 0;
           update((s) => {
             s.resources.hierro += ironDelta;
-            if (goldBonus > 0) addGold(s, goldBonus);
             if (first && welcome.itemId)
               s.inventory[welcome.itemId] =
                 (s.inventory[welcome.itemId] ?? 0) + 1;
@@ -707,7 +714,9 @@ export function App() {
             itemId: first ? welcome.itemId : "",
           });
         }
-        void confirmWelcomeClaimed(referralProfile(), welcome.id)
+        void confirmWelcomeClaimed(
+          referralProfile(), welcome.id, trancheTotal,
+        )
           .then(setReferrals)
           .catch(() => undefined);
       }
@@ -945,6 +954,14 @@ export function App() {
                 (o) => fundicionOrcCheck(o).ok && !o.down,
               ).length,
               workers: workers.length,
+              // Estado verificable (v0.206): el servidor acota
+              // la fundición por tiempo entre snapshots y
+              // plausibilidad de población/salas.
+              population: g.orcs.length,
+              roomsBuilt: g.cells.filter(Boolean).length,
+              roomLevelSum: g.cells.reduce(
+                (a, r) => a + (r?.level ?? 0), 0,
+              ),
             };
           })(),
         },
@@ -1034,6 +1051,10 @@ export function App() {
         confirmTitle?: string;
         /** La tienda ya confirmó en su ventana con cantidad. */
         skipConfirm?: boolean;
+        /** Descriptor serializable de entrega (v0.206): la
+         *  intención del servidor lo guarda para recuperar la
+         *  compra si el juego se cierra tras quemar. */
+        descriptor: BurnDescriptor;
       },
     ): Promise<boolean> => {
       const lang = settingsRef.current.lang;
@@ -1124,16 +1145,65 @@ export function App() {
           });
           if (!ok) return false;
         }
+        // Intención de quema del servidor ANTES de firmar
+        // (v0.206): si no se puede emitir, no se firma ni se
+        // entrega nada. Con intención, cerrar tras quemar ya
+        // no pierde la compra: queda reclamable al volver.
+        const descriptor = opts?.descriptor;
+        if (!descriptor) return false;
+        let intent;
+        try {
+          intent = await createBurnIntent({
+            kind: kind === "item" ? "burnItem" : "burnUpgrade",
+            amount: price,
+            onChainAmount: onChain,
+            descriptor,
+          });
+        } catch (error) {
+          showToast(t(lang, "burnFailed", {
+            error: error instanceof Error ? error.message : String(error),
+          }));
+          gameAudio.play("error");
+          return false;
+        }
+        savePendingBurnDelivery({
+          intentId: intent.id,
+          descriptor,
+          kind: intent.kind,
+          amount: price,
+          onChainAmount: onChain,
+          wallet,
+          createdAt: Date.now(),
+        });
         if (onChain > 0.000001) {
           setBurnPhase("signing");
           showToast(t(lang, "burnSigning", { n: fmt(onChain, lang) }));
           let hash: string;
           try {
             hash = await burnGoldOnChain(kind, onChain, wallet);
+            savePendingBurnDelivery({
+              intentId: intent.id,
+              descriptor,
+              kind: intent.kind,
+              amount: price,
+              onChainAmount: onChain,
+              wallet,
+              createdAt: intent.createdAt || Date.now(),
+              txHash: hash,
+            });
             await waitForReceipt(hash);
           } catch (error) {
             const message =
               error instanceof Error ? error.message : String(error);
+            if (message.startsWith("tx_pending_timeout")) {
+              // La quema puede confirmar igual: la intención
+              // queda pendiente y se recupera al volver.
+              showToast(t(lang, "burnFailed", { error: message }));
+              gameAudio.play("error");
+              return false;
+            }
+            await cancelBurnIntent(intent.id);
+            clearPendingBurnDelivery(intent.id);
             showToast(
               message.startsWith("signing_rejected")
                 ? t(lang, "burnRejected")
@@ -1142,20 +1212,31 @@ export function App() {
             gameAudio.play("error");
             return false;
           }
-          // Quema confirmada: registrarla en el servidor sin
-          // tocar la cola anterior. Si el registro falla, se
-          // reintenta al volver; el saldo ya es coherente.
+          // Quema confirmada: registrarla contra la intención.
+          // Si el registro falla, la recuperación lo reintenta;
+          // la entrega ya no depende de esa respuesta.
           try {
             const economy = await verifyEconomyTx(hash, {
-              immediate: true,
+              intentId: intent.id,
             });
             if (economy) setGoldEconomy(economy);
           } catch {
             savePendingBurnVerify(hash);
           }
         }
-        // Solo ahora se entrega el ítem o la mejora.
-        update((s) => action(s, onChain), opts);
+        // Solo ahora se entrega, marcando la intención aplicada
+        // en la misma actualización (nunca dos veces).
+        update((s) => {
+          const result = action(s, onChain);
+          if (result.ok) {
+            s.appliedBurnIntentIds = [
+              ...new Set([...(s.appliedBurnIntentIds ?? []), intent.id]),
+            ].slice(-50);
+          }
+          return result;
+        }, opts);
+        await claimBurnIntent(intent.id).catch(() => undefined);
+        clearPendingBurnDelivery(intent.id);
         void syncGoldLedger(true);
         return true;
       } finally {
@@ -1165,6 +1246,125 @@ export function App() {
     },
     [requestTxConfirm, showToast, syncGoldLedger, update],
   );
+
+  // Recuperación de quema (v0.206): intenciones emitidas por
+  // el servidor que quedaron quemadas sin entregar (cierre tras
+  // firmar/confirmar) se entregan una sola vez al volver. La
+  // partida marca el id aplicado en la misma actualización.
+  const recoverBurnIntents = useCallback(async () => {
+    const g = gameRef.current;
+    const wallet = boundUserRef.current;
+    if (!g || !wallet || g.ownerUserId !== wallet) return;
+    let serverIntents: Awaited<ReturnType<typeof fetchBurnIntents>> = [];
+    try {
+      serverIntents = await fetchBurnIntents();
+    } catch {
+      return;
+    }
+    const local = new Map(
+      loadPendingBurnDeliveries()
+        .filter((p) => p.wallet === wallet)
+        .map((p) => [p.intentId, p]),
+    );
+    const deliver = (
+      descriptor: BurnDescriptor,
+      paidOnChain: number,
+      intentId: string,
+    ): boolean => {
+      let ok = false;
+      update((state) => {
+        if ((state.appliedBurnIntentIds ?? []).includes(intentId)) {
+          ok = true;
+          return { ok: true, msg: "" };
+        }
+        const now = Date.now();
+        const result = (() => {
+          switch (descriptor.type) {
+            case "build":
+              return buildRoom(
+                state, descriptor.cell,
+                descriptor.roomType as RoomType, paidOnChain,
+              );
+            case "upgrade":
+              return upgradeRoom(state, descriptor.cell, paidOnChain);
+            case "rerollCandidates":
+              return rerollCandidates(state, now, paidOnChain);
+            case "reviveGold":
+              return reviveWithGold(state, descriptor.orcId, now, paidOnChain);
+            case "finishTrain":
+              return finishTrainingWithGold(
+                state, descriptor.orcId, now, paidOnChain,
+              );
+            case "buyItem":
+              return buyItem(
+                state, descriptor.itemId, paidOnChain, descriptor.qty,
+              );
+            case "rerollMissions":
+              return rerollMissions(
+                state, descriptor.period, now, paidOnChain,
+              );
+          }
+        })();
+        if (result.ok) {
+          state.appliedBurnIntentIds = [
+            ...new Set([...(state.appliedBurnIntentIds ?? []), intentId]),
+          ].slice(-50);
+          ok = true;
+        }
+        return result;
+      }, { sfx: "objective" });
+      return ok;
+    };
+    for (const intent of serverIntents) {
+      const applied =
+        (gameRef.current?.appliedBurnIntentIds ?? []).includes(intent.id);
+      if (applied) {
+        await claimBurnIntent(intent.id).catch(() => undefined);
+        clearPendingBurnDelivery(intent.id);
+        continue;
+      }
+      let status = intent.status;
+      if (status === "issued") {
+        // ¿Se firmó y se cerró antes de guardar el hash? Se
+        // busca la quema en el historial de cadena y se
+        // verifica contra la intención.
+        let hash = local.get(intent.id)?.txHash;
+        if (!hash) {
+          try {
+            const txs = await fetchBankTransactions(wallet);
+            const wantedKind = intent.kind === "burnItem"
+              ? "gasto_item" : "gasto_mejora";
+            hash = txs.find(
+              (tx) => tx.kind === wantedKind &&
+                Math.abs(tx.gold - intent.onChainAmount) < 0.011 &&
+                tx.at >= intent.createdAt - 5 * 60_000,
+            )?.txHash;
+          } catch {
+            hash = undefined;
+          }
+        }
+        if (hash) {
+          try {
+            const economy = await verifyEconomyTx(hash, {
+              intentId: intent.id,
+            });
+            if (economy) setGoldEconomy(economy);
+            status = "burned";
+          } catch {
+            continue;
+          }
+        }
+      }
+      if (status === "burned" || status === "no_burn_required") {
+        if (deliver(intent.descriptor, intent.onChainAmount, intent.id)) {
+          showToast(t(settingsRef.current.lang, "burnRecovered"));
+          await claimBurnIntent(intent.id).catch(() => undefined);
+          clearPendingBurnDelivery(intent.id);
+          void syncGoldLedger(true);
+        }
+      }
+    }
+  }, [showToast, syncGoldLedger, update]);
 
   const applyGoldPurchases = useCallback(
     (purchases: GoldPurchase[]): GoldPurchase[] => {
@@ -1256,17 +1456,18 @@ export function App() {
     goldInitForRef.current = userId;
     void refreshGoldHistory();
     void syncGoldLedger();
+    void recoverBurnIntents();
     // Quemar de una vez (v0.186): registrar en el servidor las
     // quemas ya confirmadas cuyo registro falló al comprar.
     for (const hash of loadPendingBurnVerifies()) {
-      void verifyEconomyTx(hash, { immediate: true })
+      void verifyEconomyTx(hash)
         .then((economy) => {
           clearPendingBurnVerify(hash);
           if (economy) setGoldEconomy(economy);
         })
         .catch(() => undefined);
     }
-  }, [authenticated, game, currentUserId, refreshGoldHistory, syncGoldLedger]);
+  }, [authenticated, game, currentUserId, refreshGoldHistory, syncGoldLedger, recoverBurnIntents]);
 
   // Sincronización periódica del libro mayor (cada minuto) y
   // al volver a la pestaña: lo ganado/gastado no se acumula.
@@ -2022,6 +2223,27 @@ export function App() {
             )}
           </div>
         )}
+        {emergencySalvageAvailable(game, now) && (
+          <div className="absolute bottom-10 left-1/2 z-30 w-[min(94%,430px)] -translate-x-1/2 border-[3px] border-black bg-[#3d2c14]/96 px-3 py-2.5 text-center" role="alert" style={{ boxShadow: "inset 0 2px 0 rgba(255,255,255,0.25), 4px 4px 0 rgba(0,0,0,0.55)" }}>
+            <p className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
+              {pxText(t(lang, "emergencySalvageTitle"))}
+            </p>
+            <p className="mt-1 text-lg leading-5 text-[#e6defc]">
+              {t(lang, "emergencySalvageBody")}
+            </p>
+            <button
+              type="button"
+              aria-label={t(lang, "emergencySalvageAria")}
+              onClick={() => update(
+                (state) => claimEmergencySalvage(state, Date.now()),
+                { sfx: "objective" },
+              )}
+              className="px-btn font-pixel mt-2 bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]"
+            >
+              {pxText(t(lang, "emergencySalvageBtn"))}
+            </button>
+          </div>
+        )}
         {logBanner && (
           <p
             className={`pointer-events-none absolute bottom-2 left-1/2 z-20 max-w-[92%] -translate-x-1/2 truncate border border-[#ffcd75]/50 bg-[#0d1226]/78 px-2.5 py-0.5 text-center text-lg leading-5 text-[#ffcd75] transition-opacity duration-500 ${logFading ? "opacity-0" : "opacity-100"}`}
@@ -2427,7 +2649,7 @@ export function App() {
               void spendWithBurn(
                 "upgrade", buildGoldCost(type),
                 (s, paid) => buildRoom(s, sheet.cell, type, paid),
-                { burstCell: sheet.cell, burstKind: "build", sfx: "build", confirmTitle: t(lang, "txBuildTitle", { room: roomName(lang, type) }) },
+                { burstCell: sheet.cell, burstKind: "build", sfx: "build", confirmTitle: t(lang, "txBuildTitle", { room: roomName(lang, type) }), descriptor: { type: "build", cell: sheet.cell, roomType: type } },
               ).then((ok) => { if (ok) setSheet(null); });
             }} />
           )}
@@ -2444,7 +2666,7 @@ export function App() {
                 void spendWithBurn(
                   "upgrade", room ? upgradeGoldCost(room) : 0,
                   (s, paid) => upgradeRoom(s, sheet.cell, paid),
-                  { burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade", confirmTitle: t(lang, "txUpgradeTitle", { room: room ? roomName(lang, room.type) : "", level: (room?.level ?? 0) + 1 }) },
+                  { burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade", confirmTitle: t(lang, "txUpgradeTitle", { room: room ? roomName(lang, room.type) : "", level: (room?.level ?? 0) + 1 }), descriptor: { type: "upgrade", cell: sheet.cell } },
                 );
               }}
               onRebuild={() =>
@@ -2468,7 +2690,7 @@ export function App() {
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
               onAcceptCandidate={(id) => update((s) => acceptCandidate(s, id, Date.now()))}
               onRejectCandidate={(id) => update((s) => rejectCandidate(s, id), { sfx: "unassign" })}
-              onRerollCandidates={() => void spendWithBurn("item", REROLL_CANDIDATES_GOLD_COST, (s, paid) => rerollCandidates(s, Date.now(), paid), { sfx: "objective", confirmTitle: t(lang, "txRerollCandidatesTitle") })}
+              onRerollCandidates={() => void spendWithBurn("item", REROLL_CANDIDATES_GOLD_COST, (s, paid) => rerollCandidates(s, Date.now(), paid), { sfx: "objective", confirmTitle: t(lang, "txRerollCandidatesTitle"), descriptor: { type: "rerollCandidates" } })}
             />
           )}
           {sheet.kind === "orc" && (
@@ -2488,8 +2710,8 @@ export function App() {
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
               onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
-              onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }) })}
-              onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }) })}
+              onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "reviveGold", orcId: sheet.id } })}
+              onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "finishTrain", orcId: sheet.id } })}
               onUseItem={(itemId) => update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" })}
               onBreak={() => update((s) => {
                 const target = s.orcs.find((o) => o.id === sheet.id);
@@ -2523,7 +2745,7 @@ export function App() {
                 return spendWithBurn(
                   "item", item ? shopPriceTotal(game, item, qty) : 0,
                   (s, paid) => buyItem(s, id, paid, qty),
-                  { sfx: "buy", skipConfirm: true },
+                  { sfx: "buy", skipConfirm: true, descriptor: { type: "buyItem", itemId: id, qty } },
                 );
               }}
               onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })}
@@ -2596,7 +2818,7 @@ export function App() {
                 void spendWithBurn(
                   "item", REROLL_MISSIONS_GOLD_COST[period],
                   (s, paid) => rerollMissions(s, period, Date.now(), paid),
-                  { sfx: "objective", confirmTitle: t(lang, "txRerollMissionsTitle") },
+                  { sfx: "objective", confirmTitle: t(lang, "txRerollMissionsTitle"), descriptor: { type: "rerollMissions", period } },
                 )
               }
             />
@@ -4861,18 +5083,6 @@ function BankActionsPanel({
   const pendingBurnUpgrade = Math.max(
     game.goldPendingBurnUpgrade ?? 0, economy?.pendingBurnUpgrade ?? 0,
   );
-  const pendingSmeltery = Math.max(
-    game.goldPendingSmelteryMint ?? 0, economy?.pendingSmelteryMint ?? 0,
-  );
-  const unmintedEntitlement = Math.max(
-    0,
-    ((economy?.migrationEntitlement ?? game.goldMigrationEntitlement ?? 0) -
-      (economy?.migrationMinted ?? 0)) +
-      Math.max(0, (economy?.earnedEntitlement ?? 0) - (economy?.earnedMinted ?? 0)) +
-      (economy?.pendingSmelteryMint ?? 0),
-  );
-  const migration =
-    economy?.migrationEntitlement ?? game.goldMigrationEntitlement ?? null;
   const fmtGold = (n: number) =>
     (Math.round(n * 100) / 100).toLocaleString(
       lang === "es" ? "es-ES" : "en-US",
@@ -4956,7 +5166,25 @@ function BankActionsPanel({
       .catch(() => { if (alive) setSellQuoteEth(null); });
     return () => { alive = false; };
   }, [sellGoldAmount]);
+  // Desglose de retiro V6 (v0.206, orden del usuario): bruto
+  // acotado por respaldo real pro-rata, comisión 30% a
+  // tesorería y neto 70%. La cotización V5 leída es neta tras
+  // su 1%, así que el bruto de curva se deriva dividiendo.
+  const withdrawPaused =
+    GOLD_PURCHASE_CONFIG.bankWithdrawPausedUntilV6 &&
+    !GOLD_PURCHASE_CONFIG.v6Deployed;
+  const withdrawBreakdown = (quoteNetV5: number | null, amount: number) => {
+    if (quoteNetV5 === null || !(amount > 0)) return null;
+    const curveGross = quoteNetV5 / 0.99;
+    const backing = chain && chain.supply > 0
+      ? (chain.contractEthBalance * amount) / chain.supply
+      : curveGross;
+    const gross = Math.min(curveGross, backing);
+    const fee = gross * (GOLD_PURCHASE_CONFIG.withdrawFeeBps / 10_000);
+    return { gross, fee, net: gross - fee };
+  };
   const onSell = async () => {
+    if (withdrawPaused) return;
     if (!walletAddress || sellBusy || !(sellGoldAmount > 0)) return;
     const amount = Math.min(sellGoldAmount, chain?.playerGgold ?? 0);
     if (amount <= 0.000001) {
@@ -4984,13 +5212,27 @@ function BankActionsPanel({
           value: `${fmtGold(amount)} ${t(lang, "txGoldUnit")}`,
           color: "#ffcd75",
         },
-        ...(quoteEth !== null
-          ? [{
-              label: t(lang, "txReceive"),
-              value: `${fmtEthAmount(quoteEth, lang)} ETH`,
-              color: "#a7f070",
-            }]
-          : []),
+        ...(() => {
+          const breakdown = withdrawBreakdown(quoteEth, amount);
+          return breakdown
+            ? [
+                {
+                  label: t(lang, "withdrawGross"),
+                  value: `${fmtEthAmount(breakdown.gross, lang)} ETH`,
+                },
+                {
+                  label: t(lang, "withdrawFee"),
+                  value: `${fmtEthAmount(breakdown.fee, lang)} ETH`,
+                  color: "#ff8fa3",
+                },
+                {
+                  label: t(lang, "withdrawNet"),
+                  value: `${fmtEthAmount(breakdown.net, lang)} ETH`,
+                  color: "#a7f070",
+                },
+              ]
+            : [];
+        })(),
         {
           label: t(lang, "txBalanceAfter"),
           value: `${fmtGold(Math.max(0, game.resources.oro - amount))} ${t(lang, "txGoldUnit")}`,
@@ -5112,6 +5354,16 @@ function BankActionsPanel({
   }
   return (
     <div>
+      {withdrawPaused && (
+        <div className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="status">
+          <p className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
+            {pxText(t(lang, "bankPausedTitle"))}
+          </p>
+          <p className="mt-1 text-lg leading-5 text-[#e6defc]">
+            {t(lang, "bankWithdrawPaused")}
+          </p>
+        </div>
+      )}
       <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
         {t(lang, "econSellBody")}
       </p>
@@ -5120,14 +5372,25 @@ function BankActionsPanel({
           {t(lang, "econYourGgold", { n: fmtGold(chain.playerGgold) })}
         </p>
       )}
-      {sellQuoteEth !== null && sellGoldAmount > 0 && (
-        <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
-          {t(lang, "econSellQuote", {
-            gold: fmtGold(sellGoldAmount),
-            eth: fmtEthAmount(sellQuoteEth, lang),
-          })}
-        </p>
-      )}
+      {sellQuoteEth !== null && sellGoldAmount > 0 && (() => {
+        const breakdown = withdrawBreakdown(sellQuoteEth, sellGoldAmount);
+        return breakdown ? (
+          <div className="mt-1.5 border-2 border-black bg-[#100c26] px-3 py-2 text-lg leading-6">
+            <p className="flex justify-between gap-3 text-[#e6defc]">
+              <span>{t(lang, "withdrawGross")}</span>
+              <span>{fmtEthAmount(breakdown.gross, lang)} ETH</span>
+            </p>
+            <p className="flex justify-between gap-3 text-[#ff8fa3]">
+              <span>{t(lang, "withdrawFee")}</span>
+              <span>-{fmtEthAmount(breakdown.fee, lang)} ETH</span>
+            </p>
+            <p className="flex justify-between gap-3 font-bold text-[#a7f070]">
+              <span>{t(lang, "withdrawNet")}</span>
+              <span>{fmtEthAmount(breakdown.net, lang)} ETH</span>
+            </p>
+          </div>
+        ) : null;
+      })()}
       <div className="mt-1.5 flex flex-wrap items-stretch gap-2">
         <input
           type="number"
@@ -5143,7 +5406,7 @@ function BankActionsPanel({
         <button
           type="button"
           className={`${btn} bg-[#f2b83b]`}
-          disabled={!walletAddress || sellBusy || !(sellGoldAmount > 0)}
+          disabled={withdrawPaused || !walletAddress || sellBusy || !(sellGoldAmount > 0)}
           aria-label={t(lang, "econSellBtn", { n: fmtGold(sellGoldAmount) })}
           onClick={() => void onSell()}
         >
@@ -5318,6 +5581,16 @@ function BankHistory({
                       })}
                     </span>
                   )}
+                  {tx.kind === "retiro" &&
+                    typeof tx.feeEth === "number" &&
+                    typeof tx.grossEth === "number" && (
+                      <span className="text-[#ff8fa3]">
+                        {t(lang, "withdrawFeeHistory", {
+                          fee: fmtEthAmount(tx.feeEth, lang),
+                          gross: fmtEthAmount(tx.grossEth, lang),
+                        })}
+                      </span>
+                    )}
                 </span>
                 <a
                   href={explorerTxUrl(tx.txHash)}
@@ -5471,7 +5744,10 @@ function GoldShopSheet({
     onRefreshHistory();
   };
 
+  const depositPaused =
+    cfg.bankDepositPausedUntilV6 && !cfg.v6Deployed;
   const onConfirm = async (pkgArg?: GoldPackage) => {
+    if (depositPaused) return;
     if (!(pkgArg ?? selected) || !walletAddress || busy) return;
     let pkg = pkgArg ?? selected!;
     // Cotización exacta fresca antes de firmar (v0.173): si el
@@ -5582,7 +5858,7 @@ function GoldShopSheet({
   // centrada (v0.186): qué se firma, coste exacto en ETH,
   // reparto y saldos resultantes, sin subir ni hacer scroll.
   const onPackageClick = async (pkg: GoldPackage) => {
-    if (busy) return;
+    if (depositPaused || busy) return;
     setSelected(pkg);
     setPhase("preview");
     setError(null);
@@ -5701,6 +5977,16 @@ function GoldShopSheet({
       </div>
       {bankTab === "deposit" && (
         <>
+      {depositPaused && (
+        <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="status">
+          <p className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
+            {pxText(t(lang, "bankPausedTitle"))}
+          </p>
+          <p className="mt-1 text-lg leading-5 text-[#e6defc]">
+            {t(lang, "bankDepositPaused")}
+          </p>
+        </div>
+      )}
       <p className="mt-2 text-lg leading-5 text-[#e6defc]">
         {t(lang, "buyGoldIntro", { network: cfg.networkName })}
       </p>
@@ -5745,7 +6031,7 @@ function GoldShopSheet({
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={!walletAddress || wrongChain || busy || packagesLoading || packagesError}
+              disabled={depositPaused || !walletAddress || wrongChain || busy || packagesLoading || packagesError}
               onClick={() => void onPackageClick(pkg)}
               aria-label={t(lang, "buyGoldPackageAria", {
                 gold: pkg.gold,
@@ -6469,6 +6755,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "00:30",
+    title: { es: "v0.206 — Segunda auditoría corregida", en: "v0.206 — Second audit fixed" },
+    body: {
+      es: "Arbitraje cerrado, liquidez protegida, botín reequilibrado y sin colapso energético.",
+      en: "Arbitrage closed, liquidity protected, loot rebalanced and no energy collapse.",
+    },
+  },
   {
     date: "2026-12-21", time: "23:27",
     title: { es: "v0.196 — Banco de oro", en: "v0.196 — Gold bank" },

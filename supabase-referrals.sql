@@ -36,14 +36,18 @@
 -- OPCIONAL: solo actualiza comentarios y el nombre enmascarado.
 --
 -- v0.183 (auditoría 2026-12-21, A4/A6/C2): reporte con
--- allowance acumulativo prorrateado (4000/h, banco máx. 8000,
--- sin suelo por llamada), tope global por referidor (10000 de
--- hierro generado/día entre todos sus referidos) y tope global
--- de bienvenidas (50/día). La entrega única de bienvenida y
--- reclamos la marca api/referrals.js antes de responder
--- (welcomeClaimed/claimApplied), así borrar ids locales no
--- reaplica recompensas. Re-pegar este archivo actualiza la vía
--- Supabase; la vía Blob ya lo aplica sin re-pegar.
+-- allowance acumulativo prorrateado, tope global por referidor
+-- (10000 de hierro generado/día entre todos sus referidos) y
+-- tope global de bienvenidas (50/día).
+-- v0.206 (segunda auditoría): allowance 7000/h, banco máx.
+-- 14000, acorde a producción+botín tardíos; entrega
+-- idempotente: bienvenida y reclamos se reentregan con el
+-- mismo id hasta que el cliente confirma
+-- (welcomeClaimed/claimApplied), sin marcar entregado antes
+-- de responder. Un solo backend: si Supabase está configurado
+-- y faltan tablas, api/referrals.js falla cerrado en vez de
+-- caer al Blob. Re-pegar este archivo (idempotente) actualiza
+-- la vía Supabase; la vía Blob ya lo aplica sin re-pegar.
 --
 -- Seguridad: RLS activado en las tres tablas y SIN políticas
 -- públicas: nadie puede leer ni escribir con la clave anon. Solo
@@ -372,8 +376,8 @@ begin
         end if;
         -- Allowance acumulativo sin suelo por llamada (v0.183)
         -- + tope global por referidor entre todos sus referidos.
-        u.generated_allowance := least(8000,
-          coalesce(u.generated_allowance, 2000) + 4000 * hours);
+        u.generated_allowance := least(14000,
+          coalesce(u.generated_allowance, 2000) + 7000 * hours);
         select credited_global_day, credited_global_today
           into u.credited_global_day, u.credited_global_today
           from public.ghorzun_users
@@ -387,8 +391,8 @@ begin
                           greatest(0, 10000 - coalesce(u.credited_global_today, 0)));
         update public.ghorzun_users
           set credited_today = credited_today + credited,
-              generated_allowance = greatest(0, least(8000,
-                coalesce(generated_allowance, 2000) + 4000 * hours) - credited)
+              generated_allowance = greatest(0, least(14000,
+                coalesce(generated_allowance, 2000) + 7000 * hours) - credited)
           where user_id = p_user_id;
         earn := credited * 0.05;
         update public.ghorzun_users set

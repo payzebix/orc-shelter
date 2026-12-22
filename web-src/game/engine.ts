@@ -39,35 +39,38 @@ export interface RoomDef {
   prod: Resource | null;
   base: number; // producción/min por trabajador (stat 5 => factor 0.75)
   cost: number;
-  energy: number; // peso: consumo = 0.35 * energy * nivel /min
+  energy: number; // peso: consumo = 0,20 * energy * nivel /min (v0.206)
   wall: string;
   frame: string;
   desc: string;
 }
 
 export const ROOMS: Record<RoomType, RoomDef> = {
-  cocina:        { name: "Cocina",          stat: "AGI", prod: "comida",  base: 1.3, cost: 100, energy: 1, wall: "#7a2d12", frame: "#ef7d57", desc: "Produce comida. Rinde con AGI. Desde nv3 consume agua (0,5/min por orco; nv4: 1,0; nv5: 1,5)." },
-  destileria:    { name: "Destilería",      stat: "INT", prod: "agua",    base: 1.3, cost: 100, energy: 1, wall: "#14524a", frame: "#41a6f6", desc: "Produce agua. Rinde con INT." },
-  generador:     { name: "Generador",       stat: "FUE", prod: "energia", base: 1.0, cost: 120, energy: 0, wall: "#5a4314", frame: "#ffcd75", desc: "Produce energía. Rinde con FUE. No consume." },
-  granja:        { name: "Granja de hongos",stat: "AGI", prod: "comida",  base: 0.9, cost: 80,  energy: 1, wall: "#2d5a1e", frame: "#a7f070", desc: "Hongos comestibles. Rinde con AGI." },
-  forja:         { name: "Forja",           stat: "FUE", prod: "hierro",     base: 0.9, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana monedas de hierro. Rinde con FUE. Requiere una mina construida y consume minerales por orco según su nivel (nv1: 0,4/min; nv2: 0,6; nv3: 0,8; nv4: 1,0; nv5: 1,2)." },
-  taller:        { name: "Taller",          stat: "INT", prod: "hierro",     base: 0.85, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden por monedas de hierro. Rinde con INT." },
+  cocina:        { name: "Cocina",          stat: "AGI", prod: "comida",  base: 1.45, cost: 100, energy: 1, wall: "#7a2d12", frame: "#ef7d57", desc: "Produce comida. Rinde con AGI. Desde nv3 consume agua (0,5/min por orco; nv4: 1,0; nv5: 1,5)." },
+  destileria:    { name: "Destilería",      stat: "INT", prod: "agua",    base: 1.45, cost: 100, energy: 1, wall: "#14524a", frame: "#41a6f6", desc: "Produce agua. Rinde con INT." },
+  generador:     { name: "Generador",       stat: "FUE", prod: "energia", base: 1.5, cost: 120, energy: 0, wall: "#5a4314", frame: "#ffcd75", desc: "Produce energía. Rinde con FUE. No consume." },
+  granja:        { name: "Granja de hongos",stat: "AGI", prod: "comida",  base: 1.0, cost: 80,  energy: 1, wall: "#2d5a1e", frame: "#a7f070", desc: "Hongos comestibles. Rinde con AGI." },
+  forja:         { name: "Forja",           stat: "FUE", prod: "hierro",     base: 1.6, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana monedas de hierro. Rinde con FUE. Requiere una mina construida y consume minerales por orco según su nivel (nv1: 0,4/min; nv2: 0,6; nv3: 0,8; nv4: 1,0; nv5: 1,2)." },
+  taller:        { name: "Taller",          stat: "INT", prod: "hierro",     base: 1.5, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden por monedas de hierro. Rinde con INT." },
   dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Descansar cura y alegra." },
   entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto)." },
   biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: INT, CAR o SUE (+1 exacto)." },
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
   radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+50 de almacenamiento por nivel. Sin puestos." },
-  mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.0, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por monedas de hierro." },
+  mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.6, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por monedas de hierro." },
   // Fundición (v0.157, orden del usuario): sala tardía y única que
   // refina hierro + minerales en oro, muy despacio y con tope
-  // diario. base 0,0026: un orco cualificado (INT 8, EFI 0, sano y
-  // descansado) en nv1 produce 0,0026 x0,9 x0,9 = 0,002106/min =
-  // 3,03 de oro/día trabajando 24 h; la compra cuesta 30 de oro,
-  // así que recuperar el oro de compra tarda ~9,9 días de
-  // producción base. Subir la sala (x1,4/nivel y tope diario
-  // mayor) y mejores orcos aceleran la recuperación.
-  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0026, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
+  // diario. v0.206 (segunda auditoría): base 0,0026 -> 0,0052 y
+  // payback HONESTO en /docs con sesiones reales: un orco
+  // cualificado (INT 8, EFI 0) en nv1 produce 0,004212/min; el
+  // tope diario nv1 (3) manda a las ~12 h, así que 24 h dan 3 de
+  // oro y recuperar la compra (30) tarda 10 días SOLO si trabaja
+  // al tope cada día. Con sesiones reales de 2 h/día + offline
+  // (3 h al 50% = 1,5 h equivalentes) produce ~0,88 de oro/día y
+  // el payback real es ~34 días (antes se anunciaban ~10 sin
+  // decir que era trabajando 24 h; a 2 h/día eran ~70).
+  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -103,8 +106,16 @@ export const ORC_MAX_LEVEL = 50;
 // para las primeras salas (la 5ª cuesta ~182 de hierro, la 6ª
 // ~204 y la 7ª ~228 según el tipo; simulación en /docs).
 export const START = { comida: 60, agua: 60, energia: 40, oro: 10, hierro: 600, minerales: 0, cap: 4 };
-export const CONSUMPTION = 0.3; // comida y agua por orco/min
-export const ENERGY_PER_LEVEL = 0.35;
+export const CONSUMPTION = 0.26; // comida y agua por orco/min
+/** Consumo de energía por nivel y peso de sala. v0.206
+ *  (crítico de la segunda auditoría): 0,35 -> 0,20 y generador
+ *  base 1,0 -> 1,5. Antes un refugio completo consumía
+ *  ~38,5/min y dos generadores daban ~24,9: al llegar a 0 se
+ *  apagaba TODO y la partida podía quedar irrecuperable. Ahora
+ *  el refugio completo se alimenta (consumo ~22/min frente a
+ *  ~37/min de dos generadores nv5) y, si aun así falta energía,
+ *  derived() degrada por prioridad sin soft-lock. */
+export const ENERGY_PER_LEVEL = 0.2;
 export const STORAGE_BASE: Record<"comida" | "agua" | "energia" | "minerales", number> = {
   comida: 200, agua: 200, energia: 150, minerales: 200,
 };
@@ -326,7 +337,7 @@ export const MARKET_BASE: Record<"comida" | "agua" | "energia" | "minerales", nu
  *  generen sus referidos (ver goldGeneratedTotal, que ahora
  *  cuenta hierro generado); quien entra con un código recibe
  *  una caja de hierro aleatoria entre min y max + UN ítem raro
- *  y, rara vez (10%), un poco de oro (2-5). Los saldos ya
+ *  sin oro gratis (v0.206, anti-alt). Los saldos ya
  *  ganados se conservan 1:1 como hierro al reclamar.
  *  Ítems raros = el equipo +2 de la tienda. */
 export const REFERRAL_RATE = 0.05;
@@ -336,22 +347,16 @@ export const REFERRAL_WELCOME_IRON_MAX = 2500;
  *  el campo `gold`, pero ya es hierro. */
 export const REFERRAL_WELCOME_GOLD_MIN = REFERRAL_WELCOME_IRON_MIN;
 export const REFERRAL_WELCOME_GOLD_MAX = REFERRAL_WELCOME_IRON_MAX;
-export const REFERRAL_WELCOME_GOLD_CHANCE = 0.1;
-export const REFERRAL_WELCOME_GOLD_MIN_BONUS = 2;
-export const REFERRAL_WELCOME_GOLD_MAX_BONUS = 5;
+export const REFERRAL_WELCOME_GOLD_CHANCE = 0;
+export const REFERRAL_WELCOME_GOLD_MIN_BONUS = 0;
+export const REFERRAL_WELCOME_GOLD_MAX_BONUS = 0;
 
-/** Oro de bienvenida raro, determinista desde el id de la caja
- *  (idempotente: la misma caja nunca da dos veces ni cambia). */
-export function welcomeGoldBonus(welcomeId: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < welcomeId.length; i++) {
-    hash ^= welcomeId.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const roll = ((hash >>> 0) % 1000) / 1000;
-  if (roll >= REFERRAL_WELCOME_GOLD_CHANCE) return 0;
-  const span = REFERRAL_WELCOME_GOLD_MAX_BONUS - REFERRAL_WELCOME_GOLD_MIN_BONUS + 1;
-  return REFERRAL_WELCOME_GOLD_MIN_BONUS + ((hash >>> 8) % span);
+/** Sin oro de bienvenida (v0.206, anti-alt): una wallet alterna
+ *  no recibe oro gratis vendible/minteable; la caja es hierro
+ *  por tramos + ítem raro. Se conserva la función para no
+ *  romper importaciones antiguas. */
+export function welcomeGoldBonus(_welcomeId: string): number {
+  return 0;
 }
 
 /** Salas nivel 5 que consumen un poco de ORO por minuto para
@@ -498,6 +503,20 @@ export function fundicionSimulation() {
       basePerDay,
       strongPerDay,
       daysToRecoverPurchaseBase: FUNDICION_GOLD_BUILD_COST / basePerDay,
+      // Sesiones reales (v0.206): 2 h activas + offline 3 h al
+      // 50% (1,5 h equivalentes) = 210 min efectivos/día.
+      sessionPerDay: Math.min(
+        capPerDay,
+        ROOMS.fundicion.base * PROD_MULT *
+          Math.pow(UPGRADE_PROD_MULT, level - 1) * baseFactor * 210,
+      ),
+      daysToRecoverPurchaseSession:
+        FUNDICION_GOLD_BUILD_COST /
+        Math.min(
+          capPerDay,
+          ROOMS.fundicion.base * PROD_MULT *
+            Math.pow(UPGRADE_PROD_MULT, level - 1) * baseFactor * 210,
+        ),
       daysToRecoverPurchaseStrong: FUNDICION_GOLD_BUILD_COST / strongPerDay,
       daysToRecoverInvestedBase: goldInvested / basePerDay,
       daysToRecoverInvestedCap: goldInvested / capPerDay,
@@ -831,8 +850,8 @@ export interface EnemyLevelDef {
 }
 export const ENEMY_LEVELS: Record<EnemyLevel, EnemyLevelDef> = {
   1: { hpMult: 1, attackMult: 1, rewardMult: 1, deadlineMult: 1, roomCapFrac: ROOM_DAMAGE_CAP_FRAC, neighborCapFrac: 0, areaFrac: 0 },
-  2: { hpMult: 2, attackMult: 1.6, rewardMult: 2, deadlineMult: 1.25, roomCapFrac: ROOM_DAMAGE_CAP_FRAC, neighborCapFrac: 0, areaFrac: 0 },
-  3: { hpMult: 4, attackMult: 2.5, rewardMult: 4, deadlineMult: 1.75, roomCapFrac: 0.7, neighborCapFrac: ROOM_DAMAGE_CAP_FRAC, areaFrac: 0.5 },
+  2: { hpMult: 2, attackMult: 1.4, rewardMult: 1.4, deadlineMult: 1.25, roomCapFrac: ROOM_DAMAGE_CAP_FRAC, neighborCapFrac: 0, areaFrac: 0 },
+  3: { hpMult: 4, attackMult: 2.0, rewardMult: 2.0, deadlineMult: 1.75, roomCapFrac: 0.7, neighborCapFrac: ROOM_DAMAGE_CAP_FRAC, areaFrac: 0.5 },
 };
 /** Factor de botín de hierro según la escala de progreso
  *  (v0.134, alto 6). Antes 0,85 + 0,3·escala: al inicio
@@ -847,7 +866,16 @@ export const ENEMY_LEVELS: Record<EnemyLevel, EnemyLevelDef> = {
  *  Producir y vender importan desde el inicio y el botín
  *  tardío no se toca. */
 export function enemyLootFactor(scale: number): number {
-  return Math.min(3.1, scale <= 2 ? 0.5 : 0.5 + (scale - 2) * 0.5);
+  // v0.206 (crítico de la segunda auditoría): el botín era el
+  // 95% del ingreso a nivel 26 y taller/forja/mina eran
+  // decoración. Factor con tope 3,1 -> 0,85, base 0,5 -> 0,35
+  // y pendiente 0,5 -> 0,15; élite x2 -> x1,4 y jefe x4 ->
+  // x2,0; y la producción de hierro/minerales sube (forja 0,9
+  // -> 1,6, taller 0,85 -> 1,5, mina 1,0 -> 1,6). Simulación
+  // por fuente en
+  // incomeSimulation() y tests/engine-0.206.test.ts: a nivel 10
+  // y 26, activo y AFK, producir importa a todos los niveles.
+  return Math.min(0.85, scale <= 2 ? 0.35 : 0.35 + (scale - 2) * 0.15);
 }
 export function enemyLevelOf(inc: Incident): EnemyLevel {
   return inc.level === 2 || inc.level === 3 ? inc.level : 1;
@@ -1040,6 +1068,25 @@ export interface GameState {
     bossesWon?: number;
   };
   objectivesClaimed: string[];
+  /** Picos históricos (v0.206, granjas de puntos cerradas):
+   *  máximo de orcos/salas/niveles de sala alcanzados a la vez
+   *  e ítems únicos equipados alguna vez. Los puntos y las
+   *  misiones de reclutar/construir/mejorar/equipar cuentan
+   *  picos, no acciones repetibles: aceptar+desterrar, equipar
+   *  intercambiando y demoler+reconstruir ya no dan puntos ni
+   *  misión infinitos. Ausentes en partidas anteriores:
+   *  ensureState los inicializa desde el estado actual. */
+  peakOrcs?: number;
+  peakRooms?: number;
+  peakRoomLevelSum?: number;
+  equippedItemIds?: string[];
+  /** Último salvamento de emergencia reclamado (ms). */
+  emergencySalvageAt?: number;
+  /** Intenciones de quema ya entregadas a esta partida
+   *  (v0.206): se marcan en la misma actualización que entrega
+   *  el ítem/mejora, así recuperar una quema confirmada tras
+   *  cerrar el juego nunca entrega dos veces. */
+  appliedBurnIntentIds?: string[];
   incident: Incident | null;
   nextIncidentAt: number;
   radioProgress: number;
@@ -1253,9 +1300,13 @@ export function refundGold(s: GameState, amount: number) {
   const pendingSpent = s.goldPendingSpent ?? 0;
   const cancel = Math.min(pendingSpent, amount);
   s.goldPendingSpent = pendingSpent - cancel;
-  if (amount > cancel) {
-    s.goldPendingEarned = (s.goldPendingEarned ?? 0) + (amount - cancel);
-  }
+  // v0.206: el exceso de un reembolso (p. ej. demoler la
+  // Fundición tras quemar su oro en cadena) NO crea derecho de
+  // mint nuevo: el oro quemado salió de circulación y
+  // reembolsarlo como "ganado" minteable era oro gratis
+  // vendible. El saldo local sube y el servidor lo recorta a
+  // GGOLD + derecho sin mintear - quema pendiente al
+  // sincronizar; solo se cancela quema/gasto pendiente.
 }
 
 /** Quema pendiente total (ítems + mejoras/upkeep/robo). */
@@ -1606,6 +1657,30 @@ export function ensureState(s: GameState): GameState {
     s.incident.attack ??= def.attack;
     s.incident.level ??= 1;
   }
+  // Picos anti-granja (v0.206): se inicializan desde el estado
+  // actual en partidas anteriores y solo suben.
+  s.peakOrcs = Math.max(s.peakOrcs ?? 0, s.orcs.length);
+  s.peakRooms = Math.max(
+    s.peakRooms ?? 0, s.cells.filter(Boolean).length,
+  );
+  s.peakRoomLevelSum = Math.max(
+    s.peakRoomLevelSum ?? 0,
+    s.cells.reduce((a, r) => a + (r?.level ?? 0), 0),
+  );
+  if (!s.equippedItemIds) {
+    const ids = new Set<string>();
+    for (const o of s.orcs) {
+      for (const id of Object.values(o.equip ?? {})) {
+        if (id) ids.add(id);
+      }
+    }
+    s.equippedItemIds = [...ids];
+  }
+  // Intenciones de quema ya entregadas (v0.206): solo las
+  // recientes, para no entregar dos veces al recuperar.
+  s.appliedBurnIntentIds = Array.isArray(s.appliedBurnIntentIds)
+    ? s.appliedBurnIntentIds.filter((id) => typeof id === "string").slice(-50)
+    : [];
   // El nivel de jugador nunca baja: el suelo se actualiza al
   // máximo alcanzado cada vez que se toca el estado.
   refreshLevelFloor(s);
@@ -1618,11 +1693,23 @@ export function ensureState(s: GameState): GameState {
  * objetivos reclamados (3 c/u). La partida inicial ya suma 12
  * (4 salas de nivel 1). */
 export function playerPoints(s: GameState): number {
+  // v0.206: puntos por PICOS, no por acciones repetibles.
+  // Antes aceptar+desterrar sumaba 2 puntos por ciclo sin
+  // límite (counters.recruited nunca bajaba) y demoler+
+  // reconstruir retenía el nivel vía levelFloor. Ahora:
+  // salas y niveles cuentan su pico simultáneo y los reclutas
+  // cuentan el pico de población sobre los 6 iniciales.
   const rooms = s.cells.filter(Boolean);
+  const peakRooms = Math.max(s.peakRooms ?? 0, rooms.length);
+  const peakLevels = Math.max(
+    s.peakRoomLevelSum ?? 0,
+    rooms.reduce((a, r) => a + (r?.level ?? 0), 0),
+  );
+  const peakRecruits = Math.max(0, (s.peakOrcs ?? s.orcs.length) - 6);
   return (
-    rooms.length * 2 +
-    rooms.reduce((a, r) => a + (r?.level ?? 0), 0) +
-    s.counters.recruited * 2 +
+    peakRooms * 2 +
+    peakLevels +
+    peakRecruits * 2 +
     s.counters.incidentsWon +
     s.objectivesClaimed.length * 3
   );
@@ -1646,13 +1733,11 @@ function legacyPlayerLevel(s: GameState): number {
  *  (nivel 15) era inalcanzable. Ahora el refugio completo
  *  supera L15 sin farmear incidentes. levelFloor conserva el
  *  nivel ya alcanzado (el 26 del dueño no baja).
- *  Simulación de horas activas (sala/25 min, mejora/20 min,
- *  recluta/30 min, objetivo/35 min, incidente/5 min tras
- *  resolver; ver tests/engine-0.183.test.ts): L5 ≈ 1,7 h,
- *  L10 ≈ 4,6 h, L15 ≈ 8,6 h de juego activo repartido en
- *  sesiones; sin contar incidentes, L15 ≈ 22 h de progreso
- *  finito (la producción offline ayuda al hierro, no a los
- *  puntos). */
+ *  Prueba con motor real (v0.206, tests/engine-0.206.test.ts:
+ *  bot jugando con tick de 1 s, 4 semillas): nivel 15 en
+ *  20,4 / 18,2 / 19,9 / 12,0 h activas (media 17,6 h). La
+ *  antigua estimación por fórmula de 8,6 h quedó retirada: no
+ *  reproducía combate, hambre, energía ni defensa reales. */
 export const LEVEL_POINTS_BASE = 12;
 export function levelPointsRequired(level: number): number {
   if (level <= 1) return LEVEL_POINTS_BASE;
@@ -1894,9 +1979,15 @@ export interface Derived {
   roomBlocks: Map<number, RoomBlock>;
   powered: Set<number>;
   happinessAvg: number;
-  /** Sin energía almacenada y con balance negativo: las salas
-   *  que consumen se apagan (la enfermería no cura pacientes). */
+  /** Sin energía almacenada y generación insuficiente para
+   *  todo: v0.206 degrada POR PRIORIDAD (esenciales primero)
+   *  en vez de apagar todo en cascada. starved=true significa
+   *  que alguna sala no esencial quedó sin energía; las
+   *  esenciales (cocina, destilería, enfermería, dormitorio,
+   *  granja) siguen con el presupuesto del generador. */
   starved: boolean;
+  /** Consumo total si todo estuviera encendido (para HUD). */
+  energyUseTotal: number;
   /** Salas bajo ataque ahora mismo (objetivo y, si es JEFE NV3,
    *  las vecinas): no producen mientras dure el combate. */
   attacked: Set<number>;
@@ -1987,7 +2078,7 @@ export function healEtaSec(
   if (!room || room.type !== "enfermeria" || room.ruined) return Infinity;
   if (roomUnderAttack(s, orc.room)) return Infinity;
   const d = derived(s, now);
-  if (d.starved || !d.powered.has(orc.room)) return Infinity;
+  if (!d.powered.has(orc.room)) return Infinity;
   const rate = orc.medical === "recovering"
     ? infirmaryHealPerMin(s, orc.room, now)
     : orc.medical
@@ -2201,7 +2292,57 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     const def = ROOMS[room.type];
     if (def.prod) grossProd[def.prod] += roomStatus(s, i, now).prod;
   });
+  const energyUseTotal = energyUse;
   const starved = s.resources.energia <= 0.01 && grossProd.energia < energyUse;
+  // Degradación por prioridad (v0.206, crítico de cascada
+  // energética): sin energía almacenada, el presupuesto es lo
+  // que genera el generador AHORA y se reparte a las salas
+  // esenciales primero. Antes se apagaba TODO lo que consumía
+  // (cocina y destilería incluidas) y la partida podía quedar
+  // irrecuperable sin oro ni hierro. El generador (energy 0)
+  // siempre está encendido, así que la recuperación es
+  // automática: en cuanto sobra generación, todo vuelve.
+  const ENERGY_PRIORITY: Record<RoomType, number> = {
+    generador: 0, cocina: 1, destileria: 1, enfermeria: 1,
+    dormitorio: 1, granja: 1, almacen: 1, mina: 2, forja: 2,
+    taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
+    fundicion: 3,
+  };
+  const poweredCells = new Set<number>();
+  if (!starved) {
+    s.cells.forEach((room, i) => {
+      if (room && !room.ruined) poweredCells.add(i);
+    });
+  } else {
+    let budget = grossProd.energia;
+    const order = s.cells
+      .map((room, i) => ({ room, i }))
+      .filter(({ room }) => room && !room.ruined)
+      .sort((a, b) =>
+        ENERGY_PRIORITY[a.room!.type] - ENERGY_PRIORITY[b.room!.type] ||
+        a.i - b.i,
+      );
+    for (const { room, i } of order) {
+      if (!room) continue;
+      const def = ROOMS[room.type];
+      const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
+      if (def.energy === 0 || !occupied) {
+        poweredCells.add(i);
+        continue;
+      }
+      const use = ENERGY_PER_LEVEL * def.energy * room.level *
+        (1 - 0.1 * Math.min(2, s.upgrades?.["cristales_luz"] ?? 0));
+      if (use <= budget + 1e-9) {
+        budget -= use;
+        poweredCells.add(i);
+      }
+    }
+    // El consumo efectivo es solo el de las salas encendidas:
+    // el balance de energía deja de hundirse en cascada.
+    energyUse = energyUseTotal - budget > 0
+      ? Math.max(0, grossProd.energia - budget)
+      : energyUse;
+  }
 
   const prod: Record<Resource, number> = { comida: 0, agua: 0, energia: 0, oro: 0, hierro: 0, minerales: 0 };
   const powered = new Set<number>();
@@ -2213,9 +2354,10 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     if (!room) return;
     const def = ROOMS[room.type];
     const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
+    void occupied;
     const status = roomStatus(s, i, now);
     if (status.block) roomBlocks.set(i, status.block);
-    const isPowered = !room.ruined && !(starved && def.energy > 0 && occupied);
+    const isPowered = poweredCells.has(i);
     if (isPowered) {
       powered.add(i);
       if (def.prod) prod[def.prod] += status.prod;
@@ -2253,7 +2395,122 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   const happinessAvg = pop
     ? s.orcs.reduce((a, o) => a + o.happiness, 0) / pop
     : 0;
-  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, waterUse, mineralUse, ironUse, goldUpkeep, roomBlocks, powered, happinessAvg, starved, attacked };
+  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse, mineralUse, ironUse, goldUpkeep, roomBlocks, powered, happinessAvg, starved, attacked };
+}
+
+/** Salvamento de emergencia (v0.206, recuperación mínima
+ *  garantizada): si la partida está realmente atascada (sin
+ *  hierro para construir, sin energía y casi sin comida ni
+ *  agua), la tribu rebusca entre los escombros una vez cada
+ *  24 h. Nunca da oro y las cantidades son pequeñas: no es
+ *  farmeable (exige estar en la ruina) y garantiza que ninguna
+ *  partida quede irrecuperable sin oro ni hierro. */
+export const EMERGENCY_SALVAGE = {
+  hierro: 150, comida: 60, agua: 60, energia: 60, minerales: 30,
+  cooldownMs: 24 * 60 * 60 * 1000,
+} as const;
+export function emergencySalvageAvailable(
+  s: GameState, now: number = Date.now(),
+): boolean {
+  const stuck =
+    (s.resources.hierro < 50 &&
+      s.resources.energia < 10 &&
+      s.resources.comida < 20 &&
+      s.resources.agua < 20) ||
+    (s.resources.comida < 10 &&
+      s.resources.agua < 10 &&
+      s.resources.oro < 5);
+  if (!stuck) return false;
+  return now - (s.emergencySalvageAt ?? 0) >= EMERGENCY_SALVAGE.cooldownMs;
+}
+export function claimEmergencySalvage(
+  s: GameState, now: number = Date.now(),
+): ActionResult {
+  if (!emergencySalvageAvailable(s, now)) {
+    return { ok: false, msg: "La tribu no está en la ruina: no hay salvamento que reclamar." };
+  }
+  s.emergencySalvageAt = now;
+  s.resources.hierro += EMERGENCY_SALVAGE.hierro;
+  s.resources.comida += EMERGENCY_SALVAGE.comida;
+  s.resources.agua += EMERGENCY_SALVAGE.agua;
+  s.resources.energia += EMERGENCY_SALVAGE.energia;
+  s.resources.minerales += EMERGENCY_SALVAGE.minerales;
+  logEvent(
+    s,
+    `Salvamento de emergencia: la tribu rebuscó entre los escombros (+${EMERGENCY_SALVAGE.hierro} de hierro, +${EMERGENCY_SALVAGE.comida} de comida, +${EMERGENCY_SALVAGE.agua} de agua, +${EMERGENCY_SALVAGE.energia} de energía, +${EMERGENCY_SALVAGE.minerales} minerales).`,
+  );
+  return { ok: true, msg: "Salvamento de emergencia reclamado." };
+}
+
+/** Ingreso de hierro por fuente (v0.206, crítico del botín):
+ *  simulación determinista para /docs, constants.json y la
+ *  prueba de regresión. Arquetipos nivel 10 y 26, activo (con
+ *  incidentes cada ~5 min) y AFK (solo producción; el botín
+ *  exige estar presente). Producción: forja + taller a plena
+ *  plantilla y minerales de la mina vendidos a precio base.
+ *  Botín: recompensa media de enemigos elegibles x factor de
+ *  escala x mezcla élite/jefe x 12 incidentes/h. */
+export interface IncomeSimulationRow {
+  level: number;
+  rooms: number;
+  orcs: number;
+  lootPerHourActive: number;
+  productionPerHour: number;
+  totalPerHourActive: number;
+  lootShareActivePct: number;
+  totalPerHourAfk: number;
+}
+export function incomeSimulation(): IncomeSimulationRow[] {
+  const archetypes = [
+    { level: 10, rooms: 14, orcs: 24, maxOrcLevel: 10,
+      forge: { level: 3, workers: 3, stat: 7 },
+      workshop: { level: 3, workers: 3, stat: 7 },
+      mine: { level: 3, workers: 3, stat: 7 } },
+    { level: 26, rooms: 21, orcs: 64, maxOrcLevel: 20,
+      forge: { level: 5, workers: 4, stat: 10 },
+      workshop: { level: 5, workers: 4, stat: 10 },
+      mine: { level: 5, workers: 4, stat: 10 } },
+  ];
+  const roomPerHour = (
+    type: RoomType, level: number, workers: number, stat: number,
+  ) =>
+    ROOMS[type].base * PROD_MULT *
+    Math.pow(UPGRADE_PROD_MULT, level - 1) *
+    workers * (0.5 + 0.05 * stat) * 60;
+  return archetypes.map((a) => {
+    const scale = 1 + a.rooms * 0.1 + a.orcs * 0.06 + a.maxOrcLevel * 0.05;
+    const { p2, p3 } = enemyLevelChances(a.rooms, a.orcs, a.level);
+    const mix =
+      (1 - p2 - p3) * ENEMY_LEVELS[1].rewardMult +
+      p2 * ENEMY_LEVELS[2].rewardMult +
+      p3 * ENEMY_LEVELS[3].rewardMult;
+    // Recompensa base media de los enemigos elegibles a ese
+    // nivel (sin troll al principio, con todo al final).
+    const eligible = Object.values(ENEMIES).filter(
+      (e) => a.level >= 10 || e.reward <= 120,
+    );
+    const avgReward =
+      eligible.reduce((acc, e) => acc + e.reward, 0) / eligible.length;
+    const lootPerHourActive =
+      (avgReward * enemyLootFactor(scale) * mix + 10) * 12;
+    const productionPerHour =
+      roomPerHour("forja", a.forge.level, a.forge.workers, a.forge.stat) +
+      roomPerHour("taller", a.workshop.level, a.workshop.workers, a.workshop.stat) +
+      // Minerales vendidos a precio base de mercado.
+      roomPerHour("mina", a.mine.level, a.mine.workers, a.mine.stat) *
+        MARKET_BASE.minerales;
+    const totalPerHourActive = lootPerHourActive + productionPerHour;
+    return {
+      level: a.level,
+      rooms: a.rooms,
+      orcs: a.orcs,
+      lootPerHourActive,
+      productionPerHour,
+      totalPerHourActive,
+      lootShareActivePct: (lootPerHourActive / totalPerHourActive) * 100,
+      totalPerHourAfk: productionPerHour,
+    };
+  });
 }
 
 /** Coste de construir: base x1.12^(salas-1) x1.3 (precios +30%). */
@@ -2817,7 +3074,6 @@ export function findInfirmary(
   s: GameState, fromCell: number | null, now: number,
 ): number | null {
   const d = derived(s, now);
-  if (d.starved) return null;
   let best: number | null = null;
   let bestScore = Infinity;
   s.cells.forEach((room, cell) => {
@@ -3068,7 +3324,7 @@ export function tick(s: GameState, dt: number, now: number) {
     // vuelta (RECOVER_HEALTH_FRAC) el paciente regresa a su sala.
     if (!orc.down && room && room.type === "enfermeria" && arrived && !underAttack) {
       if (orc.medical === "recovering") {
-        if (powered && !d.starved && orc.room !== null) {
+        if (powered && orc.room !== null) {
           healOrc(s, orc, min * infirmaryHealPerMin(s, orc.room, now));
         }
         if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
@@ -3107,8 +3363,8 @@ export function tick(s: GameState, dt: number, now: number) {
     // empeora: sigue tirado hasta la poción. El paciente tampoco
     // pierde vida por hambre en la camilla.
     if (!orc.down && !orc.medical) {
-      if (hungry) orc.health -= min * 0.8;
-      if (thirsty) orc.health -= min * 0.8;
+      if (hungry) orc.health -= min * 0.5;
+      if (thirsty) orc.health -= min * 0.5;
       if (!hungry && !thirsty && orc.happiness > 60) {
         healOrc(s, orc, min * 0.4);
       }
@@ -3324,7 +3580,7 @@ export function tick(s: GameState, dt: number, now: number) {
         arriveEnd: now + arriveMs,
         deadline: now + arriveMs + def.deadlineSec * lvl.deadlineMult * 1000,
         reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult),
-        attack: def.attack * (1.2 + scale * 0.45) * lvl.attackMult,
+        attack: def.attack * (1.0 + scale * 0.3) * lvl.attackMult,
         hitAcc: 0,
         enemyHitAcc: 0,
         enemyTargetIdx: 0,
@@ -3892,7 +4148,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
       // y vuelve a su sala al llegar al umbral, igual que en línea.
       if (!orc.down && room && room.type === "enfermeria" && arrived) {
         if (orc.medical === "recovering") {
-          if (powered && !d.starved && orc.room !== null) {
+          if (powered && orc.room !== null) {
             healOrc(s, orc, step * infirmaryHealPerMin(s, orc.room, simNow));
           }
           if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
@@ -4788,6 +5044,10 @@ export function equipItem(s: GameState, orcId: number, itemId: string): ActionRe
     orc.health = Math.min(orc.maxHealth, orc.health + item.maxHealthBonus);
   }
   s.counters.equipped++;
+  // v0.206: la misión de equipar cuenta ítems ÚNICOS equipados
+  // alguna vez; intercambiar el mismo ítem ya no la farmea.
+  s.equippedItemIds ??= [];
+  if (!s.equippedItemIds.includes(itemId)) s.equippedItemIds.push(itemId);
   return {
     ok: true,
     msg: `${orc.name} equipa ${item.name} (+${item.bonus ?? 2} ${item.stat}).`,
@@ -5091,9 +5351,9 @@ export const MISSION_POOL: MissionDef[] = [
   { type: "comida", textDaily: "Produce {n} de comida hoy", textWeekly: "Produce {n} de comida esta semana", baseTarget: 70, growth: 1.28, weeklyMult: 5, baseReward: 30 },
   { type: "agua", textDaily: "Produce {n} de agua hoy", textWeekly: "Produce {n} de agua esta semana", baseTarget: 70, growth: 1.28, weeklyMult: 5, baseReward: 30 },
   { type: "energia", textDaily: "Produce {n} de energía hoy", textWeekly: "Produce {n} de energía esta semana", baseTarget: 45, growth: 1.28, weeklyMult: 5, baseReward: 30 },
-  { type: "minerales", textDaily: "Extrae {n} minerales hoy", textWeekly: "Extrae {n} minerales esta semana", baseTarget: 28, growth: 1.28, weeklyMult: 5, baseReward: 38 },
-  { type: "oro_prod", textDaily: "Produce {n} de hierro (forja/taller) hoy", textWeekly: "Produce {n} de hierro (forja/taller) esta semana", baseTarget: 30, growth: 1.28, weeklyMult: 5, baseReward: 36 },
-  { type: "oro_ganado", textDaily: "Gana {n} de hierro (producción, mercado y botín) hoy", textWeekly: "Gana {n} de hierro (producción, mercado y botín) esta semana", baseTarget: 220, growth: 1.28, weeklyMult: 5, baseReward: 38 },
+  { type: "minerales", textDaily: "Extrae {n} minerales hoy", textWeekly: "Extrae {n} minerales esta semana", baseTarget: 40, growth: 1.28, weeklyMult: 5, baseReward: 38 },
+  { type: "oro_prod", textDaily: "Produce {n} de hierro (forja/taller) hoy", textWeekly: "Produce {n} de hierro (forja/taller) esta semana", baseTarget: 45, growth: 1.28, weeklyMult: 5, baseReward: 36 },
+  { type: "oro_ganado", textDaily: "Gana {n} de hierro (producción, mercado y botín) hoy", textWeekly: "Gana {n} de hierro (producción, mercado y botín) esta semana", baseTarget: 140, growth: 1.28, weeklyMult: 5, baseReward: 38 },
   { type: "vendido", textDaily: "Vende {n} unidades en el mercado hoy", textWeekly: "Vende {n} unidades en el mercado esta semana", baseTarget: 45, growth: 1.20, weeklyMult: 5, baseReward: 28 },
   { type: "enemigos", textDaily: "Derrota {n} enemigo{s} hoy", textWeekly: "Derrota {n} enemigo{s} esta semana", baseTarget: 2, growth: 0, weeklyMult: 4, baseReward: 40 },
   { type: "elite", textDaily: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 hoy", textWeekly: "Derrota {n} enemigo{s} élite NV2 o jefe{s} NV3 esta semana", baseTarget: 2, growth: 0, weeklyMult: 4, baseReward: 55 },
@@ -5141,6 +5401,14 @@ export interface MissionCaps {
   emptyCells: number;
   possibleUpgrades: number;
   capHeadroom: number;
+  /** Margen hasta un nuevo pico (v0.206): las misiones de
+   *  reclutar/construir/mejorar/equipar cuentan picos/únicos,
+   *  así que su meta nunca supera lo que falta para batir el
+   *  pico ni los ítems únicos sin equipar. */
+  peakOrcHeadroom?: number;
+  peakRoomHeadroom?: number;
+  peakLevelHeadroom?: number;
+  unequippedUniqueItems?: number;
   /** Capacidad total de almacén (comida+agua+energía+minerales):
    *  la meta de vendido nunca exige vaciar varios almacenes. */
   storageTotal: number;
@@ -5152,13 +5420,27 @@ export function missionCaps(s: GameState): MissionCaps {
       (a, r) => a + (r && !r.ruined && r.type === "dormitorio" ? 4 * r.level : 0),
       0,
     );
+  const levelSum = s.cells.reduce((a, r) => a + (r?.level ?? 0), 0);
+  const possibleUpgrades = s.cells.reduce(
+    (a, r) => a + (r && !r.ruined ? Math.max(0, ROOM_MAX_LEVEL - r.level) : 0),
+    0,
+  );
   return {
     emptyCells: s.cells.filter((r) => !r).length,
-    possibleUpgrades: s.cells.reduce(
-      (a, r) => a + (r && !r.ruined ? Math.max(0, ROOM_MAX_LEVEL - r.level) : 0),
-      0,
-    ),
+    possibleUpgrades,
     capHeadroom: Math.max(0, cap - s.orcs.length),
+    peakOrcHeadroom: Math.max(0, cap - (s.peakOrcs ?? s.orcs.length)),
+    peakRoomHeadroom: Math.max(
+      0, TOTAL_CELLS - (s.peakRooms ?? s.cells.filter(Boolean).length),
+    ),
+    peakLevelHeadroom: Math.max(
+      0, levelSum + possibleUpgrades - (s.peakRoomLevelSum ?? levelSum),
+    ),
+    unequippedUniqueItems: SHOP.filter(
+      (i) => i.kind === "equipo" &&
+        (s.inventory[i.id] ?? 0) > 0 &&
+        !(s.equippedItemIds ?? []).includes(i.id),
+    ).length,
     storageTotal: (() => {
       const st = derived(s).storage;
       return st.comida + st.agua + st.energia + st.minerales;
@@ -5195,7 +5477,9 @@ export function missionTarget(
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "elite": {
-      const daily = Math.min(5, Math.max(2, Math.round(1 + 0.25 * S)));
+      // v0.206: 1/día al principio (con p2 ~8-20% pedir 2
+      // exigía 10-25 incidentes); crece hasta 5 en avanzado.
+      const daily = Math.min(5, Math.max(1, Math.round(0.5 + 0.25 * S)));
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "jefe": {
@@ -5207,25 +5491,37 @@ export function missionTarget(
       return weekly ? daily * def.weeklyMult : daily;
     }
     case "reclutar": {
+      // v0.206: cuenta el PICO de población; la meta nunca
+      // supera el margen hasta un nuevo pico (aceptar+desterrar
+      // ya no la completa).
       const daily = Math.min(2, Math.max(1, Math.round(0.5 + 0.12 * S)));
       if (!weekly) {
-        return caps ? Math.max(1, Math.min(daily, caps.capHeadroom + 2)) : daily;
+        return caps ? Math.max(1, Math.min(daily, (caps.peakOrcHeadroom ?? caps.capHeadroom))) : daily;
       }
       const wanted = Math.min(6, daily * def.weeklyMult);
-      return caps ? Math.max(1, Math.min(wanted, caps.capHeadroom + 6)) : wanted;
+      return caps ? Math.max(1, Math.min(wanted, (caps.peakOrcHeadroom ?? caps.capHeadroom))) : wanted;
     }
     case "construir": {
       if (!weekly) return 1;
       const wanted = S >= 12 ? 3 : 2;
-      return caps ? Math.max(1, Math.min(wanted, caps.emptyCells)) : wanted;
+      return caps
+        ? Math.max(1, Math.min(wanted, caps.emptyCells, (caps.peakRoomHeadroom ?? caps.emptyCells)))
+        : wanted;
     }
     case "mejorar": {
       if (!weekly) return 1;
       const wanted = S >= 12 ? 3 : 2;
-      return caps ? Math.max(1, Math.min(wanted, caps.possibleUpgrades)) : wanted;
+      return caps
+        ? Math.max(1, Math.min(wanted, caps.possibleUpgrades, (caps.peakLevelHeadroom ?? caps.possibleUpgrades)))
+        : wanted;
     }
-    case "equipar":
-      return weekly ? (S >= 12 ? 3 : 2) : 1;
+    case "equipar": {
+      // v0.206: ítems ÚNICOS; intercambiar no cuenta.
+      const wanted = weekly ? (S >= 12 ? 3 : 2) : 1;
+      return caps
+        ? Math.max(1, Math.min(wanted, (caps.unequippedUniqueItems ?? 99)))
+        : wanted;
+    }
     default: {
       const daily = def.baseTarget * Math.pow(S, def.growth);
       let target = roundMissionTarget(weekly ? daily * def.weeklyMult : daily);
@@ -5304,15 +5600,21 @@ export function missionAvailable(s: GameState, type: MissionType): boolean {
           s.orcs.some((o) => !o.down && !o.medical && canTrain(o, r.type as "entrenamiento" | "biblioteca", r.level)),
       );
     case "reclutar":
-      return hasRoom("radio") && missionCaps(s).capHeadroom >= 1;
+      return hasRoom("radio") && (missionCaps(s).peakOrcHeadroom ?? 0) >= 1 &&
+        missionCaps(s).capHeadroom >= 1;
     case "construir":
-      return missionCaps(s).emptyCells >= 1 && playerLevel(s) >= digRequiredLevel(s);
+      return missionCaps(s).emptyCells >= 1 &&
+        (missionCaps(s).peakRoomHeadroom ?? 0) >= 1 &&
+        playerLevel(s) >= digRequiredLevel(s);
     case "mejorar":
-      return missionCaps(s).possibleUpgrades >= 1;
+      return missionCaps(s).possibleUpgrades >= 1 &&
+        (missionCaps(s).peakLevelHeadroom ?? 0) >= 1;
+    case "equipar":
+      return (missionCaps(s).unequippedUniqueItems ?? 0) >= 1;
     case "curar":
       return hasRoom("enfermeria");
     default:
-      return true; // oro_ganado, vendido, equipar: siempre
+      return true; // oro_ganado, vendido: siempre
   }
 }
 
@@ -5329,10 +5631,13 @@ function metricValue(s: GameState, type: MissionType): number {
     case "elite": return s.counters.elitesWon ?? 0;
     case "jefe": return s.counters.bossesWon ?? 0;
     case "entrenar": return s.counters.trained ?? 0;
-    case "reclutar": return s.counters.recruited;
-    case "construir": return s.counters.built ?? 0;
-    case "mejorar": return s.counters.upgraded ?? 0;
-    case "equipar": return s.counters.equipped;
+    // v0.206: picos/únicos, no acciones repetibles.
+    case "reclutar": return s.peakOrcs ?? s.orcs.length;
+    case "construir": return s.peakRooms ?? s.cells.filter(Boolean).length;
+    case "mejorar":
+      return s.peakRoomLevelSum ??
+        s.cells.reduce((a, r) => a + (r?.level ?? 0), 0);
+    case "equipar": return (s.equippedItemIds ?? []).length;
     case "curar": return s.counters.healed ?? 0;
   }
 }
@@ -5623,45 +5928,45 @@ const ALL_MISSION_TYPES = MISSION_POOL.map((d) => d.type);
 export const MISSION_ARCHETYPES: MissionArchetype[] = [
   {
     level: 1, orcs: 6, rooms: 4,
-    caps: { emptyCells: 17, possibleUpgrades: 16, capHeadroom: 2, storageTotal: 750 },
+    caps: { emptyCells: 17, possibleUpgrades: 16, capHeadroom: 2, storageTotal: 750, peakOrcHeadroom: 2, peakRoomHeadroom: 17, peakLevelHeadroom: 16, unequippedUniqueItems: 2 },
     available: ["comida", "agua", "energia", "oro_ganado", "vendido", "enemigos", "construir", "mejorar", "equipar"],
     ratesPerHour: {
-      comida: 127, agua: 127, energia: 81, oro_ganado: 420, vendido: 90,
+      comida: 127, agua: 127, energia: 122, oro_ganado: 420, vendido: 90,
       enemigos: 10, construir: 4, mejorar: 4, equipar: 4,
     },
     desc: {
-      es: "Inicio: cocina, destilería, generador y dormitorio nv1, 6 orcos. Comida/agua ~2,1/min, energía ~1,35/min, botín ~35 de hierro por enemigo cada ~5,5 min (v0.134: antes ~70, eclipsaba producir).",
-      en: "Start: lv1 kitchen, distillery, generator and dormitory, 6 orcs. Food/water ~2.1/min, energy ~1.35/min, ~35 iron loot per enemy every ~5.5 min (v0.134: was ~70, eclipsing production).",
+      es: "Inicio: cocina, destilería, generador y dormitorio nv1, 6 orcos. Comida/agua ~2,1/min, energía ~2,0/min (v0.206), botín ~35 de hierro por enemigo cada ~5,5 min.",
+      en: "Start: lv1 kitchen, distillery, generator and dormitory, 6 orcs. Food/water ~2.1/min, energy ~2.0/min (v0.206), ~35 iron loot per enemy every ~5.5 min.",
     },
   },
   {
     level: 10, orcs: 24, rooms: 12,
-    caps: { emptyCells: 9, possibleUpgrades: 24, capHeadroom: 4, storageTotal: 1350 },
+    caps: { emptyCells: 9, possibleUpgrades: 24, capHeadroom: 4, storageTotal: 1350, peakOrcHeadroom: 4, peakRoomHeadroom: 9, peakLevelHeadroom: 24, unequippedUniqueItems: 3 },
     available: ALL_MISSION_TYPES,
     ratesPerHour: {
-      comida: 558, agua: 540, energia: 480, minerales: 300, oro_prod: 210,
-      oro_ganado: 3400, vendido: 600, enemigos: 10, elite: 5.4, jefe: 0.92,
+      comida: 558, agua: 540, energia: 720, minerales: 480, oro_prod: 380,
+      oro_ganado: 1900, vendido: 600, enemigos: 10, elite: 5.4, jefe: 0.92,
       entrenar: 4.3, reclutar: 6, construir: 2, mejorar: 2, equipar: 2,
       curar: 858,
     },
     desc: {
-      es: "Media: 12 salas nv2-3, 24 orcos. Comida ~9,3/min, hierro de taller/forja ~3,5/min, botín medio ~270 por enemigo (élite 45%, jefe 9%; v0.134).",
-      en: "Mid game: 12 rooms lv2-3, 24 orcs. Food ~9.3/min, workshop/forge iron ~3.5/min, ~270 average loot per enemy (elite 45%, boss 9%; v0.134).",
+      es: "Media: 12 salas nv2-3, 24 orcos. Comida ~9,3/min, hierro de taller/forja ~6,3/min y botín medio ~115 por enemigo (v0.206: producir importa, el botín ya no domina).",
+      en: "Mid game: 12 rooms lv2-3, 24 orcs. Food ~9.3/min, workshop/forge iron ~6.3/min and ~115 average loot per enemy (v0.206: production matters, loot no longer dominates).",
     },
   },
   {
     level: 26, orcs: 61, rooms: 19,
-    caps: { emptyCells: 2, possibleUpgrades: 20, capHeadroom: 3, storageTotal: 2750 },
+    caps: { emptyCells: 2, possibleUpgrades: 20, capHeadroom: 3, storageTotal: 2750, peakOrcHeadroom: 3, peakRoomHeadroom: 2, peakLevelHeadroom: 20, unequippedUniqueItems: 3 },
     available: ALL_MISSION_TYPES,
     ratesPerHour: {
-      comida: 1800, agua: 1800, energia: 1440, minerales: 740, oro_prod: 720,
-      oro_ganado: 8640, vendido: 1800, enemigos: 10, elite: 6.3, jefe: 1.8,
+      comida: 1800, agua: 1800, energia: 2160, minerales: 1190, oro_prod: 1310,
+      oro_ganado: 5600, vendido: 1800, enemigos: 10, elite: 6.3, jefe: 1.8,
       entrenar: 5.1, reclutar: 10, construir: 1, mejorar: 1, equipar: 1,
       curar: 1300,
     },
     desc: {
-      es: "Avanzada: 19 salas nv3-5, 61 orcos. Comida/agua ~30/min, hierro de forja/taller ~12/min, botín medio ~730 por enemigo (élite 45%, jefe 18%).",
-      en: "Late game: 19 rooms lv3-5, 61 orcs. Food/water ~30/min, forge/workshop iron ~12/min, ~730 average loot per enemy (elite 45%, boss 18%).",
+      es: "Avanzada: 19 salas nv3-5, 61 orcos. Comida/agua ~30/min, hierro de forja/taller ~22/min y botín medio ~150 por enemigo (v0.206; antes ~730 y el 95% del ingreso).",
+      en: "Late game: 19 rooms lv3-5, 61 orcs. Food/water ~30/min, forge/workshop iron ~22/min and ~150 average loot per enemy (v0.206; was ~730 and 95% of income).",
     },
   },
 ];

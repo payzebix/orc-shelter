@@ -162,6 +162,24 @@ export const GOLD_PURCHASE_CONFIG = {
   v5SetMinterTx:
     "0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf" as string,
   v5SetMinterBlock: 74844544,
+  /** Economía V6 (v0.206, segunda auditoría): creada,
+   *  compilada y probada, SIN DESPLEGAR. Hasta desplegarla
+   *  con confirmación expresa del dueño (y el timelock de
+   *  minter de 7 días del token), depositar y retirar quedan
+   *  PAUSADOS en el Banco y en el servidor: la ruta V5 de
+   *  comprar con descuento y retirar al 99% era un arbitraje
+   *  de +18,7% por ciclo que drenaba la liquidez. El Banco
+   *  sigue mostrando la cotización de retiro con su comisión
+   *  del 30% a tesorería (orden del usuario 2026-12-22: el
+   *  jugador recibe el 70%) para que el coste se vea antes
+   *  de que la ruta reabra con el V6. Quemar al gastar,
+   *  reclamar migración e historial siguen abiertos. */
+  v6Deployed: false,
+  v6EconomyAddress: "" as string,
+  bankDepositPausedUntilV6: true,
+  bankWithdrawPausedUntilV6: true,
+  withdrawFeeBps: 3_000,
+  withdrawPlayerPct: 70,
   /** Wallet del fundador (10% de cada paquete en el prototipo,
    *  configurable por el dueño en el contrato). */
   founderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924",

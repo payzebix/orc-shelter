@@ -1,7 +1,8 @@
-// Pruebas de referidos con identidad por wallet (v0.146) y
-// regresiones v0.183: entrega única en servidor (A6, borrar
-// ids locales no reaplica), allowance sin suelo por llamada y
-// topes globales anti-alt (A4/C2).
+// Pruebas de referidos con identidad por wallet (v0.146),
+// v0.206: reentrega idempotente con el mismo id hasta que el
+// cliente confirma aplicado (cerrar tras recibir no pierde ni
+// duplica), auto-referido bloqueado, allowance 7000/h y topes
+// globales anti-alt.
 // Uso: node api/referrals.test.js
 "use strict";
 const assert = require("node:assert");
@@ -64,29 +65,45 @@ const now = Date.now();
   assert.equal(migrateLegacyDb(db, WALLET, LEGACY), true);
   assert.equal(db.users[WALLET].pending, 15);
   assert.equal(db.users[WALLET].code, walletCode);
-  // Entrega única (A6): publicState sin entrega no anuncia
-  // reclamos reaplicables; la acción los entrega una vez.
+  // Reentrega idempotente: mismo id hasta confirmar aplicado.
   assert.equal(publicState(db, WALLET, now).claims.length, 0);
   const delivered = actions.me(db, WALLET, {}, now);
   assert.equal(delivered.claims.length, 1);
   assert.equal(delivered.claims[0].amount, 5);
   const again = actions.me(db, WALLET, {}, now);
-  assert.equal(again.claims.length, 0);
+  assert.equal(again.claims.length, 1);
+  assert.equal(again.claims[0].id, delivered.claims[0].id);
+  const confirmed = actions.claimApplied(
+    db, WALLET, { claimId: delivered.claims[0].id }, now,
+  );
+  assert.equal(confirmed.claims.length, 0);
+  assert.equal(actions.me(db, WALLET, {}, now).claims.length, 0);
 }
 
-// A6: la bienvenida se entrega una sola vez por tramo aunque
-// el cliente borre sus ids locales y vuelva a pedir estado.
+// Bienvenida: mismo tramo/id hasta confirmar total aplicado.
 {
   const db = emptyDb();
   const ref = actions.me(db, REFERRER, {}, now);
   const first = actions.me(db, WALLET, { refCode: ref.code }, now);
   assert.ok(first.welcome && first.welcome.gold > 0);
   const second = actions.me(db, WALLET, {}, now);
-  assert.equal(second.welcome, null);
-  const third = actions.welcomeClaimed(db, WALLET, { welcomeId: first.welcome.id }, now);
+  assert.equal(second.welcome.id, first.welcome.id);
+  assert.equal(second.welcome.gold, first.welcome.gold);
+  const third = actions.welcomeClaimed(db, WALLET, {
+    welcomeId: first.welcome.id,
+    welcomeAppliedTotal: first.welcome.gold,
+  }, now);
   assert.equal(third.welcome, null);
 }
-// A6: reclamo entregado una vez; repetir claim no lo devuelve.
+// Auto-referido bloqueado.
+{
+  const db = emptyDb();
+  const own = actions.me(db, WALLET, {}, now);
+  const self = actions.me(db, WALLET, { refCode: own.code }, now);
+  assert.equal(self.referredByCode, null);
+  assert.equal(self.welcome, null);
+}
+// Reclamo: reentrega mismo id hasta claimApplied.
 {
   const db = emptyDb();
   actions.me(db, WALLET, {}, now);
@@ -95,7 +112,9 @@ const now = Date.now();
   assert.equal(claimed.claims.length, 1);
   assert.equal(claimed.claims[0].amount, 120);
   const again = actions.claim(db, WALLET, {}, now);
-  assert.equal(again.claims.length, 0);
+  assert.equal(again.claims.length, 1);
+  assert.equal(again.claims[0].id, claimed.claims[0].id);
+  actions.claimApplied(db, WALLET, { claimId: claimed.claims[0].id }, now);
   const meAgain = actions.me(db, WALLET, {}, now);
   assert.equal(meAgain.claims.length, 0);
 }
@@ -120,9 +139,9 @@ const now = Date.now();
   for (let i = 0; i < 6; i++) {
     const w = "0x" + String(i + 5).repeat(40);
     actions.me(db2, w, { refCode: ref2.code }, now);
-    db2.users[w].generatedAllowance = 8000;
+    db2.users[w].generatedAllowance = 14000;
     actions.report(db2, w, { goldGeneratedTotal: 0 }, now);
-    db2.users[w].generatedAllowance = 8000;
+    db2.users[w].generatedAllowance = 14000;
     actions.report(db2, w, { goldGeneratedTotal: 100000 }, now);
   }
   assert.ok(db2.users[REFERRER].pending <= 500);
@@ -130,5 +149,5 @@ const now = Date.now();
 }
 
 console.log(
-  "OK referrals.test.js v0.183: alta por wallet con caja, migración sin perder código/saldo/referidos, entrega única de bienvenida/reclamos (A6), allowance sin suelo y topes globales anti-alt (A4/C2)",
+  "OK referrals.test.js v0.206: alta por wallet con caja, migración sin perder código/saldo/referidos, reentrega idempotente de bienvenida/reclamos hasta confirmar, auto-referido bloqueado, allowance y topes globales anti-alt",
 );

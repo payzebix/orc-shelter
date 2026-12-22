@@ -12,9 +12,17 @@
 // grande (110: 9,09%, 240: 16,67%) y cotización exacta
 // flotante del pool oro/ETH, mint al comprador y reparto
 // 60/30/10 (5% al referidor desde tesorería); SIN limitación
-// diaria de compra. Venta/redención disponible (sellGold
-// quema GGOLD y paga ETH real del pool, comisión 1%, tope
-// 240/día). El V4 (v0.173) queda legacy: solo se honran
+// diaria de compra. Venta/redención V5 con comisión 1% y
+// tope 240/día. v0.206 (segunda auditoría + orden del
+// usuario): depositar y retirar quedan PAUSADOS en cliente y
+// servidor hasta desplegar el contrato V6 (creado, compilado
+// y probado SIN desplegar), porque comprar con descuento y
+// retirar al 99% era arbitraje. Al retirar en V6 se cobra un
+// 30% a tesorería y el jugador recibe el 70% de la
+// cotización bruta acotada por respaldo real; el Banco ya
+// muestra ese desglose antes de confirmar. Quemar al gastar,
+// reclamar migración e historial siguen abiertos. El V4
+// (v0.173) queda legacy: solo se honran
 // compras anteriores al corte, convertidas a derecho de
 // migración 1:1 una sola vez sin doble derecho.
 //
@@ -94,6 +102,8 @@ export interface GoldEconomyServerState {
   legacyGgoldBalance: number | null;
   /** Oro vendido al pool V5 registrado en servidor. */
   soldOnChain: number;
+  /** Oro inicial no redimible que queda (v0.206, anti-alt). */
+  startCredit: number;
   burnGate: boolean;
 }
 
@@ -509,7 +519,7 @@ async function ensureV5Allowance(
   );
   if (allowance < amountWei) {
     const approveHash = await signEconomyTx(token, approveCalldata(amountWei));
-    await waitForReceipt(approveHash);
+    await waitForReceipt(approveHash, 120_000, 1);
   }
 }
 
@@ -598,16 +608,29 @@ export async function payGoldPackage(
 export async function waitForReceipt(
   txHash: string,
   timeoutMs = 120_000,
+  confirmations = 3,
 ): Promise<void> {
   const started = Date.now();
   for (;;) {
-    const receipt = await rpc<{ status?: string } | null>(
+    const receipt = await rpc<{
+      status?: string;
+      blockNumber?: string;
+    } | null>(
       "eth_getTransactionReceipt",
       [txHash],
     ).catch(() => null);
     if (receipt) {
-      if (receipt.status === "0x1") return;
-      throw new Error(`tx_reverted: ${txHash}`);
+      if (receipt.status !== "0x1")
+        throw new Error(`tx_reverted: ${txHash}`);
+      // Confirmaciones seguras (v0.206): 3 incluyendo el
+      // bloque del recibo, igual que exige el servidor antes
+      // de acreditar. El approve usa 1 para no frenar la firma.
+      if (confirmations <= 1) return;
+      const block = Number(BigInt(receipt.blockNumber ?? "0x0"));
+      const latestHex = await rpc<string>("eth_blockNumber", [])
+        .catch(() => "0x0");
+      const latest = Number(BigInt(latestHex || "0x0"));
+      if (block > 0 && latest - block + 1 >= confirmations) return;
     }
     if (Date.now() - started > timeoutMs)
       throw new Error(`tx_pending_timeout: ${txHash}`);
@@ -705,6 +728,7 @@ function parseEconomy(raw: unknown): GoldEconomyServerState | null {
     legacyGgoldBalance:
       typeof e.legacyGgoldBalance === "number" ? e.legacyGgoldBalance : null,
     soldOnChain: Number(e.soldOnChain) || 0,
+    startCredit: Number(e.startCredit) || 0,
     burnGate: e.burnGate === true,
   };
 }
@@ -724,22 +748,154 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
 }
 
 /** Registra en el servidor una quema (o mint del operador) ya
- *  confirmada en cadena: verifica el evento y descuenta la
- *  cola pendiente. Idempotente por hash. Con `immediate`
- *  (v0.186) la quema pagó una compra en el mismo acto: el
- *  servidor la registra como quemada SIN descontarla de la
- *  cola pendiente anterior (esa sigue debiéndose hasta
- *  quemarla con su botón; descontarla aquí sería doble
- *  gasto del importe de la compra). */
+ *  confirmada en cadena. Idempotente por hash. v0.206: el
+ *  flag `immediate` declarado por el cliente ya no manda;
+ *  con `intentId` la quema paga esa intención emitida por el
+ *  servidor (y no salda la cola vieja), y sin intención solo
+ *  salda cola pendiente hasta su importe. */
 export async function verifyEconomyTx(
   txHash: string,
-  opts?: { immediate?: boolean },
+  opts?: { intentId?: string },
 ): Promise<GoldEconomyServerState | null> {
   const data = await callGoldApi("verifyEconomyTx", {
     txHash,
-    ...(opts?.immediate ? { immediate: true } : {}),
+    ...(opts?.intentId ? { intentId: opts.intentId } : {}),
   });
   return parseEconomy(data.economy);
+}
+
+// ------------------------------------------------- intención de quema
+// v0.206: antes de firmar una compra con oro, el servidor
+// emite una intención con el descriptor de entrega. Si el
+// juego se cierra tras quemar y antes de entregar, la
+// intención queda reclamable y al volver se entrega una sola
+// vez (la partida marca el id aplicado en la misma
+// actualización que entrega).
+
+export type BurnDescriptor =
+  | { type: "build"; cell: number; roomType: string }
+  | { type: "upgrade"; cell: number }
+  | { type: "rerollCandidates" }
+  | { type: "reviveGold"; orcId: number }
+  | { type: "finishTrain"; orcId: number }
+  | { type: "buyItem"; itemId: string; qty: number }
+  | { type: "rerollMissions"; period: "daily" | "weekly" };
+
+export interface BurnIntent {
+  id: string;
+  kind: "burnItem" | "burnUpgrade";
+  amount: number;
+  onChainAmount: number;
+  descriptor: BurnDescriptor;
+  status: "issued" | "burned" | "no_burn_required" | "claimed" | "cancelled";
+  createdAt: number;
+  expiresAt: number;
+  txHash: string | null;
+}
+
+function parseBurnIntent(raw: unknown): BurnIntent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const i = raw as Record<string, unknown>;
+  if (typeof i.id !== "string" || !i.descriptor ||
+      typeof i.descriptor !== "object") return null;
+  return {
+    id: i.id,
+    kind: i.kind === "burnUpgrade" ? "burnUpgrade" : "burnItem",
+    amount: Number(i.amount) || 0,
+    onChainAmount: Number(i.onChainAmount) || 0,
+    descriptor: i.descriptor as BurnDescriptor,
+    status: (typeof i.status === "string"
+      ? i.status
+      : "issued") as BurnIntent["status"],
+    createdAt: Number(i.createdAt) || 0,
+    expiresAt: Number(i.expiresAt) || 0,
+    txHash: typeof i.txHash === "string" ? i.txHash : null,
+  };
+}
+
+export async function createBurnIntent(args: {
+  kind: "burnItem" | "burnUpgrade";
+  amount: number;
+  onChainAmount: number;
+  descriptor: BurnDescriptor;
+}): Promise<BurnIntent> {
+  const data = await callGoldApi("burnIntent", { ...args });
+  const intent = parseBurnIntent(data.intent);
+  if (!intent) throw new Error("bad_burn_intent_response");
+  return intent;
+}
+
+export async function fetchBurnIntents(): Promise<BurnIntent[]> {
+  const data = await callGoldApi("burnIntents");
+  return Array.isArray(data.intents)
+    ? data.intents
+        .map(parseBurnIntent)
+        .filter((i): i is BurnIntent => i !== null)
+    : [];
+}
+
+export async function claimBurnIntent(intentId: string): Promise<void> {
+  await callGoldApi("claimBurnIntent", { intentId });
+}
+
+export async function cancelBurnIntent(intentId: string): Promise<void> {
+  await callGoldApi("cancelBurnIntent", { intentId }).catch(() => undefined);
+}
+
+// Entrega pendiente guardada localmente antes de firmar: si
+// se cierra tras firmar pero antes de guardar el hash, la
+// recuperación busca la quema en el historial de cadena.
+const BURN_DELIVERY_KEY = "ghorzun-burn-delivery-v1";
+
+export interface PendingBurnDelivery {
+  intentId: string;
+  descriptor: BurnDescriptor;
+  kind: "burnItem" | "burnUpgrade";
+  amount: number;
+  onChainAmount: number;
+  wallet: string;
+  createdAt: number;
+  txHash?: string;
+}
+
+export function savePendingBurnDelivery(p: PendingBurnDelivery) {
+  try {
+    const list = loadPendingBurnDeliveries()
+      .filter((x) => x.intentId !== p.intentId);
+    window.localStorage.setItem(
+      BURN_DELIVERY_KEY, JSON.stringify([...list, p].slice(-10)),
+    );
+  } catch {
+    // La intención del servidor sigue reclamable sin esto.
+  }
+}
+
+export function loadPendingBurnDeliveries(): PendingBurnDelivery[] {
+  try {
+    const raw = window.localStorage.getItem(BURN_DELIVERY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (p): p is PendingBurnDelivery =>
+            !!p && typeof p === "object" &&
+            typeof (p as PendingBurnDelivery).intentId === "string",
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function clearPendingBurnDelivery(intentId: string) {
+  try {
+    const list = loadPendingBurnDeliveries()
+      .filter((p) => p.intentId !== intentId);
+    if (list.length)
+      window.localStorage.setItem(BURN_DELIVERY_KEY, JSON.stringify(list));
+    else window.localStorage.removeItem(BURN_DELIVERY_KEY);
+  } catch {
+    // Nada que limpiar.
+  }
 }
 
 // Quema inmediata confirmada en cadena cuyo registro en el
@@ -900,8 +1056,13 @@ export interface BankTransaction {
   kind: BankTxKind;
   /** Oro de la transacción (decimal). */
   gold: number;
-  /** ETH pagado (compra) o recibido (retiro); null en gastos. */
+  /** ETH pagado (compra) o neto recibido (retiro); null en gastos. */
   eth: number | null;
+  /** Retiro: cotización bruta y comisión a tesorería (ETH).
+   *  En retiros V5 históricos la comisión real fue 1%; en V6
+   *  será 30% y el evento la trae explícita. */
+  grossEth?: number | null;
+  feeEth?: number | null;
   txHash: string;
   /** Instante del bloque (ms); 0 si el RPC no lo dio. */
   at: number;
@@ -912,8 +1073,11 @@ export interface BankTransaction {
 const BANK_TOPICS: Record<string, BankTxKind> = {
   // PackagePurchased(address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,address,uint256)
   "0x24bcf35801492deaaffe02d2f0b29bb969a344dc941a5896bceb646cd3060e86": "compra",
-  // GoldSold(address,uint256,uint256,uint256)
+  // GoldSold(address,uint256,uint256,uint256) V5 (comisión 1%)
   "0x90e95ce8f311b71e262a84727f7d03aea76594213202e4c1d47d281f001db71a": "retiro",
+  // GoldSold(address,uint256,uint256,uint256,uint256,uint256)
+  // V6: bruto, comisión 30% a tesorería y neto explícitos.
+  "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2": "retiro",
   // GoldBurnedForItem(address,uint256)
   "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928": "gasto_item",
   // GoldBurnedForUpgrade(address,uint256)
@@ -989,11 +1153,28 @@ export async function fetchBankTransactions(
     const words = String(log.data ?? "0x").replace(/^0x/, "");
     const word = (i: number) =>
       BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+    const topic = (log.topics?.[0] ?? "").toLowerCase();
+    const isV6Sell =
+      topic ===
+      "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2";
+    const netEth = kind === "retiro"
+      ? Number(word(isV6Sell ? 3 : 1)) / 1e18
+      : kind === "compra"
+        ? Number(word(1)) / 1e18
+        : null;
     txs.push({
       kind,
       gold: weiToGold(word(0)),
-      eth: kind === "compra" || kind === "retiro"
-        ? Number(word(1)) / 1e18
+      eth: netEth,
+      grossEth: kind === "retiro"
+        ? isV6Sell
+          ? Number(word(1)) / 1e18
+          : (netEth ?? 0) / 0.99
+        : null,
+      feeEth: kind === "retiro"
+        ? isV6Sell
+          ? Number(word(2)) / 1e18
+          : (netEth ?? 0) / 0.99 - (netEth ?? 0)
         : null,
       txHash: log.transactionHash,
       at: log.blockTimestamp

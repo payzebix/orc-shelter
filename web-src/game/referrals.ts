@@ -32,7 +32,8 @@ export interface ReferralState {
    *  contrato de cobro); null si aún no tiene o es anterior. */
   referredByAddress?: string | null;
   /** Caja de bienvenida: `gold` es el importe en HIERRO (nombre
-   *  del protocolo conservado); el oro raro lo deriva el cliente. */
+   *  del protocolo conservado); sin oro gratis (v0.206). Se
+   *  reentrega con el mismo id hasta confirmar lo aplicado. */
   welcome: {
     id: string;
     /** Hierro disponible AHORA (tramo desbloqueado, v0.134). */
@@ -154,10 +155,14 @@ export function fetchReferralState(
 export function confirmWelcomeClaimed(
   profile: ReferralProfile,
   welcomeId: string,
+  welcomeAppliedTotal?: number,
 ): Promise<ReferralState> {
   return callReferrals("welcomeClaimed", {
     name: profile.name ?? "",
     welcomeId,
+    ...(typeof welcomeAppliedTotal === "number"
+      ? { welcomeAppliedTotal }
+      : {}),
   });
 }
 

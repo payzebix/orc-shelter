@@ -194,7 +194,28 @@
 // de la cadena) y los orcos en break se ven sentados y
 // quietos, sin animación ni barra de trabajo) es GRANDE:
 // +0,01 => 0.196.
-export const GAME_VERSION = "0.196";
+// La ronda de la segunda auditoría (2026-12-22, orden del
+// usuario «Corrige críticos y altos» + «agrega que retirar se
+// cobre el 30% y se vaya a tesorería»): contrato V6 creado,
+// compilado y probado SIN desplegar (retiro con 30% a
+// tesorería y 70% al jugador, bruto acotado por respaldo
+// real, topes globales, timelocks de paquetes/config, roles
+// separados, cobertura sin depender de quemas); depositar y
+// retirar pausados en cliente/servidor hasta desplegarlo con
+// el desglose 30/70 visible en el Banco; botín reequilibrado
+// contra producción, energía con degradación por prioridad y
+// salvamento de emergencia, nivel 15 demostrado con motor
+// real en 4 semillas (media 17,6 h activas), granjas de
+// puntos cerradas por picos/únicos, sesiones v2 con dominio,
+// nonce, 24 h y revocación, rate-limit antes de verificar
+// firma y persistente, RPC con fallback/timeout y 3
+// confirmaciones, todos los logs, intención de quema del
+// servidor con recuperación, venta sin doble descuento,
+// fundición validada por tiempo/estado con tope global,
+// anti-alt (oro inicial no redimible, sin oro de bienvenida,
+// allowance acorde al ingreso) y referidos con un solo
+// backend y reentrega idempotente) es GRANDE: +0,01 => 0.206.
+export const GAME_VERSION = "0.206";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -33,8 +33,8 @@
 // - El código de referido se fija UNA vez, nunca el propio, y no
 //   se puede cambiar. Caja de bienvenida una sola vez por wallet:
 //   HIERRO aleatorio 100–2500 (crypto) + 1 ítem raro del equipo
-//   (dos monedas v0.112; el cliente suma rara vez 2-5 de oro,
-//   determinista por id de caja). El campo del protocolo sigue
+//   (dos monedas v0.112; sin oro gratis desde v0.206,
+//   anti-alt). El campo del protocolo sigue
 //   llamándose `gold` por compatibilidad: el importe es hierro.
 // - Quien refiere gana el 5% del HIERRO GENERADO por sus referidos
 //   (producción forja/taller, ventas de mercado, recompensas de
@@ -80,10 +80,11 @@
 //   hierro generado/día = 500 de saldo/día entre todos sus
 //   referidos) y tope global de cajas de bienvenida (50/día
 //   entre todos, además de 3/referidor/día).
-// - Bienvenida y reclamos se ENTREGAN una sola vez desde el
-//   servidor: al devolverlos quedan marcados entregados
-//   (released/applied) en la misma escritura, así borrar los
-//   ids locales de la partida no reaplica recompensas (A6).
+// - Bienvenida y reclamos se entregaban una sola vez desde
+//   el servidor (A6); v0.206 lo sustituye por reentrega
+//   idempotente con el mismo id hasta confirmación del
+//   cliente, para que una respuesta perdida no pierda la
+//   recompensa ni la duplique.
 // - Blob sin reescritura incondicional (A5): blob_conflict y
 //   el cliente reintenta. Rate-limit por wallet e IP (C2).
 
@@ -124,10 +125,12 @@ const MAX_CREDITED_PER_REFERRAL_DAY = 2000;
 // de un referidor y de cajas en todo el juego por día UTC.
 const MAX_CREDITED_PER_REFERRER_DAY = 10000;
 const MAX_WELCOMES_GLOBAL_DAY = 50;
-// Allowance de hierro generado acreditable (C2/A4): prorrateado
-// por tiempo sin suelo por llamada.
-const GENERATED_RATE_PER_HOUR = 4000;
-const GENERATED_ALLOWANCE_MAX = 8000;
+// Allowance de hierro generado acreditable (C2/A4, v0.206):
+// prorrateado por tiempo sin suelo por llamada, acorde a la
+// producción+botín tardíos (~6337/h a nivel 26); los topes
+// diarios por referido/referidor siguen mandando.
+const GENERATED_RATE_PER_HOUR = 7000;
+const GENERATED_ALLOWANCE_MAX = 14000;
 const GENERATED_ALLOWANCE_INITIAL = 2000;
 
 // ------------------------------------------------------------------
@@ -136,9 +139,10 @@ const GENERATED_ALLOWANCE_INITIAL = 2000;
 // verifica recuperando la dirección de la firma (keccak-256 +
 // secp256k1, sin dependencias ni servidor de terceros): nadie
 // puede actuar como otra wallet sin su clave.
-// Token: base64url(JSON {v,address,issuedAt,expiresAt,signature})
+// Token v2: base64url(JSON {v:2,address,domain,nonce,
+// issuedAt,expiresAt,signature}), caducidad 24 h.
 // Mensaje firmado (el cliente lo construye igual):
-//   Ghorzun login\nWallet: 0x…\nIssued: ISO\nExpires: ISO
+//   Ghorzun login\nDomain: …\nWallet: 0x…\nNonce: …\nIssued: ISO\nExpires: ISO
 // ------------------------------------------------------------------
 
 const KECCAK_RC = [
@@ -314,13 +318,36 @@ function recoverAddress(hash, signatureHex) {
   }
 }
 
-const SESSION_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+const SESSION_DOMAINS = new Set([
+  "orc-shelter.vercel.app", "localhost", "127.0.0.1",
+  ...String(process.env.SESSION_DOMAINS || "")
+    .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
+]);
 
-/** Verifica el token de sesión firmado por la wallet y devuelve
- *  { userId } con userId = dirección en minúsculas. Lanza Error
- *  con código estable si no vale. */
-function verifyWalletToken(token) {
-  if (!token || typeof token !== "string") throw new Error("no_token");
+function requestHost(req) {
+  const headers = (req && req.headers) || {};
+  for (const value of [headers.origin, headers.referer]) {
+    if (!value) continue;
+    try {
+      return new URL(String(value)).hostname.toLowerCase();
+    } catch {
+      // Cabecera ilegible: no prueba dominio.
+    }
+  }
+  return "";
+}
+
+/** Verifica el token de sesión v2 firmado por la wallet
+ *  (v0.206): dominio + nonce + caducidad corta (24 h). Las
+ *  sesiones v1 de 7 días ya no valen: hay que volver a firmar.
+ *  El dominio firmado debe ser el del juego o coincidir con
+ *  el Origin/Referer de la petición (Space/desarrollo), así
+ *  una firma pedida en otro sitio no sirve aquí. Devuelve
+ *  { userId, domain, nonce, issuedAt, expiresAt }. */
+function verifyWalletToken(token, req) {
+  if (!token || typeof token !== "string" || token.length > 8192)
+    throw new Error("no_token");
   let payload;
   try {
     const b64 = token.replace(/-/g, "+").replace(/_/g, "/");
@@ -331,12 +358,21 @@ function verifyWalletToken(token) {
     throw new Error("bad_token");
   }
   const address = String(payload?.address ?? "").toLowerCase();
+  const domain = String(payload?.domain ?? "").toLowerCase();
+  const nonce = String(payload?.nonce ?? "");
   const issuedAt = Number(payload?.issuedAt);
   const expiresAt = Number(payload?.expiresAt);
   const signature = payload?.signature;
-  if (!/^0x[0-9a-f]{40}$/.test(address) || !Number.isFinite(issuedAt) ||
-      !Number.isFinite(expiresAt) || typeof signature !== "string")
+  if (payload?.v !== 2 ||
+      !/^0x[0-9a-f]{40}$/.test(address) ||
+      !/^[a-z0-9.-]+$/.test(domain) || domain.includes("..") ||
+      !/^[0-9a-f]{32}$/.test(nonce) ||
+      !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) ||
+      typeof signature !== "string")
     throw new Error("bad_token");
+  const host = requestHost(req);
+  if (!SESSION_DOMAINS.has(domain) && domain !== host)
+    throw new Error("bad_domain");
   const now = Date.now();
   if (issuedAt > now + 5 * 60_000) throw new Error("bad_token");
   if (expiresAt <= now) throw new Error("expired");
@@ -344,7 +380,9 @@ function verifyWalletToken(token) {
     throw new Error("bad_token");
   const message = [
     "Ghorzun login",
+    `Domain: ${domain}`,
     `Wallet: ${address}`,
+    `Nonce: ${nonce}`,
     `Issued: ${new Date(issuedAt).toISOString()}`,
     `Expires: ${new Date(expiresAt).toISOString()}`,
   ].join("\n");
@@ -359,7 +397,7 @@ function verifyWalletToken(token) {
   const recovered = recoverAddress(hash, signature);
   if (!recovered || recovered.toLowerCase() !== address)
     throw new Error("bad_signature");
-  return { userId: address };
+  return { userId: address, domain, nonce, issuedAt, expiresAt };
 }
 
 
@@ -727,32 +765,31 @@ async function migrateLegacy(userId, body) {
   if (!legacyUserId || legacyUserId === userId) return false;
   if (!(await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))))
     return false;
-  let confirmed = false;
-  try {
-    const result = await mutateDb((db) => {
-      const done = migrateLegacyDb(db, userId, legacyUserId);
-      return done
-        ? { legacyMigrated: true }
-        : { __noWrite: true, value: { legacyMigrated: false } };
-    });
-    confirmed = Boolean(result && result.legacyMigrated);
-  } catch {
-    // Blob no configurado/ilegible: se intenta Supabase igual.
+  // Un solo backend (v0.206): se migra solo en la fuente
+  // activa, nunca en las dos.
+  if (supabaseConfig()) {
+    return (await migrateLegacySupabase(userId, legacyUserId)) === true;
   }
-  const viaSupabase = await migrateLegacySupabase(userId, legacyUserId);
-  if (viaSupabase === true) confirmed = true;
-  return confirmed;
+  const result = await mutateDb((db) => {
+    const done = migrateLegacyDb(db, userId, legacyUserId);
+    return done
+      ? { legacyMigrated: true }
+      : { __noWrite: true, value: { legacyMigrated: false } };
+  });
+  return Boolean(result && result.legacyMigrated);
 }
 
-/** Acción vía Supabase, importando antes el registro del Blob si
- *  la cuenta aún no existe allí. Devuelve null si toca usar el
- *  respaldo Blob (sin variables o tablas sin crear). */
+/** Acción vía Supabase (v0.206, un solo backend): si Supabase
+ *  está configurado es LA fuente de referidos y cualquier
+ *  fallo cierra en error (referral_backend_unavailable) en
+ *  vez de caer al Blob y duplicar bienvenida/reclamo. Blob
+ *  solo se usa cuando Supabase no está configurado. La
+ *  importación única del registro Blob anterior se conserva
+ *  para no perder cuentas ya creadas allí. */
 async function supabaseAction(userId, action, body) {
   const cfg = supabaseConfig();
   if (!cfg) return null;
   const now = Date.now();
-  if (supabaseProbe.ready === false && now - supabaseProbe.at < 15_000)
-    return null;
   // El email no se acepta del body (identidad = firma de la
   // wallet): se quita antes de cualquier RPC para que ni la
   // función SQL antigua lo guarde, igual que el reclamo de la
@@ -788,8 +825,8 @@ async function supabaseAction(userId, action, body) {
     if (action === "report" && row) {
       // Anti-alt también contra la función SQL antigua: se
       // recorta el total reportado a lo acreditable por tiempo
-      // prorrateado SIN suelo por llamada (4000/h + 25 de
-      // holgura, v0.183) antes del RPC.
+      // prorrateado SIN suelo por llamada (7000/h + 25 de
+      // holgura, v0.206) antes del RPC.
       try {
         const rows = await supabaseGet(
           cfg,
@@ -892,30 +929,10 @@ async function supabaseAction(userId, action, body) {
     const state = normalizeState(
       await supabaseRpc(cfg, userId, action, body),
     );
-    // Entrega única en servidor (A6, v0.183): lo que se devuelve
-    // al cliente (tramo de bienvenida y reclamos) queda marcado
-    // entregado ANTES de responder; borrar ids locales no lo
-    // reaplica. Si marcar falla, se retiene la entrega.
-    if (state && !state.error) {
-      try {
-        if (state.welcome && state.welcome.id) {
-          await supabaseRpc(cfg, userId, "welcomeClaimed", {
-            ...body,
-            welcomeId: state.welcome.id,
-          });
-        }
-        for (const claim of state.claims || []) {
-          await supabaseRpc(cfg, userId, "claimApplied", {
-            ...body,
-            claimId: claim.id,
-          });
-        }
-      } catch {
-        state.welcome = null;
-        state.claims = [];
-        state.lastClaim = null;
-      }
-    }
+    // Reentrega idempotente (v0.206): NO se marca entregado
+    // antes de responder. Bienvenida y reclamos vuelven con
+    // el mismo id hasta que el cliente confirma
+    // (welcomeClaimed/claimApplied); el cliente deduplica.
     if (refErrorOverride && state && !state.error)
       state.refError = refErrorOverride;
     // Dirección de quien refirió para el contrato de cobro: la
@@ -935,7 +952,9 @@ async function supabaseAction(userId, action, body) {
   } catch (error) {
     if (error && error.missing) {
       supabaseProbe = { ready: false, at: now };
-      return null;
+      throw new Error(
+        "referral_backend_unavailable: Supabase configurado pero sin tablas; pega supabase-referrals.sql",
+      );
     }
     throw error;
   }
@@ -984,7 +1003,10 @@ function maskedId(userId) {
 // ------------------------------------------------------------------
 
 function emptyDb() {
-  return { version: 1, users: {}, codes: {}, migrated: {} };
+  return {
+    version: 1, users: {}, codes: {}, migrated: {},
+    sessionRevocations: {}, sessionEpochs: {}, rateLimits: {},
+  };
 }
 
 function normalizeDb(db) {
@@ -993,6 +1015,12 @@ function normalizeDb(db) {
   db.codes = db.codes && typeof db.codes === "object" ? db.codes : {};
   db.migrated =
     db.migrated && typeof db.migrated === "object" ? db.migrated : {};
+  // Registro de seguridad v0.206 (revocación + rate-limit
+  // persistente) aunque los datos de referidos vivan en
+  // Supabase: un solo sitio para matar sesiones.
+  for (const key of ["sessionRevocations", "sessionEpochs", "rateLimits"]) {
+    db[key] = db[key] && typeof db[key] === "object" ? db[key] : {};
+  }
   return db;
 }
 
@@ -1118,41 +1146,32 @@ function welcomesTodayGlobal(db, now) {
   return count;
 }
 
-/** Entrega única en servidor (A6, v0.183): el tramo de
- *  bienvenida y los reclamos que se devuelven al cliente quedan
- *  marcados entregados en esta misma mutación. Borrar los ids
- *  locales de la partida ya no reaplica nada: el servidor no
- *  vuelve a entregar lo entregado. */
+/** Entrega idempotente (v0.206): el tramo de bienvenida y
+ *  los reclamos se devuelven con el MISMO id en cada respuesta
+ *  hasta que el cliente confirma haberlos aplicado
+ *  (welcomeClaimed con total aplicado / claimApplied). Si la
+ *  respuesta se pierde tras aplicar, el cliente deduplica por
+ *  id/total y re-confirma; si se pierde antes de aplicar, la
+ *  recompensa no se pierde. Ya no se marca entregado antes de
+ *  responder. */
 function deliverPending(user, now) {
   let welcome = null;
   const available = welcomeAvailable(user, now);
   if (user.welcome && available > 0) {
-    const firstRelease = !(user.welcome.released > 0);
     const releasedBefore = user.welcome.released || 0;
-    user.welcome.released = releasedBefore + available;
-    if (user.welcome.released >= user.welcome.gold)
-      user.welcome.claimed = true;
     welcome = {
       id: user.welcome.id,
       gold: available,
-      itemId: firstRelease ? user.welcome.itemId : "",
-      firstRelease,
+      itemId: releasedBefore > 0 ? "" : user.welcome.itemId,
+      firstRelease: !(releasedBefore > 0),
       released: releasedBefore,
       locked: Math.max(
         0,
-        user.welcome.gold - user.welcome.released,
+        user.welcome.gold - releasedBefore - available,
       ),
     };
   }
-  const claims = unappliedClaims(user);
-  if (claims.length) {
-    const ids = new Set(claims.map((c) => c.id));
-    for (const claim of Array.isArray(user.claims) ? user.claims : [])
-      if (ids.has(claim.id)) claim.applied = true;
-    if (user.lastClaim && ids.has(user.lastClaim.id))
-      user.lastClaim.applied = true;
-  }
-  return { welcome, claims };
+  return { welcome, claims: unappliedClaims(user) };
 }
 
 /** Fracción de la caja desbloqueada por progreso real: edad
@@ -1203,8 +1222,8 @@ function publicState(db, userId, now = Date.now(), delivered = null) {
       user.referredBy && /^0x[0-9a-fA-F]{40}$/.test(user.referredBy)
         ? user.referredBy.toLowerCase()
         : null,
-    // Solo lo entregado en esta acción (entrega única A6): sin
-    // delivered no se anuncia nada reaplicable.
+    // Solo lo entregable en esta acción (reentrega idempotente
+    // v0.206 con el mismo id hasta confirmación).
     welcome: delivered ? delivered.welcome : null,
     welcomeClaimed: !!(user.welcome && user.welcome.claimed),
     referrals,
@@ -1312,11 +1331,25 @@ const actions = {
     };
   },
 
-  /** Confirmación de bienvenida (compatibilidad): la entrega
-   *  ya quedó marcada en servidor al devolverla (A6); aquí solo
-   *  se entrega el siguiente tramo si ya se desbloqueó. */
+  /** Confirmación de bienvenida (v0.206): el cliente declara
+   *  el total de hierro de caja ya aplicado a su partida y el
+   *  servidor marca liberado hasta ahí; después entrega el
+   *  siguiente tramo si ya se desbloqueó. Sin total declarado
+   *  (cliente antiguo) se confirma el tramo disponible. */
   welcomeClaimed(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
+    if (user.welcome && !user.welcome.claimed) {
+      const appliedTotal = Number(body.welcomeAppliedTotal);
+      const target = Number.isFinite(appliedTotal)
+        ? Math.min(user.welcome.gold, Math.max(0, Math.floor(appliedTotal)))
+        : Math.min(
+            user.welcome.gold,
+            (user.welcome.released || 0) + welcomeAvailable(user, now),
+          );
+      user.welcome.released = Math.max(user.welcome.released || 0, target);
+      if (user.welcome.released >= user.welcome.gold)
+        user.welcome.claimed = true;
+    }
     return publicState(db, userId, now, deliverPending(user, now));
   },
 
@@ -1416,8 +1449,8 @@ const actions = {
       user.claims = [...list, claim];
       user.lastClaim = claim;
     }
-    // El reclamo creado se entrega en esta respuesta y queda
-    // marcado entregado (A6): no se vuelve a entregar.
+    // El reclamo creado se entrega en esta respuesta y se
+    // reentrega con el mismo id hasta claimApplied (v0.206).
     return publicState(db, userId, now, deliverPending(user, now));
   },
 
@@ -1465,10 +1498,64 @@ function rateLimited(key, max, nowMs = Date.now()) {
   return false;
 }
 function clientIp(req) {
-  const forwarded = String(
-    (req.headers && req.headers["x-forwarded-for"]) || "",
-  );
-  return forwarded.split(",")[0].trim() || "unknown";
+  // Cabeceras de plataforma primero (v0.206), como en gold.js.
+  const headers = (req && req.headers) || {};
+  const platform = String(
+    headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
+  ).split(",")[0].trim();
+  if (platform) return platform;
+  const forwarded = String(headers["x-forwarded-for"] || "")
+    .split(",").map((x) => x.trim()).filter(Boolean);
+  if (forwarded.length) return forwarded[forwarded.length - 1];
+  return String((req && req.socket && req.socket.remoteAddress) || "unknown");
+}
+
+function persistentRateLimited(db, key, max, nowMs = Date.now()) {
+  db.rateLimits =
+    db.rateLimits && typeof db.rateLimits === "object" ? db.rateLimits : {};
+  const minute = Math.floor(nowMs / RATE_WINDOW_MS);
+  const bucketKey = `${key}:${minute}`;
+  const count = Number(db.rateLimits[bucketKey]) || 0;
+  if (count >= max) return true;
+  db.rateLimits[bucketKey] = count + 1;
+  for (const k of Object.keys(db.rateLimits)) {
+    const at = Number(k.slice(k.lastIndexOf(":") + 1));
+    if (!Number.isFinite(at) || minute - at > 2) delete db.rateLimits[k];
+  }
+  return false;
+}
+
+function sessionNonceHash(nonce) {
+  return crypto.createHash("sha256").update(String(nonce)).digest("hex");
+}
+
+function sessionRevoked(db, session) {
+  const revoked =
+    db.sessionRevocations && typeof db.sessionRevocations === "object"
+      ? db.sessionRevocations : {};
+  if (revoked[sessionNonceHash(session.nonce)]) return true;
+  const epochs =
+    db.sessionEpochs && typeof db.sessionEpochs === "object"
+      ? db.sessionEpochs : {};
+  const epoch = Number(epochs[session.userId]) || 0;
+  return epoch > 0 && session.issuedAt <= epoch;
+}
+
+function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
+  db.sessionRevocations =
+    db.sessionRevocations && typeof db.sessionRevocations === "object"
+      ? db.sessionRevocations : {};
+  db.sessionRevocations[sessionNonceHash(session.nonce)] = session.expiresAt;
+  for (const [k, exp] of Object.entries(db.sessionRevocations)) {
+    if (Number(exp) <= nowMs) delete db.sessionRevocations[k];
+  }
+  if (all) {
+    db.sessionEpochs =
+      db.sessionEpochs && typeof db.sessionEpochs === "object"
+        ? db.sessionEpochs : {};
+    db.sessionEpochs[session.userId] = nowMs;
+  }
+  return { revoked: true, all: all === true };
 }
 
 // ------------------------------------------------------------------
@@ -1487,8 +1574,16 @@ function send(res, status, obj) {
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
+  // Rate-limit ANTES de verificar la firma (v0.206).
+  if (
+    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
+    rateLimited("preauth-global", 900)
+  ) {
+    return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+  }
   let body = req.body;
   if (typeof body === "string") {
+    if (body.length > 65_536) return send(res, 413, { error: "body_too_large" });
     try {
       body = JSON.parse(body);
     } catch {
@@ -1496,32 +1591,60 @@ module.exports = async (req, res) => {
     }
   }
   if (!body || typeof body !== "object") {
-    // Sin body parseado por la plataforma: leer el stream.
     try {
       const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 65_536) return send(res, 413, { error: "body_too_large" });
+        chunks.push(chunk);
+      }
       body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     } catch {
       return send(res, 400, { error: "bad_json" });
     }
   }
+  const isRevoke = body.action === "revokeSession";
   const action = actions[body.action];
-  if (!action) return send(res, 400, { error: "bad_action" });
+  if (!action && !isRevoke) return send(res, 400, { error: "bad_action" });
   const auth = String(req.headers.authorization || "");
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  let userId;
+  let session;
   try {
-    ({ userId } = verifyWalletToken(token));
+    session = verifyWalletToken(token, req);
   } catch (error) {
     return send(res, 401, { error: String(error.message || "unauthorized") });
   }
-  if (
-    rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET) ||
-    rateLimited(`ip:${clientIp(req)}`, RATE_MAX_PER_IP)
-  ) {
-    return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
-  }
+  const userId = session.userId;
   try {
+    // Revocación + rate-limit persistente en el registro de
+    // seguridad Blob (v0.206), aunque los datos vivan en
+    // Supabase. Si el registro no está configurado se sigue
+    // con el límite en memoria pre-auth (documentado).
+    try {
+      const gate = await mutateDb((db) => {
+        if (!isRevoke && sessionRevoked(db, session))
+          return { __noWrite: true, value: { revoked: true } };
+        if (
+          persistentRateLimited(db, `wallet:${userId}`, 60) ||
+          persistentRateLimited(db, `ip:${clientIp(req)}`, 180)
+        )
+          return { limited: true };
+        return { ok: true };
+      });
+      if (gate.revoked) return send(res, 401, { error: "session_revoked" });
+      if (gate.limited)
+        return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+    } catch (error) {
+      if (!String(error.message || "").startsWith("blob_not_configured"))
+        throw error;
+    }
+    if (isRevoke) {
+      const result = await mutateDb((db) =>
+        revokeSessionDb(db, session, body.all === true),
+      ).catch(() => ({ revoked: true, all: body.all === true }));
+      return send(res, 200, { ok: true, ...result });
+    }
     const now = Date.now();
     const legacyMigrated = await migrateLegacy(userId, body);
     const viaSupabase = await supabaseAction(userId, body.action, body);
@@ -1534,7 +1657,10 @@ module.exports = async (req, res) => {
     if (result && result.error) return send(res, 400, result);
     return send(res, 200, { ok: true, ...result });
   } catch (error) {
-    return send(res, 500, { error: String(error.message || "server_error") });
+    const message = String(error.message || "server_error");
+    const status = message.startsWith("referral_backend_unavailable")
+      ? 503 : 500;
+    return send(res, status, { error: message });
   }
 };
 
@@ -1546,5 +1672,7 @@ module.exports._test = {
   MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
   MAX_CREDITED_PER_REFERRER_DAY, MAX_WELCOMES_GLOBAL_DAY,
   welcomeAvailable, welcomesTodayFor, welcomesTodayGlobal,
-  deliverPending, rateLimited,
+  deliverPending, rateLimited, clientIp, persistentRateLimited,
+  sessionRevoked, revokeSessionDb, GENERATED_RATE_PER_HOUR,
+  GENERATED_ALLOWANCE_MAX,
 };
