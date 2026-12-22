@@ -79,14 +79,14 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "Los orcos de break vienen aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
-  torre:         { name: "Torre de guardia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Vigías que detectan invasiones antes (más aviso según nivel) y atacan desde arriba en cualquier sala atacada." },
+  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Vigías tras la mirilla de roca con catalejo y campana de alarma: detectan invasiones antes (más aviso según nivel) y ayudan en cualquier sala atacada." },
   armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo con hierro y minerales desde su panel; niveles altos abaratan la forja." },
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco)." },
   laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Pociones con minerales: +20% de producción temporal desde su panel (30 min por nivel)." },
   tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Interés lento sobre tu oro guardado y protección contra el robo goblin (20% por nivel)." },
   guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Cría un orco joven con stats heredados de tus dos orcos con más carisma (una vez al día, cuesta comida)." },
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Bendición por oro quemado en el Banco: +20 de felicidad a todos los orcos." },
-  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura enemigos derrotados: conviértelos en orcos o véndelos por hierro desde su panel." },
+  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel." },
   ascensor:      { name: "Ascensor",        stat: "AGI", prod: null,      base: 0,   cost: 190, energy: 2, wall: "#3e3a2c", frame: "#ff9e64", desc: "Mueve orcos entre pisos mucho más rápido: los viajes tardan un 60% menos." },
   cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
@@ -911,7 +911,7 @@ export const CANDIDATE_TTL_MS = 6 * 60 * 60_000;
 export const MAX_CANDIDATES = 5;
 
 export type EnemyType =
-  | "incendio" | "aranas" | "rata" | "goblin" | "murcielago" | "troll";
+  | "incendio" | "aranas" | "rata" | "goblin" | "saqueador" | "murcielago" | "troll";
 /** "invasion" solo aparece en partidas guardadas anteriores. */
 export type IncidentType = EnemyType | "invasion";
 export interface Incident {
@@ -981,6 +981,9 @@ export const ENEMIES: Record<EnemyType, EnemyDef> = {
   aranas:     { name: "¡Arañas de cueva!",      hp: 81,  attack: 0.81, reward: 65,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 3 },
   rata:       { name: "¡Rata de cueva!",        hp: 58,  attack: 0.63, reward: 55,  deadlineSec: 75,  minRooms: 0,  minPop: 4,  weight: 4 },
   goblin:     { name: "¡Goblin saqueador!",     hp: 127, attack: 1.17, reward: 120, deadlineSec: 90,  minRooms: 6,  minPop: 8,  weight: 3 },
+  // Orco saqueador (v0.256): entra a robar como el goblin;
+  // junto a él es el único enemigo que la Prisión captura.
+  saqueador:  { name: "¡Orco saqueador!",       hp: 165, attack: 1.35, reward: 150, deadlineSec: 90,  minRooms: 8,  minPop: 10, weight: 2 },
   murcielago: { name: "¡Murciélago gigante!",   hp: 98,  attack: 0.99, reward: 110, deadlineSec: 80,  minRooms: 8,  minPop: 8,  weight: 2 },
   troll:      { name: "¡Troll de las cavernas!",hp: 299, attack: 2.07, reward: 320, deadlineSec: 120, minRooms: 10, minPop: 12, weight: 1 },
 };
@@ -989,6 +992,7 @@ export const INCIDENT_NAMES: Record<IncidentType, string> = {
   aranas: ENEMIES.aranas.name,
   rata: ENEMIES.rata.name,
   goblin: ENEMIES.goblin.name,
+  saqueador: ENEMIES.saqueador.name,
   murcielago: ENEMIES.murcielago.name,
   troll: ENEMIES.troll.name,
   invasion: ENEMIES.goblin.name,
@@ -1121,6 +1125,11 @@ export const ENEMY_ATTACKS: Record<EnemyType, Record<EnemyLevel, EnemyAttackDef>
     1: { name: { es: "Puñalada", en: "Stab" }, desc: { es: "Golpe con 25% de crítico x2.", en: "Hit with 25% chance to crit x2." } },
     2: { name: { es: "Robo", en: "Steal" }, desc: { es: "Golpe y roba como máximo 3 de oro en todo el incidente; se recupera entero al vencerlo.", en: "Hit and steals at most 3 gold in the whole incident; fully recovered when you defeat it." } },
     3: { name: { es: "Bomba", en: "Bomb" }, desc: { es: "Explosión: todos los defensores de la sala al 50% y daño a la sala objetivo al 150% del área.", en: "Explosion: all defenders in the room at 50% and target-room damage at 150% of the area hit." } },
+  },
+  saqueador: {
+    1: { name: { es: "Hachazo", en: "Axe chop" }, desc: { es: "Golpe con 25% de crítico x2.", en: "Hit with 25% chance to crit x2." } },
+    2: { name: { es: "Robo", en: "Steal" }, desc: { es: "Golpe y roba como máximo 3 de oro en todo el incidente; se recupera entero al vencerlo.", en: "Hit and steals at most 3 gold in the whole incident; fully recovered when you defeat it." } },
+    3: { name: { es: "Saqueo total", en: "Full plunder" }, desc: { es: "Todos los defensores de la sala al 50% y daño a la sala objetivo al 150% del área.", en: "All defenders in the room at 50% and target-room damage at 150% of the area hit." } },
   },
   murcielago: {
     1: { name: { es: "Chillido", en: "Screech" }, desc: { es: "Golpe y aturde al defensor 0,9 s.", en: "Hit and stuns the defender for 0.9 s." } },
@@ -4232,9 +4241,9 @@ export function tick(s: GameState, dt: number, now: number) {
             applyStun(target, 1.5, "aturdido");
           } else if (enemy === "rata" && level === 3) {
             for (const o of defenders) hitOrc(o, baseDmg * 0.35);
-          } else if (enemy === "goblin" && level === 1) {
+          } else if ((enemy === "goblin" || enemy === "saqueador") && level === 1) {
             hitOrc(pickDefender(), baseDmg * (Math.random() < 0.25 ? 2 : 1));
-          } else if (enemy === "goblin" && level === 2) {
+          } else if ((enemy === "goblin" || enemy === "saqueador") && level === 2) {
             hitOrc(pickDefender(), baseDmg);
             // v0.134 (medio 9): el goblin NV2 roba como máximo
             // 3 de ORO en todo el incidente (antes hasta 15 por
@@ -4250,9 +4259,9 @@ export function tick(s: GameState, dt: number, now: number) {
             if (stolen > 0) {
               burnGold(s, stolen, "item", 0, "steal"); // robo: consumo del Banco (v0.232)
               inc.stolenGold = (inc.stolenGold ?? 0) + stolen;
-              logEvent(s, `El goblin roba ${stolen} de oro. Recupéralo derrotándolo.`);
+              logEvent(s, `El saqueador roba ${stolen} de oro. Recupéralo derrotándolo.`);
             }
-          } else if (enemy === "goblin" && level === 3) {
+          } else if ((enemy === "goblin" || enemy === "saqueador") && level === 3) {
             for (const o of defenders) hitOrc(o, baseDmg * 0.5);
             damageRoom(inc.cell, baseDmg * lvl.areaFrac * 1.5, lvl.roomCapFrac);
           } else if (enemy === "murcielago" && level === 1) {
@@ -4336,9 +4345,14 @@ export function tick(s: GameState, dt: number, now: number) {
       }
       if (goldDrop > 0) addGold(s, goldDrop);
       s.counters.incidentsWon++;
-      if (roomLevelOf(s, "prision") > 0 && Math.random() < 0.25 + 0.1 * roomLevelOf(s, "prision")) {
+      // Prisión (v0.256): solo captura saqueadores que entran
+      // a robar (goblin u orco saqueador), no incendios,
+      // arañas, ratas, murciélagos, trolls ni jefes de piso.
+      if ((enemy === "goblin" || enemy === "saqueador") &&
+          inc.floorBoss == null &&
+          roomLevelOf(s, "prision") > 0 && Math.random() < 0.25 + 0.1 * roomLevelOf(s, "prision")) {
         s.prisoners = (s.prisoners ?? 0) + 1;
-        logEvent(s, "¡Enemigo capturado! Está en la prisión: conviértelo en orco o véndelo por hierro.");
+        logEvent(s, "¡Saqueador capturado! Está en la prisión: conviértelo en orco o véndelo por hierro.");
       }
       if (level >= 2) s.counters.elitesWon = (s.counters.elitesWon ?? 0) + 1;
       if (level === 3) s.counters.bossesWon = (s.counters.bossesWon ?? 0) + 1;
@@ -4863,6 +4877,22 @@ export function digTotalWork(s: GameState, cell: number, type: RoomType): number
 export function digJobAt(s: GameState, cell: number): DigJob | null {
   return (s.digs ?? []).find((d) => d.cell === cell) ?? null;
 }
+/** Orcos DISPONIBLES para excavar (v0.256): sin trabajo
+ *  asignado y fuera de break, sueño, curación, entrenamiento/
+ *  estudio, expedición y otra excavación. Ordenados por FUE
+ *  efectiva (desempate: potencia de pico). El selector de
+ *  EXCAVAR muestra solo estos, no la tribu entera. */
+export function availableDiggers(s: GameState, now: number): Orc[] {
+  return s.orcs
+    .filter((o) =>
+      o.room === null && !o.down && !o.medical && !orcLocked(o, now) &&
+      o.digCell == null && o.expeditionId == null &&
+      !orcOnBreak(o) && !orcSleeping(o))
+    .sort((a, b) =>
+      effectiveStat(b, "FUE") - effectiveStat(a, "FUE") ||
+      digPowerPerMin(b) - digPowerPerMin(a) ||
+      a.name.localeCompare(b.name));
+}
 export function digEtaMin(s: GameState, job: DigJob): number {
   const power = job.orcIds.reduce((acc, id) => {
     const orc = s.orcs.find((o) => o.id === id);
@@ -5046,20 +5076,36 @@ export function cancelDig(s: GameState, cell: number): ActionResult {
   return { ok: true, msg: `Excavación cancelada: +${refund} de hierro.` };
 }
 
-/** Acelerar con oro: termina ya y el oro se quema en el Banco. */
+/** Acelerar con oro: termina ya y el oro se quema en el Banco
+ *  como gasto premium (categoría 2 = intención burnItem, igual
+ *  que bendición/revivir; v0.256: antes la intención era
+ *  burnUpgrade y la quema premium nunca verificaba contra
+ *  ella, así que se pagaba y la excavación no avanzaba).
+ *  `paidTotal` es el precio ya pagado de la intención: si la
+ *  entrega llega tarde (recuperación tras pagar) se completa
+ *  sin volver a exigir saldo ni cobrar el coste recalculado. */
 export function accelerateDig(
   s: GameState, cell: number, now: number, paidOnChain = 0,
+  paidTotal?: number,
 ): ActionResult {
   const job = digJobAt(s, cell);
-  if (!job) return { ok: false, msg: "No hay excavación en esa celda." };
+  const alreadyPaid = typeof paidTotal === "number" && paidTotal > 0;
+  if (!job) {
+    // Pagado y la excavación ya terminó sola: entrega cumplida,
+    // sin cobrar otra vez ni dejar la intención bloqueada.
+    if (alreadyPaid && s.cells[cell]) {
+      return { ok: true, msg: "La excavación ya estaba terminada." };
+    }
+    return { ok: false, msg: "No hay excavación en esa celda." };
+  }
   const gold = digAccelerateGoldCost(job);
-  if (s.resources.oro < gold) {
+  if (!alreadyPaid && s.resources.oro < gold) {
     return { ok: false, msg: `Faltan ${gold - Math.floor(s.resources.oro)} de oro para acelerar (cuesta ${gold} de oro, que se quema en el Banco).` };
   }
-  burnGold(s, gold, "upgrade", paidOnChain);
+  burnGold(s, alreadyPaid ? paidTotal : gold, "item", paidOnChain);
   job.progress = job.total;
   completeDig(s, job, now);
-  return { ok: true, msg: `Excavación acelerada (-${gold} de oro quemado en el Banco).` };
+  return { ok: true, msg: `Excavación acelerada (-${alreadyPaid ? paidTotal : gold} de oro quemado en el Banco).` };
 }
 
 // Expediciones (v0.242): mandar orcos fuera por botín con

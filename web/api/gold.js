@@ -4068,6 +4068,15 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now()) {
   }
   const mine = Object.values(db.burnIntents)
     .filter((i) => i && i.userId === userId);
+  // Acelerar (v0.256): si ya hay una intención activa para esa
+  // celda (pagada sin entregar), no se crea otra: cobrar dos
+  // veces la misma aceleración queda bloqueado en servidor.
+  if (descriptor.type === "accelerateDig" && mine.some((i) =>
+      i.descriptor && i.descriptor.type === "accelerateDig" &&
+      i.descriptor.cell === descriptor.cell &&
+      (i.status === "issued" || i.status === "no_burn_required" ||
+        i.status === "burned")))
+    throw new Error("burn_intent_duplicate: ya hay una aceleración pagada o en curso para esa celda");
   const active = mine.filter(
     (i) => i.status === "issued" || i.status === "no_burn_required" ||
       i.status === "burned",
@@ -5490,7 +5499,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         if (blockTs && (blockTs < intent.createdAt - 5 * 60_000 ||
             blockTs > intent.expiresAt))
           throw new Error("burn_intent_mismatch: quema fuera de la ventana de la intención");
-        const burned = amounts[intent.kind] || 0;
+        // Acelerar (v0.256): la quema es premium (burnItem en
+        // cadena) pero las intenciones de la v0.255 se crearon
+        // burnUpgrade y nunca verificaban: se pagaba y no se
+        // entregaba. Para ese descriptor se acepta la quema
+        // premium/mejora ya hecha, sin cobrar otra vez.
+        const burned = intent.descriptor &&
+            intent.descriptor.type === "accelerateDig"
+          ? (amounts.burnItem || 0) + (amounts.burnUpgrade || 0)
+          : amounts[intent.kind] || 0;
         if (Math.abs(burned - intent.onChainAmount) > 0.011)
           throw new Error(
             "burn_intent_mismatch: la quema no coincide con la intención",
@@ -5548,7 +5565,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         }
         for (const { kind, amount } of isLegacyBurnConsume ? [] : events) {
           if (kind === "burnItem" || kind === "burnUpgrade") {
-            const isIntentBurn = intent && intent.kind === kind;
+            const isIntentBurn = intent && (intent.kind === kind ||
+              (intent.descriptor &&
+                intent.descriptor.type === "accelerateDig" &&
+                (kind === "burnItem" || kind === "burnUpgrade")));
             if (!isIntentBurn) {
               // Sin intención: solo salda cola vieja hasta el
               // importe quemado; nunca entrega una compra.

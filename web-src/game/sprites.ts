@@ -953,8 +953,15 @@ const HAIRS = ["#201408", "#c23b2e", "#6b2d8f", "#e8c04a"];
 
 function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: number) {
   switch (tool) {
-    case "forja":
     case "taller":
+      // Destornillador con engranaje girando.
+      limb(c, hx, hy, hx + 7, hy - 9, 3, "#c22e3e");
+      limb(c, hx + 6, hy - 8, hx + 11, hy - 13, 2, "#c9d9e6");
+      ell(c, hx + 12, hy - 14, 3, 3, GOLD_D);
+      ell(c, hx + 12, hy - 14, 1, 1, "#241407");
+      if (frame % 2 === 0) R(c, hx + 15, hy - 17, 2, 2, "#ffcd3b");
+      break;
+    case "forja":
       limb(c, hx, hy, hx + 5, hy - 7, 3, WOOD_L);
       R(c, hx + 1, hy - 12, 10, 5, "#6b7f8f");
       R(c, hx + 1, hy - 12, 10, 2, "#c9d9e6");
@@ -1038,9 +1045,106 @@ function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: 
       }
       break;
     }
+    case "estar": {
+      // Jarra de la sala de estar, brindis suave.
+      R(c, hx + 1, hy - 9, 7, 9, "#8a5a2a");
+      R(c, hx + 1, hy - 11, 7, 3, "#f4e3c0");
+      R(c, hx + 8, hy - 7, 3, 5, "#6b4423");
+      if (frame === 1) R(c, hx + 3, hy - 14, 2, 2, "#fff6e0");
+      break;
+    }
+    case "torre": {
+      // Catalejo de vigía apuntando a la mirilla de roca.
+      limb(c, hx - 2, hy + 2, hx + 9, hy - 8, 5, "#8a5a2a");
+      limb(c, hx + 6, hy - 6, hx + 13, hy - 12, 4, GOLD_D);
+      ell(c, hx + 14, hy - 13, 3, 3, "#5ce1ff");
+      ell(c, hx + 14, hy - 13, 1, 1, "#eafcff");
+      if (frame % 2 === 0) R(c, hx + 17, hy - 16, 2, 2, "#ffcd75");
+      break;
+    }
+    case "armeria": {
+      // Espada recién forjada, filo brillando.
+      limb(c, hx, hy, hx + 3, hy - 5, 3, WOOD_D);
+      R(c, hx + 1, hy - 7, 7, 2, GOLD_D);
+      limb(c, hx + 4, hy - 7, hx + 9, hy - 17, 3, "#c9d9e6");
+      tri(c, hx + 7, hy - 21, 5, 6, "#eef6fc", false);
+      if (frame === 2) R(c, hx + 12, hy - 14, 2, 2, "#fff");
+      break;
+    }
+    case "invernadero": {
+      // Maceta con brote bajo luz de cristal.
+      R(c, hx, hy - 6, 9, 7, "#a8542a");
+      R(c, hx - 1, hy - 8, 11, 3, "#c96a3a");
+      limb(c, hx + 4, hy - 8, hx + 4, hy - 14, 2, "#38b764");
+      ell(c, hx + 1, hy - 15, 3, 2, "#a7f070");
+      ell(c, hx + 8, hy - 16, 3, 2, "#38b764");
+      if (frame % 2 === 1) R(c, hx + 11, hy - 10, 1, 3, "#41a6f6");
+      break;
+    }
+    case "laboratorio": {
+      // Matraz burbujeante.
+      tri(c, hx + 1, hy - 13, 9, 12, "#bdeaff");
+      R(c, hx + 4, hy - 16, 3, 4, "#8fd0f0");
+      ell(c, hx + 5, hy - 4, 4, 3, "#38b764");
+      R(c, hx + 3, hy - 8 - (frame % 2) * 2, 2, 2, "#a7f070");
+      R(c, hx + 7, hy - 6 - ((frame + 1) % 2) * 2, 2, 2, "#e879f9");
+      break;
+    }
+    case "tesoreria": {
+      // Bolsa de oro con moneda brillando.
+      ell(c, hx + 5, hy - 5, 6, 6, "#8a6a3a");
+      R(c, hx + 2, hy - 12, 6, 3, "#6b5226");
+      ell(c, hx + 5, hy - 5, 2, 2, GOLD_L);
+      if (frame === 1) R(c, hx + 11, hy - 12, 2, 2, "#ffcd3b");
+      break;
+    }
+    case "guarderia": {
+      // Biberón para la cría.
+      R(c, hx + 2, hy - 12, 6, 10, "#e8dcc0");
+      R(c, hx + 2, hy - 9, 6, 7, "#fff6e0");
+      tri(c, hx + 3, hy - 16, 4, 4, "#ffb3d9", false);
+      R(c, hx + 3, hy - 6, 4, 1, "#c9ae74");
+      break;
+    }
+    case "templo": {
+      // Incensario colgando, humo subiendo.
+      limb(c, hx, hy, hx + 5, hy - 8, 1, GOLD_D);
+      ell(c, hx + 6, hy - 4, 5, 4, GOLD_D);
+      ell(c, hx + 6, hy - 7, 3, 2, "#ff8a3b");
+      R(c, hx + 5, hy - 12 - (frame % 2) * 2, 2, 3, "#cdbcf5");
+      R(c, hx + 8, hy - 15 - ((frame + 1) % 2) * 2, 2, 3, "#8fa3c9");
+      break;
+    }
+    case "prision": {
+      // Aro de llaves del carcelero.
+      ell(c, hx + 4, hy - 8, 4, 4, "#9fb4c4");
+      R(c, hx + 2, hy - 5, 2, 6, GOLD_D);
+      R(c, hx + 2, hy, 3, 2, GOLD_D);
+      R(c, hx + 6, hy - 5, 2, 5, "#c9d9e6");
+      R(c, hx + 6, hy - 1, 3, 2, "#c9d9e6");
+      if (frame % 2 === 0) R(c, hx + 10, hy - 10, 2, 2, "#ffcd75");
+      break;
+    }
+    case "ascensor": {
+      // Palanca del operador.
+      limb(c, hx, hy + 4, hx + 4, hy - 9, 3, "#48596a");
+      ell(c, hx + 5, hy - 11, 3, 3, "#c22e3e");
+      ell(c, hx + 4, hy - 12, 1, 1, "#ffb3ba");
+      break;
+    }
+    case "cerveceria": {
+      // Jarra de cerveza de cueva con espuma.
+      R(c, hx + 1, hy - 10, 8, 10, "#d98a2a");
+      R(c, hx + 1, hy - 10, 2, 10, "#f2b83b");
+      ell(c, hx + 5, hy - 11, 5, 3, "#fff6e0");
+      R(c, hx + 9, hy - 8, 3, 6, "#8a5a2a");
+      if (frame === 1) R(c, hx + 3, hy - 15, 2, 2, "#fff");
+      break;
+    }
     case "dormitorio":
       break;
     default:
+      // Sin sala (excavando): pico. Ninguna sala usa este caso.
       limb(c, hx, hy, hx + 5, hy - 6, 3, WOOD_L);
       for (let i = 0; i <= 6; i++) {
         R(c, hx + i * 1.6, hy - 11 + Math.abs(i - 3) * 0.8, 3, 3, "#9fb4c4");
@@ -1066,6 +1170,17 @@ const HAND_PATHS: Record<string, [number, number][]> = {
   mina: [[36, 8], [42, 14], [40, 28], [34, 16]],
   fundicion: [[36, 12], [41, 17], [39, 27], [34, 18]],
   dormitorio: [[40, 38], [40, 38], [40, 38], [40, 38]],
+  estar: [[37, 24], [39, 20], [37, 24], [35, 26]],
+  torre: [[36, 18], [37, 15], [36, 18], [35, 20]],
+  armeria: [[37, 22], [40, 16], [38, 26], [35, 20]],
+  invernadero: [[37, 24], [39, 26], [37, 28], [35, 25]],
+  laboratorio: [[37, 22], [39, 20], [37, 22], [35, 24]],
+  tesoreria: [[37, 24], [38, 22], [37, 24], [36, 26]],
+  guarderia: [[37, 23], [38, 21], [37, 23], [36, 25]],
+  templo: [[36, 22], [39, 24], [36, 26], [34, 24]],
+  prision: [[37, 24], [38, 22], [37, 25], [36, 23]],
+  ascensor: [[37, 26], [38, 20], [37, 26], [36, 30]],
+  cerveceria: [[37, 24], [39, 19], [37, 24], [35, 26]],
   none: [[37, 14], [40, 20], [38, 28], [35, 21]],
 };
 
@@ -1197,6 +1312,81 @@ function drawOrc(
     R(c, 15 + lean, 34 + dy, 5, 5, "#6b3f1d");
     R(c, 29 + lean, 34 + dy, 5, 5, "#6b3f1d");
     R(c, 16 + lean, 35 + dy, 3, 2, "#9fb4c4");
+  } else if (tool === "torre") {
+    // Capa oscura de vigía con broche de campana.
+    R(c, 12 + lean, 23 + dy, 5, 15, "#2c2a4a");
+    R(c, 32 + lean, 23 + dy, 5, 15, "#2c2a4a");
+    ell(c, 24 + lean, 27 + dy, 2, 2, GOLD_L);
+    R(c, 18 + lean, 31 + dy, 12, 2, "#3d3a63");
+  } else if (tool === "armeria") {
+    // Peto de placas con remaches.
+    R(c, 17 + lean, 25 + dy, 15, 13, "#6b7f8f");
+    R(c, 17 + lean, 25 + dy, 15, 3, "#9fb4c4");
+    R(c, 17 + lean, 31 + dy, 15, 2, "#48596a");
+    R(c, 19 + lean, 27 + dy, 2, 2, "#d7e6f2");
+    R(c, 28 + lean, 27 + dy, 2, 2, "#d7e6f2");
+    R(c, 23 + lean, 34 + dy, 3, 3, GOLD_D);
+  } else if (tool === "invernadero" || tool === "granja") {
+    // Delantal verde con bolsillo de semillas.
+    R(c, 18 + lean, 27 + dy, 13, 12, "#2e6b34");
+    R(c, 18 + lean, 27 + dy, 13, 2, "#38b764");
+    R(c, 21 + lean, 33 + dy, 7, 4, "#1e4a24");
+    R(c, 23 + lean, 34 + dy, 3, 2, "#a7f070");
+  } else if (tool === "laboratorio") {
+    // Bata blanca con bolsillo y frasco.
+    R(c, 16 + lean, 24 + dy, 17, 15, "#e8e4da");
+    R(c, 16 + lean, 24 + dy, 17, 2, "#fff");
+    R(c, 24 + lean, 26 + dy, 1, 13, "#b8b2a4");
+    R(c, 27 + lean, 32 + dy, 4, 5, "#38b764");
+    R(c, 19 + lean, 33 + dy, 4, 1, "#c22e3e");
+  } else if (tool === "tesoreria") {
+    // Chaleco elegante con cadena de oro.
+    R(c, 17 + lean, 25 + dy, 15, 13, "#4a2d6b");
+    R(c, 17 + lean, 25 + dy, 15, 2, GOLD_D);
+    limb(c, 19 + lean, 28 + dy, 24 + lean, 34 + dy, 2, GOLD);
+    limb(c, 30 + lean, 28 + dy, 25 + lean, 34 + dy, 2, GOLD);
+    ell(c, 24 + lean, 35 + dy, 2, 2, GOLD_L);
+  } else if (tool === "guarderia") {
+    // Delantal suave con corazón.
+    R(c, 18 + lean, 27 + dy, 13, 12, "#e8c8d8");
+    R(c, 18 + lean, 27 + dy, 13, 2, "#fff0f6");
+    ell(c, 24 + lean, 32 + dy, 3, 3, "#e879a8");
+    tri(c, 21 + lean, 33 + dy, 6, 5, "#e879a8");
+  } else if (tool === "templo") {
+    // Túnica morada con símbolo dorado.
+    R(c, 16 + lean, 24 + dy, 17, 15, "#4a2d8f");
+    R(c, 16 + lean, 24 + dy, 17, 2, "#6b2d8f");
+    R(c, 23 + lean, 28 + dy, 3, 7, GOLD);
+    R(c, 21 + lean, 30 + dy, 7, 3, GOLD);
+  } else if (tool === "prision") {
+    // Uniforme oscuro de carcelero con placa.
+    R(c, 17 + lean, 25 + dy, 15, 13, "#2e2e3e");
+    R(c, 17 + lean, 25 + dy, 15, 2, "#48596a");
+    ell(c, 20 + lean, 29 + dy, 2, 2, GOLD_L);
+    R(c, 26 + lean, 33 + dy, 5, 4, "#1a1a28");
+  } else if (tool === "ascensor") {
+    // Chaleco de operador con botones dorados.
+    R(c, 17 + lean, 25 + dy, 15, 13, "#6b1e2e");
+    R(c, 17 + lean, 25 + dy, 15, 2, GOLD_D);
+    R(c, 23 + lean, 28 + dy, 2, 2, GOLD_L);
+    R(c, 23 + lean, 32 + dy, 2, 2, GOLD_L);
+    R(c, 23 + lean, 36 + dy, 2, 2, GOLD_L);
+  } else if (tool === "cerveceria") {
+    // Delantal cervecero con jarra bordada.
+    R(c, 18 + lean, 27 + dy, 13, 12, "#6b4423");
+    R(c, 18 + lean, 27 + dy, 13, 2, "#8a5a2a");
+    R(c, 22 + lean, 32 + dy, 5, 5, "#d98a2a");
+    ell(c, 24 + lean, 31 + dy, 3, 2, "#fff6e0");
+  } else if (tool === "estar") {
+    // Bufanda de descanso.
+    R(c, 17 + lean, 24 + dy, 15, 4, "#c96a3a");
+    R(c, 27 + lean, 28 + dy, 4, 8, "#a8542a");
+    R(c, 27 + lean, 34 + dy, 4, 2, "#ffcd75");
+  } else if (tool === "generador") {
+    // Chaleco reflectante del electricista.
+    R(c, 17 + lean, 26 + dy, 15, 12, "#d8a00c");
+    R(c, 17 + lean, 29 + dy, 15, 2, "#e8e4da");
+    R(c, 17 + lean, 34 + dy, 15, 2, "#e8e4da");
   }
 
   // Cinturón con hebilla.
@@ -1366,6 +1556,94 @@ function drawOrc(
     R(c, 33 + lean, 10 + dy, 5, 7, "#48596a");
     limb(c, 35 + lean, 17 + dy, 30 + lean, 20 + dy, 2, "#33424f");
     R(c, 28 + lean, 19 + dy, 3, 3, "#e03a2e");
+  } else if (!resting && tool === "cocina") {
+    // Gorro de cocinero.
+    ell(c, 19 + lean, 2 + dy, 6, 5, "#f4efe2");
+    ell(c, 29 + lean, 2 + dy, 6, 5, "#f4efe2");
+    ell(c, 24 + lean, 0 + dy, 7, 5, "#fffaf0");
+    R(c, 15 + lean, 5 + dy, 18, 4, "#e8dcc0");
+  } else if (!resting && tool === "enfermeria") {
+    // Cofia con cruz roja.
+    R(c, 16 + lean, 2 + dy, 16, 6, "#f4efe2");
+    R(c, 16 + lean, 2 + dy, 16, 2, "#fff");
+    R(c, 23 + lean, 3 + dy, 2, 4, "#c22e3e");
+    R(c, 22 + lean, 4 + dy, 4, 2, "#c22e3e");
+  } else if (!resting && tool === "biblioteca") {
+    // Gafas de lector.
+    ell(c, 18 + lean, 14 + dy, 4, 3, "#bdeaff88");
+    ell(c, 30 + lean, 14 + dy, 4, 3, "#bdeaff88");
+    limb(c, 21 + lean, 13 + dy, 27 + lean, 13 + dy, 1, "#33424f");
+  } else if (!resting && (tool === "laboratorio" || tool === "destileria" || tool === "fundicion" || tool === "taller")) {
+    // Gafas de seguridad sobre la frente.
+    R(c, 14 + lean, 6 + dy, 20, 3, "#33424f");
+    R(c, 16 + lean, 5 + dy, 7, 5, "#5ce1ff");
+    R(c, 25 + lean, 5 + dy, 7, 5, "#5ce1ff");
+    R(c, 17 + lean, 6 + dy, 3, 2, "#eafcff");
+    R(c, 26 + lean, 6 + dy, 3, 2, "#eafcff");
+  } else if (!resting && tool === "forja") {
+    // Pañuelo de herrero.
+    R(c, 13 + lean, 5 + dy, 22, 4, "#c22e3e");
+    tri(c, 33 + lean, 6 + dy, 6, 7, "#9e2233");
+    R(c, 20 + lean, 6 + dy, 3, 2, "#ff8fa3");
+  } else if (!resting && tool === "entrenamiento") {
+    // Cinta deportiva.
+    R(c, 13 + lean, 7 + dy, 22, 4, "#c22e3e");
+    R(c, 13 + lean, 8 + dy, 22, 1, "#fff");
+    tri(c, 33 + lean, 8 + dy, 6, 6, "#9e2233");
+  } else if (!resting && tool === "torre") {
+    // Capucha de vigía.
+    ell(c, 24 + lean, 6 + dy, 13, 6, "#2c2a4a");
+    R(c, 12 + lean, 8 + dy, 5, 9, "#2c2a4a");
+    R(c, 31 + lean, 8 + dy, 5, 9, "#2c2a4a");
+    R(c, 20 + lean, 3 + dy, 8, 2, "#3d3a63");
+  } else if (!resting && tool === "armeria") {
+    // Casco con cresta.
+    ell(c, 24 + lean, 6 + dy, 12, 5, "#6b7f8f");
+    R(c, 12 + lean, 8 + dy, 24, 3, "#48596a");
+    for (let i = 0; i < 5; i++) tri(c, 17 + lean + i * 3, -3 + dy, 4, 6, "#c22e3e", false);
+  } else if (!resting && tool === "invernadero") {
+    // Corona de hojas.
+    for (let i = 0; i < 5; i++) ell(c, 15 + lean + i * 4, 5 + dy - (i % 2) * 2, 3, 2, i % 2 ? "#38b764" : "#a7f070");
+    ell(c, 24 + lean, 2 + dy, 2, 2, "#ffb3d9");
+  } else if (!resting && tool === "tesoreria") {
+    // Monóculo dorado.
+    ell(c, 30 + lean, 14 + dy, 4, 3, "#ffcd7588");
+    limb(c, 33 + lean, 16 + dy, 34 + lean, 22 + dy, 1, GOLD_D);
+  } else if (!resting && tool === "guarderia") {
+    // Lazo suave.
+    tri(c, 14 + lean, 2 + dy, 8, 6, "#ffb3d9");
+    tri(c, 26 + lean, 2 + dy, 8, 6, "#ffb3d9");
+    ell(c, 24 + lean, 5 + dy, 3, 3, "#e879a8");
+  } else if (!resting && tool === "templo") {
+    // Capucha de templo con ribete dorado.
+    ell(c, 24 + lean, 6 + dy, 13, 6, "#4a2d8f");
+    R(c, 12 + lean, 8 + dy, 5, 10, "#4a2d8f");
+    R(c, 31 + lean, 8 + dy, 5, 10, "#4a2d8f");
+    R(c, 18 + lean, 2 + dy, 12, 2, GOLD_D);
+  } else if (!resting && tool === "prision") {
+    // Gorra de carcelero con placa.
+    ell(c, 24 + lean, 6 + dy, 12, 5, "#2e2e3e");
+    R(c, 12 + lean, 9 + dy, 24, 3, "#1a1a28");
+    ell(c, 24 + lean, 5 + dy, 2, 2, GOLD_L);
+  } else if (!resting && tool === "ascensor") {
+    // Gorra de operador.
+    ell(c, 24 + lean, 6 + dy, 12, 5, "#6b1e2e");
+    R(c, 12 + lean, 9 + dy, 24, 2, GOLD_D);
+    ell(c, 24 + lean, 5 + dy, 2, 2, GOLD_L);
+  } else if (!resting && tool === "cerveceria") {
+    // Gorro cervecero con espuma.
+    R(c, 15 + lean, 4 + dy, 18, 5, "#6b4423");
+    ell(c, 19 + lean, 3 + dy, 5, 3, "#fff6e0");
+    ell(c, 28 + lean, 2 + dy, 6, 4, "#fff6e0");
+  } else if (!resting && (tool === "generador" || tool === "almacen")) {
+    // Gorra de trabajo con visera.
+    ell(c, 24 + lean, 6 + dy, 12, 5, tool === "generador" ? "#d8a00c" : "#5a6b3a");
+    R(c, 30 + lean, 9 + dy, 10, 3, tool === "generador" ? "#b97e1e" : "#43522c");
+  } else if (!resting && tool === "estar") {
+    // Gorro de lana de descanso.
+    ell(c, 24 + lean, 6 + dy, 12, 5, "#c96a3a");
+    R(c, 13 + lean, 9 + dy, 22, 3, "#a8542a");
+    ell(c, 24 + lean, 1 + dy, 3, 3, "#ffcd75");
   }
 }
 
@@ -1384,7 +1662,7 @@ export function orcSpriteCanvas(
       ? ((frame % 8) + 8) % 8
       : ((frame % 4) + 4) % 4;
   return cachedCanvas(
-    `orc6-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
+    `orc7-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
     48,
     56,
     (c) => {
@@ -1420,7 +1698,7 @@ export function orcSprite(
   pose: OrcPose = "work",
 ): string {
   const f = pose === "rest" ? 0 : ((frame % 4) + 4) % 4;
-  const key = `orc6-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`;
+  const key = `orc7-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const url = orcSpriteCanvas(skin, hair, shirt, f, tool, variant, pose).toDataURL("image/png");
@@ -3140,6 +3418,52 @@ function drawEnemy(c: Ctx, type: EnemyType, frame: number, level: 1 | 2 | 3 = 1)
       tri(c, 36 + lunge, 22 + dy, 3, 5, BONE, false);
       break;
     }
+    case "saqueador": {
+      // Orco saqueador (v0.256): más grande que el goblin,
+      // antifaz, hacha y saco de botín a la espalda.
+      const dy = bob;
+      limb(c, 27 + lunge, 42 + dy, 23, 52, 8, "#3d2a12");
+      limb(c, 40 + lunge, 42 + dy, 44, 52, 8, "#2c1e0c");
+      R(c, 17, 51, 12, 4, "#241407");
+      R(c, 39, 51, 12, 4, "#1a0e04");
+      // Saco de botín
+      ell(c, 53 + lunge, 32 + dy, 10, 13, "#8a6a3a");
+      ell(c, 51 + lunge, 28 + dy, 7, 8, "#a8844a");
+      R(c, 49 + lunge, 19 + dy, 7, 5, "#6b5226");
+      ell(c, 55 + lunge, 38 + dy, 3, 3, GOLD);
+      ell(c, 49 + lunge, 43 + dy, 2, 2, GOLD_L);
+      // Torso musculoso con correa cruzada
+      R(c, 22 + lunge, 26 + dy, 22, 17, "#4f9e3a");
+      R(c, 22 + lunge, 26 + dy, 10, 17, "#6fca3a");
+      R(c, 38 + lunge, 26 + dy, 6, 17, "#35631f");
+      limb(c, 23 + lunge, 27 + dy, 43 + lunge, 41 + dy, 5, "#5a3a1a");
+      R(c, 21 + lunge, 40 + dy, 24, 4, WOOD_D);
+      R(c, 30 + lunge, 40 + dy, 6, 4, GOLD);
+      // Brazo con hacha: sube y golpea
+      const handY = [18, 10, 28, 20][f] ?? 18;
+      limb(c, 24 + lunge, 29 + dy, 12 + lunge, handY + dy, 8, "#4f9e3a");
+      ell(c, 11 + lunge, handY + dy, 4, 4, "#6fca3a");
+      limb(c, 11 + lunge, handY + dy, 5 + lunge, handY - 10 + dy, 3, WOOD_L);
+      tri(c, 0 + lunge, handY - 16 + dy, 10, 10, "#9fb4c4");
+      R(c, 2 + lunge, handY - 15 + dy, 3, 8, "#d7e6f2");
+      // Brazo trasero agarrando el saco
+      limb(c, 43 + lunge, 29 + dy, 50 + lunge, 38 + dy, 7, "#4f9e3a");
+      // Cabeza de orco con antifaz
+      tri(c, 12 + lunge, 10 + dy, 10, 7, "#35631f");
+      tri(c, 44 + lunge, 10 + dy, 10, 7, "#35631f");
+      ell(c, 33 + lunge, 16 + dy, 12, 11, "#35631f");
+      ell(c, 32 + lunge, 15 + dy, 11, 10, "#6fca3a");
+      ell(c, 27 + lunge, 12 + dy, 6, 5, "#b8f06e");
+      R(c, 21 + lunge, 13 + dy, 23, 6, "#241407");
+      R(c, 25 + lunge, 15 + dy, 3, 2, "#ffcd3b");
+      R(c, 37 + lunge, 15 + dy, 3, 2, "#ffcd3b");
+      R(c, 26 + lunge, 23 + dy, 14, 3, "#2c1a08");
+      tri(c, 27 + lunge, 20 + dy, 4, 6, BONE, false);
+      tri(c, 35 + lunge, 20 + dy, 4, 6, BONE, false);
+      // Cresta roja
+      for (let i = 0; i < 4; i++) tri(c, 27 + lunge + i * 3, 0 + dy, 4, 7, "#c22e3e", false);
+      break;
+    }
     case "murcielago": {
       // Alas que baten, cuerpo morado, colmillos.
       const flap = [0, -6, 4, -6][f] ?? 0;
@@ -3388,7 +3712,8 @@ function drawEnemyTraits(
       }
       break;
     }
-    case "goblin": {
+    case "goblin":
+    case "saqueador": {
       // NV2: parche en el ojo, pañuelo rojo y pendiente de oro;
       // JEFE: corona, capa y bomba con mecha en la mano trasera.
       R(c, 23 + lunge, 5 + bob, 22, 5, "#c22e3e");

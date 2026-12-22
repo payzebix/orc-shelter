@@ -900,6 +900,44 @@ global.fetch = async (url, opts = {}) => {
       action: "claimBurnIntent", intentId: intentRes.intent.id,
     });
     assert.equal(claimed.intent.status, "claimed");
+    // Aceleración v0.256: la intención vieja burnUpgrade pagada
+    // con quema premium (categoría 2) verifica y se reclama;
+    // antes se pagaba y nunca se entregaba. Y no se crea una
+    // segunda intención activa para la misma celda.
+    db.balances[USER].economy.lastBankBalance = 100;
+    const accelIntent = await handleAction(USER, {
+      action: "burnIntent", kind: "burnUpgrade", amount: 10,
+      onChainAmount: 10,
+      descriptor: { type: "accelerateDig", cell: 5 },
+    });
+    assert.equal(accelIntent.intent.status, "issued");
+    await assert.rejects(
+      handleAction(USER, {
+        action: "burnIntent", kind: "burnItem", amount: 9,
+        onChainAmount: 9,
+        descriptor: { type: "accelerateDig", cell: 5 },
+      }),
+      /burn_intent_duplicate/,
+    );
+    const HASH_ACCEL = "0x" + "6b".repeat(32);
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankAddress, value: "0x0", input: "0x90bcfb57" };
+    mockReceipt = {
+      status: "0x1", to: GOLD_CONFIG.bankAddress, blockNumber: "0x10",
+      logs: [{
+        address: GOLD_CONFIG.bankAddress,
+        topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
+        data: "0x" + word(10n * 10n ** 18n) + word(2n) + word(1n),
+      }],
+    };
+    const accelBurn = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_ACCEL,
+      intentId: accelIntent.intent.id,
+    });
+    assert.equal(accelBurn.intent.status, "burned");
+    const accelClaimed = await handleAction(USER, {
+      action: "claimBurnIntent", intentId: accelIntent.intent.id,
+    });
+    assert.equal(accelClaimed.intent.status, "claimed");
     // Todos los logs: quema item + upgrade en una tx se agregan.
     const HASH_MULTI = "0x" + "69".repeat(32);
     mockReceipt = {

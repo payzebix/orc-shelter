@@ -447,7 +447,25 @@
 // Es GRANDE: +0,01 => 0.255, anuncio 24 h exacto
 // «v0.255 — Auditoría corregida y más profundidad» /
 // «Comercio seguro, salas optimizadas y pisos más profundos.»
-export const GAME_VERSION = "0.255";
+// La ronda de paneles compactos (2026-12-22, capturas del
+// usuario en la 0.255): EXCAVAR con tarjetas compactas (una
+// línea + info al tocar) y selector solo de orcos disponibles
+// tras elegir sala; Banco sin bloques explicativos e
+// historial legible; tienda/misiones/mercado/social/ajustes
+// recortados. Aceleración corregida: la intención era
+// burnUpgrade pero la quema premium verifica como burnItem,
+// así que se pagaba y nunca se entregaba; ahora gasto
+// premium coherente, recuperación sin cobrar dos veces y
+// duplicadas bloqueadas en servidor. Torre de guardia pasa
+// a Estación de vigilancia en cueva (mirilla de roca y
+// catalejo, sin ventana), la Prisión solo captura
+// saqueadores que entran a robar (goblin y el nuevo orco
+// saqueador) y cada sala tiene herramienta, ropa y gorro
+// propios (el pico solo al excavar).
+// Es normal: +0,001 => 0.256, anuncio 24 h exacto
+// «v0.256 — Paneles compactos» / «Excavar y Banco sin texto
+// innecesario; aceleración corregida.»
+export const GAME_VERSION = "0.256";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

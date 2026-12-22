@@ -409,7 +409,7 @@ const STR: Record<Lang, Record<string, string>> = {
     buyGoldHistoryPending: "verified, crediting…",
     buyGoldTxAria: "View transaction {hash} on the Base Sepolia explorer",
     marketIntro:
-      "Sell your surplus for iron coins. Prices fluctuate every hour (new ones in ~{min} min). Iron:",
+      "Prices change hourly (new in ~{min} min). Iron:",
     unitsShort: "U.",
     priceLine: "Price:",
     goldPerUnit: "{price} iron/u",
@@ -1055,7 +1055,7 @@ const STR: Record<Lang, Record<string, string>> = {
     buyGoldHistoryLineUsdc: "{gold} de oro · {usdc} USDC (antiguo)",
     buyGoldHistoryPending: "verificado, acreditando…",
     buyGoldTxAria: "Ver la transacción {hash} en el explorador de Base Sepolia",
-    marketIntro: "Vende tu excedente por monedas de hierro. Los precios fluctúan cada hora (nuevos en ~{min} min). Hierro:",
+    marketIntro: "Precios por hora (nuevos en ~{min} min). Hierro:",
     unitsShort: "U.",
     priceLine: "Precio:",
     goldPerUnit: "{price} hierro/u",
@@ -1399,14 +1399,14 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   radio: { name: "Radio", desc: "Attracts tribe candidates (max 5 waiting; one CHA 5 orc takes ~20 min per candidate). Scales with CHA.", short: "RADIO" },
   almacen: { name: "Storage", desc: "+50 storage per level. No work posts.", short: "STORAGE" },
   mina: { name: "Mine", desc: "Extracts minerals. Scales with STR. Sell them at the market for iron coins.", short: "MINE" },
-  torre: { name: "Watchtower", desc: "Lookouts spot invasions earlier (more warning by level) and attack from above in any room under attack.", short: "WATCHTOWER" },
+  torre: { name: "Watch Station", desc: "Lookouts behind the rock peephole with spyglass and alarm bell: they spot invasions earlier (more warning by level) and help in any room under attack.", short: "WATCH ST." },
   armeria: { name: "Armory", desc: "Crafts gear with iron and minerals from its panel; higher levels make forging cheaper.", short: "ARMORY" },
   invernadero: { name: "Greenhouse", desc: "Grows food and herbs under crystal light. Scales with AGI and uses water (0.3/min per orc).", short: "GREENHOUSE" },
   laboratorio: { name: "Laboratory", desc: "Mineral potions: +20% temporary production from its panel (30 min per level).", short: "LAB" },
   tesoreria: { name: "Treasury", desc: "Slow interest on your stored gold and protection against goblin theft (20% per level).", short: "TREASURY" },
   guarderia: { name: "Nursery", desc: "Raises a young orc with stats inherited from your two highest-CAR orcs (once a day, costs food).", short: "NURSERY" },
   templo: { name: "Temple", desc: "Blessing for gold burned in the Bank: +20 happiness for every orc.", short: "TEMPLE" },
-  prision: { name: "Prison", desc: "Captures defeated enemies: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
+  prision: { name: "Prison", desc: "Captures raiders who come to steal (goblin or orc raider) when defeated: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
   ascensor: { name: "Elevator", desc: "Moves orcs between floors much faster: trips take 60% less time.", short: "ELEVATOR" },
   cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water.", short: "BREWERY" },
   estar: { name: "Lounge", desc: "Orcs on break come here to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
@@ -1418,7 +1418,7 @@ const ROOM_SHORT_ES: Record<RoomType, string> = {
   granja: "GRANJA", forja: "FORJA", taller: "TALLER",
   dormitorio: "DORMITORIO", entrenamiento: "ENTRENA",
   biblioteca: "BIBLIOTECA", enfermeria: "ENFERM.",
-  radio: "RADIO", almacen: "ALMACEN", mina: "MINA", fundicion: "FUNDICION", estar: "SALA ESTAR", torre: "TORRE", armeria: "ARMERIA",
+  radio: "RADIO", almacen: "ALMACEN", mina: "MINA", fundicion: "FUNDICION", estar: "SALA ESTAR", torre: "VIGILANCIA", armeria: "ARMERIA",
   invernadero: "INVERNADERO", laboratorio: "LABORATORIO", tesoreria: "TESORERIA",
   guarderia: "GUARDERIA", templo: "TEMPLO", prision: "PRISION",
   ascensor: "ASCENSOR", cerveceria: "CERVECERIA",
@@ -1429,6 +1429,40 @@ export function roomName(lang: Lang, type: RoomType): string {
 }
 export function roomDesc(lang: Lang, type: RoomType): string {
   return lang === "en" ? ROOM_EN[type].desc : ROOMS[type].desc;
+}
+
+// Una línea corta por sala (v0.256): las tarjetas de EXCAVAR y
+// el panel de sala muestran solo esto; el detalle largo
+// (roomDesc) sale al tocar el botón de info.
+const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
+  cocina: { es: "Produce comida · AGI", en: "Produces food · AGI" },
+  destileria: { es: "Produce agua · INT", en: "Produces water · INT" },
+  generador: { es: "Produce energía · FUE", en: "Produces energy · STR" },
+  granja: { es: "Hongos comestibles · AGI", en: "Edible mushrooms · AGI" },
+  forja: { es: "Gana hierro · FUE · requiere mina", en: "Earns iron · STR · needs a mine" },
+  taller: { es: "Gana hierro · INT", en: "Earns iron · INT" },
+  dormitorio: { es: "+4 cupo por nivel", en: "+4 capacity per level" },
+  entrenamiento: { es: "Sube FUE, AGI o EFI", en: "Raises STR, AGI or EFF" },
+  biblioteca: { es: "Sube INT, CAR o SUE", en: "Raises INT, CHA or LCK" },
+  enfermeria: { es: "Cura orcos · CAR", en: "Heals orcs · CHA" },
+  radio: { es: "Atrae candidatos · CAR", en: "Attracts candidates · CHA" },
+  almacen: { es: "+50 almacenamiento por nivel", en: "+50 storage per level" },
+  mina: { es: "Extrae minerales · FUE", en: "Extracts minerals · STR" },
+  torre: { es: "Vigías con catalejo · CAR", en: "Lookouts with spyglass · CHA" },
+  armeria: { es: "Fabrica equipo", en: "Crafts gear" },
+  invernadero: { es: "Comida y hierbas · AGI", en: "Food and herbs · AGI" },
+  laboratorio: { es: "Pociones de producción", en: "Production potions" },
+  tesoreria: { es: "Interés y anti-robo", en: "Interest and anti-theft" },
+  guarderia: { es: "Cría un orco al día", en: "Raises one orc a day" },
+  templo: { es: "Bendición: +20 felicidad", en: "Blessing: +20 happiness" },
+  prision: { es: "Captura saqueadores", en: "Captures raiders" },
+  ascensor: { es: "Viajes entre pisos rápidos", en: "Fast trips between floors" },
+  cerveceria: { es: "Felicidad y breaks cortos", en: "Happiness, shorter breaks" },
+  estar: { es: "Descanso en el break", en: "Rest during breaks" },
+  fundicion: { es: "Refina oro · solo una · nv15+", en: "Refines gold · one only · LV15+" },
+};
+export function roomShortDesc(lang: Lang, type: RoomType): string {
+  return ROOM_SHORT_DESC[type][lang];
 }
 export function roomShort(lang: Lang, type: RoomType): string {
   return lang === "en" ? ROOM_EN[type].short : ROOM_SHORT_ES[type];
@@ -1530,6 +1564,7 @@ const INCIDENT_I18N: Record<IncidentType, Record<Lang, string>> = {
   aranas: { en: "CAVE SPIDERS!", es: "¡ARANAS DE CUEVA!" },
   rata: { en: "CAVE RAT!", es: "¡RATA DE CUEVA!" },
   goblin: { en: "GOBLIN RAIDER!", es: "¡GOBLIN SAQUEADOR!" },
+  saqueador: { en: "ORC RAIDER!", es: "¡ORCO SAQUEADOR!" },
   murcielago: { en: "GIANT BAT!", es: "¡MURCIELAGO GIGANTE!" },
   troll: { en: "CAVERN TROLL!", es: "¡TROLL DE LAS CAVERNAS!" },
   invasion: { en: "GOBLIN RAIDER!", es: "¡GOBLIN SAQUEADOR!" },
@@ -1827,8 +1862,8 @@ const RULES_EN: Rule[] = [
   [/^No se puede demoler: (.+) está caído en esta sala\. Revívelo con una poción de salud primero\.$/,
     (m) => `Cannot demolish: ${m[1]} is down in this room. Revive it with a health potion first.`],
   [/^¡Red! (.+) queda inmovilizado 4 s\.$/, (m) => `Web! ${m[1]} is immobilized for 4 s.`],
-  [/^El goblin roba (\d+) de hierro\. Recupéralo derrotándolo\.$/,
-    (m) => `The goblin steals ${m[1]} iron. Win it back by defeating it.`],
+  [/^El saqueador roba (\d+) de oro\. Recupéralo derrotándolo\.$/,
+    (m) => `The raider steals ${m[1]} gold. Win it back by defeating it.`],
   [/^Incidente resuelto\. Botín: \+(\d+) de hierro\.$/,
     (m) => `Incident resolved. Loot: +${m[1]} iron.`],
   [/^El incidente causó daños: -(\d+) comida, -(\d+) oro\.$/,
@@ -2196,8 +2231,8 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Cuidado con esa roca suelta", "Gracias, casi me cae encima."],
     ],
     torre: [
-      ["¿Se ve algo moverse?", "Solo murciélagos, tranquilo."],
-      ["Desde aquí se ve todo", "Nadie entra sin que lo veamos."],
+      ["¿Se ve algo por la mirilla?", "Solo murciélagos, tranquilo."],
+      ["Catalejo listo y campana a mano", "Nadie entra sin que lo oigamos."],
     ],
     armeria: [
       ["Este filo quedó perfecto", "La tribu dormirá segura."],
@@ -2328,8 +2363,8 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Watch that loose rock", "Thanks, almost fell on me."],
     ],
     torre: [
-      ["Anything moving out there?", "Just bats, all quiet."],
-      ["You can see everything from here", "Nobody gets in unseen."],
+      ["Anything through the peephole?", "Just bats, all quiet."],
+      ["Spyglass ready, bell at hand", "Nobody gets in unheard."],
     ],
     armeria: [
       ["That edge came out perfect", "The tribe sleeps safer."],

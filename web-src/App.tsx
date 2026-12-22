@@ -258,8 +258,8 @@ import {
   trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
   upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
   claimEmergencySalvage, emergencySalvageAvailable,
-  EXPEDITION_TIERS, accelerateDig, addGold, burnGold, cancelDig, digAccelerateGoldCost,
-  digEtaMin, digJobAt, digPowerPerMin, floorOfCell, orcSleeping,
+  EXPEDITION_TIERS, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
+  digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
   startDig, startExpedition, ARMORY_RECIPES, craftInArmory, brewLabPotion,
   templeBlessing, nurseryBreed, prisonerConvert, prisonerSell,
   WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
@@ -276,7 +276,7 @@ import {
 } from "./game/Shelter";
 import {
   enemyAttackName, engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
-  roomDesc, roomName, saveSettings, shopDesc, shopName, statCode, statName, t,
+  roomDesc, roomName, roomShortDesc, saveSettings, shopDesc, shopName, statCode, statName, t,
   type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
@@ -1764,6 +1764,7 @@ export function App() {
       descriptor: BurnDescriptor,
       paidOnChain: number,
       intentId: string,
+      paidTotal: number,
     ): boolean => {
       let ok = false;
       update((state) => {
@@ -1777,10 +1778,13 @@ export function App() {
             case "build": {
               // v0.242: la entrega recuperada inicia la excavación
               // con los dos mejores excavadores libres, no construye
-              // instantáneo saltándose el tiempo.
-              const diggers = state.orcs
-                .filter((o) => !o.down && !o.medical && o.digCell == null && o.expeditionId == null && !orcOnBreak(o))
-                .sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a))
+              // instantáneo saltándose el tiempo. v0.256: primero
+              // los disponibles sin trabajo; si no hay, cualquier
+              // orco capaz (ya está pagado, no se pierde).
+              const idleDiggers = availableDiggers(state, now);
+              const diggers = (idleDiggers.length > 0 ? idleDiggers : state.orcs
+                .filter((o) => !o.down && !o.medical && o.digCell == null && o.expeditionId == null && !orcOnBreak(o) && !orcSleeping(o))
+                .sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a)))
                 .slice(0, 2)
                 .map((o) => o.id);
               return startDig(
@@ -1791,7 +1795,8 @@ export function App() {
             case "templeBlessing":
               return templeBlessing(state, paidOnChain);
             case "accelerateDig":
-              return accelerateDig(state, descriptor.cell, now, paidOnChain);
+              // Ya pagado: completa sin cobrar otra vez (v0.256).
+              return accelerateDig(state, descriptor.cell, now, paidOnChain, paidTotal);
             case "upgrade":
               return upgradeRoom(state, descriptor.cell, paidOnChain);
             case "rerollCandidates":
@@ -1843,10 +1848,15 @@ export function App() {
         if (!hash) {
           try {
             const txs = await fetchBankTransactions(wallet);
-            const wantedKind = intent.kind === "burnItem"
-              ? "gasto_item" : "gasto_mejora";
+            // Acelerar quema como premium (v0.256): las
+            // intenciones viejas burnUpgrade de acelerar se
+            // pagaron con gasto_premium y deben encontrarse.
+            const wantedKinds = intent.descriptor.type === "accelerateDig"
+              ? ["gasto_premium", "gasto_mejora"]
+              : intent.kind === "burnItem"
+                ? ["gasto_item", "gasto_premium"] : ["gasto_mejora"];
             hash = txs.find(
-              (tx) => tx.kind === wantedKind &&
+              (tx) => wantedKinds.includes(tx.kind) &&
                 Math.abs(tx.gold - intent.onChainAmount) < 0.011 &&
                 tx.at >= intent.createdAt - 5 * 60_000,
             )?.txHash;
@@ -1878,7 +1888,7 @@ export function App() {
         } catch {
           continue;
         }
-        if (deliver(intent.descriptor, intent.onChainAmount, intent.id)) {
+        if (deliver(intent.descriptor, intent.onChainAmount, intent.id, intent.amount)) {
           showToast(t(settingsRef.current.lang, "burnRecovered"));
           clearPendingBurnDelivery(intent.id);
           void syncGoldLedger(true);
@@ -1994,7 +2004,13 @@ export function App() {
   // al volver a la pestaña: lo ganado/gastado no se acumula.
   useEffect(() => {
     if (!authenticated) return;
-    const id = window.setInterval(() => void syncGoldLedger(), 60_000);
+    const id = window.setInterval(() => {
+      void syncGoldLedger();
+      // Pago quemado sin entregar (v0.256): reintento de
+      // recuperación cada minuto, sin cobrar otra vez.
+      if (loadPendingBurnDeliveries().length > 0)
+        void recoverBurnIntents();
+    }, 60_000);
     const onVisible = () => {
       if (document.visibilityState === "visible") void syncGoldLedger();
     };
@@ -2003,7 +2019,7 @@ export function App() {
       window.clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [authenticated, syncGoldLedger]);
+  }, [authenticated, syncGoldLedger, recoverBurnIntents]);
 
   // Al abrir el Banco se refresca el historial (y
   // cualquier pago pendiente de verificar).
@@ -3181,9 +3197,26 @@ export function App() {
               onCancelDig={() => { update((s) => cancelDig(s, sheet.cell), { sfx: "demolish" }); setSheet(null); }}
               onAccelerateDig={() => {
                 const job = digJobAt(game, sheet.cell);
+                // Pago ya quemado sin entregar (v0.256): se
+                // completa la aceleración, no se cobra otra vez.
+                const pendingPaid = loadPendingBurnDeliveries().some(
+                  (p) => p.descriptor.type === "accelerateDig" &&
+                    p.descriptor.cell === sheet.cell,
+                );
+                if (pendingPaid) {
+                  void recoverBurnIntents().then(() => {
+                    if (!digJobAt(gameRef.current ?? game, sheet.cell))
+                      setSheet(null);
+                  });
+                  return;
+                }
+                const price = job ? digAccelerateGoldCost(job) : 0;
+                // Gasto premium = intención burnItem (v0.256):
+                // con "upgrade" la quema premium no verificaba
+                // contra la intención y nunca se entregaba.
                 void spendWithBurn(
-                  "upgrade", job ? digAccelerateGoldCost(job) : 0,
-                  (s, paid) => accelerateDig(s, sheet.cell, Date.now(), paid),
+                  "item", price,
+                  (s, paid) => accelerateDig(s, sheet.cell, Date.now(), paid, price),
                   { sfx: "build", burstCell: sheet.cell, burstKind: "build", confirmTitle: lang === "en" ? "Speed up digging" : "Acelerar excavación", descriptor: { type: "accelerateDig", cell: sheet.cell } },
                 ).then((ok) => { if (ok) setSheet(null); });
               }}
@@ -3917,8 +3950,8 @@ function SocialSheet({
         <div>
           <p className="text-lg leading-5 text-[#cdbcf5]">
             {es
-              ? "Vende ítems y equipo a otras wallets por oro. El ítem queda en escrow del servidor (solo ítems con procedencia verificada) y el comprador quema el precio entero en el Banco; comisión del 10% quemada."
-              : "Sell items and gear to other wallets for gold. The item is held in server escrow (verified-provenance items only) and the buyer burns the full price in the Bank; 10% fee burned."}
+              ? "Vende ítems por oro (escrow; comisión 10% quemada)."
+              : "Sell items for gold (escrow; 10% fee burned)."}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <label className="text-lg text-[#cdbcf5]">
@@ -4134,8 +4167,8 @@ function SocialSheet({
               </button>
             ))}
           </div>
-          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={es ? "Orcos de la expedición" : "Expedition orcs"}>
-            {freeOrcs.map((orc) => {
+          <div className="mt-3 flex max-h-[36dvh] flex-wrap gap-1.5 overflow-y-auto pr-1" role="group" aria-label={es ? "Orcos de la expedición" : "Expedition orcs"}>
+            {[...freeOrcs].sort((a, b) => b.level - a.level).map((orc) => {
               const active = party.includes(orc.id);
               return (
                 <button key={orc.id} type="button" aria-pressed={active}
@@ -4182,16 +4215,21 @@ function BuildSheet({
   const es = lang === "es";
   const job = digJobAt(game, cell);
   const pending = game.pendingFloorRoom?.cell === cell ? game.pendingFloorRoom : null;
-  const freeOrcs = game.orcs.filter((o) =>
-    !o.down && !o.medical && !orcLocked(o, Date.now()) && o.digCell == null &&
-    o.expeditionId == null && !orcOnBreak(o) && !orcSleeping(o));
-  const [diggers, setDiggers] = useState<number[]>(() =>
-    [...freeOrcs].sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a))
-      .slice(0, 2).map((o) => o.id));
+  // Solo orcos DISPONIBLES (v0.256): sin trabajo, break, sueño,
+  // curación, entrenamiento ni expedición, por FUE descendente.
+  const freeOrcs = availableDiggers(game, Date.now());
+  const [selectedType, setSelectedType] = useState<RoomType | null>(null);
+  const [infoType, setInfoType] = useState<RoomType | null>(null);
+  const [query, setQuery] = useState("");
+  const [diggers, setDiggers] = useState<number[]>([]);
   if (job) {
     const pct = Math.floor((job.progress / Math.max(1, job.total)) * 100);
     const eta = digEtaMin(game, job);
     const gold = digAccelerateGoldCost(job);
+    const alreadyPaid = loadPendingBurnDeliveries().some(
+      (p) => p.descriptor.type === "accelerateDig" &&
+        p.descriptor.cell === cell,
+    );
     return (
       <div>
         <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
@@ -4204,15 +4242,15 @@ function BuildSheet({
           {pct}% · {job.orcIds.map((id) => game.orcs.find((o) => o.id === id)?.name ?? "").filter(Boolean).join(", ")}
           {" · "}{Number.isFinite(eta) ? `~${Math.ceil(eta)} min` : "—"}
         </p>
-        <p className="mt-1 text-lg leading-5 text-[#8fa3c9]">
-          {es
-            ? "Los excavadores pican según su Fuerza y Eficiencia. Offline la excavación avanza con el tope de 3 h."
-            : "Diggers pick by Strength and Efficiency. Offline digging advances with the 3 h cap."}
-        </p>
-        <button type="button" onClick={onAccelerateDig} disabled={game.resources.oro < gold}
-          aria-label={es ? `Acelerar con ${gold} de oro quemado en el Banco` : `Speed up for ${gold} gold burned in the Bank`}
+        <button type="button" onClick={onAccelerateDig}
+          disabled={!alreadyPaid && game.resources.oro < gold}
+          aria-label={alreadyPaid
+            ? (es ? "Completar la aceleración ya pagada" : "Complete the already paid speed-up")
+            : (es ? `Acelerar con ${gold} de oro quemado en el Banco` : `Speed up for ${gold} gold burned in the Bank`)}
           className="px-btn font-pixel mt-4 w-full bg-[#ffc21f] py-3 text-[10px] text-[#100c26]">
-          {pxText(es ? `ACELERAR · ${gold} ORO (QUEMA EN BANCO)` : `SPEED UP · ${gold} GOLD (BANK BURN)`)}
+          {pxText(alreadyPaid
+            ? (es ? "COMPLETAR · YA PAGADO" : "COMPLETE · ALREADY PAID")
+            : (es ? `ACELERAR · ${gold} ORO` : `SPEED UP · ${gold} GOLD`))}
         </button>
         <button type="button" onClick={onCancelDig}
           aria-label={es ? "Cancelar excavación, devuelve la mitad" : "Cancel digging, half refunded"}
@@ -4226,48 +4264,125 @@ function BuildSheet({
     return (
       <p className="text-xl leading-6 text-[#ffcd75]" role="alert">
         {es
-          ? `El jefe guardián del piso ${floorOfCell(cell) + 1} guarda esta celda. Derróbalo con tus orcos de aquí y de las salas vecinas para construir ${roomName(lang, pending.type)} y abrir el piso.`
-          : `The floor ${floorOfCell(cell) + 1} guardian boss holds this cell. Defeat it with your orcs here and in neighboring rooms to build ${roomName(lang, pending.type)} and open the floor.`}
+          ? `El jefe del piso ${floorOfCell(cell) + 1} guarda esta celda. Derróbalo para construir ${roomName(lang, pending.type)}.`
+          : `The floor ${floorOfCell(cell) + 1} boss holds this cell. Defeat it to build ${roomName(lang, pending.type)}.`}
       </p>
     );
   }
+  // Paso 2 (v0.256): sala elegida -> panel de excavadores
+  // disponibles, con buscador y scroll interno.
+  if (selectedType) {
+    const type = selectedType;
+    const cost = buildCost(game, type);
+    const goldCost = buildGoldCost(type);
+    const q = query.trim().toLowerCase();
+    const shown = q
+      ? freeOrcs.filter((o) => o.name.toLowerCase().includes(q))
+      : freeOrcs;
+    const power = diggers.reduce((acc, id) => {
+      const orc = game.orcs.find((o) => o.id === id);
+      return acc + (orc ? digPowerPerMin(orc) : 0);
+    }, 0);
+    const etaMin = power > 0
+      ? Math.ceil(digTotalWork(game, cell, type) / power) : null;
+    return (
+      <div>
+        <div className="flex items-center gap-3">
+          <img src={ROOM_BG_URL[type]} alt="" width={56} height={42} loading="lazy" className="h-[42px] w-14 shrink-0 border-2 border-black object-cover" draggable={false} />
+          <div className="min-w-0 flex-1">
+            <p className="font-pixel text-[10px] leading-5 text-white">
+              {pxText(roomName(lang, type).toUpperCase())}
+            </p>
+            <p className="text-lg leading-5 text-[#cdbcf5]">
+              {es ? "Elige hasta 4 excavadores" : "Pick up to 4 diggers"}
+              {etaMin !== null ? ` · ~${etaMin} min` : ""}
+            </p>
+          </div>
+          <button type="button" onClick={() => setSelectedType(null)}
+            aria-label={es ? "Volver a las salas" : "Back to rooms"}
+            className="px-btn font-pixel shrink-0 bg-[#3b5dc9] px-2.5 py-2.5 text-[8px] text-white">
+            {pxText(es ? "VOLVER" : "BACK")}
+          </button>
+        </div>
+        {freeOrcs.length > 8 && (
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={es ? "Buscar orco…" : "Search orc…"}
+            aria-label={es ? "Buscar orco disponible" : "Search available orc"}
+            className="mt-3 w-full border-[3px] border-black bg-[#100c26] px-3 py-2 text-xl text-white outline-none focus:border-[#ffcd75]"
+          />
+        )}
+        {freeOrcs.length === 0 ? (
+          <p className="mt-3 text-xl leading-6 text-[#ff6b7a]" role="alert">
+            {es
+              ? "No hay orcos disponibles. Libera alguno de su sala."
+              : "No orcs available. Free one from its room."}
+          </p>
+        ) : (
+          <ul
+            className="mt-3 max-h-[42dvh] space-y-1.5 overflow-y-auto pr-1"
+            role="group"
+            aria-label={es ? "Orcos disponibles para excavar" : "Orcs available to dig"}
+          >
+            {shown.map((orc) => {
+              const active = diggers.includes(orc.id);
+              return (
+                <li key={orc.id}>
+                  <button type="button" aria-pressed={active}
+                    aria-label={`${orc.name} ${statCode(lang, "FUE")} ${effectiveStat(orc, "FUE")}`}
+                    onClick={() => setDiggers((prev) => active
+                      ? prev.filter((id) => id !== orc.id)
+                      : prev.length >= 4 ? prev : [...prev, orc.id])}
+                    className="px-btn flex w-full items-center gap-2 px-2.5 py-2 text-left"
+                    style={{ backgroundColor: active ? "#38b764" : "#2c2360", color: active ? "#100c26" : "#e6defc" }}>
+                    <span className="font-pixel min-w-0 flex-1 truncate text-[9px] leading-4">
+                      {pxText(orc.name.toUpperCase())}
+                    </span>
+                    <span className="font-pixel shrink-0 text-[8px] leading-4">
+                      {statCode(lang, "FUE")}{effectiveStat(orc, "FUE")}
+                      {" · "}{statCode(lang, "EFI")}{orc.stats.EFI ?? 0}
+                      {" · NV"}{orc.level}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {shown.length === 0 && (
+              <li className="text-lg text-[#cdbcf5]">
+                {es ? "Sin resultados." : "No matches."}
+              </li>
+            )}
+          </ul>
+        )}
+        <button type="button"
+          disabled={diggers.length === 0 || (burnBusy && goldCost > 0)}
+          onClick={() => onBuild(type, diggers)}
+          aria-label={t(lang, "buildAria", { room: roomName(lang, type), cost })}
+          className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#38b764] py-3 text-[10px] text-[#100c26]">
+          {pxText(es ? "EXCAVAR" : "DIG")}
+          <IronCost amount={cost} game={game} lang={lang} />
+          {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
+        </button>
+      </div>
+    );
+  }
+  // Paso 1: tarjetas compactas (imagen + nombre + una línea +
+  // coste); el detalle largo solo al tocar info (v0.256).
   return (
     <div>
-      <p className="mb-2 text-xl leading-6 text-[#cdbcf5]">
-        {es
-          ? `Piso ${floorOfCell(cell) + 1}. Elige hasta 4 orcos excavadores: picarán la celda con tiempo según su Fuerza y Eficiencia.`
-          : `Floor ${floorOfCell(cell) + 1}. Pick up to 4 diggers: they will pick the cell over time by Strength and Efficiency.`}
+      <p className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xl leading-6 text-[#cdbcf5]">
+        <span>{es ? `Piso ${floorOfCell(cell) + 1}` : `Floor ${floorOfCell(cell) + 1}`}</span>
+        <span className="inline-flex items-center gap-1.5">
+          <PxIcon name="hierro" size={18} />
+          <span className="font-pixel text-[11px] text-[#dbe4ff]">{fmt(game.resources.hierro, lang)}</span>
+        </span>
+        <span className={locked ? "text-[#ff6b7a]" : "text-[#a7f070]"} role={locked ? "alert" : undefined}>
+          {t(lang, locked ? "digLevelReq" : "digLevelOk", { req: required, level })}
+        </span>
       </p>
-      <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label={es ? "Orcos excavadores" : "Digger orcs"}>
-        {freeOrcs.map((orc) => {
-          const active = diggers.includes(orc.id);
-          return (
-            <button key={orc.id} type="button" aria-pressed={active}
-              aria-label={`${orc.name} ${statCode(lang, "FUE")} ${effectiveStat(orc, "FUE")}`}
-              onClick={() => setDiggers((prev) => active
-                ? prev.filter((id) => id !== orc.id)
-                : prev.length >= 4 ? prev : [...prev, orc.id])}
-              className="px-btn font-pixel px-2 py-2 text-[8px]"
-              style={{ backgroundColor: active ? "#38b764" : "#2c2360", color: active ? "#100c26" : "#cdbcf5" }}>
-              {pxText(orc.name.toUpperCase())} {statCode(lang, "FUE")}{effectiveStat(orc, "FUE")}
-            </button>
-          );
-        })}
-        {freeOrcs.length === 0 && (
-          <p className="text-lg text-[#ff6b7a]">{es ? "No hay orcos libres para excavar." : "No free orcs to dig."}</p>
-        )}
-      </div>
-      <p className="mb-1 text-xl leading-6 text-[#cdbcf5]">
-        {t(lang, "goldAvailable", { gold: fmt(game.resources.hierro, lang) })}
-      </p>
-      <p
-        className={`mb-3 flex items-center gap-1.5 text-xl leading-6 ${locked ? "text-[#ff6b7a]" : "text-[#a7f070]"}`}
-        role={locked ? "alert" : undefined}
-      >
-        <PxIcon name="pergamino" size={18} />
-        {t(lang, locked ? "digLevelReq" : "digLevelOk", { req: required, level })}
-      </p>
-      <ul className="space-y-2">
+      <ul className="space-y-1.5">
         {BUILD_ORDER.map((type) => {
           const def = ROOMS[type];
           const cost = buildCost(game, type);
@@ -4275,69 +4390,85 @@ function BuildSheet({
           const isFundicion = type === "fundicion";
           const fundicionLocked = isFundicion && level < FUNDICION_PLAYER_LEVEL;
           const fundicionBuilt = isFundicion &&
-            game.cells.some((r) => r?.type === "fundicion");
+            (game.cells.some((r) => r?.type === "fundicion") ||
+              (game.digs ?? []).some((d) => d.type === "fundicion"));
           const afford = game.resources.hierro >= cost &&
             game.resources.oro >= goldCost;
+          const infoOpen = infoType === type;
           return (
             <li
               key={type}
-              className="flex items-center gap-3 border-[3px] border-black px-2 py-2"
+              className="border-[3px] border-black px-2 py-1.5"
               style={{
                 background: `linear-gradient(120deg, ${def.wall} 0%, #241a4d 78%, #171233 100%)`,
                 boxShadow: "inset 0 2px 0 rgba(255,255,255,0.22), inset 0 -3px 0 rgba(0,0,0,0.45)",
               }}
             >
-              <img src={ROOM_BG_URL[type]} alt="" width={64} height={48} loading="lazy" className="h-12 w-16 shrink-0 border-2 border-black object-cover" draggable={false} />
-              <div className="min-w-0 flex-1">
-                <p className="font-pixel text-[9px] leading-4 text-white">{pxText(roomName(lang, type).toUpperCase())}</p>
-                <p className="text-lg leading-5 text-[#f4f4f4]/85">{roomDesc(lang, type)}</p>
-                {isFundicion && (
-                  <>
-                    <p className={`font-pixel mt-1 text-[8px] leading-4 ${fundicionLocked ? "text-[#ff6b7a]" : "text-[#ffcd75]"}`} role={fundicionLocked ? "alert" : undefined}>
-                      {pxText(t(lang, fundicionBuilt ? "fundicionOnlyOne" : "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL }))}
-                    </p>
-                    <p className="text-lg leading-5 text-[#ffcd75]">
-                      {t(lang, "fundicionReqOrc", {
-                        level: FUNDICION_ORC_LEVEL, min: FUNDICION_SKILL_MIN,
-                        n: FUNDICION_SKILLS_NEEDED,
-                      })}
-                    </p>
-                    <p className="text-lg leading-5 text-[#cdbcf5]">
-                      {t(lang, "fundicionBaseLine", {
-                        perDay: fundicionSimulation()[0]!.basePerDay.toFixed(2),
-                        gold: FUNDICION_GOLD_BUILD_COST,
-                        days: fundicionSimulation()[0]!.daysToRecoverPurchaseBase.toFixed(1),
-                      })}
-                    </p>
-                    <p className="text-lg leading-5 text-[#ffcd75]">
-                      {t(lang, "burnOnBuyHint")}
-                    </p>
-                  </>
-                )}
+              <div className="flex items-center gap-2.5">
+                <img src={ROOM_BG_URL[type]} alt="" width={56} height={42} loading="lazy" className="h-[42px] w-14 shrink-0 border-2 border-black object-cover" draggable={false} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-pixel truncate text-[9px] leading-4 text-white">{pxText(roomName(lang, type).toUpperCase())}</p>
+                  <p className="truncate text-lg leading-5 text-[#f4f4f4]/85">{roomShortDesc(lang, type)}</p>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={infoOpen}
+                  aria-label={es ? `Info de ${roomName(lang, type)}` : `${roomName(lang, type)} info`}
+                  onClick={() => setInfoType(infoOpen ? null : type)}
+                  className="px-btn font-pixel shrink-0 bg-[#3b5dc9] px-2 py-2 text-[10px] text-white"
+                >
+                  i
+                </button>
+                <button
+                  type="button"
+                  disabled={!afford || locked || fundicionLocked || fundicionBuilt}
+                  onClick={() => {
+                    setDiggers(freeOrcs.slice(0, 2).map((o) => o.id));
+                    setQuery("");
+                    setSelectedType(type);
+                  }}
+                  aria-label={fundicionLocked
+                    ? t(lang, "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL })
+                    : fundicionBuilt
+                      ? t(lang, "fundicionOnlyOne")
+                      : locked
+                        ? t(lang, "digLevelReq", { req: required, level })
+                        : t(lang, "buildAria", { room: roomName(lang, type), cost })}
+                  className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2 text-[8px] leading-4 text-[#100c26]"
+                >
+                  {fundicionLocked
+                    ? pxText(t(lang, "digLockedBtn", { req: FUNDICION_PLAYER_LEVEL }))
+                    : fundicionBuilt
+                      ? pxText(t(lang, "fundicionOnlyOne"))
+                      : locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
+                  <span className="mt-0.5 flex flex-wrap justify-center gap-1.5">
+                    <IronCost amount={cost} game={game} lang={lang} />
+                    {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
+                  </span>
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={!afford || locked || fundicionLocked || fundicionBuilt || diggers.length === 0 || (burnBusy && goldCost > 0)}
-                onClick={() => onBuild(type, diggers)}
-                aria-label={fundicionLocked
-                  ? t(lang, "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL })
-                  : fundicionBuilt
-                    ? t(lang, "fundicionOnlyOne")
-                    : locked
-                      ? t(lang, "digLevelReq", { req: required, level })
-                      : t(lang, "buildAria", { room: roomName(lang, type), cost })}
-                className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
-              >
-                {fundicionLocked
-                  ? pxText(t(lang, "digLockedBtn", { req: FUNDICION_PLAYER_LEVEL }))
-                  : fundicionBuilt
-                    ? pxText(t(lang, "fundicionOnlyOne"))
-                    : locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
-                <span className="mt-1 flex flex-wrap justify-center gap-1.5">
-                  <IronCost amount={cost} game={game} lang={lang} />
-                  {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
-                </span>
-              </button>
+              {infoOpen && (
+                <div className="mt-1.5 border-t-2 border-black/50 pt-1.5">
+                  <p className="text-lg leading-5 text-[#f4f4f4]/90">{roomDesc(lang, type)}</p>
+                  {isFundicion && (
+                    <>
+                      <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+                        {t(lang, "fundicionReqOrc", {
+                          level: FUNDICION_ORC_LEVEL, min: FUNDICION_SKILL_MIN,
+                          n: FUNDICION_SKILLS_NEEDED,
+                        })}
+                      </p>
+                      <p className="text-lg leading-5 text-[#cdbcf5]">
+                        {t(lang, "fundicionBaseLine", {
+                          perDay: fundicionSimulation()[0]!.basePerDay.toFixed(2),
+                          gold: FUNDICION_GOLD_BUILD_COST,
+                          days: fundicionSimulation()[0]!.daysToRecoverPurchaseBase.toFixed(1),
+                        })}
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
             </li>
           );
         })}
@@ -4550,6 +4681,7 @@ function RoomSheet({
   onTempleBlessing?: () => void;
 }) {
   const [confirmDemolish, setConfirmDemolish] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   const room = game.cells[cell];
   if (!room) return <p className="text-xl">{t(lang, "unexcavatedRock")}</p>;
   const def = ROOMS[room.type];
@@ -4599,7 +4731,16 @@ function RoomSheet({
           <p className="font-pixel text-[10px] leading-5 text-white">
             {t(lang, "levelOf", { level: room.level })}
           </p>
-          <p className="text-xl leading-6 text-[#cdbcf5]">{roomDesc(lang, room.type)}</p>
+          <p className="flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
+            <span className="min-w-0 flex-1">{roomShortDesc(lang, room.type)}</span>
+            <button type="button" aria-expanded={infoOpen}
+              aria-label={lang === "es" ? `Info de ${roomName(lang, room.type)}` : `${roomName(lang, room.type)} info`}
+              onClick={() => setInfoOpen(!infoOpen)}
+              className="px-btn font-pixel shrink-0 bg-[#3b5dc9] px-2 py-1.5 text-[10px] text-white">i</button>
+          </p>
+          {infoOpen && (
+            <p className="text-lg leading-5 text-[#cdbcf5]">{roomDesc(lang, room.type)}</p>
+          )}
           {def.prod && (
             <p className="flex items-center gap-1.5 text-xl leading-6">
               <PxIcon name={def.prod} size={18} />
@@ -6628,14 +6769,6 @@ function BankActionsPanel({
           </p>
         </div>
       )}
-      <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-        {t(lang, "econSellBody")}
-      </p>
-      {chain && walletAddress && (
-        <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
-          {t(lang, "econYourGgold", { n: fmtGold(chain.bankBalance) })}
-        </p>
-      )}
       {sellOverWallet && walletGgold !== null && (
         <p className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2 text-lg leading-5 text-[#ffcd75]" role="alert">
           {t(lang, "econSellOverWallet", { n: fmtGold(walletGgold) })}
@@ -6878,24 +7011,39 @@ function BankHistory({
             {rows.map((tx) => (
               <li
                 key={`${tx.txHash}-${tx.kind}-${tx.logIndex}`}
-                className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
+                className="border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
               >
-                <span className="font-pixel text-[8px] leading-4" style={{ color: kindColor(tx.kind) }}>
-                  {pxText(kindLabel(tx.kind).toUpperCase())}
-                </span>
-                {tx.at > 0 && (
-                  <span>
-                    {new Date(tx.at).toLocaleDateString(
-                      lang === "es" ? "es-ES" : "en-US",
-                      { day: "numeric", month: "short", year: "numeric" },
-                    )}
+                <div className="flex items-center gap-2">
+                  <span className="font-pixel shrink-0 text-[8px] leading-4" style={{ color: kindColor(tx.kind) }}>
+                    {pxText(kindLabel(tx.kind).toUpperCase())}
                   </span>
-                )}
-                <span className="flex items-center gap-1.5">
-                  <PxIcon name="oro" size={16} />
-                  {t(lang, "bankGoldLine", { gold: fmtGold(tx.gold) })}
+                  {tx.at > 0 && (
+                    <span className="shrink-0 text-[#cdbcf5]">
+                      {new Date(tx.at).toLocaleDateString(
+                        lang === "es" ? "es-ES" : "en-US",
+                        { day: "numeric", month: "short", year: "numeric" },
+                      )}
+                    </span>
+                  )}
+                  <a
+                    href={explorerTxUrl(tx.txHash)}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={t(lang, "buyGoldTxAria", {
+                      hash: shortAddress(tx.txHash),
+                    })}
+                    className="ml-auto shrink-0 text-[#5ce1ff] underline"
+                  >
+                    {shortAddress(tx.txHash)}
+                  </a>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <PxIcon name="oro" size={16} />
+                    {t(lang, "bankGoldLine", { gold: fmtGold(tx.gold) })}
+                  </span>
                   {tx.eth !== null && (
-                    <span className="text-[#cdbcf5]">
+                    <span className="whitespace-nowrap text-[#cdbcf5]">
                       · {t(lang, "bankEthLine", {
                         eth: fmtEthAmount(tx.eth, lang),
                       })}
@@ -6904,25 +7052,14 @@ function BankHistory({
                   {tx.kind === "retiro" &&
                     typeof tx.feeEth === "number" &&
                     typeof tx.grossEth === "number" && (
-                      <span className="text-[#ff8fa3]">
-                        {t(lang, "withdrawFeeHistory", {
+                      <span className="whitespace-nowrap text-[#ff8fa3]">
+                        · {t(lang, "withdrawFeeHistory", {
                           fee: fmtEthAmount(tx.feeEth, lang),
                           gross: fmtEthAmount(tx.grossEth, lang),
                         })}
                       </span>
                     )}
-                </span>
-                <a
-                  href={explorerTxUrl(tx.txHash)}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={t(lang, "buyGoldTxAria", {
-                    hash: shortAddress(tx.txHash),
-                  })}
-                  className="ml-auto text-[#5ce1ff] underline"
-                >
-                  {shortAddress(tx.txHash)}
-                </a>
+                </div>
               </li>
             ))}
           </ul>
@@ -7278,9 +7415,6 @@ function GoldShopSheet({
             })}
           </span>
         </p>
-        <p className="text-base leading-5 text-[#9d8fd0]">
-          {t(lang, "bankGoldInGameHint")}
-        </p>
         {walletAddress && (walletGgold === null || walletGgold > 0.000001) && (
           <>
             <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#ffcd75]">
@@ -7295,22 +7429,9 @@ function GoldShopSheet({
                     : t(lang, "bankGgoldLoading")}
               </span>
             </p>
-            <p className="text-base leading-5 text-[#9d8fd0]">
-              {t(lang, "bankGgoldInWalletHint")}
-            </p>
           </>
         )}
       </div>
-      {GOLD_PURCHASE_CONFIG.bankActive && (
-        <div className="mt-2 border-[3px] border-black bg-[#143d24] px-3 py-2.5" role="status">
-          <p className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
-            {pxText(t(lang, "bankPendingTitle"))}
-          </p>
-          <p className="mt-1 text-lg leading-5 text-[#e6defc]">
-            {t(lang, "bankPendingBody")}
-          </p>
-        </div>
-      )}
       {walletAddress ? (
         <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
@@ -7375,9 +7496,6 @@ function GoldShopSheet({
           </p>
         </div>
       )}
-      <p className="mt-2 text-lg leading-5 text-[#e6defc]">
-        {t(lang, "buyGoldIntro", { network: cfg.networkName })}
-      </p>
       {wrongChain && (
         <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="alert">
           <p className="text-lg leading-5 text-[#ffcd75]">
@@ -7811,11 +7929,6 @@ function TiendaSheet({
                   )}
                 </p>
                 <p className="text-lg leading-5 text-[#cdbcf5]">{shopDesc(lang, item.id)}</p>
-                {item.id === "caja_sorpresa" && (
-                  <p className="text-base leading-4 text-[#8fa3c9]">
-                    {t(lang, "cajaTable")}
-                  </p>
-                )}
                 {!afford && !maxed && (
                   <p className="text-base leading-4 text-[#ff6b7a]">
                     {t(lang, "shopAffordNo", { n: fmt(price - gold, lang) })}
@@ -7851,9 +7964,6 @@ function TiendaSheet({
         })}
       </ul>
       )}
-      <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
-        {t(lang, "shopHint")}
-      </p>
     </div>
   );
 }
@@ -8042,13 +8152,6 @@ function ObjetivosSheet({
       </p>
       {tab !== "unique" && (
         <>
-          <p className="mb-2 text-center text-base leading-5 text-[#a8b8e8]">
-            {t(lang, "missionScaleHint", {
-              level: playerLevel(game),
-              orcs: game.orcs.length,
-              rooms: game.cells.filter(Boolean).length,
-            })}
-          </p>
           <button
             type="button"
             disabled={
@@ -8143,6 +8246,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "13:37",
+    title: { es: "v0.256 — Paneles compactos", en: "v0.256 — Compact panels" },
+    body: {
+      es: "Excavar y Banco sin texto innecesario; aceleración corregida.",
+      en: "Digging and Bank without needless text; speed-up fixed.",
+    },
+  },
   {
     date: "2026-12-22", time: "13:10",
     title: { es: "v0.255 — Auditoría corregida y más profundidad", en: "v0.255 — Audit fixed and deeper floors" },
@@ -8745,9 +8856,6 @@ function DocsLink({ lang }: { lang: Lang }) {
         <PxIcon name="pergamino" size={20} />
         {t(lang, "docsBtn")}
       </a>
-      <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
-        {t(lang, "docsHint")}
-      </p>
     </div>
   );
 }

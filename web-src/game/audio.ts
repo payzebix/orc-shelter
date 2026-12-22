@@ -133,6 +133,7 @@ class GameAudio {
         this.tone(now + 0.11, 2600, 0.08, "sine", 0.08, dest, 1800);
         break;
       case "goblin":
+      case "saqueador":
         // Carcajada cuadrada descendente.
         [880, 740, 880, 620].forEach((f, i) =>
           this.tone(now + i * 0.07, f, 0.07, "square", 0.07, dest, f * 0.8));
@@ -200,6 +201,7 @@ class GameAudio {
           this.tone(now + off, 2800 * deep, 0.07, "sine", 0.1, dest, 1900));
         break;
       case "goblin":
+      case "saqueador":
         [1320, 990, 1320, 1760].forEach((f, i) =>
           this.tone(now + i * 0.06, f * deep, 0.08, "square", 0.08, dest, f * 0.9));
         if (level === 3) this.noiseBurst(now + 0.1, 0.5, 0.26, "lowpass", 600, 90);

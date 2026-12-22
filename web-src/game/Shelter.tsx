@@ -914,6 +914,11 @@ export function Shelter({
           forja: 230, taller: 250, entrenamiento: 320, cocina: 380, mina: 240,
           granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
           destileria: 360, generador: 260, enfermeria: 400, almacen: 330,
+          // Ritmo acorde al oficio (v0.256): vigía y templo
+          // lentos, armería y cervecería vivos, resto medio.
+          estar: 560, torre: 620, armeria: 260, invernadero: 420,
+          laboratorio: 380, tesoreria: 460, guarderia: 440, templo: 600,
+          prision: 480, ascensor: 340, cerveceria: 320, fundicion: 300,
         };
         // Entrenamiento: ciclo de 8 (sentadillas + flexión con pesa),
         // alternando el ejercicio inicial entre orcos vecinos.
@@ -1424,7 +1429,7 @@ export function Shelter({
             const k = attackAge / 900;
             const burstColor: Record<string, string> = {
               incendio: "#f2760a", aranas: "#a7f070", rata: "#e88bb0",
-              goblin: "#ffcd3b", murcielago: "#c084fc", troll: "#5ce1ff",
+              goblin: "#ffcd3b", saqueador: "#a7f070", murcielago: "#c084fc", troll: "#5ce1ff",
             };
             ctx.globalAlpha = 0.55 * (1 - k);
             ctx.strokeStyle = burstColor[enemy] ?? "#ffffff";
