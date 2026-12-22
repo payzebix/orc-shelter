@@ -5854,13 +5854,20 @@ function BankHistory({
             ? "bankTxMigracion"
             : kind === "fundicion"
               ? "bankTxFundicion"
+              : kind === "ganancia"
+                ? "bankTxGanancia"
+                : kind === "consumo"
+                  ? "bankTxConsumo"
+                  : kind === "gasto_premium"
+                    ? "bankTxGastoPremium"
             : kind === "gasto_item"
           ? "bankTxGastoItem"
           : kind === "gasto_mejora"
             ? "bankTxGastoMejora"
             : "bankTxGastoOtro");
   const kindColor = (kind: BankTransaction["kind"]) =>
-    kind === "compra" || kind === "migracion" || kind === "fundicion"
+    kind === "compra" || kind === "migracion" || kind === "fundicion" ||
+      kind === "ganancia"
       ? "#a7f070"
       : kind === "retiro"
         ? "#5ce1ff"
@@ -6222,7 +6229,7 @@ function GoldShopSheet({
       lines: [
         {
           label: t(lang, "txWhatSign"),
-          value: t(lang, "txPackageSignLine"),
+          value: t(lang, "txPackageSignLine", { gold: pkg.gold }),
         },
         {
           label: t(lang, "txReceive"),
@@ -6300,6 +6307,16 @@ function GoldShopSheet({
           {t(lang, "bankGgoldInWalletHint")}
         </p>
       </div>
+      {!GOLD_PURCHASE_CONFIG.bankActive && (
+        <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="status">
+          <p className="font-pixel text-[9px] leading-4 text-[#ffcd75]">
+            {pxText(t(lang, "bankPendingTitle"))}
+          </p>
+          <p className="mt-1 text-lg leading-5 text-[#e6defc]">
+            {t(lang, "bankPendingBody")}
+          </p>
+        </div>
+      )}
       {walletAddress ? (
         <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
@@ -7132,6 +7149,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "10:13",
+    title: { es: "v0.223 — Contrato Banco listo", en: "v0.223 — Bank contract ready" },
+    body: {
+      es: "Un solo saldo de oro en cadena, pendiente de despliegue.",
+      en: "One on-chain gold balance, pending deployment.",
+    },
+  },
   {
     date: "2026-12-22", time: "10:03",
     title: { es: "v0.222 — Banco más claro", en: "v0.222 — Clearer Bank" },

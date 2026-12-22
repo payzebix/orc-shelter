@@ -35,7 +35,9 @@ const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   signLegacyTx, LEGACY_LOG_CUTOFF_MS, issueSessionChallengeDb,
   checkSessionChallengeDb, burnDescriptorPriceRange,
   GOLD_ACTIONS, SMELTERY_UNVERIFIED_GLOBAL_DAILY_CAP,
-  keccak256 } =
+  keccak256, BANK_EVENT_TOPICS, BANK_SPEND_CATEGORY, bankStatus,
+  parseBankLogs, bankCreditSmelteryCalldata,
+  bankCreditEarnedCalldata, bankDebitConsumptionCalldata } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -1486,7 +1488,69 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(cut, true);
   }
 
-  console.log("OK gold.test.js v0.221: V7 activo con token nuevo (paquetes v7, migración entregando el legacy, V6 legacy con corte, mint/quema en V7); v0.220: auditoría Cloudflare altos/medios (challenge+allow-list sesión, Fundición Sybil 1/12, legacy sin doble gasto, neteo/claimed reconciliado, burn intent precio/cobertura, dispatch Set, buckets con tope); v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  // ---- v0.223 contrato Banco GhorzunBank (sin desplegar)
+  {
+    // Dormido: sin dirección, no activo; Comprar/Vender
+    // siguen sobre la V7 y nada del Banco acredita oro.
+    assert.equal(GOLD_CONFIG.bankDeployed, false);
+    assert.equal(GOLD_CONFIG.bankActive, false);
+    assert.equal(GOLD_CONFIG.bankAddress, "");
+    assert.equal(GOLD_CONFIG.bankSellDailyCapGold, 240);
+    assert.equal(GOLD_CONFIG.bankSellDailyCapGlobalGold, 240);
+    assert.equal(GOLD_CONFIG.bankSmelteryClaimMinGold, 1);
+    assert.equal(GOLD_CONFIG.bankSmelteryDailyCapGold, 12);
+    assert.equal(GOLD_CONFIG.bankEarnedDailyCapGold, 15);
+    assert.equal(GOLD_CONFIG.bankEarnedDailyCapGlobalGold, 500);
+    assert.equal(GOLD_CONFIG.bankMaxItemsPerSpend, 5);
+    const status = bankStatus();
+    assert.equal(status.bank.deployed, false);
+    assert.equal(status.bank.active, false);
+    assert.equal(status.bank.address, null);
+    assert.equal(status.bank.historyPageSize, 10);
+    assert.equal(GOLD_ACTIONS.has("bankStatus"), true);
+    assert.equal(GOLD_ACTIONS.has("verifyBankTx"), true);
+    const viaAction = await handleAction(USER, { action: "bankStatus" });
+    assert.equal(viaAction.bank.active, false);
+    assert.equal(viaAction.balance, null);
+    // verifyBankTx falla cerrado sin desplegar (nunca
+    // acredita un movimiento inventado).
+    await assert.rejects(
+      handleAction(USER, { action: "verifyBankTx", txHash: HASH }),
+      /bank_not_deployed/);
+    // Topics del historial completo: compra, venta, gasto,
+    // consumo, ganancia, fundición y migración.
+    const kinds = new Set(Object.values(BANK_EVENT_TOPICS));
+    for (const kind of ["compra", "retiro", "gasto_otro", "consumo",
+      "ganancia", "fundicion", "migracion"])
+      assert.equal(kinds.has(kind), true, kind);
+    assert.deepEqual(BANK_SPEND_CATEGORY,
+      { item: 0, upgrade: 1, premium: 2, upkeep: 3, steal: 4 });
+    // Parser: sin dirección del Banco no parsea nada (un log
+    // de otro contrato nunca cuenta como movimiento).
+    assert.deepEqual(parseBankLogs([{
+      address: OTHER,
+      topics: [Object.keys(BANK_EVENT_TOPICS)[0],
+        "0x" + USER.slice(2).padStart(64, "0")],
+      data: "0x" + "0".repeat(128),
+    }], USER), []);
+    // Calldata del operator: selectores exactos del contrato
+    // compilado (cast sig) + jugador/importe/idempotencia.
+    const creditId = "ab".repeat(32);
+    assert.equal(
+      bankCreditSmelteryCalldata(USER, 2, 12, creditId).slice(0, 10),
+      "0xe503b46d");
+    assert.equal(
+      bankCreditEarnedCalldata(USER, 3, creditId).slice(0, 10),
+      "0xf53ad1f1");
+    assert.equal(
+      bankDebitConsumptionCalldata(USER, 1, 3, creditId).slice(0, 10),
+      "0x33f31cea");
+    assert.equal(
+      bankCreditEarnedCalldata(USER, 3, creditId).endsWith(creditId),
+      true);
+  }
+
+  console.log("OK gold.test.js v0.223: contrato Banco GhorzunBank listo y probado sin desplegar (bankStatus dormido, verifyBankTx falla cerrado, topics compra/venta/gasto/consumo/ganancia/fundición/migración, calldata operator idempotente); v0.221: V7 activo con token nuevo (paquetes v7, migración entregando el legacy, V6 legacy con corte, mint/quema en V7); v0.220: auditoría Cloudflare altos/medios (challenge+allow-list sesión, Fundición Sybil 1/12, legacy sin doble gasto, neteo/claimed reconciliado, burn intent precio/cobertura, dispatch Set, buckets con tope); v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

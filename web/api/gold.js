@@ -351,6 +351,40 @@ const GOLD_CONFIG = {
   v7AbandonedMinterTimelockEndsAt: "2026-12-29T12:11:18Z",
   bankDepositPausedUntilV6: false,
   bankWithdrawPausedUntilV6: false,
+  // Contrato Banco GhorzunBank (v0.223, diseño aprobado por
+  // el usuario 2026-12-22): creado, compilado y probado con
+  // Forge SIN DESPLEGAR NI FIRMAR. Un solo saldo de oro en
+  // cadena custodiado por el contrato: Comprar paquetes
+  // 20/110/240 (curva flotante, reparto 60/30/10) acredita al
+  // saldo, Vender paga ETH menos 30% (topes 240/día jugador
+  // y global), Gastar (tienda hasta 5 ítems/firma, mejoras/
+  // nivel 5, premium) debita y quema, Ganar Fundición
+  // (desde 1, 12/240) y misiones/enemigos (15/500) acredita
+  // al mismo saldo vendible con creditId idempotente del
+  // operator, consumo upkeep/robo debita con topes, Historial
+  // 10/página desde eventos y migración sin doble gasto
+  // (oro en juego registrado una vez + GGOLD en wallet
+  // entregado y bloqueado). Activación = actualización
+  // grande 0.232 con confirmación expresa del dueño: pegar
+  // dirección aquí y en el cliente, bankActive=true, pausar
+  // la V7 y registrar el snapshot. Hasta entonces
+  // Comprar/Vender/Historial siguen sobre la V7 y las
+  // acciones del Banco responden bank_not_deployed.
+  bankDeployed: false,
+  bankActive: false,
+  bankAddress: "",
+  bankDeployBlock: 0,
+  bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF",
+  bankSellDailyCapGold: 240,
+  bankSellDailyCapGlobalGold: 240,
+  bankSmelteryClaimMinGold: 1,
+  bankSmelteryDailyCapGold: 12,
+  bankSmelteryDailyCapGlobalGold: 240,
+  bankEarnedDailyCapGold: 15,
+  bankEarnedDailyCapGlobalGold: 500,
+  bankConsumptionDailyCapGold: 30,
+  bankConsumptionDailyCapGlobalGold: 5000,
+  bankMaxItemsPerSpend: 5,
   withdrawFeeBps: 3000,
   withdrawPlayerPct: 70,
   packages: [
@@ -3314,6 +3348,145 @@ function ownBurnIntent(db, userId, intentId) {
   return intent && intent.userId === userId ? intent : null;
 }
 
+// ------------------------------------------------------------ Banco
+// GhorzunBank (v0.223, sin desplegar): topics de historial,
+// parser de movimientos y calldata del operator listos para
+// la activación 0.232. Mientras bankActive sea false ninguna
+// ruta acredita ni mueve oro del Banco: bankStatus informa
+// el estado y verifyBankTx falla cerrado bank_not_deployed.
+const BANK_EVENT_TOPICS = {
+  // PackagePurchased / GoldSold / MigrationClaimed: misma
+  // firma que la V7 (historial continuo).
+  "0x24bcf35801492deaaffe02d2f0b29bb969a344dc941a5896bceb646cd3060e86": "compra",
+  "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2": "retiro",
+  "0xdc119af32a8db82f48d6cf3d8347399c4253fb47b8313c43afd4af6243b4a54c": "migracion",
+  // GoldSpent(player,amount,category,itemCount,refId,balanceAfter)
+  "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539": "gasto_otro",
+  // GoldConsumed(player,amount,category,debitId,balanceAfter)
+  "0xa9338b3d56c5060d6a0eb1109c48f4aac5eebc7d519da68ba0d60c6a4d778ae4": "consumo",
+  // SmelteryGoldCredited(player,amount,creditedToday,dailyCap,creditId)
+  "0xda56a158e4ec48a86af012aaa002fc228e3a862bc733cb6bd1e0372fe554e77e": "fundicion",
+  // EarnedGoldCredited(player,amount,creditedToday,creditId)
+  "0xa5fadd55ede449fc4f616b91e00fecd63059a3ffc1b037c199216ea3a5318272": "ganancia",
+  // WalletGoldMigrated(player,amount,lockedTotal)
+  "0x61fc3ab6683db601a0f55ec0f2f163e546d2a22c8ba1d3bf8508c8eafc15e37b": "migracion",
+};
+const BANK_SPEND_CATEGORY = {
+  item: 0, upgrade: 1, premium: 2, upkeep: 3, steal: 4,
+};
+
+/** Estado público del contrato Banco (sin secretos): hasta
+ *  desplegarse, deployed/active false y sin dirección. */
+function bankStatus() {
+  return {
+    bank: {
+      deployed: GOLD_CONFIG.bankDeployed === true,
+      active: GOLD_CONFIG.bankActive === true &&
+        /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankAddress || ""),
+      address: GOLD_CONFIG.bankAddress || null,
+      deployBlock: GOLD_CONFIG.bankDeployBlock || null,
+      walletGoldTokenAddress: GOLD_CONFIG.bankWalletGoldTokenAddress,
+      sellDailyCapGold: GOLD_CONFIG.bankSellDailyCapGold,
+      sellDailyCapGlobalGold: GOLD_CONFIG.bankSellDailyCapGlobalGold,
+      smelteryClaimMinGold: GOLD_CONFIG.bankSmelteryClaimMinGold,
+      smelteryDailyCapGold: GOLD_CONFIG.bankSmelteryDailyCapGold,
+      smelteryDailyCapGlobalGold:
+        GOLD_CONFIG.bankSmelteryDailyCapGlobalGold,
+      earnedDailyCapGold: GOLD_CONFIG.bankEarnedDailyCapGold,
+      earnedDailyCapGlobalGold: GOLD_CONFIG.bankEarnedDailyCapGlobalGold,
+      maxItemsPerSpend: GOLD_CONFIG.bankMaxItemsPerSpend,
+      historyPageSize: 10,
+    },
+  };
+}
+
+function requireBankActive() {
+  if (!bankStatus().bank.active)
+    throw new Error(
+      "bank_not_deployed: el contrato Banco está listo y probado, pendiente de despliegue confirmado por el dueño",
+    );
+  return lower(GOLD_CONFIG.bankAddress);
+}
+
+/** Parsea movimientos del Banco de los logs de un recibo:
+ *  solo logs del propio contrato con el jugador en topic1.
+ *  Devuelve [{kind, gold, category?}] en oro decimal. */
+function parseBankLogs(logs, userId) {
+  const bank = lower(GOLD_CONFIG.bankAddress || "");
+  const playerTopic =
+    "0x" + lower(userId).replace(/^0x/, "").padStart(64, "0");
+  const movements = [];
+  for (const log of Array.isArray(logs) ? logs : []) {
+    if (!bank || lower(log.address || "") !== bank) continue;
+    if (lower((log.topics && log.topics[1]) || "") !== playerTopic)
+      continue;
+    let kind = BANK_EVENT_TOPICS[lower((log.topics && log.topics[0]) || "")];
+    if (!kind) continue;
+    const words = String(log.data || "0x").replace(/^0x/, "");
+    const word = (i) =>
+      BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+    // GoldSpent: categoría en word(1) (0 ítem, 1 mejora,
+    // 2 premium); el importe va en word(0) como en el resto
+    // salvo PackagePurchased (word 1) y GoldSold (word 0).
+    let category = null;
+    if (
+      lower(log.topics[0]) ===
+      "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539"
+    ) {
+      category = Number(word(1));
+      kind = category === 0 ? "gasto_item"
+        : category === 1 ? "gasto_mejora"
+        : category === 2 ? "gasto_premium" : "gasto_otro";
+    }
+    const amountWord = kind === "compra" ? word(1) : word(0);
+    movements.push({
+      kind,
+      gold: Number(amountWord) / 1e18,
+      ...(category === null ? {} : { category }),
+    });
+  }
+  return movements;
+}
+
+const bankBytes32Word = (id) => {
+  const clean = String(id || "").replace(/^0x/, "").toLowerCase();
+  return /^[0-9a-f]{1,64}$/.test(clean)
+    ? clean.padStart(64, "0") : "0".repeat(64);
+};
+const bankAddressWord = (address) =>
+  lower(address).replace(/^0x/, "").padStart(64, "0");
+
+/** Calldata del operator para acreditar Fundición al saldo
+ *  único del Banco (creditId idempotente en cadena). Solo
+ *  se usa con el Banco activo (0.232); la clave del operator
+ *  sigue viviendo solo en la variable de entorno. */
+function bankCreditSmelteryCalldata(player, amountGold, dailyCapGold, creditId) {
+  return selectorOf("creditSmeltery(address,uint256,uint256,bytes32)") +
+    bankAddressWord(player) +
+    wordHex(goldToWei(amountGold)) +
+    wordHex(goldToWei(dailyCapGold)) +
+    bankBytes32Word(creditId);
+}
+
+/** Calldata del operator para acreditar oro ganado
+ *  (misiones/enemigos) al saldo único, idempotente. */
+function bankCreditEarnedCalldata(player, amountGold, creditId) {
+  return selectorOf("creditEarned(address,uint256,bytes32)") +
+    bankAddressWord(player) +
+    wordHex(goldToWei(amountGold)) +
+    bankBytes32Word(creditId);
+}
+
+/** Calldata del operator para debitar consumo automático
+ *  (upkeep nivel 5 / robo) con topes duros en cadena. */
+function bankDebitConsumptionCalldata(player, amountGold, category, debitId) {
+  return selectorOf("debitConsumption(address,uint256,uint8,bytes32)") +
+    bankAddressWord(player) +
+    wordHex(goldToWei(amountGold)) +
+    wordHex(BigInt(category)) +
+    bankBytes32Word(debitId);
+}
+
 async function handleAction(userId, body, session = null, deps = {}) {
   // Migración de la cuenta anterior reclamada (v0.146): se
   // aplica antes de cualquier acción para que historial,
@@ -3347,6 +3520,7 @@ const GOLD_ACTIONS = new Set([
   "revokeSession", "burnIntent", "burnIntentStatus", "burnIntents",
   "claimBurnIntent", "cancelBurnIntent", "history", "intent",
   "syncBalance", "confirmApplied", "verify", "verifyEconomyTx",
+  "bankStatus", "verifyBankTx",
 ]);
 
 async function handleActionInner(userId, body, session = null, deps = {}) {
@@ -3355,6 +3529,43 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   // cualquier acción no listada se rechaza.
   if (typeof action !== "string" || !GOLD_ACTIONS.has(action))
     throw new Error("bad_action");
+  if (action === "bankStatus") {
+    // Contrato Banco (v0.223): estado honesto sin desplegar;
+    // con el Banco activo devuelve también el saldo único
+    // leído de goldBalanceOf.
+    const status = bankStatus();
+    let balance = null;
+    if (status.bank.active) {
+      const hex = await rpc("eth_call", [{
+        to: status.bank.address,
+        data: selectorOf("goldBalanceOf(address)") +
+          bankAddressWord(userId),
+      }, "latest"], deps);
+      balance = Number(BigInt(hex || "0x0")) / 1e18;
+    }
+    return { ...status, balance, ...clockFields(Date.now()) };
+  }
+  if (action === "verifyBankTx") {
+    // Verificación de un movimiento del Banco por hash: sin
+    // desplegar falla cerrado; activo exige recibo exitoso,
+    // confirmaciones seguras y eventos del propio contrato
+    // para esta wallet (compra/venta/gasto/consumo/ganancia).
+    requireBankActive();
+    const txHash = lower(body.txHash || "");
+    if (!/^0x[0-9a-f]{64}$/.test(txHash))
+      throw new Error("bad_tx_hash");
+    const receipt = await rpc(
+      "eth_getTransactionReceipt", [txHash], deps,
+    );
+    if (!receipt || receipt.status !== "0x1")
+      throw new Error("tx_not_confirmed: la transacción del Banco aún no está confirmada");
+    if (!(await receiptConfirmed(receipt, deps)))
+      throw new Error("tx_not_confirmed: faltan confirmaciones seguras");
+    const movements = parseBankLogs(receipt.logs, userId);
+    if (!movements.length)
+      throw new Error("tx_no_bank_movement: el recibo no trae movimientos del Banco para esta wallet");
+    return { movements, ...bankStatus(), ...clockFields(Date.now()) };
+  }
   if (action === "revokeSession") {
     if (!session) throw new Error("bad_token");
     return mutateDb((db) => revokeSessionDb(db, session, body.all === true));
@@ -4374,4 +4585,11 @@ module.exports._test = {
   SMELTERY_UNVERIFIED_GLOBAL_DAILY_CAP,
   GOLD_ACTIONS,
   keccak256,
+  BANK_EVENT_TOPICS,
+  BANK_SPEND_CATEGORY,
+  bankStatus,
+  parseBankLogs,
+  bankCreditSmelteryCalldata,
+  bankCreditEarnedCalldata,
+  bankDebitConsumptionCalldata,
 };

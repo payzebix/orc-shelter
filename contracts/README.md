@@ -321,3 +321,83 @@ derecho de migración 1:1 una sola vez, sin doble derecho.
   conversión sin doble derecho, venta y reclamo acotado).
 - Despliegue hecho con `script/DeployV5.s.sol` (token +
   economía + `setMinter`, ver direcciones arriba).
+
+## GhorzunBank — SIN DESPLEGAR (v0.223)
+
+Diseño aprobado por el usuario el 2026-12-22 («y si mejor se
+hace un contrato de bank donde el contrato es el que mueve el
+oro de los usuarios dentro del juego» + «Sí, haz el contrato
+Banco así»): **un solo saldo de oro en cadena custodiado por
+el contrato Banco**, sin doble libro oro-en-juego /
+GGOLD-en-wallet. Creado, compilado y probado **sin desplegar
+ni firmar**; desplegarlo exige vista previa y confirmación
+expresa del dueño y saldrá como actualización grande **0.232**.
+Hasta entonces Comprar/Vender/Historial siguen sobre la V7.
+
+- `src/GhorzunBank.sol` (solc 0.8.24, optimizador 200):
+  código desplegado **21.481 bytes** (límite 24.576),
+  bytecode de creación 23.894 bytes.
+- **Comprar** `buyPackage`: paquetes **20/110/240** con la
+  misma curva flotante y descuentos (110: 909 bps, 240:
+  1667 bps), reparto **60/30/10** liquidez/tesorería/
+  fundador y 5% al referidor desde tesorería; el oro se
+  acredita al saldo del contrato (`goldBalance`), no se
+  mintea a la wallet. `maxCostWei` protege del movimiento
+  de precio y el exceso se devuelve.
+- **Vender** `sellGold`: debita/quema el saldo y paga ETH
+  menos **30% a tesorería** (recibes el 70%), topes
+  **240/día por jugador y 240/día global**, bruto capado al
+  mínimo entre la parte proporcional de la liquidez real y
+  el 50% de la curva (anti-wash de la V7). Comprar y vender
+  el mismo oro pierde; las wallets de rol no comercian.
+- **Gastar** `spendGold`: tienda (hasta **5 ítems por
+  firma**), mejoras/nivel 5 y servicios premium debitan el
+  saldo con una firma y popup de confirmación en el cliente;
+  el gasto quema (baja `totalGoldSupply`), sin approve.
+- **Ganar**: Fundición `creditSmeltery` (claim desde **1**,
+  topes **12/día jugador y 240 global**) y oro de
+  misiones/enemigos `creditEarned` (**15/día jugador, 500
+  global**) acreditan al mismo saldo vendible, solo operator
+  y con `creditId` idempotente compartido (repetir revierte).
+- **Consumo** `debitConsumption`: upkeep nivel 5 y robo
+  debitan vía operator en lote (no pueden firmar cada
+  minuto), topes duros 30/día jugador y 5.000 global,
+  `debitId` idempotente y nunca por encima del saldo.
+- **Historial**: eventos en cadena por compra
+  (`PackagePurchased`), venta (`GoldSold`), gasto
+  (`GoldSpent` con categoría), consumo (`GoldConsumed`),
+  ganancia (`EarnedGoldCredited`), fundición
+  (`SmelteryGoldCredited`) y migración (`MigrationClaimed`,
+  `WalletGoldMigrated`); la pestaña Historial lee **10 por
+  página** desde eventos.
+- **Migración sin doble gasto**: el oro en juego se registra
+  una vez por jugador (`registerMigration` /
+  `registerMigrationBatch`, cap 10.000/jugador y cap total
+  de snapshot, ventana de 90 días) y se reclama una sola vez
+  (`claimMigration`); el GGOLD en wallet se entrega con
+  approve + `migrateWalletGold` y queda **bloqueado para
+  siempre** en el Banco (sin función de retirada) acreditando
+  1:1. Sin entregar el token no hay crédito, y el token
+  entregado ya no se puede vender en la economía anterior.
+- **Roles y timelocks**: owner/tesorería/fundador/operator
+  obligatoriamente distintos, ownership en dos pasos,
+  cambios de reparto/wallets/operator/paquetes con timelock
+  de 2 días (el reparto solo puede endurecerse a favor de
+  liquidez; paquetes con límites duros y chequeo
+  anti-arbitraje), retirada de liquidez con timelock de
+  7 días, máx. 10% del balance real y cobertura neta
+  resultante ≥ 100%, pausas separadas de compra/gasto y de
+  venta, y reentrancy guard en las operaciones principales.
+- Probado: `forge test --match-contract GhorzunBankTest`
+  **18/18** (compra/split/referidor, venta 30/70 y doble
+  venta revertida, wash perdedor, topes entre alts, gasto
+  hasta 5 ítems, fundición/ganado/consumo idempotentes,
+  migración combinada 16 + 66,1 = 82,1 una sola vez, pausas,
+  timelocks y roles) + suite Forge completa en verde.
+- Despliegue futuro con `script/DeployBank.s.sol` (NO
+  ejecutar sin confirmación expresa): vista previa con
+  reservas V7 refrescadas de cadena, desplegar sembrando
+  liquidez, pausar compra/venta V7, registrar el snapshot
+  de oro en juego, pegar la dirección en cliente/servidor/
+  docs/constants (`bankActive=true`), regenerar la web y
+  redesplegar como 0.232.

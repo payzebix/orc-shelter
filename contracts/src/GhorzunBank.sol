@@ -1,0 +1,1069 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {GhorzunGoldV5} from "./GhorzunGoldV5.sol";
+
+/// @title GhorzunBank — contrato Banco de Ghorzun (v0.223)
+/// @notice CREADO, COMPILADO Y PROBADO, SIN DESPLEGAR NI FIRMAR.
+/// Activación (requiere confirmación expresa del dueño con
+/// vista previa, actualización grande 0.232): desplegar en
+/// Base Sepolia con el GGOLD actual
+/// (0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF) como
+/// walletGoldToken, sembrar liquidez real, pausar compra/venta
+/// de la economía V7, registrar el snapshot de oro en juego de
+/// cada jugador (registerMigration / registerMigrationBatch) y
+/// solo entonces conectar cliente/servidor. Hasta ese momento
+/// el Banco del juego sigue sobre la V7 y este contrato NO está
+/// activo: no debe afirmarse lo contrario.
+///
+/// Diseño aprobado por el usuario (2026-12-22, «Sí, haz el
+/// contrato Banco así»): UN SOLO saldo de oro en cadena,
+/// custodiado por este contrato (`goldBalance`), sin doble
+/// libro oro-en-juego / GGOLD-en-wallet. El contrato es quien
+/// mueve el oro de los usuarios dentro del juego:
+///
+/// - Comprar (`buyPackage`): pagas ETH por paquete
+///   (20/110/240 con descuento 0/909/1667 bps, misma curva
+///   flotante que la V7), reparto 60% liquidez / 30%
+///   tesorería / 10% fundador (5% al referidor desde
+///   tesorería) y el oro se acredita a tu saldo en el Banco.
+/// - Vender (`sellGold`): desde tu saldo, recibes ETH menos
+///   el 30% a tesorería (70% neto), topes 240/día por jugador
+///   Y 240/día global, bruto capado a la parte proporcional
+///   de la liquidez real y al 50% de la curva (anti-wash V7).
+/// - Gastar (`spendGold`): tienda (hasta 5 ítems por firma),
+///   mejoras (incl. nivel 5) y servicios premium debitan tu
+///   saldo con una firma; el gasto quema (sale de circulación,
+///   totalGoldSupply baja) y emite evento con categoría.
+/// - Ganar: Fundición (`creditSmeltery`, claim desde 1 oro,
+///   topes 12/día jugador y 240 global) y oro ganado de
+///   misiones/enemigos (`creditEarned`, 15/día jugador y 500
+///   global) acreditan al MISMO saldo vendible, solo operator
+///   (el servidor valida antes) y con creditId idempotente:
+///   repetir un crédito revierte, nunca acredita dos veces.
+/// - Consumo (`debitConsumption`): upkeep de salas nv5 y robo
+///   del goblin no pueden firmar cada minuto; el operator los
+///   debita en lote validado por el servidor, con debitId
+///   idempotente y topes diarios duros en cadena.
+/// - Historial: cada movimiento emite evento indexado por
+///   jugador (compra, venta, gasto, consumo, ganancia,
+///   fundición, migración); la pestaña Historial lee 10 por
+///   página desde los eventos, sin servidor.
+/// - Migración sin doble gasto: el oro EN JUEGO del snapshot
+///   se registra una vez por el owner (ventana + cap de
+///   snapshot) y se reclama una vez (`claimMigration`); el
+///   GGOLD EN WALLET se entrega al Banco
+///   (`migrateWalletGold`, transferFrom y bloqueado para
+///   siempre, sin función de retirada) y se acredita 1:1.
+///   Reclamar/migrar y además vender el GGOLD viejo es
+///   imposible: o el token queda bloqueado aquí o no hay
+///   crédito. Gastar el derecho antes de reclamar lo reduce
+///   en cadena (`reduceMigrationEntitlement`, atómico).
+/// - Roles separados owner/tesorería/fundador/operator (las
+///   wallets de rol no pueden comprar, vender ni gastar),
+///   timelocks de configuración/paquetes (2 días) y de
+///   retirada de liquidez (7 días, máx. 10% y cobertura
+///   neta >= 100%), paquetes con límites duros y chequeo
+///   anti-arbitraje al activarlos, cap de supply total y
+///   pausas separadas de compra y venta. Sin proxy.
+contract GhorzunBank {
+    uint256 public constant BPS = 10_000;
+    uint256 public constant MAX_PACKAGES = 256;
+    /// Cap del oro total en saldos del Banco (como el token).
+    uint256 public constant MAX_GOLD_SUPPLY = 10_000_000 ether;
+    uint256 public constant SMELTERY_CLAIM_MIN = 1 ether;
+    uint256 public constant SMELTERY_MAX_DAILY = 12 ether;
+    uint256 public constant SMELTERY_MAX_DAILY_GLOBAL = 240 ether;
+    uint256 public constant EARNED_MAX_DAILY_PER_PLAYER = 15 ether;
+    uint256 public constant EARNED_MAX_DAILY_GLOBAL = 500 ether;
+    /// Consumo automático (upkeep nv5 máx. ~23,76/día si las 4
+    /// salas consumen 24 h + robo máx. 3/incidente): tope duro
+    /// diario por jugador y global para el débito del operator.
+    uint256 public constant CONSUMPTION_MAX_DAILY_PER_PLAYER = 30 ether;
+    uint256 public constant CONSUMPTION_MAX_DAILY_GLOBAL = 5_000 ether;
+    uint256 public constant MIGRATION_CAP_PER_PLAYER = 10_000 ether;
+    uint256 public constant MIGRATION_CAP_TOTAL = 1_000_000 ether;
+    uint256 public constant MIGRATION_BATCH_MAX = 100;
+    /// Vender: comisión del 30% a tesorería; jugador 70%.
+    uint256 public constant WITHDRAW_FEE_BPS = 3_000;
+    uint256 public constant SELL_MAX_DAILY_PER_PLAYER = 240 ether;
+    uint256 public constant SELL_MAX_DAILY_GLOBAL = 240 ether;
+    uint256 public constant REFERRAL_BPS = 500;
+    uint256 public constant CONFIG_TIMELOCK = 2 days;
+    uint256 public constant WITHDRAW_TIMELOCK = 7 days;
+    uint256 public constant PACKAGE_MAX_GOLD = 1_000 ether;
+    uint256 public constant PACKAGE_MAX_DISCOUNT_BPS = 2_000;
+    uint256 public constant MIN_PRICING_RESERVE_GOLD = 5_000 ether;
+    /// Tienda: hasta 5 ítems por firma (una sola transacción).
+    uint8 public constant MAX_ITEMS_PER_SPEND = 5;
+
+    // Categorías de gasto/consumo (historial).
+    uint8 public constant SPEND_ITEM = 0;
+    uint8 public constant SPEND_UPGRADE = 1;
+    uint8 public constant SPEND_PREMIUM = 2;
+    uint8 public constant CONSUME_UPKEEP = 3;
+    uint8 public constant CONSUME_STEAL = 4;
+
+    /// GGOLD actual en wallet: se entrega y bloquea al migrar.
+    GhorzunGoldV5 public immutable walletGoldToken;
+    uint256 public immutable migrationDeadline;
+    uint256 public immutable migrationSnapshotCap;
+    address public owner;
+    address public pendingOwner;
+    address public operator;
+    address public treasuryWallet;
+    address public founderWallet;
+    uint256 public liquidityBps = 6_000;
+    uint256 public treasuryBps = 3_000;
+    uint256 public founderBps = 1_000;
+
+    /// EL saldo único de oro de cada jugador, en cadena.
+    mapping(address => uint256) public goldBalance;
+    /// Suma de todos los saldos (supply del Banco).
+    uint256 public totalGoldSupply;
+
+    /// Reserva de PRECIO (índice de cotización oro/ETH), no ETH
+    /// depositado: el ETH real es address(this).balance.
+    uint256 public pricingReserveEth;
+    uint256 public pricingReserveGold;
+    uint256 public liquidityAccumulatedEth;
+    uint256 public totalGoldBought;
+    uint256 public totalGoldSold;
+    uint256 public totalGoldSpent;
+    uint256 public totalGoldConsumed;
+    uint256 public totalSmelteryCredited;
+    uint256 public totalEarnedCredited;
+    uint256 public totalMigrationRegistered;
+    uint256 public totalMigrationClaimed;
+    uint256 public totalWalletGoldMigrated;
+    uint256 public totalWithdrawFeesWei;
+    bool public paused;
+    bool public sellPaused;
+    bool private _entered;
+
+    struct Package {
+        uint256 gold;
+        uint256 discountBps;
+        bool active;
+    }
+
+    Package[] public packages;
+    mapping(address => mapping(uint256 => uint256)) public smelteryCreditedOn;
+    mapping(uint256 => uint256) public smelteryCreditedGlobalOn;
+    mapping(address => mapping(uint256 => uint256)) public earnedCreditedOn;
+    mapping(uint256 => uint256) public earnedCreditedGlobalOn;
+    mapping(address => mapping(uint256 => uint256)) public consumedOn;
+    mapping(uint256 => uint256) public consumedGlobalOn;
+    mapping(address => mapping(uint256 => uint256)) public soldOn;
+    mapping(uint256 => uint256) public soldGlobalOn;
+    mapping(address => uint256) public migrationEntitlement;
+    mapping(address => uint256) public migrationClaimed;
+    mapping(address => bool) public migrationRegistered;
+    mapping(address => uint256) public walletGoldLocked;
+    /// Idempotencia de créditos/débitos del operator: un id
+    /// usado nunca vuelve a mover oro (doble gasto cerrado).
+    mapping(bytes32 => bool) public usedCreditIds;
+    mapping(bytes32 => bool) public usedDebitIds;
+
+    struct SplitProposal {
+        uint256 liquidityBps;
+        uint256 treasuryBps;
+        uint256 founderBps;
+        uint256 eta;
+    }
+    struct WalletsProposal {
+        address treasury;
+        address founder;
+        uint256 eta;
+    }
+    struct OperatorProposal {
+        address operator;
+        uint256 eta;
+    }
+    struct WithdrawProposal {
+        uint256 amountWei;
+        uint256 eta;
+    }
+    struct PackageProposal {
+        bool isAdd;
+        uint8 packageId;
+        uint256 gold;
+        uint256 discountBps;
+        bool active;
+        uint256 eta;
+    }
+    SplitProposal public pendingSplit;
+    WalletsProposal public pendingWallets;
+    OperatorProposal public pendingOperator;
+    WithdrawProposal public pendingWithdraw;
+    PackageProposal public pendingPackage;
+
+    /// Compra: misma firma que PackagePurchased de la V7 para
+    /// que el Historial la lea igual (oro acreditado al saldo).
+    event PackagePurchased(
+        address indexed buyer,
+        uint8 indexed packageId,
+        uint256 goldCredited,
+        uint256 costWei,
+        uint256 liquidityWei,
+        uint256 treasuryWei,
+        uint256 founderWei,
+        uint256 referralWei,
+        address indexed referrer,
+        uint256 spotPriceWeiAfter
+    );
+    /// Venta con desglose completo (bruto acotado por respaldo,
+    /// comisión 30% a tesorería, neto 70% al jugador). Misma
+    /// firma que GoldSold de la V6/V7.
+    event GoldSold(
+        address indexed seller,
+        uint256 goldDebited,
+        uint256 grossWei,
+        uint256 feeWei,
+        uint256 netWei,
+        uint256 spotPriceWeiAfter
+    );
+    /// Gasto firmado por el jugador: categoría 0 ítem (hasta
+    /// 5 por firma), 1 mejora/nivel 5, 2 servicio premium.
+    /// refId = intención del servidor (recuperación de entrega).
+    event GoldSpent(
+        address indexed player,
+        uint256 amount,
+        uint8 category,
+        uint8 itemCount,
+        bytes32 refId,
+        uint256 balanceAfter
+    );
+    /// Consumo automático debitado por el operator validado:
+    /// categoría 3 upkeep nv5, 4 robo. debitId idempotente.
+    event GoldConsumed(
+        address indexed player,
+        uint256 amount,
+        uint8 category,
+        bytes32 debitId,
+        uint256 balanceAfter
+    );
+    event SmelteryGoldCredited(
+        address indexed player,
+        uint256 amount,
+        uint256 creditedToday,
+        uint256 dailyCap,
+        bytes32 creditId
+    );
+    event EarnedGoldCredited(
+        address indexed player,
+        uint256 amount,
+        uint256 creditedToday,
+        bytes32 creditId
+    );
+    event MigrationRegistered(address indexed player, uint256 amount);
+    event MigrationClaimed(address indexed player, uint256 amount, uint256 claimedTotal);
+    event MigrationEntitlementReduced(
+        address indexed player, uint256 amount, uint256 entitlementAfter
+    );
+    event WalletGoldMigrated(
+        address indexed player, uint256 amount, uint256 lockedTotal
+    );
+    event LiquiditySeeded(address indexed from, uint256 amountWei);
+    event LiquidityWithdrawn(address indexed to, uint256 amountWei);
+    event PackageProposed(
+        bool isAdd, uint8 packageId, uint256 gold, uint256 discountBps, bool active, uint256 eta
+    );
+    event PackageAdded(uint8 indexed packageId, uint256 gold, uint256 discountBps);
+    event PackageUpdated(uint8 indexed packageId, uint256 gold, uint256 discountBps, bool active);
+    event SplitProposed(uint256 liquidityBps, uint256 treasuryBps, uint256 founderBps, uint256 eta);
+    event SplitUpdated(uint256 liquidityBps, uint256 treasuryBps, uint256 founderBps);
+    event WalletsProposed(address treasury, address founder, uint256 eta);
+    event WalletsUpdated(address treasury, address founder);
+    event OperatorProposed(address indexed operator, uint256 eta);
+    event OperatorUpdated(address indexed previous, address indexed current);
+    event WithdrawProposed(uint256 amountWei, uint256 eta);
+    event PausedChanged(bool paused);
+    event SellPausedChanged(bool sellPaused);
+    event OwnershipTransferStarted(address indexed previous, address indexed pending);
+    event OwnershipTransferred(address indexed previous, address indexed current);
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    modifier nonReentrant() {
+        require(!_entered, "reentrant");
+        _entered = true;
+        _;
+        _entered = false;
+    }
+
+    /// owner = msg.sender; operator, tesorería y fundador deben
+    /// ser direcciones distintas entre sí y del owner.
+    /// msg.value siembra liquidez REAL (respaldo de ventas).
+    constructor(
+        address walletGoldToken_,
+        address treasury_,
+        address founder_,
+        address operator_,
+        uint256 pricingReserveEth_,
+        uint256 pricingReserveGold_,
+        uint256 migrationSnapshotCap_,
+        uint256 migrationWindowSeconds_
+    ) payable {
+        require(walletGoldToken_ != address(0), "zero wallet gold");
+        require(
+            migrationSnapshotCap_ <= MIGRATION_CAP_TOTAL,
+            "snapshot cap too high"
+        );
+        require(migrationWindowSeconds_ > 0, "zero migration window");
+        require(
+            migrationWindowSeconds_ <= 365 days, "migration window too long"
+        );
+        _requireDistinctRoles(msg.sender, operator_, treasury_, founder_);
+        require(pricingReserveEth_ > 0, "zero eth reserve");
+        require(
+            pricingReserveGold_ > MIN_PRICING_RESERVE_GOLD,
+            "gold reserve too small"
+        );
+        walletGoldToken = GhorzunGoldV5(walletGoldToken_);
+        migrationSnapshotCap = migrationSnapshotCap_;
+        migrationDeadline = block.timestamp + migrationWindowSeconds_;
+        owner = msg.sender;
+        operator = operator_;
+        treasuryWallet = treasury_;
+        founderWallet = founder_;
+        pricingReserveEth = pricingReserveEth_;
+        pricingReserveGold = pricingReserveGold_;
+        packages.push(Package({gold: 20 ether, discountBps: 0, active: true}));
+        packages.push(Package({gold: 110 ether, discountBps: 909, active: true}));
+        packages.push(Package({gold: 240 ether, discountBps: 1667, active: true}));
+        emit OwnershipTransferred(address(0), msg.sender);
+        if (msg.value > 0) emit LiquiditySeeded(msg.sender, msg.value);
+    }
+
+    function _requireDistinctRoles(
+        address owner_,
+        address operator_,
+        address treasury_,
+        address founder_
+    ) internal pure {
+        require(owner_ != address(0), "zero owner");
+        require(operator_ != address(0), "zero operator");
+        require(treasury_ != address(0), "zero treasury");
+        require(founder_ != address(0), "zero founder");
+        require(operator_ != owner_, "operator is owner");
+        require(treasury_ != owner_, "treasury is owner");
+        require(founder_ != owner_, "founder is owner");
+        require(treasury_ != operator_, "treasury is operator");
+        require(founder_ != operator_, "founder is operator");
+        require(treasury_ != founder_, "treasury is founder");
+    }
+
+    function _requireNotRoleWallet(address who) internal view {
+        require(
+            who != owner && who != operator && who != treasuryWallet
+                && who != founderWallet,
+            "role wallet cannot trade"
+        );
+    }
+
+    // ------------------------------------------------------------ saldo
+    /// El único saldo de oro del jugador (para la UI: un solo
+    /// número visible en Comprar / Vender / Historial).
+    function goldBalanceOf(address player) public view returns (uint256) {
+        return goldBalance[player];
+    }
+
+    function _credit(address player, uint256 amount) internal {
+        require(player != address(0), "zero player");
+        _requireNotRoleWallet(player);
+        require(amount > 0, "zero amount");
+        require(totalGoldSupply + amount <= MAX_GOLD_SUPPLY, "supply cap");
+        goldBalance[player] += amount;
+        totalGoldSupply += amount;
+    }
+
+    function _debit(address player, uint256 amount) internal {
+        require(amount > 0, "zero amount");
+        require(goldBalance[player] >= amount, "insufficient gold");
+        goldBalance[player] -= amount;
+        totalGoldSupply -= amount;
+    }
+
+    // ------------------------------------------------------------ vistas
+    function spotPriceWei() public view returns (uint256) {
+        return (pricingReserveEth * 1 ether) / pricingReserveGold;
+    }
+
+    function packageCount() public view returns (uint256) {
+        return packages.length;
+    }
+
+    /// Pasivo neto redimible teórico: supply x spot x 70%.
+    function redeemableLiabilityWei() public view returns (uint256) {
+        uint256 gross = (totalGoldSupply * spotPriceWei()) / 1 ether;
+        return (gross * (BPS - WITHDRAW_FEE_BPS)) / BPS;
+    }
+
+    /// Cobertura real en bps frente al pasivo NETO redimible.
+    function coverageBps() public view returns (uint256) {
+        uint256 liability = redeemableLiabilityWei();
+        if (liability == 0) return BPS;
+        return (address(this).balance * BPS) / liability;
+    }
+
+    function quotePackage(uint8 packageId)
+        public
+        view
+        returns (
+            uint256 goldAmount,
+            uint256 costWei,
+            uint256 liquidityWei,
+            uint256 treasuryWei,
+            uint256 founderWei,
+            uint256 spotPriceWeiAfter
+        )
+    {
+        Package storage pkg = _package(packageId);
+        require(pkg.active, "package inactive");
+        goldAmount = pkg.gold;
+        costWei = quoteGold(goldAmount, pkg.discountBps);
+        (liquidityWei, treasuryWei, founderWei) = _split(costWei);
+        spotPriceWeiAfter = ((pricingReserveEth + liquidityWei) * 1 ether)
+            / (pricingReserveGold - goldAmount);
+    }
+
+    function quoteGold(uint256 goldAmount, uint256 discountBps)
+        public
+        view
+        returns (uint256)
+    {
+        require(goldAmount > 0, "zero gold");
+        require(discountBps <= PACKAGE_MAX_DISCOUNT_BPS, "discount too high");
+        require(
+            pricingReserveGold - goldAmount >= MIN_PRICING_RESERVE_GOLD,
+            "pool too shallow"
+        );
+        uint256 numerator = pricingReserveEth * goldAmount;
+        uint256 denominator = pricingReserveGold - goldAmount;
+        uint256 curve = (numerator + denominator - 1) / denominator;
+        return (curve * (BPS - discountBps) + BPS - 1) / BPS;
+    }
+
+    /// Cotización de venta con desglose: bruto acotado por la
+    /// parte proporcional de la liquidez real (balance x oro /
+    /// supply total) y al 50% de la curva, comisión 30% a
+    /// tesorería y neto del jugador (70%).
+    function quoteSellDetailed(uint256 goldAmount)
+        public
+        view
+        returns (uint256 grossWei, uint256 feeWei, uint256 netWei)
+    {
+        require(goldAmount > 0, "zero gold");
+        uint256 curveGross = (pricingReserveEth * goldAmount)
+            / (pricingReserveGold + goldAmount);
+        uint256 proRata = totalGoldSupply == 0
+            ? 0
+            : (address(this).balance * goldAmount) / totalGoldSupply;
+        uint256 curveCap = curveGross / 2;
+        grossWei = curveCap < proRata ? curveCap : proRata;
+        feeWei = (grossWei * WITHDRAW_FEE_BPS) / BPS;
+        netWei = grossWei - feeWei;
+    }
+
+    function quoteSell(uint256 goldAmount) public view returns (uint256) {
+        (,, uint256 netWei) = quoteSellDetailed(goldAmount);
+        return netWei;
+    }
+
+    function migrationRemaining(address player) public view returns (uint256) {
+        uint256 entitlement = migrationEntitlement[player];
+        uint256 claimed = migrationClaimed[player];
+        return entitlement > claimed ? entitlement - claimed : 0;
+    }
+
+    function _split(uint256 costWei)
+        internal
+        view
+        returns (uint256 liquidityWei, uint256 treasuryWei, uint256 founderWei)
+    {
+        liquidityWei = (costWei * liquidityBps) / BPS;
+        founderWei = (costWei * founderBps) / BPS;
+        treasuryWei = costWei - liquidityWei - founderWei;
+    }
+
+    function _package(uint8 packageId) internal view returns (Package storage) {
+        require(packageId < packages.length, "bad package");
+        return packages[packageId];
+    }
+
+    // ------------------------------------------------------------ comprar
+    /// Compra un paquete con ETH: el oro se acredita a tu saldo
+    /// en el Banco y el pago se reparte 60% liquidez (queda en
+    /// el contrato) / 30% tesorería / 10% fundador; con
+    /// referidor válido, 5% del coste sale de tesorería.
+    /// `maxCostWei` es el tope de la vista previa; el exceso se
+    /// devuelve. Sin approve ni token en wallet.
+    function buyPackage(uint8 packageId, uint256 maxCostWei, address referrer)
+        external
+        payable
+        nonReentrant
+    {
+        require(!paused, "paused");
+        _requireNotRoleWallet(msg.sender);
+        (, uint256 costWei, uint256 liquidityWei, uint256 treasuryWei, uint256 founderWei,) =
+            quotePackage(packageId);
+        require(costWei <= maxCostWei, "price moved");
+        require(msg.value >= costWei, "underpaid");
+        uint256 goldAmount = packages[packageId].gold;
+
+        uint256 referralWei = 0;
+        address validReferrer = address(0);
+        if (
+            referrer != address(0) && referrer != msg.sender
+                && referrer != owner && referrer != operator
+                && referrer != treasuryWallet && referrer != founderWallet
+        ) {
+            referralWei = (costWei * REFERRAL_BPS) / BPS;
+            if (referralWei > treasuryWei) referralWei = treasuryWei;
+            treasuryWei -= referralWei;
+            validReferrer = referrer;
+        }
+
+        pricingReserveEth += liquidityWei;
+        pricingReserveGold -= goldAmount;
+        liquidityAccumulatedEth += liquidityWei;
+        totalGoldBought += goldAmount;
+        _credit(msg.sender, goldAmount);
+
+        if (treasuryWei > 0) _send(treasuryWallet, treasuryWei);
+        if (founderWei > 0) _send(founderWallet, founderWei);
+        if (referralWei > 0) _send(validReferrer, referralWei);
+        if (msg.value > costWei) _send(msg.sender, msg.value - costWei);
+
+        emit PackagePurchased(
+            msg.sender, packageId, goldAmount, costWei,
+            liquidityWei, treasuryWei, founderWei, referralWei,
+            validReferrer, spotPriceWei()
+        );
+    }
+
+    // ------------------------------------------------------------ vender
+    /// Vende oro de tu saldo: se debita (quema), cobra el 30%
+    /// de comisión a tesorería y te paga el 70% neto en ETH,
+    /// todo de la liquidez REAL y nunca por encima de tu parte
+    /// proporcional. Topes 240/día jugador y global.
+    /// `minNetOut` protege del movimiento de precio.
+    function sellGold(uint256 goldAmount, uint256 minNetOut)
+        external
+        nonReentrant
+    {
+        require(!sellPaused, "sell paused");
+        _requireNotRoleWallet(msg.sender);
+        require(goldAmount > 0, "zero gold");
+        require(goldBalance[msg.sender] >= goldAmount, "insufficient gold");
+        uint256 day = block.timestamp / 1 days;
+        uint256 soldToday = soldOn[msg.sender][day] + goldAmount;
+        require(soldToday <= SELL_MAX_DAILY_PER_PLAYER, "daily sell cap");
+        uint256 soldGlobalToday = soldGlobalOn[day] + goldAmount;
+        require(soldGlobalToday <= SELL_MAX_DAILY_GLOBAL, "global sell cap");
+        (uint256 grossWei, uint256 feeWei, uint256 netWei) =
+            quoteSellDetailed(goldAmount);
+        require(netWei >= minNetOut, "price moved");
+        require(netWei > 0, "zero out");
+        require(grossWei <= address(this).balance, "insufficient real liquidity");
+        require(grossWei < pricingReserveEth, "would drain anchor");
+        soldOn[msg.sender][day] = soldToday;
+        soldGlobalOn[day] = soldGlobalToday;
+        pricingReserveGold += goldAmount;
+        pricingReserveEth -= grossWei;
+        totalGoldSold += goldAmount;
+        totalWithdrawFeesWei += feeWei;
+        _debit(msg.sender, goldAmount);
+        if (feeWei > 0) _send(treasuryWallet, feeWei);
+        _send(msg.sender, netWei);
+        emit GoldSold(msg.sender, goldAmount, grossWei, feeWei, netWei, spotPriceWei());
+    }
+
+    // ------------------------------------------------------------ gastar
+    /// Gasta oro de tu saldo con una firma (popup de
+    /// confirmación en el cliente con coste exacto y saldo
+    /// resultante): tienda hasta 5 ítems por firma, mejoras
+    /// (incl. subir a nivel 5) y servicios premium. El gasto
+    /// quema: el oro sale de circulación. Sin approve.
+    function spendGold(
+        uint256 amount,
+        uint8 category,
+        uint8 itemCount,
+        bytes32 refId
+    ) external nonReentrant {
+        _requireNotRoleWallet(msg.sender);
+        require(
+            category == SPEND_ITEM || category == SPEND_UPGRADE
+                || category == SPEND_PREMIUM,
+            "bad spend category"
+        );
+        if (category == SPEND_ITEM) {
+            require(
+                itemCount >= 1 && itemCount <= MAX_ITEMS_PER_SPEND,
+                "bad item count"
+            );
+        } else {
+            require(itemCount <= 1, "bad item count");
+        }
+        _debit(msg.sender, amount);
+        totalGoldSpent += amount;
+        emit GoldSpent(
+            msg.sender, amount, category, itemCount, refId,
+            goldBalance[msg.sender]
+        );
+    }
+
+    // ------------------------------------------------------------ ganar
+    /// Fundición: el operator acredita lo reclamado (desde 1
+    /// oro) tras validar el servidor sala/nivel/orcos/tiempo,
+    /// con tope diario por jugador (máx. duro 12) y global
+    /// 240. creditId idempotente: repetir revierte.
+    function creditSmeltery(
+        address player,
+        uint256 amount,
+        uint256 dailyCap,
+        bytes32 creditId
+    ) external nonReentrant {
+        require(msg.sender == operator, "not operator");
+        require(!paused, "paused");
+        require(amount >= SMELTERY_CLAIM_MIN, "below claim min");
+        require(dailyCap > 0 && dailyCap <= SMELTERY_MAX_DAILY, "bad cap");
+        _useCreditId(creditId);
+        uint256 day = block.timestamp / 1 days;
+        uint256 creditedToday = smelteryCreditedOn[player][day] + amount;
+        require(creditedToday <= dailyCap, "daily cap");
+        uint256 globalToday = smelteryCreditedGlobalOn[day] + amount;
+        require(globalToday <= SMELTERY_MAX_DAILY_GLOBAL, "global smeltery cap");
+        smelteryCreditedOn[player][day] = creditedToday;
+        smelteryCreditedGlobalOn[day] = globalToday;
+        totalSmelteryCredited += amount;
+        _credit(player, amount);
+        emit SmelteryGoldCredited(
+            player, amount, creditedToday, dailyCap, creditId
+        );
+    }
+
+    /// Oro ganado (misiones/enemigos/objetivos) validado por el
+    /// servidor: acredita al mismo saldo vendible con topes
+    /// 15/día jugador y 500 global. creditId idempotente.
+    function creditEarned(address player, uint256 amount, bytes32 creditId)
+        external
+        nonReentrant
+    {
+        require(msg.sender == operator, "not operator");
+        require(!paused, "paused");
+        require(amount > 0, "zero amount");
+        _useCreditId(creditId);
+        uint256 day = block.timestamp / 1 days;
+        uint256 creditedToday = earnedCreditedOn[player][day] + amount;
+        require(
+            creditedToday <= EARNED_MAX_DAILY_PER_PLAYER, "player daily cap"
+        );
+        uint256 globalToday = earnedCreditedGlobalOn[day] + amount;
+        require(globalToday <= EARNED_MAX_DAILY_GLOBAL, "global daily cap");
+        earnedCreditedOn[player][day] = creditedToday;
+        earnedCreditedGlobalOn[day] = globalToday;
+        totalEarnedCredited += amount;
+        _credit(player, amount);
+        emit EarnedGoldCredited(player, amount, creditedToday, creditId);
+    }
+
+    function _useCreditId(bytes32 creditId) internal {
+        require(creditId != bytes32(0), "zero credit id");
+        require(!usedCreditIds[creditId], "credit already used");
+        usedCreditIds[creditId] = true;
+    }
+
+    // ------------------------------------------------------------ consumo
+    /// Consumo automático (upkeep nv5 / robo): el operator lo
+    /// debita en lote tras validarlo el servidor contra la
+    /// partida, con debitId idempotente y topes diarios duros.
+    /// Nunca debita por encima del saldo (revierte entero).
+    function debitConsumption(
+        address player,
+        uint256 amount,
+        uint8 category,
+        bytes32 debitId
+    ) external nonReentrant {
+        require(msg.sender == operator, "not operator");
+        require(
+            category == CONSUME_UPKEEP || category == CONSUME_STEAL,
+            "bad consumption category"
+        );
+        require(debitId != bytes32(0), "zero debit id");
+        require(!usedDebitIds[debitId], "debit already used");
+        usedDebitIds[debitId] = true;
+        uint256 day = block.timestamp / 1 days;
+        uint256 consumedToday = consumedOn[player][day] + amount;
+        require(
+            consumedToday <= CONSUMPTION_MAX_DAILY_PER_PLAYER,
+            "daily consumption cap"
+        );
+        uint256 globalToday = consumedGlobalOn[day] + amount;
+        require(
+            globalToday <= CONSUMPTION_MAX_DAILY_GLOBAL,
+            "global consumption cap"
+        );
+        consumedOn[player][day] = consumedToday;
+        consumedGlobalOn[day] = globalToday;
+        _debit(player, amount);
+        totalGoldConsumed += amount;
+        emit GoldConsumed(
+            player, amount, category, debitId, goldBalance[player]
+        );
+    }
+
+    // ------------------------------------------------------------ migración
+    /// Registro del snapshot de oro EN JUEGO: solo owner,
+    /// dentro de la ventana y hasta el cap de snapshot del
+    /// constructor, una sola vez por jugador.
+    function registerMigration(address player, uint256 amount)
+        external
+        onlyOwner
+    {
+        _registerMigration(player, amount);
+    }
+
+    /// Registro en lote del snapshot (activación): misma
+    /// validación por jugador, todo o nada.
+    function registerMigrationBatch(
+        address[] calldata players,
+        uint256[] calldata amounts
+    ) external onlyOwner {
+        require(players.length == amounts.length, "length mismatch");
+        require(
+            players.length > 0 && players.length <= MIGRATION_BATCH_MAX,
+            "bad batch"
+        );
+        for (uint256 i = 0; i < players.length; i++) {
+            _registerMigration(players[i], amounts[i]);
+        }
+    }
+
+    function _registerMigration(address player, uint256 amount) internal {
+        require(block.timestamp <= migrationDeadline, "migration window closed");
+        require(player != address(0), "zero player");
+        _requireNotRoleWallet(player);
+        require(amount > 0, "zero amount");
+        require(!migrationRegistered[player], "already registered");
+        require(amount <= MIGRATION_CAP_PER_PLAYER, "migration cap");
+        require(
+            totalMigrationRegistered + amount <= migrationSnapshotCap,
+            "migration snapshot cap"
+        );
+        migrationRegistered[player] = true;
+        migrationEntitlement[player] = amount;
+        totalMigrationRegistered += amount;
+        emit MigrationRegistered(player, amount);
+    }
+
+    /// Reduce el derecho sin reclamar (gasto previo a la
+    /// activación neteado por el servidor): atómico en cadena
+    /// y nunca por debajo de lo ya reclamado.
+    function reduceMigrationEntitlement(address player, uint256 amount)
+        external
+        returns (uint256 reduced)
+    {
+        require(
+            msg.sender == operator || msg.sender == owner,
+            "not operator or owner"
+        );
+        require(amount > 0, "zero amount");
+        uint256 unclaimed = migrationRemaining(player);
+        reduced = amount < unclaimed ? amount : unclaimed;
+        require(reduced > 0, "nothing to reduce");
+        migrationEntitlement[player] -= reduced;
+        totalMigrationRegistered -= reduced;
+        emit MigrationEntitlementReduced(
+            player, reduced, migrationEntitlement[player]
+        );
+    }
+
+    /// Reclama el oro en juego registrado: se acredita entero
+    /// a tu saldo del Banco, una sola vez. Segundo reclamo
+    /// revierte (sin derecho restante).
+    function claimMigration() external nonReentrant returns (uint256 amount) {
+        require(!paused && !sellPaused, "paused");
+        _requireNotRoleWallet(msg.sender);
+        amount = migrationRemaining(msg.sender);
+        require(amount > 0, "nothing to claim");
+        migrationClaimed[msg.sender] += amount;
+        totalMigrationClaimed += amount;
+        _credit(msg.sender, amount);
+        emit MigrationClaimed(
+            msg.sender, amount, migrationClaimed[msg.sender]
+        );
+    }
+
+    /// Migra tu GGOLD en wallet al Banco: lo entregas
+    /// (approve previo + transferFrom) y queda bloqueado aquí
+    /// para siempre (sin retirada); se te acredita 1:1 en tu
+    /// saldo. Sin entregar el token no hay crédito, y el token
+    /// entregado ya no se puede vender en la economía anterior:
+    /// doble gasto imposible. Solo dentro de la ventana.
+    function migrateWalletGold(uint256 amount) external nonReentrant {
+        require(!paused && !sellPaused, "paused");
+        require(block.timestamp <= migrationDeadline, "migration window closed");
+        _requireNotRoleWallet(msg.sender);
+        require(amount > 0, "zero amount");
+        walletGoldLocked[msg.sender] += amount;
+        totalWalletGoldMigrated += amount;
+        require(
+            walletGoldToken.transferFrom(msg.sender, address(this), amount),
+            "wallet gold transfer failed"
+        );
+        _credit(msg.sender, amount);
+        emit WalletGoldMigrated(
+            msg.sender, amount, walletGoldLocked[msg.sender]
+        );
+    }
+
+    // ------------------------------------------------------------ liquidez
+    function seedLiquidity() external payable {
+        require(msg.value > 0, "zero seed");
+        emit LiquiditySeeded(msg.sender, msg.value);
+    }
+
+    /// Propone retirar liquidez: ejecutable tras 7 días, máximo
+    /// 10% del balance real, solo el excedente sobre el 100%
+    /// del pasivo neto redimible y destino tesorería.
+    function proposeWithdrawLiquidity(uint256 amountWei) external onlyOwner {
+        require(amountWei > 0, "zero amount");
+        pendingWithdraw = WithdrawProposal({
+            amountWei: amountWei,
+            eta: block.timestamp + WITHDRAW_TIMELOCK
+        });
+        emit WithdrawProposed(amountWei, pendingWithdraw.eta);
+    }
+
+    function executeWithdrawLiquidity() external onlyOwner nonReentrant {
+        require(pendingWithdraw.amountWei > 0, "no proposal");
+        require(block.timestamp >= pendingWithdraw.eta, "timelock");
+        uint256 amountWei = pendingWithdraw.amountWei;
+        delete pendingWithdraw;
+        require(amountWei <= address(this).balance / 10, "over 10% of balance");
+        require(amountWei < pricingReserveEth, "would drain anchor");
+        uint256 remaining = address(this).balance - amountWei;
+        require(
+            remaining >= redeemableLiabilityWei(),
+            "coverage floor 100% net"
+        );
+        pricingReserveEth -= amountWei;
+        _send(treasuryWallet, amountWei);
+        emit LiquidityWithdrawn(treasuryWallet, amountWei);
+    }
+
+    function cancelWithdrawLiquidity() external onlyOwner {
+        delete pendingWithdraw;
+    }
+
+    // ------------------------------------------------------------ config timelock
+    /// El reparto solo puede endurecerse a favor de la liquidez:
+    /// liquidez 60-90%, fundador 0-10%, resto tesorería.
+    function proposeSplit(
+        uint256 liquidityBps_,
+        uint256 treasuryBps_,
+        uint256 founderBps_
+    ) external onlyOwner {
+        require(
+            liquidityBps_ + treasuryBps_ + founderBps_ == BPS,
+            "split must sum 100%"
+        );
+        require(liquidityBps_ >= 6_000 && liquidityBps_ <= 9_000, "liquidity bounds");
+        require(founderBps_ <= 1_000, "founder bounds");
+        pendingSplit = SplitProposal({
+            liquidityBps: liquidityBps_,
+            treasuryBps: treasuryBps_,
+            founderBps: founderBps_,
+            eta: block.timestamp + CONFIG_TIMELOCK
+        });
+        emit SplitProposed(liquidityBps_, treasuryBps_, founderBps_, pendingSplit.eta);
+    }
+
+    function executeSplit() external onlyOwner {
+        require(pendingSplit.eta > 0, "no proposal");
+        require(block.timestamp >= pendingSplit.eta, "timelock");
+        liquidityBps = pendingSplit.liquidityBps;
+        treasuryBps = pendingSplit.treasuryBps;
+        founderBps = pendingSplit.founderBps;
+        delete pendingSplit;
+        emit SplitUpdated(liquidityBps, treasuryBps, founderBps);
+    }
+
+    function proposeWallets(address treasury_, address founder_)
+        external
+        onlyOwner
+    {
+        _requireDistinctRoles(owner, operator, treasury_, founder_);
+        pendingWallets = WalletsProposal({
+            treasury: treasury_,
+            founder: founder_,
+            eta: block.timestamp + CONFIG_TIMELOCK
+        });
+        emit WalletsProposed(treasury_, founder_, pendingWallets.eta);
+    }
+
+    function executeWallets() external onlyOwner {
+        require(pendingWallets.eta > 0, "no proposal");
+        require(block.timestamp >= pendingWallets.eta, "timelock");
+        _requireDistinctRoles(
+            owner, operator, pendingWallets.treasury, pendingWallets.founder
+        );
+        treasuryWallet = pendingWallets.treasury;
+        founderWallet = pendingWallets.founder;
+        delete pendingWallets;
+        emit WalletsUpdated(treasuryWallet, founderWallet);
+    }
+
+    function proposeOperator(address operator_) external onlyOwner {
+        _requireDistinctRoles(owner, operator_, treasuryWallet, founderWallet);
+        pendingOperator = OperatorProposal({
+            operator: operator_,
+            eta: block.timestamp + CONFIG_TIMELOCK
+        });
+        emit OperatorProposed(operator_, pendingOperator.eta);
+    }
+
+    function executeOperator() external onlyOwner {
+        require(pendingOperator.eta > 0, "no proposal");
+        require(block.timestamp >= pendingOperator.eta, "timelock");
+        _requireDistinctRoles(
+            owner, pendingOperator.operator, treasuryWallet, founderWallet
+        );
+        emit OperatorUpdated(operator, pendingOperator.operator);
+        operator = pendingOperator.operator;
+        delete pendingOperator;
+    }
+
+    // ------------------------------------------------------------ paquetes timelock
+    /// Crear o cambiar un paquete exige propuesta + timelock de
+    /// 2 días, con límites duros y chequeo anti-arbitraje al
+    /// ejecutar (ningún paquete activo nace arbitrable).
+    function proposeAddPackage(uint256 goldAmount, uint256 discountBps)
+        external
+        onlyOwner
+    {
+        require(packages.length < MAX_PACKAGES, "too many packages");
+        _requirePackageBounds(goldAmount, discountBps);
+        pendingPackage = PackageProposal({
+            isAdd: true,
+            packageId: 0,
+            gold: goldAmount,
+            discountBps: discountBps,
+            active: true,
+            eta: block.timestamp + CONFIG_TIMELOCK
+        });
+        emit PackageProposed(true, 0, goldAmount, discountBps, true, pendingPackage.eta);
+    }
+
+    function proposeSetPackage(
+        uint8 packageId,
+        uint256 goldAmount,
+        uint256 discountBps,
+        bool active
+    ) external onlyOwner {
+        _package(packageId);
+        _requirePackageBounds(goldAmount, discountBps);
+        pendingPackage = PackageProposal({
+            isAdd: false,
+            packageId: packageId,
+            gold: goldAmount,
+            discountBps: discountBps,
+            active: active,
+            eta: block.timestamp + CONFIG_TIMELOCK
+        });
+        emit PackageProposed(
+            false, packageId, goldAmount, discountBps, active, pendingPackage.eta
+        );
+    }
+
+    function executePackage() external onlyOwner {
+        require(pendingPackage.eta > 0, "no proposal");
+        require(block.timestamp >= pendingPackage.eta, "timelock");
+        PackageProposal memory proposal = pendingPackage;
+        delete pendingPackage;
+        _requirePackageBounds(proposal.gold, proposal.discountBps);
+        if (proposal.active) _requireNotArbitrable(proposal.gold, proposal.discountBps);
+        if (proposal.isAdd) {
+            require(packages.length < MAX_PACKAGES, "too many packages");
+            packages.push(Package({
+                gold: proposal.gold,
+                discountBps: proposal.discountBps,
+                active: true
+            }));
+            emit PackageAdded(
+                uint8(packages.length - 1), proposal.gold, proposal.discountBps
+            );
+        } else {
+            Package storage pkg = _package(proposal.packageId);
+            pkg.gold = proposal.gold;
+            pkg.discountBps = proposal.discountBps;
+            pkg.active = proposal.active;
+            emit PackageUpdated(
+                proposal.packageId, proposal.gold, proposal.discountBps, proposal.active
+            );
+        }
+    }
+
+    function cancelPackage() external onlyOwner {
+        delete pendingPackage;
+    }
+
+    function _requirePackageBounds(uint256 goldAmount, uint256 discountBps)
+        internal
+        pure
+    {
+        require(goldAmount > 0 && goldAmount <= PACKAGE_MAX_GOLD, "bad gold");
+        require(discountBps <= PACKAGE_MAX_DISCOUNT_BPS, "discount too high");
+    }
+
+    function _requireNotArbitrable(uint256 goldAmount, uint256 discountBps)
+        internal
+        view
+    {
+        uint256 cost = quoteGold(goldAmount, discountBps);
+        uint256 curveGross = (pricingReserveEth * goldAmount)
+            / (pricingReserveGold + goldAmount);
+        uint256 net = (curveGross * (BPS - WITHDRAW_FEE_BPS)) / BPS;
+        require(cost > net, "package arbitrable");
+    }
+
+    // ------------------------------------------------------------ pausa/dueño
+    /// Pausa comprar, ganar y migrar. Gastar/consumir siguen
+    /// abiertos (queman saldo, reducen el pasivo).
+    function setPaused(bool paused_) external onlyOwner {
+        paused = paused_;
+        emit PausedChanged(paused_);
+    }
+
+    /// Pausa de emergencia de la venta y la migración.
+    function setSellPaused(bool sellPaused_) external onlyOwner {
+        sellPaused = sellPaused_;
+        emit SellPausedChanged(sellPaused_);
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        _requireDistinctRoles(newOwner, operator, treasuryWallet, founderWallet);
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner, "not pending owner");
+        _requireDistinctRoles(pendingOwner, operator, treasuryWallet, founderWallet);
+        emit OwnershipTransferred(owner, pendingOwner);
+        owner = pendingOwner;
+        pendingOwner = address(0);
+    }
+
+    function _send(address to, uint256 amountWei) internal {
+        (bool ok,) = payable(to).call{value: amountWei}("");
+        require(ok, "send failed");
+    }
+
+    receive() external payable {}
+}

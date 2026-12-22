@@ -330,7 +330,35 @@
 // abre la confirmación. Anuncio 24 h exacto «v0.222 — Banco
 // más claro» / «Oro en juego y GGOLD en wallet separados.»
 // Es normal: +0,001 => 0.222.
-export const GAME_VERSION = "0.222";
+// La ronda del contrato Banco (2026-12-22, órdenes del
+// usuario «y si mejor se hace un contrato de bank donde el
+// contrato es el que mueve el oro de los usuarios dentro del
+// juego» + «Sí, haz el contrato Banco así»): GhorzunBank
+// creado, compilado y probado con Forge SIN DESPLEGAR NI
+// FIRMAR — un solo saldo de oro en cadena custodiado por el
+// contrato, sin doble libro oro-en-juego/GGOLD-en-wallet.
+// Comprar paquetes 20/110/240 con la misma curva y descuentos
+// (reparto 60/30/10) acredita al saldo; Vender paga ETH menos
+// 30% a tesorería (topes 240/día jugador y global, bruto
+// capado a la parte proporcional); Gastar tienda (hasta 5
+// ítems/firma), mejoras/nivel 5 y premium debita y quema con
+// una firma y popup; Ganar Fundición (desde 1, 12/240) y
+// misiones/enemigos (15/500) acredita al mismo saldo vendible
+// validado por servidor/operator con id idempotente; consumo
+// upkeep/robo debita el operator con topes; Historial
+// 10/página desde eventos (compra/venta/gasto/consumo/
+// ganancia); migración sin doble gasto (oro en juego
+// registrado una vez + GGOLD en wallet entregado y bloqueado);
+// roles separados, timelocks y anti-arbitraje/anti-Sybil de la
+// auditoría se mantienen. Cliente/servidor/docs EN/ES
+// integrados dormidos (bankActive=false) y pestañas del Banco
+// ya como COMPRAR/VENDER/HISTORIAL sobre la V7 hasta
+// activarse. Desplegarlo es actualización GRANDE +0,01 =>
+// 0.232 con confirmación expresa del dueño; esta ronda sin
+// desplegar es normal: +0,001 => 0.223, anuncio 24 h exacto
+// «v0.223 — Contrato Banco listo» / «Un solo saldo de oro en
+// cadena, pendiente de despliegue.»
+export const GAME_VERSION = "0.223";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

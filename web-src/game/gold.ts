@@ -88,12 +88,15 @@ import {
   sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
-  GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG, V7_SELECTORS,
+  BANK_SELECTORS, BANK_SPEND_CATEGORY, GGOLD_SELECTORS,
+  GOLD_PURCHASE_CONFIG, V7_SELECTORS,
   activeGoldContract, activeGoldToken, approveCalldata,
-  approveLegacyCalldata, burnCalldata,
+  approveLegacyCalldata, bankApproveWalletGoldCalldata,
+  bankClaimMigrationCalldata, bankMigrateWalletGoldCalldata,
+  bankSpendCalldata, burnCalldata,
   buyPackageCalldata, claimMigrationCalldata, ethAmountWei,
   explorerTxUrl, goldToWei, sellGoldCalldata,
-  weiToGold, type GoldPackage,
+  weiToGold, type BankSpendCategory, type GoldPackage,
 } from "./gold-config";
 
 export { explorerTxUrl };
@@ -523,6 +526,91 @@ export async function fetchGgoldBalance(
   );
   return weiToGold(wei);
 }
+
+// ------------------------------------------------------------ Banco
+// Contrato Banco GhorzunBank (v0.223): creado y probado SIN
+// DESPLEGAR. Estas rutas quedan dormidas hasta la activación
+// 0.232 (bankActive + bankAddress en gold-config.ts y en
+// api/gold.js, con confirmación expresa del dueño): saldo
+// único goldBalanceOf, gastar con una firma spendGold
+// (tienda hasta 5 ítems, mejoras/nivel 5, premium), reclamar
+// migración del oro en juego y migrar el GGOLD en wallet
+// entregándolo y bloqueándolo. Comprar/Vender reutilizan
+// buyPackage/sellGold de la V7 contra la dirección del Banco.
+
+/** Saldo único de oro en el Banco; null si aún no está
+ *  activo (pendiente de despliegue, v0.223). */
+export async function fetchBankBalance(
+  walletAddress: string,
+): Promise<number | null> {
+  if (!GOLD_PURCHASE_CONFIG.bankActive || !GOLD_PURCHASE_CONFIG.bankAddress)
+    return null;
+  const wei = await ethCallWord(
+    GOLD_PURCHASE_CONFIG.bankAddress,
+    BANK_SELECTORS.goldBalanceOf + addressArg(walletAddress),
+  );
+  return weiToGold(wei);
+}
+
+function requireBankActive(): string {
+  if (!GOLD_PURCHASE_CONFIG.bankActive || !GOLD_PURCHASE_CONFIG.bankAddress)
+    throw new Error("bank_not_deployed");
+  return GOLD_PURCHASE_CONFIG.bankAddress;
+}
+
+/** Gasta oro del saldo único del Banco con una firma
+ *  (spendGold): tienda hasta 5 ítems por firma, mejoras y
+ *  premium; el gasto quema. Solo con el Banco activo. */
+export async function spendGoldOnBank(args: {
+  goldAmount: number;
+  category: BankSpendCategory;
+  itemCount?: number;
+  refId: string;
+}): Promise<string> {
+  const bank = requireBankActive();
+  const amountWei = goldToWei(args.goldAmount);
+  if (amountWei <= 0n) throw new Error("bad_spend_amount");
+  return signEconomyTx(
+    bank,
+    bankSpendCalldata(
+      amountWei, args.category, args.itemCount ?? 1, args.refId,
+    ),
+  );
+}
+
+/** Reclama la migración del oro en juego registrada en el
+ *  Banco (una sola vez, al saldo único). Solo activo. */
+export async function claimBankMigrationOnChain(): Promise<string> {
+  return signEconomyTx(requireBankActive(), bankClaimMigrationCalldata());
+}
+
+/** Migra el GGOLD en wallet al Banco: approve exacto si
+ *  falta allowance y migrateWalletGold (el token queda
+ *  bloqueado en el Banco y se acredita 1:1). Solo activo. */
+export async function migrateWalletGoldOnChain(
+  goldAmount: number,
+  walletAddress: string,
+): Promise<string> {
+  const bank = requireBankActive();
+  const amountWei = goldToWei(goldAmount);
+  if (amountWei <= 0n) throw new Error("bad_migration_amount");
+  const token = GOLD_PURCHASE_CONFIG.bankWalletGoldTokenAddress;
+  const allowance = await ethCallWord(
+    token,
+    GGOLD_SELECTORS.allowance +
+      addressArg(walletAddress) +
+      addressArg(bank),
+  );
+  if (allowance < amountWei) {
+    const approveHash = await signEconomyTx(
+      token, bankApproveWalletGoldCalldata(amountWei),
+    );
+    await waitForReceipt(approveHash, 120_000, 1);
+  }
+  return signEconomyTx(bank, bankMigrateWalletGoldCalldata(amountWei));
+}
+
+export { BANK_SPEND_CATEGORY };
 
 /** Cotización neta exacta de retiro de la V7 (quoteSell):
  *  ETH que recibiría el jugador ahora por quemar
@@ -1195,8 +1283,9 @@ export async function syncGoldBalance(args: {
 // la UI deduplicando por hash.
 
 export type BankTxKind =
-  | "compra" | "gasto_item" | "gasto_mejora" | "gasto_otro" | "retiro"
-  | "migracion" | "fundicion";
+  | "compra" | "gasto_item" | "gasto_mejora" | "gasto_premium"
+  | "gasto_otro" | "retiro" | "migracion" | "fundicion"
+  | "ganancia" | "consumo";
 
 export interface BankTransaction {
   kind: BankTxKind;
@@ -1239,6 +1328,21 @@ const BANK_TOPICS: Record<string, BankTxKind> = {
   // GoldBurnedForUpkeep / GoldBurnedForSteal(address,uint256)
   "0x4c32dfcd5a149658cf4cce2cf786b22c38c2df730cff9c890c6a218f1ccd9bdd": "gasto_otro",
   "0x6cd4f6e5804bf883864fccb792f0f186dfd194e6afacc3f8a519e41c208e4fdd": "gasto_otro",
+  // Contrato Banco GhorzunBank (v0.223, sin desplegar; los
+  // topics quedan listos para la activación 0.232). Compra,
+  // venta y reclamo de migración reutilizan los eventos de
+  // arriba (misma firma); estos son los nuevos:
+  // GoldSpent(address,uint256,uint8,uint8,bytes32,uint256)
+  // categoría en word(1): 0 ítem, 1 mejora, 2 premium.
+  "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539": "gasto_otro",
+  // GoldConsumed(address,uint256,uint8,bytes32,uint256)
+  "0xa9338b3d56c5060d6a0eb1109c48f4aac5eebc7d519da68ba0d60c6a4d778ae4": "consumo",
+  // SmelteryGoldCredited(address,uint256,uint256,uint256,bytes32)
+  "0xda56a158e4ec48a86af012aaa002fc228e3a862bc733cb6bd1e0372fe554e77e": "fundicion",
+  // EarnedGoldCredited(address,uint256,uint256,bytes32)
+  "0xa5fadd55ede449fc4f616b91e00fecd63059a3ffc1b037c199216ea3a5318272": "ganancia",
+  // WalletGoldMigrated(address,uint256,uint256)
+  "0x61fc3ab6683db601a0f55ec0f2f163e546d2a22c8ba1d3bf8508c8eafc15e37b": "migracion",
 };
 
 interface ChainLog {
@@ -1293,6 +1397,15 @@ export async function fetchBankTransactions(
   // V7 activa (token nuevo) + economías anteriores legacy
   // (V6 y V5): el historial no se pierde al cambiar de token.
   const sources: [string, number][] = [
+    // Banco (v0.223) solo cuando esté desplegado y activo:
+    // su historial (compra/venta/gasto/consumo/ganancia/
+    // fundición/migración) se fusiona con el legacy.
+    ...(GOLD_PURCHASE_CONFIG.bankActive && GOLD_PURCHASE_CONFIG.bankAddress
+      ? [[
+          GOLD_PURCHASE_CONFIG.bankAddress,
+          GOLD_PURCHASE_CONFIG.bankDeployBlock,
+        ] as [string, number]]
+      : []),
     [GOLD_PURCHASE_CONFIG.v7EconomyAddress, GOLD_PURCHASE_CONFIG.v7EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v6EconomyAddress, GOLD_PURCHASE_CONFIG.v6EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v5EconomyAddress, GOLD_PURCHASE_CONFIG.v5EconomyDeployBlock],
@@ -1312,11 +1425,26 @@ export async function fetchBankTransactions(
   }
   const txs: BankTransaction[] = [];
   for (const log of logs) {
-    const kind = BANK_TOPICS[(log.topics?.[0] ?? "").toLowerCase()];
+    let kind = BANK_TOPICS[(log.topics?.[0] ?? "").toLowerCase()];
     if (!kind || !log.transactionHash) continue;
     const words = String(log.data ?? "0x").replace(/^0x/, "");
     const word = (i: number) =>
       BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+    // GoldSpent del Banco: la categoría (word 1) decide la
+    // etiqueta gasto ítems / mejoras / premium.
+    if (
+      (log.topics?.[0] ?? "").toLowerCase() ===
+      "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539"
+    ) {
+      const category = Number(word(1));
+      kind = category === 0
+        ? "gasto_item"
+        : category === 1
+          ? "gasto_mejora"
+          : category === 2
+            ? "gasto_premium"
+            : "gasto_otro";
+    }
     const topic = (log.topics?.[0] ?? "").toLowerCase();
     const isV6Sell = // V6/V7: mismo evento con desglose 30%
       topic ===

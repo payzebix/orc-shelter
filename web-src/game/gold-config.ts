@@ -331,6 +331,42 @@ export const GOLD_PURCHASE_CONFIG = {
    *  antes de confirmar. */
   bankDepositPausedUntilV6: false,
   bankWithdrawPausedUntilV6: false,
+  /** Contrato Banco GhorzunBank (v0.223, diseño aprobado por
+   *  el usuario 2026-12-22 «Sí, haz el contrato Banco así»):
+   *  creado, compilado y probado con Forge (18/18 + suite
+   *  completa), SIN DESPLEGAR NI FIRMAR. Un solo saldo de oro
+   *  en cadena custodiado por el contrato: Comprar (paquetes
+   *  20/110/240, curva flotante, reparto 60/30/10) acredita al
+   *  saldo, Vender paga ETH menos 30% a tesorería (topes
+   *  240/día jugador y global, bruto capado a la parte
+   *  proporcional), Gastar (tienda hasta 5 ítems/firma,
+   *  mejoras/nivel 5, premium) debita y quema, Ganar
+   *  (Fundición desde 1, 12/240; misiones/enemigos 15/500)
+   *  acredita al mismo saldo vendible, consumo
+   *  (upkeep/robo) debita el operator con topes, Historial
+   *  10/página desde eventos y migración sin doble gasto
+   *  (oro en juego registrado una vez + GGOLD en wallet
+   *  entregado y bloqueado). Activación = actualización
+   *  grande 0.232 con confirmación expresa del dueño: pegar
+   *  aquí la dirección, bankActive=true (y lo mismo en
+   *  api/gold.js), pausar la V7 y registrar el snapshot.
+   *  Hasta entonces Comprar/Vender/Historial siguen sobre la
+   *  V7 y el Banco avisa que está pendiente de despliegue. */
+  bankDeployed: false,
+  bankActive: false,
+  bankAddress: "" as string,
+  bankDeployBlock: 0,
+  /** GGOLD en wallet que se entregará y bloqueará al migrar
+   *  al Banco (el token activo V7). */
+  bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF" as string,
+  bankSellDailyCapGold: 240,
+  bankSellDailyCapGlobalGold: 240,
+  bankSmelteryClaimMinGold: 1,
+  bankSmelteryDailyCapGold: 12,
+  bankSmelteryDailyCapGlobalGold: 240,
+  bankEarnedDailyCapGold: 15,
+  bankEarnedDailyCapGlobalGold: 500,
+  bankMaxItemsPerSpend: 5,
   withdrawFeeBps: 3_000,
   withdrawPlayerPct: 70,
   /** Wallet del fundador (10% de cada paquete en el prototipo,
@@ -591,4 +627,90 @@ export function goldToWei(gold: number): bigint {
 /** Wei del token a oro del juego (decimal). */
 export function weiToGold(wei: bigint): number {
   return Number(wei) / 1e18;
+}
+
+// ------------------------------------------------------------ Banco
+// Selectores de GhorzunBank (v0.223, keccak256 de la firma,
+// verificados con cast sig contra el contrato compilado).
+// Comprar/Vender reutilizan las firmas de la V7 a propósito
+// (mismos eventos para el Historial); gastar/ganar/consumo/
+// migración son nuevos. Sin desplegar: bankAddress vacío y
+// bankActive=false hasta la activación 0.232 confirmada.
+export const BANK_SELECTORS = {
+  buyPackage: "0x8734af1a", // buyPackage(uint8,uint256,address)
+  sellGold: "0xbde7f64f", // sellGold(uint256,uint256)
+  spendGold: "0x90bcfb57", // spendGold(uint256,uint8,uint8,bytes32)
+  creditSmeltery: "0xe503b46d", // creditSmeltery(address,uint256,uint256,bytes32)
+  creditEarned: "0xf53ad1f1", // creditEarned(address,uint256,bytes32)
+  debitConsumption: "0x33f31cea", // debitConsumption(address,uint256,uint8,bytes32)
+  claimMigration: "0x9e949af5", // claimMigration()
+  migrateWalletGold: "0x1609af06", // migrateWalletGold(uint256)
+  goldBalanceOf: "0x864ca300", // goldBalanceOf(address)
+  totalGoldSupply: "0x4d7559a8", // totalGoldSupply()
+  quotePackage: "0xb4325c33", // quotePackage(uint8)
+  quoteSellDetailed: "0xf9c1a14e", // quoteSellDetailed(uint256)
+  migrationEntitlement: "0x7a1ff9e7", // migrationEntitlement(address)
+  migrationClaimed: "0x809c06ce", // migrationClaimed(address)
+  migrationRemaining: "0xd59d3d75", // migrationRemaining(address)
+  walletGoldLocked: "0x05f15f06", // walletGoldLocked(address)
+} as const;
+
+/** Categorías de gasto del Banco (spendGold) y de consumo
+ *  automático (debitConsumption del operator). */
+export const BANK_SPEND_CATEGORY = {
+  item: 0,
+  upgrade: 1,
+  premium: 2,
+  upkeep: 3,
+  steal: 4,
+} as const;
+export type BankSpendCategory =
+  (typeof BANK_SPEND_CATEGORY)[keyof typeof BANK_SPEND_CATEGORY];
+
+const bytes32Word = (refId: string): string => {
+  const clean = refId.replace(/^0x/, "").toLowerCase();
+  return /^[0-9a-f]{1,64}$/.test(clean)
+    ? clean.padStart(64, "0")
+    : "0".repeat(64);
+};
+
+/** Calldata de spendGold(cantidad, categoría, ítems, refId)
+ *  del Banco: una firma debita el saldo único (tienda hasta
+ *  5 ítems, mejoras/nivel 5 y premium) y el gasto quema. */
+export function bankSpendCalldata(
+  amountWei: bigint,
+  category: BankSpendCategory,
+  itemCount: number,
+  refId: string,
+): string {
+  return (
+    BANK_SELECTORS.spendGold +
+    word256(amountWei) +
+    word256(BigInt(category)) +
+    word256(BigInt(itemCount)) +
+    bytes32Word(refId)
+  );
+}
+
+/** Calldata de claimMigration() del Banco: acredita el oro
+ *  en juego registrado una sola vez al saldo único. */
+export function bankClaimMigrationCalldata(): string {
+  return BANK_SELECTORS.claimMigration;
+}
+
+/** Calldata de migrateWalletGold(cantidad) del Banco: exige
+ *  approve previo del GGOLD en wallet al Banco; el token
+ *  queda bloqueado y se acredita 1:1 sin doble gasto. */
+export function bankMigrateWalletGoldCalldata(amountWei: bigint): string {
+  return BANK_SELECTORS.migrateWalletGold + word256(amountWei);
+}
+
+/** Calldata de approve(Banco, cantidad) en el GGOLD en wallet
+ *  (paso previo a migrateWalletGold al activarse). */
+export function bankApproveWalletGoldCalldata(amountWei: bigint): string {
+  return (
+    GGOLD_SELECTORS.approve +
+    addressWord(GOLD_PURCHASE_CONFIG.bankAddress) +
+    word256(amountWei)
+  );
 }

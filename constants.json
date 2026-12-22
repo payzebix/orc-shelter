@@ -3052,5 +3052,44 @@
       "retirar": "cantidad limitada al GGOLD en wallet; si pide mas se ajusta al maximo disponible y avisa «solo tienes X GGOLD en wallet; el oro en juego no se retira hasta mintearlo»; boton MAX; con 0 en wallet se explica que no hay nada que retirar",
       "cotizacion": "nunca 0 sin explicacion: bruto 0 (pool sin respaldo) o ilegible pausan el retiro con el motivo visible y sin abrir la confirmacion"
     }
+  },
+  "actualizacion_0_223": {
+    "version": "0.223",
+    "orden_usuario": "2026-12-22 «y si mejor se hace un contrato de bank donde el contrato es el que mueve el oro de los usuarios dentro del juego» + «Sí, haz el contrato Banco así»",
+    "anuncio": {
+      "titulo": "v0.223 — Contrato Banco listo",
+      "cuerpo": "Un solo saldo de oro en cadena, pendiente de despliegue.",
+      "vigencia_horas": 24,
+      "fecha": "2026-12-22",
+      "hora": "10:13"
+    },
+    "contrato_banco": {
+      "nombre": "GhorzunBank",
+      "estado": "creado, compilado y probado con Forge SIN DESPLEGAR NI FIRMAR",
+      "direccion": null,
+      "desplegado": false,
+      "activo": false,
+      "archivo": "contracts/src/GhorzunBank.sol",
+      "tests": "contracts/test/GhorzunBank.t.sol 18/18 + suite Forge completa",
+      "script_despliegue": "contracts/script/DeployBank.s.sol (no ejecutar sin confirmación expresa del dueño con vista previa)",
+      "tamano_desplegado_bytes": 21481,
+      "bytecode_creacion_bytes": 23894,
+      "saldo": "un solo saldo de oro en cadena custodiado por el contrato, sin doble libro oro-en-juego/GGOLD-en-wallet",
+      "comprar": "paquetes 20/110/240, misma curva flotante y descuentos (909/1667 bps), reparto 60/30/10 liquidez/tesorería/fundador, 5% referidor desde tesorería, oro acreditado al saldo del contrato",
+      "vender": "ETH menos 30% a tesorería (recibes 70%), topes 240/día jugador y 240/día global, bruto capado a parte proporcional de liquidez y 50% de la curva",
+      "gastar": "tienda hasta 5 ítems por firma, mejoras/nivel 5 y premium debitan el saldo con una firma y popup; el gasto quema",
+      "ganar": {
+        "fundicion": "claim desde 1, topes 12/día jugador y 240 global",
+        "misiones_enemigos": "15/día jugador, 500 global",
+        "validacion": "servidor/operator con creditId idempotente, mismo saldo vendible"
+      },
+      "consumo": "upkeep nv5 y robo vía operator, topes 30/día jugador y 5000 global, debitId idempotente",
+      "historial": "eventos en cadena compra/venta/gasto/consumo/ganancia/fundición/migración, pestaña Historial 10 por página",
+      "migracion": "oro en juego registrado una vez (cap 10000/jugador, snapshot, ventana 90 días) + GGOLD en wallet entregado y bloqueado 1:1, sin doble gasto",
+      "roles": "owner/tesorería/fundador/operator distintos, timelocks 2 días config y 7 días liquidez (máx 10%, cobertura ≥100%), anti-arbitraje y anti-Sybil de la auditoría",
+      "activacion": "actualización grande 0.232 con confirmación expresa: desplegar sembrando liquidez, pausar V7, registrar snapshot, bankActive=true en cliente/servidor/docs/constants"
+    },
+    "banco_ui": "pestañas COMPRAR / VENDER / HISTORIAL (BUY / SELL / HISTORY); hasta activarse operan sobre la V7 con desglose oro en juego vs GGOLD en wallet y aviso de contrato pendiente de despliegue",
+    "integracion_dormida": "gold-config.ts/economy.ts/gold.ts (saldo, gasto, migración, topics), api/gold.js (bankStatus + verifyBankTx falla cerrado bank_not_deployed, calldata operator), server del Space GOLD_BANK, docs EN/ES"
   }
 }

@@ -55,6 +55,14 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # (index, docs, version.json 0.221, api/gold.js con economía
 # V7 activa y migración entregando el legacy); sin cambios de
 # rutas ni variables nuevas.
+# v0.222 (Banco más claro): desglose oro en juego vs GGOLD en
+# wallet y retirar limitado al GGOLD en wallet.
+# v0.223 (contrato Banco listo, SIN DESPLEGAR): sube la web
+# regenerada (index, docs, version.json 0.223, api/gold.js
+# con GhorzunBank dormido: bankStatus/verifyBankTx falla
+# cerrado); pestañas COMPRAR/VENDER/HISTORIAL sobre la V7
+# hasta la activación 0.232 confirmada por el dueño. Sin
+# cambios de rutas ni variables nuevas.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del
 # navegador (EIP-1193, sin WalletConnect); no hay bundle que
