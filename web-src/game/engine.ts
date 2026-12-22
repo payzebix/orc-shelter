@@ -257,6 +257,25 @@ export function shopPrice(s: GameState, item: ShopItem): number {
   return Math.round(item.price * Math.pow(item.priceGrowth, owned));
 }
 
+/** Máximo de ítems por transacción (v0.186, orden del
+ *  usuario): una sola quema por el total y entrega de todos. */
+export const MAX_BUY_QTY = 5;
+
+/** Precio total exacto de comprar `qty` ítems de una vez: las
+ *  mejoras con crecimiento encarecen cada unidad sucesiva. */
+export function shopPriceTotal(
+  s: GameState, item: ShopItem, qty: number,
+): number {
+  const n = Math.max(1, Math.min(MAX_BUY_QTY, Math.floor(qty) || 1));
+  if (item.kind !== "mejora" || !item.priceGrowth)
+    return shopPrice(s, item) * n;
+  const owned = s.upgrades?.[item.id] ?? 0;
+  let total = 0;
+  for (let i = 0; i < n; i++)
+    total += Math.round(item.price * Math.pow(item.priceGrowth, owned + i));
+  return total;
+}
+
 /**
  * Tabla de la caja sorpresa (390 de oro), visible en tienda y
  * /docs. Valor esperado en valor de tienda ~378 (antes ~166: se
@@ -1112,10 +1131,14 @@ export interface GameState {
    *  = 0; el saldo y el progreso no cambian. */
   goldBurnedTotal?: number;
   goldSmelteryMintedTotal?: number;
-  /** Quema pendiente de firmar en cadena (v0.173): gastar en
-   *  ítems/mejoras acumula aquí y el panel de economía lo quema
-   *  con burnForItem/burnForUpgrade hasta el saldo GGOLD del
-   *  jugador. El servidor lleva la misma cola (syncBalance). */
+  /** Quema pendiente de firmar en cadena (v0.173): desde la
+   *  v0.186 comprar ítems/mejoras quema el oro de una vez en la
+   *  misma compra (firma + confirmación antes de entregar), así
+   *  que aquí solo queda la pendiente anterior a la v0.186, el
+   *  resto sin mintear que netea contra derecho en el servidor
+   *  y los gastos automáticos (upkeep/robo, sin firma posible).
+   *  El panel de economía la quema con burnForItem/
+   *  burnForUpgrade; el servidor lleva la misma cola. */
   goldPendingBurnItem?: number;
   goldPendingBurnUpgrade?: number;
   /** Mint de Fundición pendiente (v0.173): producción aún sin
@@ -1127,8 +1150,8 @@ export interface GameState {
    *  pendiente de mint del operador, sin perder progreso. */
   goldMigrationEntitlement?: number;
   /** GGOLD real en la wallet según la última sincronización
-   *  (v0.183, fuente única): con quema pendiente y GGOLD en
-   *  wallet, gastar más oro queda bloqueado hasta quemar. */
+   *  (v0.183, fuente única; v0.186: comprar quema de una vez
+   *  y este saldo baja con la quema confirmada). */
   ggoldBalance?: number;
   nextOrcId: number;
   lastSeen: number;
@@ -1180,22 +1203,36 @@ export function spendGold(s: GameState, amount: number) {
  *  burnForUpgrade del contrato prototipo. v0.183 (C3): el
  *  upkeep de salas nv5 y el robo del goblin TAMBIÉN queman
  *  (upkeep como mejora, robo como ítem en V4; razones propias
- *  en el contrato V5). La cola se netea en servidor contra el
- *  derecho sin mintear y el resto exige quema real firmada. */
+ *  en el contrato V5). v0.186 (orden del usuario): el gasto
+ *  que inicia el jugador quema DE UNA VEZ en la misma compra
+ *  —la UI firma approve+burn y solo entrega si la quema se
+ *  confirma en cadena— y pasa aquí lo ya quemado en cadena
+ *  (`paidOnChain`): esa parte no entra en la cola pendiente y
+ *  el GGOLD conocido baja en la misma cantidad, así el saldo
+ *  jugable queda coherente con la wallet. Solo el resto no
+ *  quemado en cadena (saldo de derecho sin mintear, que el
+ *  servidor netea contra ese derecho al sincronizar, o
+ *  gastos automáticos sin firma posible) entra en la cola. */
 export function burnGold(
   s: GameState,
   amount: number,
   reason: "item" | "upgrade" = "item",
+  paidOnChain = 0,
 ) {
   if (!(amount > 0)) return;
   spendGold(s, amount);
   s.goldBurnedTotal = (s.goldBurnedTotal ?? 0) + amount;
-  // v0.173: la quema se acumula para firmarla en cadena desde
-  // el panel de economía (burnForItem / burnForUpgrade).
-  if (reason === "upgrade") {
-    s.goldPendingBurnUpgrade = (s.goldPendingBurnUpgrade ?? 0) + amount;
-  } else {
-    s.goldPendingBurnItem = (s.goldPendingBurnItem ?? 0) + amount;
+  const paid = Math.min(amount, Math.max(0, paidOnChain));
+  if (paid > 0 && typeof s.ggoldBalance === "number") {
+    s.ggoldBalance = Math.max(0, s.ggoldBalance - paid);
+  }
+  const rest = amount - paid;
+  if (rest > 0) {
+    if (reason === "upgrade") {
+      s.goldPendingBurnUpgrade = (s.goldPendingBurnUpgrade ?? 0) + rest;
+    } else {
+      s.goldPendingBurnItem = (s.goldPendingBurnItem ?? 0) + rest;
+    }
   }
 }
 
@@ -1226,11 +1263,12 @@ export function pendingBurnTotal(s: GameState): number {
   return (s.goldPendingBurnItem ?? 0) + (s.goldPendingBurnUpgrade ?? 0);
 }
 
-/** Gate de quema forzada (C3, v0.183): con quema pendiente y
- *  GGOLD en la wallet no se puede gastar más oro hasta quemar
- *  primero en el panel de economía. Sin GGOLD conocido (o 0)
- *  no bloquea: el servidor netea contra el derecho sin
- *  mintear y recorta por balanceOf. */
+/** ¿Hay quema pendiente con GGOLD en la wallet? Hasta la
+ *  v0.185 esto bloqueaba gastar más oro (gate C3); desde la
+ *  v0.186 ya no bloquea: comprar quema el oro de una vez en
+ *  la misma compra y la pendiente anterior se quema una vez
+ *  con su botón en el panel de economía. Se conserva como
+ *  consulta para la UI y las pruebas de regresión. */
 export function burnGateBlocked(s: GameState): boolean {
   return pendingBurnTotal(s) > 0.01 && (s.ggoldBalance ?? 0) > 0.01;
 }
@@ -4061,7 +4099,9 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
 
 export type ActionResult = { ok: boolean; msg: string };
 
-export function buildRoom(s: GameState, cell: number, type: RoomType): ActionResult {
+export function buildRoom(
+  s: GameState, cell: number, type: RoomType, paidOnChain = 0,
+): ActionResult {
   if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
   if (type === "fundicion") {
     if (playerLevel(s) < FUNDICION_PLAYER_LEVEL) {
@@ -4084,14 +4124,11 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
   const cost = buildCost(s, type);
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = buildGoldCost(type);
-  if (goldCost > 0 && burnGateBlocked(s)) {
-    return { ok: false, msg: BURN_GATE_MSG };
-  }
   if (s.resources.oro < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
-  if (goldCost > 0) burnGold(s, goldCost, "upgrade"); // construir la Fundición quema oro
+  if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain); // construir la Fundición quema oro de una vez (v0.186)
   s.cells[cell] = {
     type, level: 1, invested: cost, hp: roomMaxHp(1),
     ...(goldCost > 0 ? { investedGold: goldCost } : {}),
@@ -4104,7 +4141,9 @@ export function buildRoom(s: GameState, cell: number, type: RoomType): ActionRes
   return { ok: true, msg: `${ROOMS[type].name} construida.` };
 }
 
-export function upgradeRoom(s: GameState, cell: number): ActionResult {
+export function upgradeRoom(
+  s: GameState, cell: number, paidOnChain = 0,
+): ActionResult {
   const room = s.cells[cell];
   if (!room) return { ok: false, msg: "No hay sala ahí." };
   if (room.ruined) {
@@ -4114,15 +4153,12 @@ export function upgradeRoom(s: GameState, cell: number): ActionResult {
   const cost = upgradeCost(room);
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = upgradeGoldCost(room);
-  if (goldCost > 0 && burnGateBlocked(s)) {
-    return { ok: false, msg: BURN_GATE_MSG };
-  }
   if (s.resources.oro < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para subir la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) {
-    burnGold(s, goldCost, "upgrade"); // mejorar la sala quema oro
+    burnGold(s, goldCost, "upgrade", paidOnChain); // mejorar la sala quema oro de una vez (v0.186)
     room.investedGold = roomInvestedGold(room) + goldCost;
   }
   room.invested = roomInvested(room) + cost;
@@ -4444,46 +4480,29 @@ export function rejectCandidate(s: GameState, candidateId: number): ActionResult
   return { ok: true, msg: `${cand.name} rechazado.` };
 }
 
-export function buyItem(s: GameState, itemId: string): ActionResult {
-  const item = SHOP.find((i) => i.id === itemId);
-  if (!item) return { ok: false, msg: "Ítem no encontrado." };
-  ensureState(s);
-  // Precio real: las mejoras tardías encarecen cada compra.
-  const price = shopPrice(s, item);
-  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
-  if (s.resources.oro < price) {
-    return { ok: false, msg: `Faltan ${price - Math.floor(s.resources.oro)} de oro.` };
-  }
+/** Aplica el efecto de UN ítem ya pagado (sin cobrar): mejora,
+ *  recurso, sorpresa o inventario. Devuelve el mensaje. */
+function applyBoughtItem(
+  s: GameState,
+  item: (typeof SHOP)[number],
+): string {
   const d = derived(s);
-  // Mejora permanente: se aplica al instante y tiene tope de compras.
   if (item.kind === "mejora") {
     const owned = s.upgrades?.[item.id] ?? 0;
-    if (owned >= (item.maxStacks ?? 1)) {
-      return { ok: false, msg: `${item.name}: ya tienes el máximo (${item.maxStacks}).` };
-    }
-    burnGold(s, price);
     s.upgrades = { ...(s.upgrades ?? {}), [item.id]: owned + 1 };
     logEvent(s, `Mejora instalada: ${item.name} (${owned + 1}/${item.maxStacks}).`);
-    return { ok: true, msg: `${item.name} instalada (${owned + 1}/${item.maxStacks}).` };
+    return `${item.name} instalada (${owned + 1}/${item.maxStacks}).`;
   }
   if (item.kind === "recurso" && item.resource && item.amount) {
     const r = item.resource as "comida" | "agua" | "energia" | "minerales";
-    if (s.resources[r] >= d.storage[r]) {
-      return { ok: false, msg: `Almacén de ${RESOURCE_NAMES[r].toLowerCase()} lleno.` };
-    }
-    burnGold(s, price);
     const before = s.resources[r];
     s.resources[r] = clamp(before + item.amount, 0, d.storage[r]);
     const gained = Math.floor(s.resources[r] - before);
     const excess = before + item.amount - s.resources[r];
     const back = excess > 0 ? Math.floor(excess * MARKET_BASE[r] * OVERFLOW_GOLD_RATE) : 0;
     if (back > 0) s.resources.hierro += back;
-    return {
-      ok: true,
-      msg: `+${gained} de ${RESOURCE_NAMES[r].toLowerCase()}${back > 0 ? ` (excedente convertido en +${back} de hierro)` : ""}.`,
-    };
+    return `+${gained} de ${RESOURCE_NAMES[r].toLowerCase()}${back > 0 ? ` (excedente convertido en +${back} de hierro)` : ""}.`;
   }
-  burnGold(s, price);
   if (item.kind === "sorpresa") {
     if (item.id === "caja_recursos") {
       const gains: string[] = [];
@@ -4499,7 +4518,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
         s.resources.hierro += Math.floor(back);
         gains.push(`+${Math.floor(back)} hierro por excedente`);
       }
-      return { ok: true, msg: `Provisiones: ${gains.join(", ")}.` };
+      return `Provisiones: ${gains.join(", ")}.`;
     }
     if (item.id === "cofre_guerra") {
       const gear = SHOP.filter((i) => i.kind === "equipo" && (i.bonus ?? 2) >= 3);
@@ -4509,7 +4528,7 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
       const gold = 50 + Math.round(Math.random() * 100);
       s.resources.hierro += gold;
       logEvent(s, `Cofre de guerra: ${got.name}, poción mayor y ${gold} de hierro.`);
-      return { ok: true, msg: `¡El cofre traía ${got.name}, una poción mayor y ${gold} de hierro!` };
+      return `¡El cofre traía ${got.name}, una poción mayor y ${gold} de hierro!`;
     }
     // Caja sorpresa: tabla visible en tienda y /docs
     // (CAJA_SORPRESA_TABLE): 20 de oro -> ítems/hierro.
@@ -4519,25 +4538,25 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
       const got = gear[Math.floor(Math.random() * gear.length)] ?? gear[0]!;
       s.inventory[got.id] = (s.inventory[got.id] ?? 0) + 1;
       logEvent(s, `Caja sorpresa: ¡${got.name}!`);
-      return { ok: true, msg: `¡La caja traía ${got.name}!` };
+      return `¡La caja traía ${got.name}!`;
     }
     if (roll < 0.55) {
       const gold = 100 + Math.round(Math.random() * 150);
       s.resources.hierro += gold;
       logEvent(s, `Caja sorpresa: ${gold} de hierro.`);
-      return { ok: true, msg: `¡La caja traía ${gold} de hierro!` };
+      return `¡La caja traía ${gold} de hierro!`;
     }
     if (roll < 0.75) {
       const gear = SHOP.filter((i) => i.kind === "equipo" && (i.bonus ?? 2) === 2);
       const got = gear[Math.floor(Math.random() * gear.length)] ?? gear[0]!;
       s.inventory[got.id] = (s.inventory[got.id] ?? 0) + 1;
       logEvent(s, `Caja sorpresa: ¡${got.name}!`);
-      return { ok: true, msg: `¡La caja traía ${got.name}!` };
+      return `¡La caja traía ${got.name}!`;
     }
     if (roll < 0.9) {
       s.inventory["pocion_mayor"] = (s.inventory["pocion_mayor"] ?? 0) + 3;
       logEvent(s, "Caja sorpresa: 3 pociones mayores.");
-      return { ok: true, msg: "¡La caja traía 3 pociones mayores!" };
+      return "¡La caja traía 3 pociones mayores!";
     }
     const gains: string[] = [];
     let back = 0;
@@ -4553,10 +4572,54 @@ export function buyItem(s: GameState, itemId: string): ActionResult {
       gains.push(`+${Math.floor(back)} hierro por excedente`);
     }
     logEvent(s, `Caja sorpresa: recursos grandes (${gains.join(", ")}).`);
-    return { ok: true, msg: `¡La caja traía recursos grandes: ${gains.join(", ")}!` };
+    return `¡La caja traía recursos grandes: ${gains.join(", ")}!`;
   }
   s.inventory[item.id] = (s.inventory[item.id] ?? 0) + 1;
-  return { ok: true, msg: `${item.name} guardado en el inventario.` };
+  return `${item.name} guardado en el inventario.`;
+}
+
+
+/** Compra 1-5 ítems en una sola transacción (v0.186): una
+ *  sola quema por el total (`paidOnChain` es lo ya quemado en
+ *  cadena antes de entregar) y entrega de todos al confirmarse.
+ *  Si la firma se rechaza, la UI no llama aquí: nada se cobra
+ *  ni se entrega. */
+export function buyItem(
+  s: GameState, itemId: string, paidOnChain = 0, qty = 1,
+): ActionResult {
+  const item = SHOP.find((i) => i.id === itemId);
+  if (!item) return { ok: false, msg: "Ítem no encontrado." };
+  ensureState(s);
+  const n = Math.max(1, Math.min(MAX_BUY_QTY, Math.floor(qty) || 1));
+  // Precio total real: las mejoras tardías encarecen cada compra.
+  const price = shopPriceTotal(s, item, n);
+  if (s.resources.oro < price) {
+    return { ok: false, msg: `Faltan ${price - Math.floor(s.resources.oro)} de oro.` };
+  }
+  if (item.kind === "mejora") {
+    const owned = s.upgrades?.[item.id] ?? 0;
+    if (owned + n > (item.maxStacks ?? 1)) {
+      return {
+        ok: false,
+        msg: `${item.name}: máximo ${item.maxStacks} (tienes ${owned}).`,
+      };
+    }
+  }
+  if (item.kind === "recurso" && item.resource && item.amount) {
+    const r = item.resource as "comida" | "agua" | "energia" | "minerales";
+    if (s.resources[r] >= derived(s).storage[r]) {
+      return { ok: false, msg: `Almacén de ${RESOURCE_NAMES[r].toLowerCase()} lleno.` };
+    }
+  }
+  burnGold(s, price, "item", paidOnChain);
+  const msgs: string[] = [];
+  for (let i = 0; i < n; i++) msgs.push(applyBoughtItem(s, item));
+  if (n === 1) return { ok: true, msg: msgs[0]! };
+  logEvent(s, `Comprados ${n} x ${item.name} (-${price} de oro).`);
+  return {
+    ok: true,
+    msg: `${item.name} x${n} entregado (-${price} de oro).`,
+  };
 }
 
 /**
@@ -4745,16 +4808,15 @@ export function usePotion(s: GameState, orcId: number): ActionResult {
  *  el 25% de vida (REVIVE_GOLD_FRAC) y corre a la enfermería
  *  si existe. */
 export function reviveWithGold(
-  s: GameState, orcId: number, now: number = Date.now(),
+  s: GameState, orcId: number, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
   if (!orc.down) return { ok: false, msg: `${orc.name} no está caído.` };
-  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < REVIVE_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REVIVE_GOLD_COST - Math.floor(s.resources.oro)} de oro para revivir a ${orc.name}.` };
   }
-  burnGold(s, REVIVE_GOLD_COST);
+  burnGold(s, REVIVE_GOLD_COST, "item", paidOnChain);
   orc.down = false;
   orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_GOLD_FRAC));
   s.counters.healed = (s.counters.healed ?? 0) + orc.health;
@@ -4776,20 +4838,19 @@ export function reviveWithGold(
 /** Termina al instante la sesión de entrenamiento/estudio de
  *  un orco pagando oro: la tirada se resuelve ya. */
 export function finishTrainingWithGold(
-  s: GameState, orcId: number, now: number = Date.now(),
+  s: GameState, orcId: number, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
   if (!orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} no está entrenando ahora.` };
   }
-  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < FINISH_TRAIN_GOLD_COST) {
     return { ok: false, msg: `Faltan ${FINISH_TRAIN_GOLD_COST - Math.floor(s.resources.oro)} de oro para terminar la sesión de ${orc.name}.` };
   }
   const room = orc.room !== null ? s.cells[orc.room] : null;
   const roomType = room && isTrainingRoom(room.type) ? room.type : "entrenamiento";
-  burnGold(s, FINISH_TRAIN_GOLD_COST);
+  burnGold(s, FINISH_TRAIN_GOLD_COST, "item", paidOnChain);
   const result = resolveTrainingHour(
     s, orc, roomType, orc.trainLevel ?? room?.level ?? 1,
     orc.trainPaid ?? 0, now,
@@ -4813,18 +4874,17 @@ export function finishTrainingWithGold(
 /** Re-tira los candidatos en espera de la radio pagando oro:
  *  los actuales se marchan y llegan otros tantos nuevos. */
 export function rerollCandidates(
-  s: GameState, now: number = Date.now(),
+  s: GameState, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
   ensureState(s);
   const count = s.candidates!.length;
   if (count === 0) {
     return { ok: false, msg: "No hay candidatos en espera para re-tirar." };
   }
-  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < REROLL_CANDIDATES_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REROLL_CANDIDATES_GOLD_COST - Math.floor(s.resources.oro)} de oro para re-tirar candidatos.` };
   }
-  burnGold(s, REROLL_CANDIDATES_GOLD_COST);
+  burnGold(s, REROLL_CANDIDATES_GOLD_COST, "item", paidOnChain);
   const used = new Set(s.orcs.map((o) => o.name));
   const fresh: Candidate[] = [];
   for (let i = 0; i < count; i++) {
@@ -4845,6 +4905,7 @@ export function rerollCandidates(
  *  ya reclamadas se quedan reclamadas (no se puede farmear). */
 export function rerollMissions(
   s: GameState, period: MissionPeriod, now: number = Date.now(),
+  paidOnChain = 0,
 ): ActionResult {
   const m = ensureMissions(s, now);
   const cost = REROLL_MISSIONS_GOLD_COST[period];
@@ -4852,11 +4913,10 @@ export function rerollMissions(
   if (pending.length === 0) {
     return { ok: false, msg: "No quedan misiones sin reclamar para re-tirar." };
   }
-  if (burnGateBlocked(s)) return { ok: false, msg: BURN_GATE_MSG };
   if (s.resources.oro < cost) {
     return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.oro)} de oro para re-tirar las misiones.` };
   }
-  burnGold(s, cost);
+  burnGold(s, cost, "item", paidOnChain);
   const claimedTypes = new Set(
     m[period].filter((e) => e.claimed)
       .map(entryType).filter((t): t is MissionType => t !== null),

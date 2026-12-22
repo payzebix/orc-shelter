@@ -629,6 +629,50 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(claim.kind, "migrationMint");
     assert.equal(claim.economy.migrationMinted, 10);
+    // v0.186: comprar quema de una vez. La quema inmediata se
+    // registra como quemada SIN descontar la cola pendiente
+    // anterior (172,97 en la captura del usuario): descontarla
+    // dejaría ese importe sin quemar nunca (doble gasto). La
+    // cola se salda quemándola una vez con su botón (sin
+    // immediate).
+    db.balances[USER].economy.pendingBurnItem = 172.97;
+    const HASH_BURN_NOW = "0x" + "66".repeat(32);
+    mockTx = { from: PLAYER, to: V5, value: "0x0", input: "0x6fafc052" };
+    mockReceipt = {
+      status: "0x1", to: V5, blockNumber: "0x10",
+      logs: [{
+        address: V5,
+        topics: [
+          "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928",
+          topicAddr(PLAYER),
+        ],
+        data: "0x" + word(20n * 10n ** 18n),
+      }],
+    };
+    const burnNow = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_BURN_NOW, immediate: true,
+    });
+    assert.equal(burnNow.kind, "burnItem");
+    assert.equal(burnNow.amount, 20);
+    assert.equal(burnNow.economy.pendingBurnItem, 172.97);
+    assert.equal(burnNow.economy.burnedOnChain, 20);
+    const HASH_BURN_OLD = "0x" + "67".repeat(32);
+    mockReceipt = {
+      status: "0x1", to: V5, blockNumber: "0x10",
+      logs: [{
+        address: V5,
+        topics: [
+          "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928",
+          topicAddr(PLAYER),
+        ],
+        data: "0x" + word(17297n * 10n ** 16n),
+      }],
+    };
+    const burnOld = await handleAction(USER, {
+      action: "verifyEconomyTx", txHash: HASH_BURN_OLD,
+    });
+    assert.equal(burnOld.economy.pendingBurnItem, 0);
+    assert.equal(burnOld.economy.burnedOnChain, 192.97);
     // V4 legacy: compra anterior al corte se honra; posterior
     // al corte ya no acredita (comprar va por el V5).
     const v4Cost = 100100100100100101n;

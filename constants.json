@@ -2668,5 +2668,21 @@
     "mint_acotado": "fundicion max 12/dia, ganado 25/dia/jugador y 1000/dia global, migracion registrada una vez (cap 10000/jugador, 1000000 total) reclamable solo hasta el derecho",
     "panel": "cobertura real coverageBps, supply contra cap 10M, vendido, cotizacion de venta y reclamo de migracion",
     "v4_legacy": "solo compras con bloque anterior a 2026-12-21T22:06:00Z; GGOLD V4 convertido una sola vez a derecho de migracion 1:1 sin doble derecho"
+  },
+  "actualizacion_0_186": {
+    "version": "0.186",
+    "tipo": "normal +0,001",
+    "ordenes_usuario": "2026-12-21 22:56 «comprar el ítems debería de quemar de una vez el oro» + 23:01 ventana emergente de confirmación y hasta 5 ítems por transacción",
+    "quema_inmediata": "comprar ítems (1-5 por transacción, una sola quema por el total), construir/mejorar salas con oro y servicios premium firman approve (si falta allowance) + burnForItem/burnForUpgrade en la misma compra por la parte respaldada por GGOLD en wallet; entrega solo si la quema se confirma en cadena; rechazo/fallo = no se cobra ni se entrega nada",
+    "sin_cola_nueva": "el resto cubierto por derecho sin mintear netea contra ese derecho al sincronizar; la quema pendiente anterior a 0.186 se quema una vez con el botón del panel y verifyEconomyTx con immediate=true registra la quema de compra sin descontar esa cola (sin doble gasto); saldo jugable coherente con GGOLD en wallet",
+    "ventana_emergente": "confirmación centrada sobre el juego para ítems/mejoras, paquetes, venta, quema pendiente antigua y reclamo de migración: qué se firma, coste exacto en oro/ETH, saldo resultante y confirmar/cancelar siempre visibles en horizontal",
+    "anuncio_24h": {
+      "fecha": "2026-12-21",
+      "hora": "23:01",
+      "titulo_es": "v0.186 — Comprar quema el oro al instante",
+      "titulo_en": "v0.186 — Buying burns gold instantly",
+      "cuerpo_es": "Comprar quema el oro en la misma compra y se confirma en ventana emergente: hasta 5 ítems por transacción con una sola quema, entrega solo al confirmarse en cadena.",
+      "cuerpo_en": "Buying burns gold in the same purchase, confirmed in a pop-up window: up to 5 items per transaction with a single burn, delivered only once it confirms on-chain."
+    }
   }
 }

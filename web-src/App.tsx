@@ -63,7 +63,7 @@ derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMi
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
 newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
-roomWorkers, sellResource, shopPrice, startBreak, tick, trainCostFor, trainCostFactor,
+roomWorkers, sellResource, shopPrice, shopPriceTotal, MAX_BUY_QTY, startBreak, tick, trainCostFor, trainCostFactor,
 trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
 upgradeRoom, useItem, usePotion, wakeOrc, welcomeGoldBonus, workCycleSec, workSpeedFactor, xpForLevel,
 WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
@@ -97,12 +97,15 @@ import {
   reportGoldGenerated, type ReferralState,
 } from "./game/referrals";
 import {
-  burnGoldOnChain, claimMigrationOnChain, clearPendingGoldPurchase,
-  confirmGoldApplied, estimateTransferGasWei, explorerTxUrl,
-  fetchContractPackages, fetchEconomyChainState, fetchGoldHistory,
-  fetchWalletBalances, loadPendingGoldPurchase, payGoldPackage,
-  quoteSellGold, registerGoldIntent, sellGoldOnChain,
-  syncGoldBalance, verifyEconomyTx,
+  burnGoldOnChain, claimMigrationOnChain, clearPendingBurnVerify,
+  clearPendingGoldPurchase, confirmGoldApplied,
+  estimateTransferGasWei, explorerTxUrl,
+  fetchContractPackages, fetchEconomyChainState, fetchGgoldBalance,
+  fetchGoldHistory,
+  fetchWalletBalances, loadPendingBurnVerifies,
+  loadPendingGoldPurchase, payGoldPackage,
+  quoteSellGold, registerGoldIntent, savePendingBurnVerify,
+  sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
   type EconomyChainState, type GoldEconomyServerState,
   type GoldPurchase,
@@ -132,6 +135,25 @@ type Sheet =
 
 const fmt = (n: number, lang: Lang = "en") =>
   Math.floor(n).toLocaleString(lang === "es" ? "es-ES" : "en-US");
+/** Oro con hasta 2 decimales (saldos GGOLD/pendientes). */
+const fmtGoldAmount = (n: number, lang: Lang = "en") =>
+  (Math.round(n * 100) / 100).toLocaleString(
+    lang === "es" ? "es-ES" : "en-US",
+    { maximumFractionDigits: 2 },
+  );
+
+/** Ventana emergente de confirmación de transacción (v0.186,
+ *  orden del usuario): centrada sobre el juego, sin subir ni
+ *  hacer scroll para confirmar; muestra qué se firma, coste
+ *  exacto y saldo resultante, con confirmar/cancelar siempre
+ *  visibles también en horizontal. */
+interface TxConfirmRequest {
+  title: string;
+  lines: { label: string; value: string; color?: string }[];
+  confirmLabel?: string;
+  confirmColor?: string;
+}
+type RequestTxConfirm = (req: TxConfirmRequest) => Promise<boolean>;
 const fmtCountdown = (seconds: number) => {
   const total = Math.max(0, Math.ceil(seconds));
   const h = Math.floor(total / 3600);
@@ -867,11 +889,37 @@ export function App() {
   // no gastable, hasta acreditarse), la quema netea contra el
   // derecho sin mintear y mover GGOLD fuera recorta el saldo.
   const goldSyncBusyRef = useRef(false);
-  const syncGoldLedger = useCallback(async () => {
+  // Quema inmediata en curso (v0.186): mientras se firma y se
+  // confirma, el tick se pausa y la sincronización espera, para
+  // que nada cambie el saldo entre quemar y entregar.
+  const burnBusyRef = useRef(false);
+  const [burnBusy, setBurnBusy] = useState(false);
+  const [burnPhase, setBurnPhase] = useState<"preparing" | "signing">(
+    "preparing",
+  );
+  // Confirmación de transacción en ventana emergente centrada
+  // (v0.186): el llamador espera la respuesta del jugador.
+  const [txConfirm, setTxConfirm] = useState<TxConfirmRequest | null>(null);
+  const txConfirmResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const requestTxConfirm = useCallback<RequestTxConfirm>((req) => {
+    if (txConfirmResolveRef.current) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      txConfirmResolveRef.current = resolve;
+      setTxConfirm(req);
+    });
+  }, []);
+  const answerTxConfirm = useCallback((ok: boolean) => {
+    const resolve = txConfirmResolveRef.current;
+    txConfirmResolveRef.current = null;
+    setTxConfirm(null);
+    resolve?.(ok);
+  }, []);
+  const syncGoldLedger = useCallback(async (force = false) => {
     const g = gameRef.current;
     if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current)
       return;
     if (goldSyncBusyRef.current) return;
+    if (burnBusyRef.current && !force) return;
     goldSyncBusyRef.current = true;
     const sentEarned = g.goldPendingEarned ?? 0;
     const sentSpent = g.goldPendingSpent ?? 0;
@@ -963,6 +1011,165 @@ export function App() {
     }
   }, [update]);
 
+  // Comprar quema el oro DE UNA VEZ (v0.186, orden del
+  // usuario): al confirmar se firma la quema (approve si hace
+  // falta + burnForItem/burnForUpgrade) por la parte del
+  // precio que respalda el GGOLD de la wallet y el ítem o la
+  // mejora solo se entrega si la quema se confirma en cadena.
+  // Si el usuario rechaza o la tx falla, no se cobra ni se
+  // entrega nada. El resto del precio, cubierto por derecho
+  // sin mintear, netea contra ese derecho al sincronizar: sin
+  // cola de quema pendiente nueva. La pendiente anterior a la
+  // v0.186 no bloquea la compra ni se descuenta con esta
+  // quema: se quema una vez con su botón en el panel.
+  const spendWithBurn = useCallback(
+    async (
+      kind: "item" | "upgrade",
+      price: number,
+      action: (
+        s: GameState,
+        paidOnChain: number,
+      ) => { ok: boolean; msg: string },
+      opts?: {
+        burstCell?: number;
+        burstKind?: "build" | "upgrade" | "demolish";
+        sfx?: SfxKind;
+        /** Título de la ventana emergente de confirmación. */
+        confirmTitle?: string;
+        /** La tienda ya confirmó en su ventana con cantidad. */
+        skipConfirm?: boolean;
+      },
+    ): Promise<boolean> => {
+      const lang = settingsRef.current.lang;
+      if (!(price > 0)) {
+        update((s) => action(s, 0), opts);
+        return true;
+      }
+      if (burnBusyRef.current) {
+        showToast(t(lang, "burnBusy"));
+        gameAudio.play("error");
+        return false;
+      }
+      const wallet = boundUserRef.current;
+      if (!wallet) {
+        showToast(t(lang, "burnNoWallet"));
+        gameAudio.play("error");
+        return false;
+      }
+      burnBusyRef.current = true;
+      setBurnBusy(true);
+      setBurnPhase("preparing");
+      try {
+        // Saldo coherente antes de quemar: espera la sync en
+        // curso y sincroniza (el tick ya está pausado).
+        for (let i = 0; i < 150 && goldSyncBusyRef.current; i++)
+          await new Promise((r) => window.setTimeout(r, 200));
+        await syncGoldLedger(true);
+        const g = gameRef.current;
+        if (!g) return false;
+        // Validación previa en un clon: si la compra no se
+        // puede hacer, no se firma nada.
+        const dry = action(structuredClone(g), price);
+        if (!dry.ok) {
+          showToast(engineText(lang, dry.msg));
+          gameAudio.play("error");
+          return false;
+        }
+        let ggold: number;
+        try {
+          ggold = await fetchGgoldBalance(wallet);
+        } catch (error) {
+          showToast(t(lang, "burnFailed", {
+            error: error instanceof Error ? error.message : String(error),
+          }));
+          gameAudio.play("error");
+          return false;
+        }
+        const onChain = Math.min(price, Math.max(0, ggold));
+        // Ventana emergente centrada de confirmación (v0.186):
+        // qué se firma, coste exacto y saldos resultantes, sin
+        // subir ni hacer scroll. Cancelar no cobra nada.
+        if (!opts?.skipConfirm) {
+          const remainder = price - onChain;
+          const ok = await requestTxConfirm({
+            title: opts?.confirmTitle ?? t(lang, "txConfirmBtn"),
+            confirmColor: "#e04a5a",
+            lines: [
+              {
+                label: t(lang, "txWhatSign"),
+                value: onChain > 0.000001
+                  ? t(lang, "txBurnSignLine", {
+                      fn: kind === "item"
+                        ? "burnForItem" : "burnForUpgrade",
+                      n: fmtGoldAmount(onChain, lang),
+                    })
+                  : t(lang, "txNoSignLine"),
+              },
+              {
+                label: t(lang, "txCost"),
+                value: `${fmtGoldAmount(price, lang)} ${t(lang, "txGoldUnit")}`,
+                color: "#ffcd75",
+              },
+              ...(remainder > 0.000001
+                ? [{
+                    label: t(lang, "txNettedLine"),
+                    value: `${fmtGoldAmount(remainder, lang)} ${t(lang, "txGoldUnit")}`,
+                  }]
+                : []),
+              {
+                label: t(lang, "txBalanceAfter"),
+                value: `${fmtGoldAmount(g.resources.oro - price, lang)} ${t(lang, "txGoldUnit")}`,
+              },
+              {
+                label: t(lang, "txGgoldAfter"),
+                value: `${fmtGoldAmount(ggold - onChain, lang)} GGOLD`,
+              },
+            ],
+          });
+          if (!ok) return false;
+        }
+        if (onChain > 0.000001) {
+          setBurnPhase("signing");
+          showToast(t(lang, "burnSigning", { n: fmt(onChain, lang) }));
+          let hash: string;
+          try {
+            hash = await burnGoldOnChain(kind, onChain, wallet);
+            await waitForReceipt(hash);
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            showToast(
+              message.startsWith("signing_rejected")
+                ? t(lang, "burnRejected")
+                : t(lang, "burnFailed", { error: message }),
+            );
+            gameAudio.play("error");
+            return false;
+          }
+          // Quema confirmada: registrarla en el servidor sin
+          // tocar la cola anterior. Si el registro falla, se
+          // reintenta al volver; el saldo ya es coherente.
+          try {
+            const economy = await verifyEconomyTx(hash, {
+              immediate: true,
+            });
+            if (economy) setGoldEconomy(economy);
+          } catch {
+            savePendingBurnVerify(hash);
+          }
+        }
+        // Solo ahora se entrega el ítem o la mejora.
+        update((s) => action(s, onChain), opts);
+        void syncGoldLedger(true);
+        return true;
+      } finally {
+        burnBusyRef.current = false;
+        setBurnBusy(false);
+      }
+    },
+    [requestTxConfirm, showToast, syncGoldLedger, update],
+  );
+
   const applyGoldPurchases = useCallback(
     (purchases: GoldPurchase[]): GoldPurchase[] => {
       const g = gameRef.current;
@@ -1053,6 +1260,16 @@ export function App() {
     goldInitForRef.current = userId;
     void refreshGoldHistory();
     void syncGoldLedger();
+    // Quemar de una vez (v0.186): registrar en el servidor las
+    // quemas ya confirmadas cuyo registro falló al comprar.
+    for (const hash of loadPendingBurnVerifies()) {
+      void verifyEconomyTx(hash, { immediate: true })
+        .then((economy) => {
+          clearPendingBurnVerify(hash);
+          if (economy) setGoldEconomy(economy);
+        })
+        .catch(() => undefined);
+    }
   }, [authenticated, game, currentUserId, refreshGoldHistory, syncGoldLedger]);
 
   // Sincronización periódica del libro mayor (cada minuto) y
@@ -1099,7 +1316,7 @@ export function App() {
       const now = Date.now();
       const dt = Math.min(10, Math.max(0, (now - last) / 1000));
       last = now;
-      if (!gameRef.current || pausedRef.current || dt <= 0) return;
+      if (!gameRef.current || pausedRef.current || burnBusyRef.current || dt <= 0) return;
       const s = structuredClone(gameRef.current);
       tick(s, dt, now);
       gameRef.current = s;
@@ -1867,6 +2084,87 @@ export function App() {
         </div>
       )}
 
+      {burnBusy && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#0b0820]/70 px-5"
+          role="alertdialog"
+          aria-label={t(lang, "burnOverlayTitle")}
+          aria-busy="true"
+        >
+          <div
+            className="px-frame px-rise w-full max-w-sm bg-[#1e1845] px-5 py-6 text-center"
+            style={{ ["--frame" as string]: "#e04a5a" }}
+          >
+            <PxIcon name="oro" size={40} className="mx-auto" />
+            <h2 className="font-pixel px-blink mt-3 text-[12px] leading-6 text-white">
+              {pxText(t(lang, burnPhase === "preparing"
+                ? "burnPreparingTitle" : "burnOverlayTitle"))}
+            </h2>
+            <p className="mt-3 text-xl leading-6 text-[#cdbcf5]">
+              {t(lang, burnPhase === "preparing"
+                ? "burnPreparingBody" : "burnOverlayBody")}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {txConfirm && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#0b0820]/75 px-3 py-3"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={txConfirm.title}
+        >
+          <div
+            className="px-frame px-rise flex max-h-[94dvh] w-full max-w-md flex-col bg-[#1e1845] px-4 py-4"
+            style={{ ["--frame" as string]: "#ffcd75" }}
+          >
+            <h2 className="font-pixel shrink-0 text-center text-[11px] leading-5 text-white">
+              {pxText(txConfirm.title.toUpperCase())}
+            </h2>
+            <dl className="mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+              {txConfirm.lines.map((line) => (
+                <div
+                  key={line.label}
+                  className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1"
+                >
+                  <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
+                    {line.label}
+                  </dt>
+                  <dd
+                    className="text-right text-xl leading-6 text-white"
+                    style={line.color ? { color: line.color } : undefined}
+                  >
+                    {line.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <div className="mt-4 flex shrink-0 gap-2">
+              <button
+                type="button"
+                onClick={() => answerTxConfirm(true)}
+                aria-label={txConfirm.confirmLabel ?? t(lang, "txConfirmBtn")}
+                className="px-btn font-pixel flex-1 py-3 text-[10px] text-[#100c26]"
+                style={{
+                  backgroundColor: txConfirm.confirmColor ?? "#38b764",
+                }}
+              >
+                {pxText(txConfirm.confirmLabel ?? t(lang, "txConfirmBtn"))}
+              </button>
+              <button
+                type="button"
+                onClick={() => answerTxConfirm(false)}
+                aria-label={t(lang, "cancel")}
+                className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[10px] text-white"
+              >
+                {t(lang, "cancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {offline && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-3 py-3">
           {/* Anuncio offline compacto (v0.184, captura del
@@ -2128,11 +2426,13 @@ export function App() {
       {sheet && (
         <SheetShell title={sheetTitle(sheet, game, lang)} lang={lang} onClose={() => setSheet(null)}>
           {sheet.kind === "build" && (
-            <BuildSheet game={game} lang={lang} cell={sheet.cell} onBuild={(type) => {
-              update((s) => buildRoom(s, sheet.cell, type), {
-                burstCell: sheet.cell, burstKind: "build", sfx: "build",
-              });
-              setSheet(null); // cerrar para ver el feedback en la sala
+            <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy} onBuild={(type) => {
+              // Construir con oro (Fundición) quema de una vez (v0.186).
+              void spendWithBurn(
+                "upgrade", buildGoldCost(type),
+                (s, paid) => buildRoom(s, sheet.cell, type, paid),
+                { burstCell: sheet.cell, burstKind: "build", sfx: "build", confirmTitle: t(lang, "txBuildTitle", { room: roomName(lang, type) }) },
+              ).then((ok) => { if (ok) setSheet(null); });
             }} />
           )}
           {sheet.kind === "room" && (
@@ -2141,11 +2441,16 @@ export function App() {
               lang={lang}
               cell={sheet.cell}
               frame={frame}
-              onUpgrade={() =>
-                update((s) => upgradeRoom(s, sheet.cell), {
-                  burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade",
-                })
-              }
+              burnBusy={burnBusy}
+              onUpgrade={() => {
+                // Mejorar con oro quema de una vez (v0.186).
+                const room = game.cells[sheet.cell];
+                void spendWithBurn(
+                  "upgrade", room ? upgradeGoldCost(room) : 0,
+                  (s, paid) => upgradeRoom(s, sheet.cell, paid),
+                  { burstCell: sheet.cell, burstKind: "upgrade", sfx: "upgrade", confirmTitle: t(lang, "txUpgradeTitle", { room: room ? roomName(lang, room.type) : "", level: (room?.level ?? 0) + 1 }) },
+                );
+              }}
               onRebuild={() =>
                 update((s) => rebuildRoom(s, sheet.cell), {
                   burstCell: sheet.cell, burstKind: "build", sfx: "build",
@@ -2167,7 +2472,7 @@ export function App() {
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
               onAcceptCandidate={(id) => update((s) => acceptCandidate(s, id, Date.now()))}
               onRejectCandidate={(id) => update((s) => rejectCandidate(s, id), { sfx: "unassign" })}
-              onRerollCandidates={() => update((s) => rerollCandidates(s, Date.now()), { sfx: "objective" })}
+              onRerollCandidates={() => void spendWithBurn("item", REROLL_CANDIDATES_GOLD_COST, (s, paid) => rerollCandidates(s, Date.now(), paid), { sfx: "objective", confirmTitle: t(lang, "txRerollCandidatesTitle") })}
             />
           )}
           {sheet.kind === "orc" && (
@@ -2187,8 +2492,8 @@ export function App() {
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
               onEquip={(itemId) => update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" })}
               onPotion={() => update((s) => usePotion(s, sheet.id), { sfx: "potion" })}
-              onReviveGold={() => update((s) => reviveWithGold(s, sheet.id, Date.now()), { sfx: "revive" })}
-              onFinishTrain={() => update((s) => finishTrainingWithGold(s, sheet.id, Date.now()), { sfx: "train" })}
+              onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }) })}
+              onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }) })}
               onUseItem={(itemId) => update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" })}
               onBreak={() => update((s) => {
                 const target = s.orcs.find((o) => o.id === sheet.id);
@@ -2211,7 +2516,20 @@ export function App() {
             <TiendaSheet
               game={game}
               lang={lang}
-              onBuy={(id) => update((s) => buyItem(s, id), { sfx: "buy" })}
+              burnBusy={burnBusy}
+              walletAddress={currentUserId}
+              onBuy={(id, qty) => {
+                // Comprar hasta 5 ítems quema el oro de una vez
+                // en una sola transacción (v0.186); la ventana
+                // emergente de la tienda ya confirmó cantidad,
+                // coste exacto y saldo resultante.
+                const item = SHOP.find((i) => i.id === id);
+                return spendWithBurn(
+                  "item", item ? shopPriceTotal(game, item, qty) : 0,
+                  (s, paid) => buyItem(s, id, paid, qty),
+                  { sfx: "buy", skipConfirm: true },
+                );
+              }}
               onUse={(id) => update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" })}
             />
           )}
@@ -2231,6 +2549,7 @@ export function App() {
               onPurchases={applyGoldPurchases}
               onRefreshHistory={() => void refreshGoldHistory()}
               economy={goldEconomy}
+              onRequestTxConfirm={requestTxConfirm}
               onSold={(amount, economy) => {
                 if (economy) setGoldEconomy(economy);
                 update((state) => {
@@ -2254,6 +2573,9 @@ export function App() {
                       0, (state.goldPendingBurnUpgrade ?? 0) - amount,
                     );
                   }
+                  state.ggoldBalance = Math.max(
+                    0, (state.ggoldBalance ?? 0) - amount,
+                  );
                 });
               }}
             />
@@ -2275,7 +2597,11 @@ export function App() {
                 update((s) => claimMission(s, period, id, Date.now()), { sfx: "objective" })
               }
               onRerollMissions={(period) =>
-                update((s) => rerollMissions(s, period, Date.now()), { sfx: "objective" })
+                void spendWithBurn(
+                  "item", REROLL_MISSIONS_GOLD_COST[period],
+                  (s, paid) => rerollMissions(s, period, Date.now(), paid),
+                  { sfx: "objective", confirmTitle: t(lang, "txRerollMissionsTitle") },
+                )
               }
             />
           )}
@@ -2686,11 +3012,12 @@ function fundicionMissingText(lang: Lang, orc: Orc): string {
 }
 
 function BuildSheet({
-  game, lang, cell, onBuild,
+  game, lang, cell, burnBusy, onBuild,
 }: {
   game: GameState;
   lang: Lang;
   cell: number;
+  burnBusy: boolean;
   onBuild: (type: RoomType) => void;
 }) {
   void cell;
@@ -2751,12 +3078,15 @@ function BuildSheet({
                         days: fundicionSimulation()[0]!.daysToRecoverPurchaseBase.toFixed(1),
                       })}
                     </p>
+                    <p className="text-lg leading-5 text-[#ffcd75]">
+                      {t(lang, "burnOnBuyHint")}
+                    </p>
                   </>
                 )}
               </div>
               <button
                 type="button"
-                disabled={!afford || locked || fundicionLocked || fundicionBuilt}
+                disabled={!afford || locked || fundicionLocked || fundicionBuilt || (burnBusy && goldCost > 0)}
                 onClick={() => onBuild(type)}
                 aria-label={fundicionLocked
                   ? t(lang, "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL })
@@ -2950,13 +3280,14 @@ function OrcRow({
 }
 
 function RoomSheet({
-  game, lang, cell, frame, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
+  game, lang, cell, frame, burnBusy, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
   onAcceptCandidate, onRejectCandidate, onRerollCandidates,
 }: {
   game: GameState;
   lang: Lang;
   cell: number;
   frame: number;
+  burnBusy: boolean;
   onUpgrade: () => void;
   onRebuild: () => void;
   onRepair: () => void;
@@ -3344,7 +3675,7 @@ function RoomSheet({
 
       <button
         type="button"
-        disabled={maxed || room.ruined || game.resources.hierro < cost || game.resources.oro < upgradeGold}
+        disabled={maxed || room.ruined || burnBusy || game.resources.hierro < cost || game.resources.oro < upgradeGold}
         onClick={onUpgrade}
         aria-label={maxed ? t(lang, "maxLevelAria") : t(lang, "upgradeAria", { room: roomName(lang, room.type), level: room.level + 1, cost })}
         className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-3 bg-[#3b5dc9] py-3 text-[10px] text-white"
@@ -3356,6 +3687,11 @@ function RoomSheet({
       {!maxed && def.prod && (
         <p className="mt-1.5 text-center text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "prodUpgrade")}
+        </p>
+      )}
+      {!maxed && upgradeGold > 0 && (
+        <p className="mt-1.5 text-center text-lg leading-5 text-[#ffcd75]">
+          {t(lang, "burnOnBuyHint")}
         </p>
       )}
 
@@ -4481,17 +4817,21 @@ function fmtEthWei(wei: bigint): string {
 // Panel de economía V5 (v0.184, desplegado y activo): datos
 // REALES de la cadena (precio spot, supply con cap, quemado,
 // liquidez, reservas de precio, cobertura real, GGOLD del
-// jugador), quema forzada pendiente firmable, venta/redención
-// al pool, reclamo de migración registrada en cadena, cola de
-// mint de Fundición y migración 1:1. Sin simulador desde
-// la v0.185 (orden del usuario): solo datos reales de cadena.
+// jugador), venta/redención al pool, reclamo de migración
+// registrada en cadena, cola de mint de Fundición y migración
+// 1:1. Sin simulador desde la v0.185 (orden del usuario): solo
+// datos reales de cadena. Desde la v0.186 comprar quema el
+// oro de una vez; aquí solo queda el botón para quemar una
+// vez la pendiente anterior (y gastos automáticos neteados).
 function EconomyPrototypePanel({
   game, lang, walletAddress, economy, onBurned, onSold,
+  onRequestTxConfirm,
 }: {
   game: GameState;
   lang: Lang;
   walletAddress: string;
   economy: GoldEconomyServerState | null;
+  onRequestTxConfirm: RequestTxConfirm;
   onBurned: (
     kind: "item" | "upgrade",
     amount: number,
@@ -4570,6 +4910,38 @@ function EconomyPrototypePanel({
       setBurnMsg(t(lang, "econBurnNoGgold"));
       return;
     }
+    // Ventana emergente centrada (v0.186) antes de firmar.
+    const ok = await onRequestTxConfirm({
+      title: t(lang, "txBurnOldTitle"),
+      confirmColor: "#e04a5a",
+      lines: [
+        {
+          label: t(lang, "txWhatSign"),
+          value: t(lang, "txBurnSignLine", {
+            fn: kind === "item" ? "burnForItem" : "burnForUpgrade",
+            n: fmtGold(amount),
+          }),
+        },
+        {
+          label: t(lang, "txCost"),
+          value: `${fmtGold(amount)} ${t(lang, "txGoldUnit")}`,
+          color: "#ffcd75",
+        },
+        {
+          label: t(lang, "txGgoldAfter"),
+          value: `${fmtGold((chain?.playerGgold ?? 0) - amount)} GGOLD`,
+        },
+        {
+          label: t(lang, "txPendingAfter"),
+          value: `${fmtGold(pending - amount)} ${t(lang, "txGoldUnit")}`,
+        },
+        {
+          label: t(lang, "txBalanceAfter"),
+          value: `${fmtGold(game.resources.oro)} ${t(lang, "txGoldUnit")}`,
+        },
+      ],
+    });
+    if (!ok) return;
     setBurnBusy(kind);
     setBurnMsg(null);
     try {
@@ -4614,6 +4986,45 @@ function EconomyPrototypePanel({
       setBurnMsg(t(lang, "econSellNoGgold"));
       return;
     }
+    // Ventana emergente centrada (v0.186) con cotización
+    // exacta fresca antes de firmar la venta.
+    let quoteEth = sellQuoteEth;
+    try {
+      quoteEth = await quoteSellGold(amount);
+    } catch {
+      quoteEth = sellQuoteEth;
+    }
+    const ok = await onRequestTxConfirm({
+      title: t(lang, "txSellTitle", { n: fmtGold(amount) }),
+      confirmColor: "#f2b83b",
+      lines: [
+        {
+          label: t(lang, "txWhatSign"),
+          value: t(lang, "txSellSignLine", { n: fmtGold(amount) }),
+        },
+        {
+          label: t(lang, "txCost"),
+          value: `${fmtGold(amount)} ${t(lang, "txGoldUnit")}`,
+          color: "#ffcd75",
+        },
+        ...(quoteEth !== null
+          ? [{
+              label: t(lang, "txReceive"),
+              value: `${fmtEthAmount(quoteEth, lang)} ETH`,
+              color: "#a7f070",
+            }]
+          : []),
+        {
+          label: t(lang, "txBalanceAfter"),
+          value: `${fmtGold(Math.max(0, game.resources.oro - amount))} ${t(lang, "txGoldUnit")}`,
+        },
+        {
+          label: t(lang, "txGgoldAfter"),
+          value: `${fmtGold((chain?.playerGgold ?? 0) - amount)} GGOLD`,
+        },
+      ],
+    });
+    if (!ok) return;
     setSellBusy(true);
     setBurnMsg(null);
     try {
@@ -4644,6 +5055,31 @@ function EconomyPrototypePanel({
     : 0;
   const onClaimMigration = async () => {
     if (!walletAddress || claimBusy || migrationClaimable <= 0.000001) return;
+    const ok = await onRequestTxConfirm({
+      title: t(lang, "txClaimTitle"),
+      lines: [
+        {
+          label: t(lang, "txWhatSign"),
+          value: t(lang, "txClaimSignLine", {
+            n: fmtGold(migrationClaimable),
+          }),
+        },
+        {
+          label: t(lang, "txReceive"),
+          value: `${fmtGold(migrationClaimable)} GGOLD`,
+          color: "#a7f070",
+        },
+        {
+          label: t(lang, "txGgoldAfter"),
+          value: `${fmtGold((chain?.playerGgold ?? 0) + migrationClaimable)} GGOLD`,
+        },
+        {
+          label: t(lang, "txBalanceAfter"),
+          value: `${fmtGold(game.resources.oro)} ${t(lang, "txGoldUnit")}`,
+        },
+      ],
+    });
+    if (!ok) return;
     setClaimBusy(true);
     setBurnMsg(null);
     try {
@@ -4921,6 +5357,7 @@ function GoldShopSheet({
   onConnectWallet, onSwitchChain,
   purchases, serverOffsetMs, historyError, historyBusy,
   onPurchases, onRefreshHistory, economy, onBurned, onSold,
+  onRequestTxConfirm,
 }: {
   game: GameState;
   lang: Lang;
@@ -4946,6 +5383,7 @@ function GoldShopSheet({
     amount: number,
     economy: GoldEconomyServerState | null,
   ) => void;
+  onRequestTxConfirm: RequestTxConfirm;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
   // Paquetes y cotización exacta del V5 desplegado (v0.184):
@@ -5020,9 +5458,9 @@ function GoldShopSheet({
     onRefreshHistory();
   };
 
-  const onConfirm = async () => {
-    if (!selected || !walletAddress || busy) return;
-    let pkg = selected;
+  const onConfirm = async (pkgArg?: GoldPackage) => {
+    if (!(pkgArg ?? selected) || !walletAddress || busy) return;
+    let pkg = pkgArg ?? selected!;
     // Cotización exacta fresca antes de firmar (v0.173): si el
     // precio flotante se movió, se muestra la nueva y se pide
     // confirmar otra vez; nunca se cobra un precio no visto.
@@ -5127,6 +5565,62 @@ function GoldShopSheet({
     }
   };
 
+  // Confirmación de compra de paquete en ventana emergente
+  // centrada (v0.186): qué se firma, coste exacto en ETH,
+  // reparto y saldos resultantes, sin subir ni hacer scroll.
+  const onPackageClick = async (pkg: GoldPackage) => {
+    if (busy) return;
+    setSelected(pkg);
+    setPhase("preview");
+    setError(null);
+    setErrorHash(null);
+    const ethAfter = balances
+      ? balances.ethWei - ethAmountWei(pkg) : null;
+    const ok = await onRequestTxConfirm({
+      title: t(lang, "txPackageTitle", { gold: pkg.gold }),
+      confirmLabel: t(lang, "buyGoldConfirm"),
+      lines: [
+        {
+          label: t(lang, "txWhatSign"),
+          value: t(lang, "txPackageSignLine"),
+        },
+        {
+          label: t(lang, "txReceive"),
+          value: `${fmt(pkg.gold, lang)} ${t(lang, "txGoldUnit")} (GGOLD)`,
+          color: "#a7f070",
+        },
+        {
+          label: t(lang, "txCost"),
+          value: `${fmtEthAmount(pkg.eth, lang)} ETH + gas`,
+          color: "#ffcd75",
+        },
+        ...(pkg.liquidityWei
+          ? [{
+              label: t(lang, "econSplit"),
+              value: t(lang, "buyGoldSplitLine", {
+                liq: fmtEthAmount(Number(BigInt(pkg.liquidityWei)) / 1e18, lang),
+                tre: fmtEthAmount(Number(BigInt(pkg.treasuryWei ?? "0")) / 1e18, lang),
+                fou: fmtEthAmount(Number(BigInt(pkg.founderWei ?? "0")) / 1e18, lang),
+                price: fmtEthAmount(Number(BigInt(pkg.spotAfterWei ?? "0")) / 1e18, lang),
+              }),
+            }]
+          : []),
+        {
+          label: t(lang, "txBalanceAfter"),
+          value: `${fmtGoldAmount(game.resources.oro + pkg.gold, lang)} ${t(lang, "txGoldUnit")}`,
+        },
+        ...(ethAfter !== null && ethAfter >= 0n
+          ? [{
+              label: t(lang, "txEthAfter"),
+              value: `${fmtEthWei(ethAfter)} ETH`,
+            }]
+          : []),
+      ],
+    });
+    if (ok) void onConfirm(pkg);
+    else setPhase("idle");
+  };
+
   // ETH por oro con 4 decimales: con descuento sale 0,0045
   // (110) y 0,0042 (240), no el 0,005 base redondeado.
   const perGold = (pkg: GoldPackage) => {
@@ -5226,12 +5720,7 @@ function GoldShopSheet({
             <button
               type="button"
               disabled={!walletAddress || wrongChain || busy || packagesLoading || packagesError}
-              onClick={() => {
-                setSelected(pkg);
-                setPhase("preview");
-                setError(null);
-                setErrorHash(null);
-              }}
+              onClick={() => void onPackageClick(pkg)}
               aria-label={t(lang, "buyGoldPackageAria", {
                 gold: pkg.gold,
                 eth: fmtEthAmount(pkg.eth, lang),
@@ -5261,72 +5750,16 @@ function GoldShopSheet({
         })}
       </ul>
 
-      {selected && phase !== "done" && (
-        <div
-          className="px-frame mt-3 bg-[#2c2360] px-3 py-3 text-center"
-          style={{ ["--frame" as string]: "#ffcd75" }}
-          role="alertdialog"
-          aria-label={t(lang, "buyGoldPreviewTitle")}
-        >
-          <p className="font-pixel text-[10px] leading-5 text-white">
-            {pxText(t(lang, "buyGoldPreviewTitle"))}
-          </p>
-          <p className="mt-1 text-xl leading-6 text-[#e6defc]">
-            {t(lang, "buyGoldPreviewBody", {
-              gold: selected.gold,
-              eth: fmtEthAmount(selected.eth, lang),
-              network: cfg.networkName,
-              from: shortAddress(walletAddress),
-              contract: shortAddress(cfg.v5EconomyAddress),
-            })}
-          </p>
-          {selected.liquidityWei && (
-            <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-              {t(lang, "buyGoldSplitLine", {
-                liq: fmtEthAmount(Number(BigInt(selected.liquidityWei)) / 1e18, lang),
-                tre: fmtEthAmount(Number(BigInt(selected.treasuryWei ?? "0")) / 1e18, lang),
-                fou: fmtEthAmount(Number(BigInt(selected.founderWei ?? "0")) / 1e18, lang),
-                price: fmtEthAmount(Number(BigInt(selected.spotAfterWei ?? "0")) / 1e18, lang),
-              })}
-            </p>
-          )}
-          {busy ? (
-            <p className="font-pixel px-blink mt-3 text-[10px] leading-5 text-[#5ce1ff]" role="status">
-              {pxText(t(lang,
-                phase === "signing"
-                  ? "buyGoldSigning"
-                  : phase === "confirming"
-                    ? "buyGoldConfirming"
-                    : "buyGoldVerifying",
-              ))}
-            </p>
-          ) : (
-            <div className="mt-3 flex gap-2">
-              <button
-                type="button"
-                onClick={() => void onConfirm()}
-                aria-label={t(lang, "buyGoldConfirmAria", {
-                  gold: selected.gold,
-                  eth: fmtEthAmount(selected.eth, lang),
-                  network: cfg.networkName,
-                })}
-                className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
-              >
-                {pxText(t(lang, "buyGoldConfirm"))}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelected(null);
-                  setPhase("idle");
-                }}
-                className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[10px] text-white"
-              >
-                {t(lang, "cancel")}
-              </button>
-            </div>
-          )}
-        </div>
+      {busy && (
+        <p className="font-pixel px-blink mt-3 text-center text-[10px] leading-5 text-[#5ce1ff]" role="status">
+          {pxText(t(lang,
+            phase === "signing"
+              ? "buyGoldSigning"
+              : phase === "confirming"
+                ? "buyGoldConfirming"
+                : "buyGoldVerifying",
+          ))}
+        </p>
       )}
 
       {phase === "done" && (
@@ -5362,7 +5795,7 @@ function GoldShopSheet({
                   setError(null);
                   setErrorHash(null);
                   setCanRetryBuy(false);
-                  setPhase("preview");
+                  void onPackageClick(selected);
                 }}
                 className="px-btn font-pixel bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]"
               >
@@ -5397,6 +5830,7 @@ function GoldShopSheet({
         economy={economy}
         onBurned={onBurned}
         onSold={onSold}
+        onRequestTxConfirm={onRequestTxConfirm}
       />
 
       <h4 className="font-pixel mt-4 text-[9px] leading-4 text-[#cdbcf5]">
@@ -5464,16 +5898,31 @@ function GoldShopSheet({
 }
 
 function TiendaSheet({
-  game, lang, onBuy, onUse,
+  game, lang, burnBusy, walletAddress, onBuy, onUse,
 }: {
   game: GameState;
   lang: Lang;
-  onBuy: (id: string) => void;
+  burnBusy: boolean;
+  walletAddress: string;
+  onBuy: (id: string, qty: number) => Promise<boolean>;
   onUse: (id: string) => void;
 }) {
   const [category, setCategory] = useState<ShopCategory | "todo">("todo");
   const [query, setQuery] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // Cantidad 1-5 por transacción (v0.186) y GGOLD real para
+  // mostrar la quema exacta en la ventana emergente.
+  const [qty, setQty] = useState(1);
+  const [ggold, setGgold] = useState<number | null>(null);
+  useEffect(() => {
+    if (!confirmId || !walletAddress) return;
+    let alive = true;
+    setGgold(null);
+    fetchGgoldBalance(walletAddress)
+      .then((value) => { if (alive) setGgold(value); })
+      .catch(() => { if (alive) setGgold(null); });
+    return () => { alive = false; };
+  }, [confirmId, walletAddress]);
   const gold = Math.floor(game.resources.oro);
   const q = query.trim().toLowerCase();
   const items = SHOP.filter((item) =>
@@ -5482,7 +5931,13 @@ function TiendaSheet({
       shopDesc(lang, item.id).toLowerCase().includes(q)),
   );
   const confirmItem = confirmId ? SHOP.find((i) => i.id === confirmId) : undefined;
-  const confirmPrice = confirmItem ? shopPrice(game, confirmItem) : 0;
+  const confirmPrice = confirmItem ? shopPriceTotal(game, confirmItem, qty) : 0;
+  const confirmOwned = confirmItem?.kind === "mejora"
+    ? (game.upgrades?.[confirmItem.id] ?? 0) : 0;
+  const confirmMaxed = confirmItem?.kind === "mejora" &&
+    confirmOwned + qty > (confirmItem.maxStacks ?? 1);
+  const confirmOnChain = ggold === null
+    ? null : Math.min(confirmPrice, Math.max(0, ggold));
   return (
     <div>
       <p className="mb-3 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
@@ -5518,44 +5973,147 @@ function TiendaSheet({
       </div>
       {confirmItem && (
         <div
-          className="px-frame mb-3 bg-[#2c2360] px-3 py-3 text-center"
-          style={{ ["--frame" as string]: "#ffcd75" }}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#0b0820]/75 px-3 py-3"
           role="alertdialog"
-          aria-label={t(lang, "shopConfirmQ", { item: shopName(lang, confirmItem.id).toUpperCase() })}
+          aria-modal="true"
+          aria-label={t(lang, "txBuyItemTitle", { item: shopName(lang, confirmItem.id) })}
         >
-          <p className="font-pixel text-[10px] leading-5 text-white">
-            {pxText(t(lang, "shopConfirmQ", { item: shopName(lang, confirmItem.id).toUpperCase() }))}
-          </p>
-          <p className="mt-1 text-xl leading-6 text-[#cdbcf5]">
-            {shopDesc(lang, confirmItem.id)}
-          </p>
-          <p className="mt-1 flex items-center justify-center gap-2 text-xl leading-6 text-[#ffcd75]">
-            <PxIcon name="oro" size={18} />
-            {t(lang, "shopConfirmBody", {
-              price: fmt(confirmPrice, lang),
-              gold: fmt(gold, lang),
-              after: fmt(gold - confirmPrice, lang),
-            })}
-          </p>
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onBuy(confirmItem.id);
-                setConfirmId(null);
-              }}
-              aria-label={t(lang, "buyAria", { item: shopName(lang, confirmItem.id), price: confirmPrice })}
-              className="px-btn font-pixel flex-1 bg-[#38b764] py-3 text-[10px] text-[#100c26]"
-            >
-              {pxText(t(lang, "shopConfirmYes"))}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmId(null)}
-              className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[10px] text-white"
-            >
-              {t(lang, "cancel")}
-            </button>
+          <div
+            className="px-frame px-rise flex max-h-[94dvh] w-full max-w-md flex-col bg-[#1e1845] px-4 py-4"
+            style={{ ["--frame" as string]: "#ffcd75" }}
+          >
+            <h2 className="font-pixel shrink-0 text-center text-[11px] leading-5 text-white">
+              {pxText(t(lang, "txBuyItemTitle", {
+                item: shopName(lang, confirmItem.id).toUpperCase(),
+              }))}
+            </h2>
+            <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+              <p className="flex items-center justify-center gap-2 text-xl leading-6 text-[#cdbcf5]">
+                <PxIcon name={confirmItem.icon} size={26} />
+                {shopDesc(lang, confirmItem.id)}
+              </p>
+              <p className="mt-3 text-center text-lg leading-5 text-[#cdbcf5]">
+                {t(lang, "shopQty")}
+              </p>
+              <div
+                className="mt-1.5 flex justify-center gap-1.5"
+                role="group"
+                aria-label={t(lang, "shopQty")}
+              >
+                {Array.from({ length: MAX_BUY_QTY }, (_, i) => i + 1).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    disabled={burnBusy}
+                    onClick={() => setQty(n)}
+                    aria-label={t(lang, "shopQtyAria", { n })}
+                    aria-pressed={qty === n}
+                    className="px-btn font-pixel px-3.5 py-2.5 text-[11px] text-white"
+                    style={{
+                      backgroundColor: qty === n ? "#38b764" : "#3b2d7a",
+                      color: qty === n ? "#100c26" : "#ffffff",
+                      outline: qty === n ? "3px solid #ffcd75" : undefined,
+                      outlineOffset: -3,
+                    }}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <dl className="mt-3 space-y-1.5">
+                <div className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1">
+                  <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
+                    {t(lang, "txWhatSign")}
+                  </dt>
+                  <dd className="text-right text-xl leading-6 text-white">
+                    {confirmOnChain === null
+                      ? t(lang, "shopConfirmBurn", { price: fmt(confirmPrice, lang) })
+                      : confirmOnChain > 0.000001
+                        ? t(lang, "txBurnSignLine", {
+                            fn: "burnForItem",
+                            n: fmtGoldAmount(confirmOnChain, lang),
+                          })
+                        : t(lang, "txNoSignLine")}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1">
+                  <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
+                    {t(lang, "txCost")}
+                  </dt>
+                  <dd className="text-right text-xl leading-6 text-[#ffcd75]">
+                    {fmt(confirmPrice, lang)} {t(lang, "txGoldUnit")}
+                    {qty > 1 ? ` (${qty} x ${shopName(lang, confirmItem.id)})` : ""}
+                  </dd>
+                </div>
+                {confirmOnChain !== null &&
+                  confirmPrice - confirmOnChain > 0.000001 && (
+                  <div className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1">
+                    <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
+                      {t(lang, "txNettedLine")}
+                    </dt>
+                    <dd className="text-right text-xl leading-6 text-white">
+                      {fmtGoldAmount(confirmPrice - confirmOnChain, lang)}{" "}
+                      {t(lang, "txGoldUnit")}
+                    </dd>
+                  </div>
+                )}
+                <div className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1">
+                  <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
+                    {t(lang, "txBalanceAfter")}
+                  </dt>
+                  <dd className="text-right text-xl leading-6 text-white">
+                    {fmtGoldAmount(game.resources.oro - confirmPrice, lang)}{" "}
+                    {t(lang, "txGoldUnit")}
+                  </dd>
+                </div>
+                {ggold !== null && confirmOnChain !== null && (
+                  <div className="flex items-baseline justify-between gap-3 border-b border-[#4a5fc9]/40 pb-1">
+                    <dt className="shrink-0 text-lg leading-5 text-[#cdbcf5]">
+                      {t(lang, "txGgoldAfter")}
+                    </dt>
+                    <dd className="text-right text-xl leading-6 text-white">
+                      {fmtGoldAmount(ggold - confirmOnChain, lang)} GGOLD
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {confirmMaxed && (
+                <p className="mt-2 text-center text-lg leading-5 text-[#ff6b7a]" role="alert">
+                  {t(lang, "shopInstalled", {
+                    n: confirmOwned, max: confirmItem.maxStacks ?? 1,
+                  })}
+                </p>
+              )}
+            </div>
+            <div className="mt-4 flex shrink-0 gap-2">
+              <button
+                type="button"
+                disabled={
+                  burnBusy || confirmMaxed ||
+                  game.resources.oro < confirmPrice
+                }
+                onClick={() => {
+                  void onBuy(confirmItem.id, qty).then((ok) => {
+                    if (ok) setConfirmId(null);
+                  });
+                }}
+                aria-label={t(lang, "buyAria", {
+                  item: shopName(lang, confirmItem.id), price: confirmPrice,
+                })}
+                className="px-btn font-pixel flex-1 bg-[#e04a5a] py-3 text-[10px] text-[#100c26]"
+              >
+                {pxText(t(lang, "txConfirmBtn"))}
+              </button>
+              <button
+                type="button"
+                disabled={burnBusy}
+                onClick={() => setConfirmId(null)}
+                aria-label={t(lang, "cancel")}
+                className="px-btn font-pixel flex-1 bg-[#4a5fc9] py-3 text-[10px] text-white"
+              >
+                {t(lang, "cancel")}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -5600,8 +6158,8 @@ function TiendaSheet({
               <div className="flex shrink-0 flex-col gap-1.5">
                 <button
                   type="button"
-                  disabled={!afford || maxed}
-                  onClick={() => setConfirmId(item.id)}
+                  disabled={!afford || maxed || burnBusy}
+                  onClick={() => { setQty(1); setConfirmId(item.id); }}
                   aria-label={t(lang, "buyAria", { item: shopName(lang, item.id), price })}
                   className="px-btn font-pixel bg-[#38b764] px-2.5 py-2.5 text-[8px] leading-4 text-[#100c26]"
                 >
@@ -5918,6 +6476,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "23:01",
+    title: { es: "v0.186 — Comprar quema el oro al instante", en: "v0.186 — Buying burns gold instantly" },
+    body: {
+      es: "Comprar quema el oro en la misma compra y se confirma en ventana emergente: hasta 5 ítems por transacción con una sola quema, entrega solo al confirmarse en cadena.",
+      en: "Buying burns gold in the same purchase, confirmed in a pop-up window: up to 5 items per transaction with a single burn, delivered only once it confirms on-chain.",
+    },
+  },
   {
     date: "2026-12-21", time: "18:28",
     title: { es: "v0.185 — Compra de oro con el contrato V5", en: "v0.185 — Gold buying on the V5 contract" },

@@ -1796,6 +1796,14 @@ async function handleActionInner(userId, body) {
     // Quema firmada por el jugador o mint del operador ya
     // confirmado en cadena: se verifica el evento y se
     // descuenta la cola. Idempotente por hash.
+    // v0.186: con immediate=true la quema pagó una compra en
+    // el mismo acto (comprar quema de una vez): se registra
+    // como quemada SIN descontar la cola pendiente anterior,
+    // que sigue debiéndose hasta quemarla con su botón.
+    // Descontarla aquí dejaría ese importe sin quemar nunca
+    // (doble gasto). Marcar immediate una quema de cola solo
+    // perjudica a quien lo hace: su cola sigue viva.
+    const immediate = body.immediate === true;
     const txHash = lower(body.txHash);
     if (!isHash(txHash)) throw new Error("bad_tx_hash");
     const { db: before } = await blobRead();
@@ -1871,19 +1879,26 @@ async function handleActionInner(userId, body) {
           },
         };
       }
-      db.economyTxs[txHash] = { userId, kind, amount, at: now };
+      db.economyTxs[txHash] = {
+        userId, kind, amount, at: now,
+        ...(immediate ? { immediate: true } : {}),
+      };
       const ledger = db.balances[userId];
       if (ledger) {
         const eco = ensureEconomy(ledger);
         if (kind === "burnItem") {
-          eco.pendingBurnItem = round2(
-            Math.max(0, (eco.pendingBurnItem || 0) - amount),
-          );
+          if (!immediate) {
+            eco.pendingBurnItem = round2(
+              Math.max(0, (eco.pendingBurnItem || 0) - amount),
+            );
+          }
           eco.burnedOnChain = round2((eco.burnedOnChain || 0) + amount);
         } else if (kind === "burnUpgrade") {
-          eco.pendingBurnUpgrade = round2(
-            Math.max(0, (eco.pendingBurnUpgrade || 0) - amount),
-          );
+          if (!immediate) {
+            eco.pendingBurnUpgrade = round2(
+              Math.max(0, (eco.pendingBurnUpgrade || 0) - amount),
+            );
+          }
           eco.burnedOnChain = round2((eco.burnedOnChain || 0) + amount);
         } else if (kind === "sellGold") {
           // Venta/redención V5: el GGOLD quemado sale del saldo

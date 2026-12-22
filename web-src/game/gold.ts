@@ -27,13 +27,19 @@
 // evento PackagePurchased exacto y remitente = wallet
 // autenticada por la firma de sesión. Idempotente por hash.
 //
-// Gastar en ítems/mejoras acumula quema pendiente en la partida
-// y el panel la quema en cadena firmando approve +
-// burnForItem/burnForUpgrade hasta el saldo GGOLD V5. La
-// Fundición acumula mint pendiente que el servidor acepta con
-// el tope diario y el operador mintea acotado en cadena; el
-// derecho de migración registrado en cadena se reclama con
-// claimMigration, nunca por encima del derecho.
+// Gastar en ítems/mejoras quema el oro DE UNA VEZ en la misma
+// compra (v0.186, orden del usuario): al confirmar se firma
+// approve (si falta allowance) + burnForItem/burnForUpgrade
+// hasta el GGOLD V5 de la wallet y el ítem/mejora solo se
+// entrega si la quema se confirma en cadena; si el usuario
+// rechaza o la tx falla no se cobra ni se entrega nada. El
+// resto cubierto por derecho sin mintear netea contra ese
+// derecho al sincronizar, sin cola nueva. La quema pendiente
+// anterior a la v0.186 se quema una vez con el botón del
+// panel. La Fundición acumula mint pendiente que el servidor
+// acepta con el tope diario y el operador mintea acotado en
+// cadena; el derecho de migración registrado en cadena se
+// reclama con claimMigration, nunca por encima del derecho.
 
 import {
   confirmLegacyMigration, getWalletToken, legacyClaim,
@@ -453,6 +459,19 @@ export async function fetchEconomyChainState(
   };
 }
 
+/** GGOLD V5 real en la wallet (una sola lectura): para
+ *  mostrar la quema exacta en la ventana de confirmación
+ *  antes de firmar la compra (v0.186). */
+export async function fetchGgoldBalance(
+  walletAddress: string,
+): Promise<number> {
+  const wei = await ethCallWord(
+    GOLD_PURCHASE_CONFIG.v5TokenAddress,
+    GGOLD_SELECTORS.balanceOf + addressArg(walletAddress),
+  );
+  return weiToGold(wei);
+}
+
 /** Cotización exacta de venta del V5 (quoteSell): ETH que
  *  pagaría el pool ahora por quemar `goldAmount` (comisión
  *  1% incluida). El pago real exige ETH real en el contrato. */
@@ -529,10 +548,11 @@ export async function claimMigrationOnChain(
   return signEconomyTx(activeGoldContract(), claimMigrationCalldata(amountWei));
 }
 
-/** Quema en cadena la quema pendiente (v0.184, V5): approve
- *  exacto si falta allowance y burnForItem/burnForUpgrade.
- *  Devuelve el hash de la quema; el llamador espera el recibo
- *  y lo registra en el servidor (verifyEconomyTx). */
+/** Quema en cadena (v0.184 V5; v0.186 también de una vez al
+ *  comprar): approve exacto si falta allowance y
+ *  burnForItem/burnForUpgrade. Devuelve el hash de la quema;
+ *  el llamador espera el recibo y lo registra en el servidor
+ *  (verifyEconomyTx). */
 export async function burnGoldOnChain(
   kind: "item" | "upgrade",
   goldAmount: number,
@@ -705,12 +725,63 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
 
 /** Registra en el servidor una quema (o mint del operador) ya
  *  confirmada en cadena: verifica el evento y descuenta la
- *  cola pendiente. Idempotente por hash. */
+ *  cola pendiente. Idempotente por hash. Con `immediate`
+ *  (v0.186) la quema pagó una compra en el mismo acto: el
+ *  servidor la registra como quemada SIN descontarla de la
+ *  cola pendiente anterior (esa sigue debiéndose hasta
+ *  quemarla con su botón; descontarla aquí sería doble
+ *  gasto del importe de la compra). */
 export async function verifyEconomyTx(
   txHash: string,
+  opts?: { immediate?: boolean },
 ): Promise<GoldEconomyServerState | null> {
-  const data = await callGoldApi("verifyEconomyTx", { txHash });
+  const data = await callGoldApi("verifyEconomyTx", {
+    txHash,
+    ...(opts?.immediate ? { immediate: true } : {}),
+  });
   return parseEconomy(data.economy);
+}
+
+// Quema inmediata confirmada en cadena cuyo registro en el
+// servidor falló (red): se guarda el hash para reintentarlo
+// al volver. El saldo ya es coherente sin el registro (la
+// sincronización recorta por el GGOLD real), pero registrarla
+// deja el quemado total del servidor exacto e idempotente.
+const BURN_VERIFY_KEY = "ghorzun-burn-verify-v1";
+
+export function savePendingBurnVerify(txHash: string) {
+  try {
+    const list = loadPendingBurnVerifies();
+    if (!list.includes(txHash))
+      window.localStorage.setItem(
+        BURN_VERIFY_KEY, JSON.stringify([...list, txHash].slice(-20)),
+      );
+  } catch {
+    // Sin almacenamiento: el saldo sigue coherente por sync.
+  }
+}
+
+export function loadPendingBurnVerifies(): string[] {
+  try {
+    const raw = window.localStorage.getItem(BURN_VERIFY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(parsed)
+      ? parsed.filter((h): h is string => typeof h === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function clearPendingBurnVerify(txHash: string) {
+  try {
+    const list = loadPendingBurnVerifies().filter((h) => h !== txHash);
+    if (list.length)
+      window.localStorage.setItem(BURN_VERIFY_KEY, JSON.stringify(list));
+    else window.localStorage.removeItem(BURN_VERIFY_KEY);
+  } catch {
+    // Nada que limpiar.
+  }
 }
 
 /** Pide al servidor verificar el pago y acreditar el paquete.

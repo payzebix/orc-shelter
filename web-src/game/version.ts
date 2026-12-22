@@ -161,7 +161,26 @@
 // públicos, botón REINTENTAR, simulador fuera de la tienda y
 // texto REPARTO 60/30/10 sin duplicar) es normal:
 // +0,001 => 0.185.
-export const GAME_VERSION = "0.185";
+// La ronda de quemar de una vez al comprar (2026-12-21, orden
+// del usuario: «comprar el ítems debería de quemar de una vez
+// el oro»): comprar un ítem en la tienda, construir/mejorar
+// una sala con oro y los servicios premium firman la quema
+// (approve si falta allowance + burnForItem/burnForUpgrade)
+// en la misma compra y solo entregan si la quema se confirma
+// en cadena; si el usuario rechaza o la tx falla no se cobra
+// ni se entrega nada. Sin cola de quema pendiente nueva: el
+// resto cubierto por derecho sin mintear netea contra ese
+// derecho al sincronizar, la pendiente anterior se quema una
+// vez con el botón del panel (el servidor registra la quema
+// inmediata sin descontar esa cola) y el saldo jugable queda
+// coherente con el GGOLD en wallet; la confirmación de cada
+// transacción —ítems/mejoras con quema, paquetes, venta y
+// quema pendiente antigua— sale en ventana emergente centrada
+// con qué se firma, coste exacto y saldo resultante, sin
+// subir ni hacer scroll, y la tienda permite comprar hasta
+// 5 ítems por transacción con una sola quema por el total)
+// es normal: +0,001 => 0.186.
+export const GAME_VERSION = "0.186";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
