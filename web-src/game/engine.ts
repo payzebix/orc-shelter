@@ -1273,7 +1273,7 @@ export function burnGateBlocked(s: GameState): boolean {
   return pendingBurnTotal(s) > 0.01 && (s.ggoldBalance ?? 0) > 0.01;
 }
 export const BURN_GATE_MSG =
-  "Quema primero el oro pendiente en el panel de economía (tienda) para seguir gastando oro.";
+  "Quema primero el oro pendiente en el Banco (RETIRAR) para seguir gastando oro.";
 
 function makeOrc(
   id: number,

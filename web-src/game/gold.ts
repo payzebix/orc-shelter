@@ -883,3 +883,149 @@ export async function syncGoldBalance(args: {
     nextResetAt: Number(data.nextResetAt) || nextUtcResetMs(serverNow),
   };
 }
+
+// ------------------------------------------------------------ Banco
+// Historial del Banco (v0.196): transacciones reales del
+// contrato V5 leídas de la cadena (eth_getLogs por tramos,
+// el RPC público limita el rango): compras de paquetes,
+// gastos (quema por ítems/mejoras/mantenimiento/robo) y
+// retiros (venta al pool). Las compras antiguas anteriores
+// al V5 vienen del historial del servidor y se fusionan en
+// la UI deduplicando por hash.
+
+export type BankTxKind =
+  | "compra" | "gasto_item" | "gasto_mejora" | "gasto_otro" | "retiro";
+
+export interface BankTransaction {
+  kind: BankTxKind;
+  /** Oro de la transacción (decimal). */
+  gold: number;
+  /** ETH pagado (compra) o recibido (retiro); null en gastos. */
+  eth: number | null;
+  txHash: string;
+  /** Instante del bloque (ms); 0 si el RPC no lo dio. */
+  at: number;
+  blockNumber: number;
+  logIndex: number;
+}
+
+const BANK_TOPICS: Record<string, BankTxKind> = {
+  // PackagePurchased(address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,address,uint256)
+  "0x24bcf35801492deaaffe02d2f0b29bb969a344dc941a5896bceb646cd3060e86": "compra",
+  // GoldSold(address,uint256,uint256,uint256)
+  "0x90e95ce8f311b71e262a84727f7d03aea76594213202e4c1d47d281f001db71a": "retiro",
+  // GoldBurnedForItem(address,uint256)
+  "0x8b2997cc6fdd0835707d778bdb391d1bc3694be74e8becf9e2cd6d1a74107928": "gasto_item",
+  // GoldBurnedForUpgrade(address,uint256)
+  "0x477fe202426d048cf4f1aabd9a49a4a35b9ca16eb78675ede09409002e0c339d": "gasto_mejora",
+  // GoldBurnedForUpkeep / GoldBurnedForSteal(address,uint256)
+  "0x4c32dfcd5a149658cf4cce2cf786b22c38c2df730cff9c890c6a218f1ccd9bdd": "gasto_otro",
+  "0x6cd4f6e5804bf883864fccb792f0f186dfd194e6afacc3f8a519e41c208e4fdd": "gasto_otro",
+};
+
+interface ChainLog {
+  topics?: string[];
+  data?: string;
+  blockNumber?: string;
+  blockTimestamp?: string;
+  transactionHash?: string;
+  logIndex?: string;
+}
+
+async function bankLogsRange(
+  from: number,
+  to: number,
+  playerTopic: string,
+): Promise<ChainLog[]> {
+  try {
+    return await rpc<ChainLog[]>("eth_getLogs", [{
+      address: GOLD_PURCHASE_CONFIG.v5EconomyAddress,
+      fromBlock: `0x${from.toString(16)}`,
+      toBlock: `0x${to.toString(16)}`,
+      topics: [Object.keys(BANK_TOPICS), playerTopic],
+    }]);
+  } catch (error) {
+    // RPC con rango máximo menor: partir el tramo y reintentar.
+    const message = error instanceof Error ? error.message : String(error);
+    if (to > from && /range|too many|limit|exceed/i.test(message)) {
+      const mid = Math.floor((from + to) / 2);
+      const [a, b] = await Promise.all([
+        bankLogsRange(from, mid, playerTopic),
+        bankLogsRange(mid + 1, to, playerTopic),
+      ]);
+      return [...a, ...b];
+    }
+    throw error;
+  }
+}
+
+/** Todas las transacciones del Banco de esta wallet en el V5,
+ *  de la más reciente a la más antigua. */
+export async function fetchBankTransactions(
+  walletAddress: string,
+): Promise<BankTransaction[]> {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) return [];
+  const playerTopic =
+    "0x" + "0".repeat(24) + walletAddress.slice(2).toLowerCase();
+  const latestHex = await rpc<string>("eth_blockNumber", []);
+  const latest = Number(BigInt(latestHex || "0x0"));
+  const start = GOLD_PURCHASE_CONFIG.v5EconomyDeployBlock;
+  const CHUNK = 45_000;
+  const ranges: [number, number][] = [];
+  for (let from = start; from <= latest; from += CHUNK)
+    ranges.push([from, Math.min(latest, from + CHUNK - 1)]);
+  const logs: ChainLog[] = [];
+  // Tramos en tandas para no saturar el RPC público.
+  for (let i = 0; i < ranges.length; i += 4) {
+    const batch = await Promise.all(
+      ranges.slice(i, i + 4).map(([a, b]) => bankLogsRange(a, b, playerTopic)),
+    );
+    for (const part of batch) logs.push(...part);
+  }
+  const txs: BankTransaction[] = [];
+  for (const log of logs) {
+    const kind = BANK_TOPICS[(log.topics?.[0] ?? "").toLowerCase()];
+    if (!kind || !log.transactionHash) continue;
+    const words = String(log.data ?? "0x").replace(/^0x/, "");
+    const word = (i: number) =>
+      BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+    txs.push({
+      kind,
+      gold: weiToGold(word(0)),
+      eth: kind === "compra" || kind === "retiro"
+        ? Number(word(1)) / 1e18
+        : null,
+      txHash: log.transactionHash,
+      at: log.blockTimestamp
+        ? Number(BigInt(log.blockTimestamp)) * 1000
+        : 0,
+      blockNumber: Number(BigInt(log.blockNumber ?? "0x0")),
+      logIndex: Number(BigInt(log.logIndex ?? "0x0")),
+    });
+  }
+  // Fecha de bloque para los logs sin blockTimestamp (RPC sin
+  // ese campo): una lectura por bloque distinto.
+  const missing = [...new Set(
+    txs.filter((tx) => tx.at === 0).map((tx) => tx.blockNumber),
+  )];
+  if (missing.length > 0) {
+    const stamps = new Map<number, number>();
+    await Promise.all(missing.map(async (block) => {
+      try {
+        const found = await rpc<{ timestamp?: string } | null>(
+          "eth_getBlockByNumber",
+          [`0x${block.toString(16)}`, false],
+        );
+        if (found?.timestamp)
+          stamps.set(block, Number(BigInt(found.timestamp)) * 1000);
+      } catch {
+        // Sin fecha: la fila muestra solo el tipo y el hash.
+      }
+    }));
+    for (const tx of txs)
+      if (tx.at === 0) tx.at = stamps.get(tx.blockNumber) ?? 0;
+  }
+  return txs.sort(
+    (a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex,
+  );
+}

@@ -180,7 +180,21 @@
 // subir ni hacer scroll, y la tienda permite comprar hasta
 // 5 ítems por transacción con una sola quema por el total)
 // es normal: +0,001 => 0.186.
-export const GAME_VERSION = "0.186";
+// La ronda del Banco (2026-12-21, orden del usuario con
+// capturas: «quita la economía y toda esa información
+// innecesaria; ahora no se llamará tienda de oro si no banco,
+// aquí abre 3 sesiones, depositar, retirar, historial, el
+// historial muestra 10 transacciones por página tanto de
+// compra, gastos, retiro; los orcos en el break siguen
+// haciendo la animación de trabajo»): fuera el panel de
+// economía y toda la información innecesaria, la tienda de
+// oro pasa a ser el BANCO con 3 pestañas (DEPOSITAR paquetes
+// con cotización exacta y descuento, RETIRAR oro a ETH e
+// HISTORIAL de 10 en 10 con compras, gastos y retiros reales
+// de la cadena) y los orcos en break se ven sentados y
+// quietos, sin animación ni barra de trabajo) es GRANDE:
+// +0,01 => 0.196.
+export const GAME_VERSION = "0.196";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

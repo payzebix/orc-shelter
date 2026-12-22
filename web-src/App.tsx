@@ -100,23 +100,19 @@ import {
   burnGoldOnChain, claimMigrationOnChain, clearPendingBurnVerify,
   clearPendingGoldPurchase, confirmGoldApplied,
   estimateTransferGasWei, explorerTxUrl,
-  fetchContractPackages, fetchEconomyChainState, fetchGgoldBalance,
-  fetchGoldHistory,
+  fetchBankTransactions, fetchContractPackages,
+  fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
   fetchWalletBalances, loadPendingBurnVerifies,
   loadPendingGoldPurchase, payGoldPackage,
   quoteSellGold, registerGoldIntent, savePendingBurnVerify,
   sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
-  type EconomyChainState, type GoldEconomyServerState,
-  type GoldPurchase,
+  type BankTransaction, type EconomyChainState,
+  type GoldEconomyServerState, type GoldPurchase,
 } from "./game/gold";
 import {
   GOLD_PURCHASE_CONFIG, ethAmountWei, type GoldPackage,
 } from "./game/gold-config";
-import {
-  GOLD_ECONOMY_PROTOTYPE, GOLD_ECONOMY_V5, initialPoolState,
-  quotePackage,
-} from "./game/economy";
 
 type Sheet =
   | { kind: "build"; cell: number }
@@ -1287,7 +1283,7 @@ export function App() {
     };
   }, [authenticated, syncGoldLedger]);
 
-  // Al abrir la tienda de oro se refresca el historial (y
+  // Al abrir el Banco se refresca el historial (y
   // cualquier pago pendiente de verificar).
   useEffect(() => {
     if (sheet?.kind === "oro" && authenticated)
@@ -3236,7 +3232,7 @@ function OrcRow({
         aria-label={t(lang, "orcCardAria", { name: orc.name })}
         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
       >
-        <img src={orcSprite(orc.skin, orc.hair, shirt, frame, room?.type ?? null, orc.id)} alt="" width={40} height={47} className="pixelated shrink-0" draggable={false} />
+        <img src={orcSprite(orc.skin, orc.hair, shirt, orcOnBreak(orc) ? 0 : frame, room?.type ?? null, orc.id, orcOnBreak(orc) ? "rest" : "work")} alt="" width={40} height={47} className="pixelated shrink-0" draggable={false} />
         <span className="min-w-0">
           <span className="font-pixel block truncate text-[9px] leading-4 text-white">
             {pxText(orc.name.toUpperCase())} <span className="text-[#5ce1ff]">{t(lang, "levelShort")} {orc.level}</span>
@@ -4233,7 +4229,7 @@ function OrcSheet({
     <div>
       <div className="flex items-start gap-3">
         <img
-          src={orcSprite(orc.skin, orc.hair, shirt, frame, room?.type ?? null, orc.id)}
+          src={orcSprite(orc.skin, orc.hair, shirt, orcOnBreak(orc) ? 0 : frame, room?.type ?? null, orc.id, orcOnBreak(orc) ? "rest" : "work")}
           alt={t(lang, "spriteAlt", { name: orc.name })}
           width={84}
           height={98}
@@ -4780,8 +4776,8 @@ const SHOP_CATEGORIES: { id: ShopCategory | "todo"; labelKey: string; color: str
 ];
 
 
-// -------------------------------------------------- tienda de oro
-// TIENDA DE ORO aparte (v0.124, orden del usuario): solo oro,
+// -------------------------------------------------- banco
+// BANCO (v0.196, antes tienda de oro v0.124): solo oro,
 // se abre tocando el icono de oro de la barra superior (también
 // en modo ocultar); la tienda normal queda para ítems. Paquetes
 // en ETH de Base Sepolia testnet con descuento (v0.161:
@@ -4814,19 +4810,15 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
-// Panel de economía V5 (v0.184, desplegado y activo): datos
-// REALES de la cadena (precio spot, supply con cap, quemado,
-// liquidez, reservas de precio, cobertura real, GGOLD del
-// jugador), venta/redención al pool, reclamo de migración
-// registrada en cadena, cola de mint de Fundición y migración
-// 1:1. Sin simulador desde la v0.185 (orden del usuario): solo
-// datos reales de cadena. Desde la v0.186 comprar quema el
-// oro de una vez; aquí solo queda el botón para quemar una
-// vez la pendiente anterior (y gastos automáticos neteados).
-function EconomyPrototypePanel({
-  game, lang, walletAddress, economy, onBurned, onSold,
+// Acciones del Banco (v0.196): depositar (paquetes, en
+// GoldShopSheet) y retirar oro a ETH; sin panel de economía.
+function BankActionsPanel({
+  mode, game, lang, walletAddress, economy, onBurned, onSold,
   onRequestTxConfirm,
 }: {
+  /** deposit: solo reclamo pendiente si existe; withdraw:
+   *  retirar oro a ETH y quema pendiente antigua si existe. */
+  mode: "deposit" | "withdraw";
   game: GameState;
   lang: Lang;
   walletAddress: string;
@@ -4850,8 +4842,6 @@ function EconomyPrototypePanel({
   const [sellQuoteEth, setSellQuoteEth] = useState<number | null>(null);
   const [sellBusy, setSellBusy] = useState(false);
   const [claimBusy, setClaimBusy] = useState(false);
-  const proto = GOLD_ECONOMY_PROTOTYPE;
-  const v5 = GOLD_ECONOMY_V5;
   const loadChain = useCallback(async () => {
     try {
       setChain(await fetchEconomyChainState(walletAddress));
@@ -4863,19 +4853,6 @@ function EconomyPrototypePanel({
   useEffect(() => {
     void loadChain();
   }, [loadChain]);
-  const price = chain?.spotEthPerGold ?? GOLD_PURCHASE_CONFIG.pricePerGoldEth;
-  // Cotización con las reservas REALES de la cadena; antes de
-  // leerlas, las reservas iniciales del contrato (500/100.000).
-  const quote = quotePackage(
-    chain
-      ? {
-          ...initialPoolState(),
-          reserveEth: chain.reserveEth,
-          reserveGold: chain.reserveGold,
-        }
-      : initialPoolState(),
-    110,
-  );
   // La cola local ya incluye la del servidor tras sincronizar
   // (v0.183): se muestra el máximo, nunca la suma.
   const pendingBurnItem = Math.max(
@@ -5102,198 +5079,52 @@ function EconomyPrototypePanel({
       setClaimBusy(false);
     }
   };
-  const stat = (label: string, value: string, color: string) => (
-    <div className="border-2 border-black bg-[#100c26] px-2 py-1.5 text-center">
-      <p className="font-pixel text-[7px] leading-3 text-[#cdbcf5]">
-        {pxText(label.toUpperCase())}
-      </p>
-      <p className="font-pixel mt-0.5 text-[10px] leading-4" style={{ color }}>
-        {value}
-      </p>
-    </div>
-  );
-  const simBtn =
+  const btn =
     "px-btn font-pixel flex-1 px-2 py-2.5 text-[8px] leading-4 text-[#100c26]";
-  return (
-    <section
-      className="px-frame mt-4 bg-[#1c1445] px-3 py-3"
-      style={{ ["--frame" as string]: "#5ce1ff" }}
-      aria-label={t(lang, "econTitle")}
-    >
-      <h4 className="font-pixel flex flex-wrap items-center gap-2 text-[10px] leading-5 text-[#5ce1ff]">
-        <PxIcon name="oro" size={20} />
-        {pxText(t(lang, "econTitle"))}
-        <span className="ml-auto text-[8px] text-[#ffcd75]">
-          {proto.poolPair} · {proto.networkName.toUpperCase()}
-        </span>
-      </h4>
-      <p className="mt-1.5 text-lg leading-5 text-[#e6defc]">
-        {t(lang, "econIntro")}
-      </p>
-      {!chain && !chainError && (
-        <p className="font-pixel px-blink mt-2 text-[9px] leading-4 text-[#5ce1ff]" role="status">
-          {pxText(t(lang, "econChainLoading"))}
-        </p>
-      )}
-      {chainError && (
-        <p className="mt-2 text-lg leading-5 text-[#ffb3ba]" role="alert">
-          {t(lang, "econChainError", { error: chainError })}
-        </p>
-      )}
-      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
-        {stat(t(lang, "econPrice"), `${fmtEthAmount(price, lang)} ETH`, "#ffcd75")}
-        {stat(t(lang, "econSupply"), fmtGold(chain?.supply ?? 0), "#a7f070")}
-        {stat(t(lang, "econBurned"), fmtGold(chain?.totalBurned ?? 0), "#ff8fa3")}
-        {stat(t(lang, "econLiquidity"), `${fmtEthAmount(chain?.liquidityEth ?? 0, lang)} ETH`, "#5ce1ff")}
-        {stat(
-          t(lang, "econSplit"),
-          chain
-            ? chain.splitBps.map((b) => Math.round(b / 100)).join("/")
-            : "60/30/10",
-          "#cdbcf5",
+  // Banco (v0.196): sin panel de economía ni información
+  // innecesaria. En Depositar solo aparece el reclamo si hay
+  // oro pendiente de reclamar; en Retirar, la cantidad, lo
+  // que recibes y la quema pendiente antigua si existe.
+  if (mode === "deposit") {
+    if (migrationClaimable <= 0.000001 && !burnMsg) return null;
+    return (
+      <div className="mt-3">
+        {migrationClaimable > 0.000001 && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={`${btn} bg-[#38b764]`}
+              disabled={!walletAddress || claimBusy}
+              aria-label={t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) })}
+              onClick={() => void onClaimMigration()}
+            >
+              {pxText(t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) }))}
+            </button>
+          </div>
+        )}
+        {burnMsg && (
+          <p className="mt-1.5 text-lg leading-5 text-[#a7f070]" role="status">
+            {burnMsg}
+          </p>
         )}
       </div>
-      {chain && (
-        <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "econReserves", {
-            eth: fmtEthAmount(chain.reserveEth, lang),
-            gold: fmtGold(chain.reserveGold),
-            minted: fmtGold(chain.totalMinted),
-            pkg: fmtGold(chain.packageMinted),
-            sme: fmtGold(chain.smelteryMinted),
-          })}
-        </p>
-      )}
-      {chain && (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "econCoverage", {
-            eth: fmtEthAmount(chain.contractEthBalance, lang),
-            pct: chain.coverageRatio === null
-              ? "—"
-              : fmtGold(chain.coverageRatio * 100),
-          })}
-        </p>
-      )}
-      {chain && walletAddress && (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "econClaim", {
-            ggold: fmtGold(chain.playerGgold),
-            unminted: fmtGold(unmintedEntitlement),
-            burn: fmtGold(pendingBurnItem + pendingBurnUpgrade),
-            claim: fmtGold(Math.max(
-              0,
-              chain.playerGgold + unmintedEntitlement -
-                pendingBurnItem - pendingBurnUpgrade,
-            )),
-          })}
-        </p>
-      )}
+    );
+  }
+  return (
+    <div>
       <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-        {t(lang, "econQuote", {
-          gold: quote.gold,
-          eth: fmtEthAmount(quote.costEth, lang),
-          liq: fmtEthAmount(quote.liquidityEth, lang),
-          tre: fmtEthAmount(quote.treasuryEth, lang),
-          fou: fmtEthAmount(quote.founderEth, lang),
-          price: fmtEthAmount(quote.priceAfterEth, lang),
-        })}
-      </p>
-      <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-        {t(lang, "econYourBurned", {
-          n: fmt(game.goldBurnedTotal ?? 0, lang),
-          m: fmt(game.goldSmelteryMintedTotal ?? 0, lang),
-        })}
+        {t(lang, "econSellBody")}
       </p>
       {chain && walletAddress && (
         <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
           {t(lang, "econYourGgold", { n: fmtGold(chain.playerGgold) })}
         </p>
       )}
-      {migration !== null && (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "econMigration", {
-            n: fmtGold(migration),
-            minted: fmtGold(economy?.migrationMinted ?? 0),
-          })}
-        </p>
-      )}
-      {pendingSmeltery > 0.000001 && (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "econPendingMint", { n: fmtGold(pendingSmeltery) })}
-        </p>
-      )}
-      {(pendingBurnItem > 0.000001 || pendingBurnUpgrade > 0.000001) && (
-        <>
-          <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-            {t(lang, "econPendingBurn", {
-              item: fmtGold(pendingBurnItem),
-              upgrade: fmtGold(pendingBurnUpgrade),
-            })}
-          </p>
-          <div className="mt-1.5 flex flex-wrap gap-2">
-            {pendingBurnItem > 0.000001 && (
-              <button
-                type="button"
-                className={`${simBtn} bg-[#e04a5a]`}
-                disabled={!walletAddress || burnBusy !== null}
-                aria-label={t(lang, "econBurnItemBtn", { n: fmtGold(pendingBurnItem) })}
-                onClick={() => void onBurn("item")}
-              >
-                {pxText(t(lang, "econBurnItemBtn", { n: fmtGold(pendingBurnItem) }))}
-              </button>
-            )}
-            {pendingBurnUpgrade > 0.000001 && (
-              <button
-                type="button"
-                className={`${simBtn} bg-[#e04a5a]`}
-                disabled={!walletAddress || burnBusy !== null}
-                aria-label={t(lang, "econBurnUpgradeBtn", { n: fmtGold(pendingBurnUpgrade) })}
-                onClick={() => void onBurn("upgrade")}
-              >
-                {pxText(t(lang, "econBurnUpgradeBtn", { n: fmtGold(pendingBurnUpgrade) }))}
-              </button>
-            )}
-          </div>
-        </>
-      )}
-      {chain && chain.migrationRegisteredOnChain && (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "econMigrationOnChain", {
-            n: fmtGold(chain.migrationEntitlementOnChain),
-            claimed: fmtGold(chain.migrationClaimedOnChain),
-          })}
-        </p>
-      )}
-      {migrationClaimable > 0.000001 && (
-        <div className="mt-1.5 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={`${simBtn} bg-[#38b764]`}
-            disabled={!walletAddress || claimBusy}
-            aria-label={t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) })}
-            onClick={() => void onClaimMigration()}
-          >
-            {pxText(t(lang, "econClaimMigrationBtn", { n: fmtGold(migrationClaimable) }))}
-          </button>
-        </div>
-      )}
-      {chain && chain.playerLegacyGgold > 0.000001 && (
-        <p className="mt-1 text-lg leading-5 text-[#8fa3c9]">
-          {t(lang, "econLegacyGgold", { n: fmtGold(chain.playerLegacyGgold) })}
-        </p>
-      )}
-      <p className="font-pixel mt-3 text-[8px] leading-4 text-[#ffcd75]">
-        {pxText(t(lang, "econSellTitle"))}
-      </p>
-      <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-        {t(lang, "econSellBody")}
-      </p>
       {sellQuoteEth !== null && sellGoldAmount > 0 && (
         <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
           {t(lang, "econSellQuote", {
             gold: fmtGold(sellGoldAmount),
             eth: fmtEthAmount(sellQuoteEth, lang),
-            pool: fmtEthAmount(chain?.contractEthBalance ?? 0, lang),
           })}
         </p>
       )}
@@ -5311,7 +5142,7 @@ function EconomyPrototypePanel({
         />
         <button
           type="button"
-          className={`${simBtn} bg-[#f2b83b]`}
+          className={`${btn} bg-[#f2b83b]`}
           disabled={!walletAddress || sellBusy || !(sellGoldAmount > 0)}
           aria-label={t(lang, "econSellBtn", { n: fmtGold(sellGoldAmount) })}
           onClick={() => void onSell()}
@@ -5319,36 +5150,217 @@ function EconomyPrototypePanel({
           {pxText(t(lang, "econSellBtn", { n: fmtGold(sellGoldAmount) }))}
         </button>
       </div>
+      {(pendingBurnItem > 0.000001 || pendingBurnUpgrade > 0.000001) && (
+        <>
+          <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
+            {t(lang, "econPendingBurn", {
+              item: fmtGold(pendingBurnItem),
+              upgrade: fmtGold(pendingBurnUpgrade),
+            })}
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {pendingBurnItem > 0.000001 && (
+              <button
+                type="button"
+                className={`${btn} bg-[#e04a5a]`}
+                disabled={!walletAddress || burnBusy !== null}
+                aria-label={t(lang, "econBurnItemBtn", { n: fmtGold(pendingBurnItem) })}
+                onClick={() => void onBurn("item")}
+              >
+                {pxText(t(lang, "econBurnItemBtn", { n: fmtGold(pendingBurnItem) }))}
+              </button>
+            )}
+            {pendingBurnUpgrade > 0.000001 && (
+              <button
+                type="button"
+                className={`${btn} bg-[#e04a5a]`}
+                disabled={!walletAddress || burnBusy !== null}
+                aria-label={t(lang, "econBurnUpgradeBtn", { n: fmtGold(pendingBurnUpgrade) })}
+                onClick={() => void onBurn("upgrade")}
+              >
+                {pxText(t(lang, "econBurnUpgradeBtn", { n: fmtGold(pendingBurnUpgrade) }))}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {chainError && (
+        <p className="mt-2 text-lg leading-5 text-[#ffb3ba]" role="alert">
+          {t(lang, "econChainError", { error: chainError })}
+        </p>
+      )}
       {burnMsg && (
         <p className="mt-1.5 text-lg leading-5 text-[#a7f070]" role="status">
           {burnMsg}
         </p>
       )}
-      <p className="mt-2 break-all text-base leading-5 text-[#8fa3c9]">
-        {t(lang, "econContracts", {
-          token: v5.tokenAddress,
-          economy: v5.economyAddress,
-        })}{" "}
-        <a
-          href={`${GOLD_PURCHASE_CONFIG.explorerUrl}/address/${v5.economyAddress}`}
-          target="_blank"
-          rel="noreferrer"
-          className="text-[#5ce1ff] underline"
-        >
-          {shortAddress(v5.economyAddress)}
-        </a>
-      </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={`${simBtn} bg-[#4a5fc9] text-white`}
-          aria-label={t(lang, "econRefresh")}
-          onClick={() => void loadChain()}
-        >
-          {pxText(t(lang, "econRefresh"))}
-        </button>
-      </div>
-    </section>
+    </div>
+  );
+}
+
+// Historial del Banco (v0.196): 10 transacciones por página
+// con paginación. Compras, gastos y retiros reales de la
+// cadena (V5) fusionados con las compras antiguas del
+// servidor (anteriores al V5), sin duplicar por hash.
+function BankHistory({
+  lang, walletAddress, purchases, historyError, historyBusy,
+}: {
+  lang: Lang;
+  walletAddress: string;
+  purchases: GoldPurchase[] | null;
+  historyError: string | null;
+  historyBusy: boolean;
+}) {
+  const [chainTxs, setChainTxs] = useState<BankTransaction[] | null>(null);
+  const [chainError, setChainError] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    if (!walletAddress) {
+      setChainTxs([]);
+      return;
+    }
+    let alive = true;
+    setChainTxs(null);
+    setChainError(null);
+    fetchBankTransactions(walletAddress)
+      .then((txs) => { if (alive) setChainTxs(txs); })
+      .catch((e) => {
+        if (alive) {
+          setChainTxs([]);
+          setChainError(e instanceof Error ? e.message : String(e));
+        }
+      });
+    return () => { alive = false; };
+  }, [walletAddress]);
+  const fmtGold = (n: number) =>
+    (Math.round(n * 100) / 100).toLocaleString(
+      lang === "es" ? "es-ES" : "en-US",
+      { maximumFractionDigits: 2 },
+    );
+  const chainHashes = new Set(
+    (chainTxs ?? []).map((tx) => tx.txHash.toLowerCase()),
+  );
+  const legacy: BankTransaction[] = (purchases ?? [])
+    .filter((purchase) => !chainHashes.has(purchase.txHash.toLowerCase()))
+    .map((purchase) => ({
+      kind: "compra" as const,
+      gold: purchase.gold,
+      eth: purchase.eth > 0 ? purchase.eth : null,
+      txHash: purchase.txHash,
+      at: purchase.verifiedAt,
+      blockNumber: 0,
+      logIndex: 0,
+    }));
+  const all = [...(chainTxs ?? []), ...legacy].sort(
+    (a, b) => b.at - a.at || b.blockNumber - a.blockNumber,
+  );
+  const PAGE_SIZE = 10;
+  const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+  const safePage = Math.min(page, pages - 1);
+  const rows = all.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+  const kindLabel = (kind: BankTransaction["kind"]) =>
+    t(lang, kind === "compra"
+      ? "bankTxCompra"
+      : kind === "retiro"
+        ? "bankTxRetiro"
+        : kind === "gasto_item"
+          ? "bankTxGastoItem"
+          : kind === "gasto_mejora"
+            ? "bankTxGastoMejora"
+            : "bankTxGastoOtro");
+  const kindColor = (kind: BankTransaction["kind"]) =>
+    kind === "compra"
+      ? "#a7f070"
+      : kind === "retiro"
+        ? "#5ce1ff"
+        : "#ff8fa3";
+  const loading = chainTxs === null || (purchases === null && historyBusy);
+  return (
+    <div>
+      {loading ? (
+        <p className="font-pixel px-blink mt-2 text-[9px] leading-4 text-[#5ce1ff]" role="status">
+          {pxText(t(lang, "bankHistoryLoading"))}
+        </p>
+      ) : all.length === 0 ? (
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {chainError || historyError
+            ? t(lang, "bankHistoryError", {
+                error: chainError ?? historyError ?? "",
+              })
+            : t(lang, "bankHistoryEmpty")}
+        </p>
+      ) : (
+        <>
+          <ul className="mt-1.5 space-y-1.5">
+            {rows.map((tx) => (
+              <li
+                key={`${tx.txHash}-${tx.kind}-${tx.logIndex}`}
+                className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
+              >
+                <span className="font-pixel text-[8px] leading-4" style={{ color: kindColor(tx.kind) }}>
+                  {pxText(kindLabel(tx.kind).toUpperCase())}
+                </span>
+                {tx.at > 0 && (
+                  <span>
+                    {new Date(tx.at).toLocaleDateString(
+                      lang === "es" ? "es-ES" : "en-US",
+                      { day: "numeric", month: "short", year: "numeric" },
+                    )}
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <PxIcon name="oro" size={16} />
+                  {t(lang, "bankGoldLine", { gold: fmtGold(tx.gold) })}
+                  {tx.eth !== null && (
+                    <span className="text-[#cdbcf5]">
+                      · {t(lang, "bankEthLine", {
+                        eth: fmtEthAmount(tx.eth, lang),
+                      })}
+                    </span>
+                  )}
+                </span>
+                <a
+                  href={explorerTxUrl(tx.txHash)}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={t(lang, "buyGoldTxAria", {
+                    hash: shortAddress(tx.txHash),
+                  })}
+                  className="ml-auto text-[#5ce1ff] underline"
+                >
+                  {shortAddress(tx.txHash)}
+                </a>
+              </li>
+            ))}
+          </ul>
+          {pages > 1 && (
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 0}
+                onClick={() => setPage(Math.max(0, safePage - 1))}
+                aria-label={t(lang, "bankPrev")}
+                className="px-btn font-pixel bg-[#4a5fc9] px-3 py-2.5 text-[8px] text-white"
+              >
+                {pxText(t(lang, "bankPrev"))}
+              </button>
+              <span className="text-lg leading-5 text-[#cdbcf5]" role="status">
+                {t(lang, "bankPage", { page: safePage + 1, pages })}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= pages - 1}
+                onClick={() => setPage(Math.min(pages - 1, safePage + 1))}
+                aria-label={t(lang, "bankNext")}
+                className="px-btn font-pixel bg-[#4a5fc9] px-3 py-2.5 text-[8px] text-white"
+              >
+                {pxText(t(lang, "bankNext"))}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -5408,6 +5420,7 @@ function GoldShopSheet({
   useEffect(() => {
     void loadPackages();
   }, [loadPackages]);
+  const [bankTab, setBankTab] = useState<"deposit" | "withdraw" | "history">("deposit");
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
   const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
@@ -5594,17 +5607,6 @@ function GoldShopSheet({
           value: `${fmtEthAmount(pkg.eth, lang)} ETH + gas`,
           color: "#ffcd75",
         },
-        ...(pkg.liquidityWei
-          ? [{
-              label: t(lang, "econSplit"),
-              value: t(lang, "buyGoldSplitLine", {
-                liq: fmtEthAmount(Number(BigInt(pkg.liquidityWei)) / 1e18, lang),
-                tre: fmtEthAmount(Number(BigInt(pkg.treasuryWei ?? "0")) / 1e18, lang),
-                fou: fmtEthAmount(Number(BigInt(pkg.founderWei ?? "0")) / 1e18, lang),
-                price: fmtEthAmount(Number(BigInt(pkg.spotAfterWei ?? "0")) / 1e18, lang),
-              }),
-            }]
-          : []),
         {
           label: t(lang, "txBalanceAfter"),
           value: `${fmtGoldAmount(game.resources.oro + pkg.gold, lang)} ${t(lang, "txGoldUnit")}`,
@@ -5641,9 +5643,6 @@ function GoldShopSheet({
           {cfg.networkName.toUpperCase()} · TESTNET
         </span>
       </h3>
-      <p className="mt-1.5 text-lg leading-5 text-[#e6defc]">
-        {t(lang, "buyGoldIntro", { network: cfg.networkName })}
-      </p>
       <p className="mt-1 flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "goldLabel")} <PxIcon name="oro" size={18} />
         <span className="font-pixel text-[11px] text-[#ffcd75]">{fmt(game.resources.oro, lang)}</span>
@@ -5675,6 +5674,36 @@ function GoldShopSheet({
         </div>
       )}
 
+      <div className="mt-3 grid grid-cols-3 gap-2" role="tablist" aria-label={t(lang, "buyGoldTitle")}>
+        {([
+          ["deposit", "bankTabDeposit", "#38b764"],
+          ["withdraw", "bankTabWithdraw", "#f2b83b"],
+          ["history", "bankTabHistory", "#4a5fc9"],
+        ] as const).map(([id, labelKey, color]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={bankTab === id}
+            aria-label={t(lang, labelKey)}
+            onClick={() => setBankTab(id)}
+            className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4 text-[#100c26]"
+            style={{
+              backgroundColor: bankTab === id ? color : "#3b2d7a",
+              color: bankTab === id ? "#100c26" : "#cdbcf5",
+              outline: bankTab === id ? "3px solid #ffcd75" : undefined,
+              outlineOffset: -3,
+            }}
+          >
+            {pxText(t(lang, labelKey))}
+          </button>
+        ))}
+      </div>
+      {bankTab === "deposit" && (
+        <>
+      <p className="mt-2 text-lg leading-5 text-[#e6defc]">
+        {t(lang, "buyGoldIntro", { network: cfg.networkName })}
+      </p>
       {wrongChain && (
         <div className="mt-2 border-[3px] border-black bg-[#3d2c14] px-3 py-2.5" role="alert">
           <p className="text-lg leading-5 text-[#ffcd75]">
@@ -5690,9 +5719,6 @@ function GoldShopSheet({
           </button>
         </div>
       )}
-      <p className="mt-2 text-lg leading-5 text-[#5ce1ff]" role="status">
-        {t(lang, "buyGoldNoDailyLimit")}
-      </p>
       {packagesLoading && (
         <p className="font-pixel px-blink mt-2 text-[9px] leading-4 text-[#5ce1ff]" role="status">
           {pxText(t(lang, "buyGoldPackagesLoading"))}
@@ -5823,7 +5849,8 @@ function GoldShopSheet({
         </div>
       )}
 
-      <EconomyPrototypePanel
+      <BankActionsPanel
+        mode="deposit"
         game={game}
         lang={lang}
         walletAddress={walletAddress}
@@ -5832,66 +5859,32 @@ function GoldShopSheet({
         onSold={onSold}
         onRequestTxConfirm={onRequestTxConfirm}
       />
-
-      <h4 className="font-pixel mt-4 text-[9px] leading-4 text-[#cdbcf5]">
-        {pxText(t(lang, "buyGoldHistoryTitle"))}
-      </h4>
-      {purchases === null && historyBusy ? (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "buyGoldHistoryLoading")}
-        </p>
-      ) : historyError && !purchases?.length ? (
-        <p className="mt-1 text-lg leading-5 text-[#ffb3ba]">
-          {t(lang, "buyGoldHistoryError", { error: historyError })}
-        </p>
-      ) : !purchases?.length ? (
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "buyGoldHistoryEmpty")}
-        </p>
-      ) : (
-        <ul className="mt-1.5 space-y-1.5">
-          {purchases.map((purchase) => (
-            <li
-              key={purchase.txHash}
-              className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
-            >
-              <span>
-                {new Date(purchase.verifiedAt).toLocaleDateString(
-                  lang === "es" ? "es-ES" : "en-US",
-                  { day: "numeric", month: "short", year: "numeric" },
-                )}
-              </span>
-              <span className="flex items-center gap-1.5">
-                <PxIcon name="oro" size={16} />
-                {purchase.eth > 0
-                  ? t(lang, "buyGoldHistoryLine", {
-                      gold: purchase.gold,
-                      eth: fmtEthAmount(purchase.eth, lang),
-                    })
-                  : t(lang, "buyGoldHistoryLineUsdc", {
-                      gold: purchase.gold,
-                      usdc: purchase.usdc,
-                    })}
-              </span>
-              {!purchase.applied && (
-                <span className="text-[#ffcd75]">
-                  {t(lang, "buyGoldHistoryPending")}
-                </span>
-              )}
-              <a
-                href={explorerTxUrl(purchase.txHash)}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={t(lang, "buyGoldTxAria", {
-                  hash: shortAddress(purchase.txHash),
-                })}
-                className="ml-auto text-[#5ce1ff] underline"
-              >
-                {shortAddress(purchase.txHash)}
-              </a>
-            </li>
-          ))}
-        </ul>
+        </>
+      )}
+      {bankTab === "withdraw" && (
+        <div className="mt-2">
+          <BankActionsPanel
+            mode="withdraw"
+            game={game}
+            lang={lang}
+            walletAddress={walletAddress}
+            economy={economy}
+            onBurned={onBurned}
+            onSold={onSold}
+            onRequestTxConfirm={onRequestTxConfirm}
+          />
+        </div>
+      )}
+      {bankTab === "history" && (
+        <div className="mt-2">
+          <BankHistory
+            lang={lang}
+            walletAddress={walletAddress}
+            purchases={purchases}
+            historyError={historyError}
+            historyBusy={historyBusy}
+          />
+        </div>
       )}
     </section>
   );
@@ -6476,6 +6469,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-21", time: "23:27",
+    title: { es: "v0.196 — Banco de oro", en: "v0.196 — Gold bank" },
+    body: {
+      es: "La tienda de oro ahora es el Banco: depositar, retirar e historial de 10 en 10. Orcos en descanso ya no animan trabajo.",
+      en: "The gold shop is now the Bank: deposit, withdraw and history 10 at a time. Resting orcs no longer animate work.",
+    },
+  },
   {
     date: "2026-12-21", time: "23:01",
     title: { es: "v0.186 — Comprar quema el oro al instante", en: "v0.186 — Buying burns gold instantly" },

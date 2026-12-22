@@ -729,7 +729,7 @@ export function Shelter({
       const drawOrcAt = (
         skin: number, hair: number, shirt: string, frame: number,
         tool: RoomType | null,
-        variant: number, pose: "work" | "walk",
+        variant: number, pose: "work" | "walk" | "rest",
         cx: number, feetY: number, flip: boolean, scale = 1,
       ) => {
         const orcW = cellW * 0.205 * scale;
@@ -864,7 +864,8 @@ export function Shelter({
             bob = Math.abs(Math.sin(ph * 2.8)) * 1.8;
         }
         if (room.type === "entrenamiento") { sway = 0; bob = 0; }
-        if (onBreak) { sway = Math.sin(ph * 0.6) * 0.8; bob = Math.sin(ph * 0.6) * 0.5; }
+        // En break (v0.196): quieto y sentado, sin balanceo de trabajo.
+        if (onBreak) { sway = 0; bob = 0; }
         if (walkingInRoom) { sway = 0; bob = Math.abs(Math.sin(t * 0.018 + orc.id)) * 2.2; }
         const depthScale = post.scale + easeK * (roamDir > 0 ? -0.05 : 0.05);
         const cx = cellX + (post.x + easeK * roamDir * 0.105) * cellW + sway;
@@ -877,7 +878,7 @@ export function Shelter({
         // Entrenamiento: ciclo de 8 (sentadillas + flexión con pesa),
         // alternando el ejercicio inicial entre orcos vecinos.
         const frame = onBreak
-          ? Math.floor(t / 700 + orc.id) % 4
+          ? 0
           : incidentHere
           ? Math.floor(t / 150 + orc.id) % 4
           : walkingInRoom
@@ -948,7 +949,7 @@ export function Shelter({
         } else {
           orcH = drawOrcAt(
             orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
-            orc.id, walkingInRoom ? "walk" : "work",
+            orc.id, onBreak && !incidentHere ? "rest" : walkingInRoom ? "walk" : "work",
             cx + jitter + (flip ? -lunge : lunge), feetY,
             incidentHere ? false : flip, depthScale,
           );
@@ -1100,19 +1101,17 @@ export function Shelter({
         }
         // Barra fina de progreso del ciclo de trabajo a los pies:
         // avanza según la velocidad del orco (habilidad, vida y
-        // cansancio). De break muestra el cansancio que le queda.
-        if (!lying && !incidentHere && orcArrived(orc) && room.type !== "almacen") {
+        // cansancio). En break no hay barra (v0.196).
+        if (!lying && !incidentHere && !onBreak && orcArrived(orc) && room.type !== "almacen") {
           const bw = cellW * 0.18;
           const bx = cx - bw / 2;
           const by = feetY + 4;
-          const frac = onBreak
-            ? Math.max(0, Math.min(1, (orc.fatigue ?? 0) / 100))
-            : Math.max(0, Math.min(1, orc.workProgress ?? 0));
+          const frac = Math.max(0, Math.min(1, orc.workProgress ?? 0));
           ctx.fillStyle = "rgba(0,0,0,0.75)";
           ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
           ctx.fillStyle = "#14213d";
           ctx.fillRect(bx, by, bw, 3);
-          ctx.fillStyle = onBreak ? "#f2760a" : "#41a6f6";
+          ctx.fillStyle = "#41a6f6";
           ctx.fillRect(bx, by, bw * frac, 3);
         }
         // Burbuja de charla con otro orco (frase corta, ~2,8 s).

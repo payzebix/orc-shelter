@@ -1049,7 +1049,7 @@ function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: 
   }
 }
 
-export type OrcPose = "work" | "walk";
+export type OrcPose = "work" | "walk" | "rest";
 
 const HAND_PATHS: Record<string, [number, number][]> = {
   forja: [[36, 9], [42, 15], [40, 28], [34, 17]],
@@ -1084,12 +1084,15 @@ function drawOrc(
   const hairCol = HAIRS[hair % HAIRS.length] ?? HAIRS[0]!;
   const sleeping = tool === "dormitorio" && pose === "work";
   const walking = pose === "walk";
+  // Descanso (break, v0.196): sentado y quieto, sin herramienta
+  // ni animación de trabajo; el frame se ignora.
+  const resting = pose === "rest";
   // Entrenamiento: alterna sentadillas (frames 0-3) y flexión de
   // bíceps con pesa de piedra (frames 4-7).
   const training = tool === "entrenamiento" && pose === "work";
   const curling = training && ((frame % 8) + 8) % 8 >= 4;
   const squatDepth = training && !curling ? [0, 3, 6, 3][f] ?? 0 : 0;
-  const dy = (sleeping ? 1 : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0) + squatDepth;
+  const dy = (resting ? 5 : sleeping ? 1 : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0) + squatDepth;
   const lean = walking ? 1 : 0;
 
   // Piernas: zancada con balanceo al caminar, firmes al trabajar.
@@ -1104,6 +1107,15 @@ function drawOrc(
     R(c, 24 - swing, 49 - liftB, 11, 5, "#1a0e04");
     R(c, 14 + swing, 49 - liftA, 11, 2, "#4a3418");
     R(c, 24 - swing, 49 - liftB, 11, 2, "#3d2a12");
+  } else if (resting) {
+    // Sentado en el suelo: muslos horizontales, botas al frente.
+    limb(c, 19, 43, 10, 49, 9, "#4a3418");
+    limb(c, 30, 43, 39, 49, 9, "#3d2a12");
+    limb(c, 19, 42, 11, 48, 3, "#5f4522");
+    R(c, 5, 49, 11, 5, "#241407");
+    R(c, 33, 49, 11, 5, "#1a0e04");
+    R(c, 5, 49, 11, 2, "#4a3418");
+    R(c, 33, 49, 11, 2, "#3d2a12");
   } else if (squatDepth > 0) {
     // Sentadilla: muslos diagonales, rodillas fuera, pies firmes.
     const kneeY = 43 + squatDepth * 0.5;
@@ -1145,8 +1157,10 @@ function drawOrc(
   R(c, 17 + lean, 23 + dy, 1, 16, GOLD_D);
   R(c, 31 + lean, 23 + dy, 1, 16, GOLD_D);
 
-  // Ropa propia de cada oficio.
-  if (tool === "cocina") {
+  // Ropa propia de cada oficio (en descanso, sin uniforme).
+  if (resting) {
+    // nada: solo el chaleco de la sala
+  } else if (tool === "cocina") {
     R(c, 18 + lean, 27 + dy, 13, 12, "#e8dcc0");
     R(c, 18 + lean, 27 + dy, 13, 2, "#fff6e0");
     R(c, 21 + lean, 32 + dy, 3, 3, "#b6542a");
@@ -1192,7 +1206,9 @@ function drawOrc(
 
   // Brazo izquierdo: balanceo contrario al caminar.
   const curlHandL: [number, number][] = [[9, 41], [6, 35], [11, 29], [6, 35]];
-  const leftHand: [number, number] = walking
+  const leftHand: [number, number] = resting
+    ? [11, 43]
+    : walking
     ? [10 + ([-6, -2, 6, 2][f] ?? 0), 37]
     : curling
       ? curlHandL[f]!
@@ -1210,12 +1226,14 @@ function drawOrc(
     ell(c, 12 + lean, 24 + dy, 4, 3, "#c9d9e6");
     R(c, 8, 32 + dy, 6, 3, GOLD_D);
   }
-  if (tool === "entrenamiento") R(c, 7, 34 + dy, 6, 3, "#c22e3e");
+  if (tool === "entrenamiento" && !resting) R(c, 7, 34 + dy, 6, 3, "#c22e3e");
 
   // Brazo derecho: arco de trabajo por oficio o balanceo al caminar.
   const path = HAND_PATHS[tool ?? "none"] ?? HAND_PATHS.none!;
   const curlHandR: [number, number][] = [[40, 41], [43, 35], [38, 29], [43, 35]];
-  const [hx, hy] = walking
+  const [hx, hy] = resting
+    ? [38, 43]
+    : walking
     ? [38 + ([6, 2, -6, -2][f] ?? 0), 36]
     : curling
       ? curlHandR[f]!
@@ -1228,7 +1246,7 @@ function drawOrc(
   ell(c, 35 + lean, 26 + dy, 5, 4, base);
   ell(c, hx, hy + dy, 4, 4, base);
   ell(c, hx - 1, hy + dy - 1, 2, 2, light);
-  if (tool === "generador") R(c, hx - 3, hy + dy - 3, 6, 3, "#e8c04a");
+  if (tool === "generador" && !resting) R(c, hx - 3, hy + dy - 3, 6, 3, "#e8c04a");
   if (training) {
     // Bíceps marcados al flexionar; pesas de piedra en ambas manos.
     if (curling && f === 2) {
@@ -1254,7 +1272,7 @@ function drawOrc(
       R(c, 39, 4 + dy, 2, 3, "#bdeaff");
       R(c, 43, 9 + dy, 2, 3, "#5ce1ff");
     }
-  } else if (!walking) drawTool(c, tool, hx, hy + dy, f);
+  } else if (!walking && !resting) drawTool(c, tool, hx, hy + dy, f);
   else if (tool === "almacen" || tool === "biblioteca") drawTool(c, tool, hx, hy + dy, 0);
 
   // Cabeza grande: orejas, ceño, colmillos, sombreado por capas.
@@ -1272,7 +1290,7 @@ function drawOrc(
   R(c, 16 + lean, 22 + dy, 16, 2, dark);
   limb(c, 14 + lean, 11 + dy, 21 + lean, 13 + dy, 3, shadow);
   limb(c, 34 + lean, 11 + dy, 27 + lean, 13 + dy, 3, shadow);
-  if (sleeping) {
+  if (sleeping || resting) {
     R(c, 16 + lean, 14 + dy, 5, 1, shadow);
     R(c, 27 + lean, 14 + dy, 5, 1, shadow);
   } else {
@@ -1323,15 +1341,15 @@ function drawOrc(
   }
 
   // Sombrero / gorro / auriculares por oficio.
-  if (tool === "granja" && !sleeping) {
+  if (tool === "granja" && !sleeping && !resting) {
     ell(c, 24 + lean, 5 + dy, 14, 3, "#c9a84a");
     ell(c, 24 + lean, 3 + dy, 8, 4, "#e8c04a");
     R(c, 17 + lean, 4 + dy, 14, 2, "#8a6a2a");
-  } else if (tool === "dormitorio") {
+  } else if (tool === "dormitorio" && !resting) {
     tri(c, 15 + lean, -2 + dy, 16, 9, "#6b2d8f", false);
     R(c, 14 + lean, 5 + dy, 20, 3, "#53216e");
     ell(c, 31 + lean, 0 + dy, 3, 3, "#e8dcc0");
-  } else if (tool === "mina") {
+  } else if (tool === "mina" && !resting) {
     // Casco amarillo de minero con lámpara frontal encendida.
     ell(c, 24 + lean, 5 + dy, 13, 5, "#e8a00c");
     ell(c, 24 + lean, 4 + dy, 11, 4, "#ffcd3b");
@@ -1341,7 +1359,7 @@ function drawOrc(
     c.globalAlpha = 0.35;
     ell(c, 24 + lean, 3 + dy, 6, 5, "#ffcd75");
     c.globalAlpha = 1;
-  } else if (tool === "radio") {
+  } else if (tool === "radio" && !resting) {
     limb(c, 13 + lean, 12 + dy, 16 + lean, 3 + dy, 3, "#33424f");
     limb(c, 35 + lean, 12 + dy, 32 + lean, 3 + dy, 3, "#33424f");
     R(c, 10 + lean, 10 + dy, 5, 7, "#48596a");
@@ -1360,11 +1378,13 @@ export function orcSpriteCanvas(
   variant = 0,
   pose: OrcPose = "work",
 ): HTMLCanvasElement {
-  const f = tool === "entrenamiento" && pose === "work"
-    ? ((frame % 8) + 8) % 8
-    : ((frame % 4) + 4) % 4;
+  const f = pose === "rest"
+    ? 0
+    : tool === "entrenamiento" && pose === "work"
+      ? ((frame % 8) + 8) % 8
+      : ((frame % 4) + 4) % 4;
   return cachedCanvas(
-    `orc5-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
+    `orc6-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`,
     48,
     56,
     (c) => {
@@ -1399,8 +1419,8 @@ export function orcSprite(
   variant = 0,
   pose: OrcPose = "work",
 ): string {
-  const f = ((frame % 4) + 4) % 4;
-  const key = `orc4-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`;
+  const f = pose === "rest" ? 0 : ((frame % 4) + 4) % 4;
+  const key = `orc6-${skin}-${hair}-${shirt}-${f}-${tool ?? "none"}-${variant % 4}-${pose}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const url = orcSpriteCanvas(skin, hair, shirt, f, tool, variant, pose).toDataURL("image/png");
