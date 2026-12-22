@@ -58,7 +58,7 @@ RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER
 SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, buildRoom, canTrain,
 buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
 demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
-buildGoldCost, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
+buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
 derived, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
 isTrainingRoom, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, pxText,
 rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
@@ -919,12 +919,17 @@ export function App() {
     setTxConfirm(null);
     resolve?.(ok);
   }, []);
-  const syncGoldLedger = useCallback(async (force = false) => {
+  // Devuelve el oro de Fundición aceptado en esta sync (solo
+  // con reclamo explícito >= 1, v0.209), 0 si no se aceptó
+  // nada y -1 si no se pudo sincronizar.
+  const syncGoldLedger = useCallback(async (
+    force = false, claimSmeltery = false,
+  ): Promise<number> => {
     const g = gameRef.current;
     if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current)
-      return;
-    if (goldSyncBusyRef.current) return;
-    if (burnBusyRef.current && !force) return;
+      return -1;
+    if (goldSyncBusyRef.current) return -1;
+    if (burnBusyRef.current && !force) return -1;
     goldSyncBusyRef.current = true;
     const sentEarned = g.goldPendingEarned ?? 0;
     const sentSpent = g.goldPendingSpent ?? 0;
@@ -938,7 +943,10 @@ export function App() {
         pendingSpent: sentSpent,
         pendingBurnItem: sentBurnItem,
         pendingBurnUpgrade: sentBurnUpgrade,
-        pendingSmelteryMint: sentSmeltery,
+        // Sin reclamo no se reporta producción (v0.209): se
+        // acumula en la partida hasta reclamar desde 1 oro.
+        pendingSmelteryMint: claimSmeltery ? sentSmeltery : 0,
+        smelteryClaim: claimSmeltery,
         snapshot: {
           ...g.resources,
           // Validación de Fundición en servidor (A4): sala,
@@ -1016,13 +1024,52 @@ export function App() {
           if (state.resources[key] > cap) state.resources[key] = cap;
         }
       });
+      return result.acceptedSmelteryMint;
     } catch {
       // Sin servidor no se toca el saldo local: se reintenta en
       // la siguiente sincronización y lo pendiente se conserva.
+      return -1;
     } finally {
       goldSyncBusyRef.current = false;
     }
   }, [update]);
+
+  // Reclamar el oro de la Fundición (v0.209, orden del
+  // usuario): mínimo 1 oro acumulado; al reclamar el servidor
+  // valida con sus topes existentes y ese oro se mintea a la
+  // wallet del jugador (cola de mint del operador, como hasta
+  // ahora). Por debajo de 1 no se puede: se acumula.
+  const [claimSmelteryBusy, setClaimSmelteryBusy] = useState(false);
+  const claimSmeltery = useCallback(async () => {
+    const lang = settingsRef.current.lang;
+    const g = gameRef.current;
+    if (!g || claimSmelteryBusy) return;
+    if (!fundicionClaimable(g)) {
+      showToast(t(lang, "fundicionClaimHint", { min: FUNDICION_CLAIM_MIN }));
+      gameAudio.play("error");
+      return;
+    }
+    setClaimSmelteryBusy(true);
+    try {
+      for (let i = 0; i < 150 && goldSyncBusyRef.current; i++)
+        await new Promise((r) => window.setTimeout(r, 200));
+      const accepted = await syncGoldLedger(true, true);
+      if (accepted >= FUNDICION_CLAIM_MIN) {
+        showToast(t(lang, "fundicionClaimQueued", {
+          n: accepted.toFixed(2),
+        }));
+        gameAudio.play("objective");
+      } else if (accepted === 0) {
+        showToast(t(lang, "fundicionClaimWait"));
+        gameAudio.play("error");
+      } else {
+        showToast(t(lang, "fundicionClaimFailed", { error: "sync" }));
+        gameAudio.play("error");
+      }
+    } finally {
+      setClaimSmelteryBusy(false);
+    }
+  }, [claimSmelteryBusy, showToast, syncGoldLedger]);
 
   // Comprar quema el oro DE UNA VEZ (v0.186, orden del
   // usuario): al confirmar se firma la quema (approve si hace
@@ -2660,6 +2707,9 @@ export function App() {
               cell={sheet.cell}
               frame={frame}
               burnBusy={burnBusy}
+              claimSmelteryBusy={claimSmelteryBusy}
+              smelteryMintQueued={goldEconomy?.pendingSmelteryMint ?? 0}
+              onClaimSmeltery={() => void claimSmeltery()}
               onUpgrade={() => {
                 // Mejorar con oro quema de una vez (v0.186).
                 const room = game.cells[sheet.cell];
@@ -3498,7 +3548,8 @@ function OrcRow({
 }
 
 function RoomSheet({
-  game, lang, cell, frame, burnBusy, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
+  game, lang, cell, frame, burnBusy, claimSmelteryBusy, smelteryMintQueued,
+  onClaimSmeltery, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
   onAcceptCandidate, onRejectCandidate, onRerollCandidates,
 }: {
   game: GameState;
@@ -3506,6 +3557,9 @@ function RoomSheet({
   cell: number;
   frame: number;
   burnBusy: boolean;
+  claimSmelteryBusy?: boolean;
+  smelteryMintQueued?: number;
+  onClaimSmeltery?: () => void;
   onUpgrade: () => void;
   onRebuild: () => void;
   onRepair: () => void;
@@ -3674,6 +3728,45 @@ function RoomSheet({
                   n: FUNDICION_SKILLS_NEEDED,
                 })}
               </p>
+              {/* Claim de la Fundición (v0.209): el oro se
+                  acumula en la sala; desde 1 oro se reclama y
+                  se mintea a la wallet. Por debajo, se acumula. */}
+              <div className="mt-2 border-[3px] border-black bg-[#100c26] px-3 py-2.5"
+                style={{ boxShadow: "inset 0 0 0 2px rgba(242,184,59,0.45)" }}>
+                <p className="font-pixel text-[8px] leading-4 text-[#ffcd75]">
+                  {pxText(t(lang, "fundicionClaimTitle"))}
+                </p>
+                <p className="mt-1 flex items-center gap-1.5 text-xl leading-6 text-white">
+                  <PxIcon name="oro" size={20} />
+                  {t(lang, "fundicionClaimAccumulated", {
+                    n: fundicionAccumulated(game).toFixed(2),
+                  })}
+                </p>
+                <div className="mt-1">
+                  <Bar value={Math.min(fundicionAccumulated(game), FUNDICION_CLAIM_MIN)} max={FUNDICION_CLAIM_MIN} color="#f2b83b" />
+                </div>
+                <button
+                  type="button"
+                  disabled={!fundicionClaimable(game) || claimSmelteryBusy || burnBusy}
+                  onClick={onClaimSmeltery}
+                  aria-label={t(lang, "fundicionClaimAria", { n: fundicionAccumulated(game).toFixed(2) })}
+                  className="px-btn font-pixel mt-2 w-full bg-[#f2b83b] py-3 text-[10px] text-[#100c26] disabled:opacity-50"
+                >
+                  {claimSmelteryBusy
+                    ? pxText(t(lang, "fundicionClaiming"))
+                    : fundicionClaimable(game)
+                      ? pxText(t(lang, "fundicionClaimBtn", { n: fundicionAccumulated(game).toFixed(2) }))
+                      : pxText(t(lang, "fundicionClaimBtnMin", { min: FUNDICION_CLAIM_MIN }))}
+                </button>
+                <p className="mt-1.5 text-lg leading-5 text-[#cdbcf5]">
+                  {t(lang, "fundicionClaimHint", { min: FUNDICION_CLAIM_MIN })}
+                </p>
+                {(smelteryMintQueued ?? 0) > 0 && (
+                  <p className="mt-1 text-lg leading-5 text-[#a7f070]">
+                    {t(lang, "fundicionMintQueued", { n: (smelteryMintQueued ?? 0).toFixed(2) })}
+                  </p>
+                )}
+              </div>
             </div>
           )}
           {def.energy > 0 && (
@@ -3909,7 +4002,9 @@ function RoomSheet({
       )}
       {!maxed && upgradeGold > 0 && (
         <p className="mt-1.5 text-center text-lg leading-5 text-[#ffcd75]">
-          {t(lang, "burnOnBuyHint")}
+          {room.level + 1 >= 5 && room.type !== "fundicion"
+            ? t(lang, "level5GoldHint")
+            : t(lang, "burnOnBuyHint")}
         </p>
       )}
 
@@ -6753,6 +6848,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "02:02",
+    title: { es: "v0.209 — Fundición: claim desde 1 oro", en: "v0.209 — Smeltery: claim from 1 gold" },
+    body: {
+      es: "Reclamar mintea tu oro. Mejorar la Fundición quema el oro al instante.",
+      en: "Claiming mints your gold. Upgrading the Smeltery burns the gold instantly.",
+    },
+  },
   {
     date: "2026-12-22", time: "01:26",
     title: { es: "v0.208 — Banco abierto con el V6", en: "v0.208 — Bank open with V6" },

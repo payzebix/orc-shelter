@@ -1062,6 +1062,10 @@ export async function syncGoldBalance(args: {
   pendingBurnItem: number;
   pendingBurnUpgrade: number;
   pendingSmelteryMint: number;
+  /** Reclamo de Fundición (v0.209): solo con claim explícito y
+   *  >= 1 oro el servidor acepta/mintea; sin claim, la
+   *  producción solo se acumula en la partida. */
+  smelteryClaim?: boolean;
   snapshot: Record<string, unknown>;
 }): Promise<GoldSyncResult> {
   const data = await callGoldApi("syncBalance", { ...args });

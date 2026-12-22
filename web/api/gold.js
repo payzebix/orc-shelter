@@ -1748,12 +1748,23 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     typeof db.globalCaps.smelteryByDay === "object"
       ? db.globalCaps.smelteryByDay : {};
   const smelteryGlobalToday = db.globalCaps.smelteryByDay[dayKey] || 0;
-  const acceptedSmelteryMint = round2(Math.max(0, Math.min(
+  // Claim de Fundición (v0.209, orden del usuario): el oro
+  // producido se acumula en la partida y solo se acepta/mintea
+  // al reclamar explícitamente desde 1 oro. Sin claim, o con
+  // menos de 1 reportado, o si los topes/allowance no cubren
+  // 1 entero, no se acepta nada: sigue acumulándose. Cada
+  // reclamo aceptado es >= 1 y pasa los topes de siempre
+  // (diario por nivel, allowance de tiempo, global 240/día).
+  const smelteryClaim = body.smelteryClaim === true;
+  const claimCandidate = round2(Math.max(0, Math.min(
     reportedSmeltery,
     Math.max(0, dailyCap - acceptedToday),
     Math.max(0, eco.fundicionAllowance || 0),
     Math.max(0, SMELTERY_GLOBAL_DAILY_CAP - smelteryGlobalToday),
   )));
+  const acceptedSmelteryMint =
+    smelteryClaim && reportedSmeltery >= 1 && claimCandidate >= 1
+      ? claimCandidate : 0;
   if (acceptedSmelteryMint > 0) {
     eco.fundicionAllowance = round2(
       Math.max(0, (eco.fundicionAllowance || 0) - acceptedSmelteryMint),

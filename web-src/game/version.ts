@@ -235,7 +235,23 @@
 // 2026-12-29T05:20:24Z, compras V5 pausadas en cadena bloque
 // 74974781; depositar/retirar siguen pausados hasta activar
 // el minter el 29-12) es normal: +0,001 => 0.207.
-export const GAME_VERSION = "0.208";
+// La ronda de claim de Fundición + nivel 5 con oro (2026-12-22,
+// órdenes del usuario «en fundición el mínimo de claim es de 1
+// oro y se hace mint y cada actualización quema oro» +
+// «todas las salas para subir a nivel 5 requiere oro también»
+// + «subir a nivel 5 cuesta oro Y hierro»): la producción de
+// la Fundición se acumula en la sala sin entrar en el saldo;
+// desde 1 oro se reclama en su panel y el servidor lo valida
+// con sus topes existentes y lo mintea a la wallet (sin
+// reclamo o por debajo de 1 no se acepta nada, se acumula).
+// Mejorar la Fundición quema su oro al instante con ventana
+// emergente (como desde v0.186), y subir CUALQUIER sala a
+// nivel 5 cuesta hierro Y oro (coste base/10, Fundición 40
+// como su tabla), quemado al instante en la misma transacción
+// con su confirmación; las salas ya a nivel 5 no se tocan.
+// Panel, motor, servidor y /docs EN/ES actualizados; anuncio
+// 24 h exacto de esta ronda. Es normal: +0,001 => 0.209.
+export const GAME_VERSION = "0.209";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -931,31 +931,46 @@ global.fetch = async (url, opts = {}) => {
     const t = Date.UTC(2026, 11, 21, 12, 0, 0);
     const fundSnap = { fundicion: { level: 5, playerLevel: 26, qualifiedOrcs: 4, workers: 4, population: 40, roomsBuilt: 19 } };
     // Saldo declarado 1180 ya no registra migración: inicial =
-    // 10 no redimibles + buffer de fundición 0,25 (v0.206: el
-    // snapshot autodeclarado ya no acredita 12 de golpe).
+    // 10 no redimibles. Claim de Fundición (v0.209): sin reclamo
+    // explícito no se acepta nada, se acumula en la partida.
     const first = syncBalanceDb(ecoDb, USER, {
       clientBalance: 1180, pendingEarned: 0, pendingSpent: 0,
       pendingSmelteryMint: 20, snapshot: fundSnap,
     }, t);
-    assert.equal(first.acceptedSmelteryMint, 0.25);
-    assert.equal(first.balance, 10.25);
+    assert.equal(first.acceptedSmelteryMint, 0);
+    assert.equal(first.balance, 10);
     assert.equal(first.economy.migrationEntitlement, 0);
-    assert.equal(first.economy.pendingSmelteryMint, 0.25);
+    assert.equal(first.economy.pendingSmelteryMint, 0);
     assert.equal(first.economy.startCredit, 10);
-    // Un minuto después solo devenga ~0,16 por tiempo real.
+    // Reclamar con menos de 1 reportado: no se puede (v0.209).
+    const belowMin = syncBalanceDb(ecoDb, USER, {
+      pendingSmelteryMint: 0.99, smelteryClaim: true, snapshot: fundSnap,
+    }, t + 30_000);
+    assert.equal(belowMin.acceptedSmelteryMint, 0);
+    // Reclamar >= 1 pero los topes/allowance aún no cubren 1
+    // entero (buffer 0,25 + ~0,16/min): tampoco, se acumula.
     const second = syncBalanceDb(ecoDb, USER, {
       clientBalance: 2000, pendingEarned: 0, pendingSpent: 0,
-      pendingSmelteryMint: 8, snapshot: fundSnap,
+      pendingSmelteryMint: 8, smelteryClaim: true, snapshot: fundSnap,
     }, t + 60_000);
-    assert.equal(second.acceptedSmelteryMint, 0.16);
+    assert.equal(second.acceptedSmelteryMint, 0);
     assert.equal(second.economy.migrationEntitlement, 0);
+    // A los 10 min el allowance cubre >= 1: el reclamo acepta
+    // 1,83 (tope de tiempo) y entra en saldo + cola de mint.
+    const claimed = syncBalanceDb(ecoDb, USER, {
+      pendingEarned: 0, pendingSpent: 0,
+      pendingSmelteryMint: 8, smelteryClaim: true, snapshot: fundSnap,
+    }, t + 600_000);
+    assert.equal(claimed.acceptedSmelteryMint, 1.83);
+    assert.equal(claimed.balance, 11.83);
+    assert.equal(claimed.economy.pendingSmelteryMint, 1.83);
     // Sin requisitos (sin sala/nivel/orcos) acepta 0 (A4).
     const noReq = syncBalanceDb(ecoDb, OTHER, {
-      pendingSmelteryMint: 12, snapshot: {},
+      pendingSmelteryMint: 12, smelteryClaim: true, snapshot: {},
     }, t);
     assert.equal(noReq.acceptedSmelteryMint, 0);
     const lowLevel = syncBalanceDb(ecoDb, OTHER, {
-      pendingSmelteryMint: 12,
+      pendingSmelteryMint: 12, smelteryClaim: true,
       snapshot: { fundicion: { level: 5, playerLevel: 14, qualifiedOrcs: 4 } },
     }, t + 1000);
     assert.equal(lowLevel.acceptedSmelteryMint, 0);
@@ -964,9 +979,9 @@ global.fetch = async (url, opts = {}) => {
     const spend = syncBalanceDb(ecoDb, USER, {
       pendingEarned: 0, pendingSpent: 15,
       pendingBurnItem: 15, pendingBurnUpgrade: 0, snapshot: fundSnap,
-    }, t + 120_000);
+    }, t + 660_000);
     assert.equal(spend.balance, 0);
-    assert.equal(spend.nettedBurn, 0.41);
+    assert.equal(spend.nettedBurn, 1.83);
     assert.equal(spend.economy.pendingBurnItem, 0);
     assert.equal(spend.economy.pendingSmelteryMint, 0);
     assert.equal(spend.economy.migrationEntitlement, 0);

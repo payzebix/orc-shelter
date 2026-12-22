@@ -2881,5 +2881,44 @@
       "token_viejo_liquidez_eth": 3.636,
       "estado": "legacy pausado, sin doble derecho"
     }
+  },
+  "actualizacion_0_209": {
+    "version": "0.209",
+    "orden_usuario": "2026-12-22: «en fundición el mínimo de claim es de 1 oro y se hace mint y cada actualización quema oro» + «todas las salas para subir a nivel 5 requiere oro también» + «subir a nivel 5 cuesta oro Y hierro (ambos)»",
+    "anuncio": {
+      "titulo": "v0.209 — Fundición: claim desde 1 oro",
+      "cuerpo": "Reclamar mintea tu oro. Mejorar la Fundición quema el oro al instante.",
+      "vigencia_horas": 24
+    },
+    "fundicion_claim": {
+      "minimo_oro": 1,
+      "por_debajo": "no se puede reclamar, se acumula en la sala y no entra en el saldo",
+      "al_reclamar": "el servidor valida con los topes existentes (tope diario por nivel, allowance de tiempo, global 240/dia) y ese oro se mintea a la wallet del jugador (cola de mint del operador); cada reclamo aceptado es >= 1",
+      "sin_reclamo": "la sync normal ya no acredita produccion de Fundicion"
+    },
+    "mejoras_queman_oro": {
+      "fundicion": "cada mejora quema su oro al instante en la misma transaccion con ventana emergente de confirmacion",
+      "nivel_5_todas_las_salas": {
+        "cuesta": "hierro Y oro (ambos): el hierro se descuenta del juego y el oro se quema en cadena al instante con su confirmacion",
+        "oro_formula": "coste base de la sala / 10",
+        "oro_por_sala": {
+          "cocina": 10,
+          "destileria": 10,
+          "generador": 12,
+          "granja": 8,
+          "forja": 17,
+          "taller": 15,
+          "dormitorio": 9,
+          "entrenamiento": 15,
+          "biblioteca": 15,
+          "enfermeria": 16,
+          "radio": 20,
+          "almacen": 7,
+          "mina": 25,
+          "fundicion": 40
+        },
+        "ya_nivel_5": "no se tocan, sin cargo retroactivo"
+      }
+    }
   }
 }

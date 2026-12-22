@@ -416,9 +416,35 @@ export function fundicionGoldUpgradeCost(level: number): number {
 export function buildGoldCost(type: RoomType): number {
   return type === "fundicion" ? FUNDICION_GOLD_BUILD_COST : 0;
 }
-/** Oro que cuesta subir esta sala de nivel (solo la Fundición). */
+/** Mínimo para reclamar el oro de la Fundición (v0.209, orden
+ *  del usuario): por debajo de 1 oro no se puede reclamar, se
+ *  acumula en la sala; al reclamar (>= 1) el servidor valida
+ *  con sus topes y ese oro se mintea a la wallet del jugador. */
+export const FUNDICION_CLAIM_MIN = 1;
+/** Oro acumulado en la Fundición sin reclamar (producción aún
+ *  no acreditada ni minteada). */
+export function fundicionAccumulated(s: GameState): number {
+  return Math.max(0, s.goldPendingSmelteryMint ?? 0);
+}
+/** ¿Se puede reclamar ya el oro acumulado? Solo desde 1 oro. */
+export function fundicionClaimable(s: GameState): boolean {
+  return fundicionAccumulated(s) >= FUNDICION_CLAIM_MIN;
+}
+/** Oro que cuesta subir CUALQUIER sala a nivel 5 (v0.209, orden
+ *  del usuario): coste base de la sala / 10, además del hierro,
+ *  y se quema al instante como el resto de gastos. Para la
+ *  Fundición coincide con su tabla (400/10 = 40 en nv4->5).
+ *  Las salas que ya están a nivel 5 no se tocan. */
+export function level5GoldCost(type: RoomType): number {
+  return Math.round(ROOMS[type].cost / 10);
+}
+/** Oro que cuesta subir esta sala de nivel: la Fundición paga
+ *  oro en cada subida (tabla fija) y cualquier sala paga oro
+ *  al subir a nivel 5 (v0.209). El resto de subidas, solo
+ *  hierro. */
 export function upgradeGoldCost(room: Room): number {
-  return room.type === "fundicion" ? fundicionGoldUpgradeCost(room.level) : 0;
+  if (room.type === "fundicion") return fundicionGoldUpgradeCost(room.level);
+  return room.level === ROOM_MAX_LEVEL - 1 ? level5GoldCost(room.type) : 0;
 }
 export interface FundicionOrcCheck {
   ok: boolean;
@@ -1188,9 +1214,11 @@ export interface GameState {
    *  burnForUpgrade; el servidor lleva la misma cola. */
   goldPendingBurnItem?: number;
   goldPendingBurnUpgrade?: number;
-  /** Mint de Fundición pendiente (v0.173): producción aún sin
-   *  registrar en el servidor; este la acepta con el tope
-   *  diario (máx. 12/día) y el operador la mintea en cadena. */
+  /** Oro de Fundición acumulado sin reclamar (v0.209): la
+   *  producción se acumula aquí y NO entra en el saldo; desde
+   *  1 oro se puede reclamar y el servidor lo valida con sus
+   *  topes (diario por nivel, allowance de tiempo, global
+   *  240/día) y lo mintea a la wallet vía el operador. */
   goldPendingSmelteryMint?: number;
   /** Derecho de migración 1:1 registrado en el servidor una
    *  sola vez (v0.173): saldo actual convertido a GGOLD
@@ -2550,13 +2578,16 @@ export function demolishRefund(room: Room): number {
   return Math.floor(roomInvested(room) * DEMOLISH_REFUND);
 }
 
-/** Oro invertido en la sala (solo la Fundición). Si no se guardó,
- *  se estima desde la tabla: compra + subidas hasta su nivel. */
+/** Oro invertido en la sala: la Fundición en cada subida y
+ *  cualquier sala al subir a nivel 5 (v0.209). Si no se guardó,
+ *  la Fundición se estima desde su tabla; el resto devuelve 0
+ *  (las salas ya a nivel 5 antes de la v0.209 no pagaron oro
+ *  y no se les inventa inversión ni reembolso). */
 export function roomInvestedGold(room: Room): number {
-  if (room.type !== "fundicion") return 0;
   if (room.investedGold !== undefined && room.investedGold > 0) {
     return room.investedGold;
   }
+  if (room.type !== "fundicion") return 0;
   let total = FUNDICION_GOLD_BUILD_COST;
   for (let lvl = 1; lvl < room.level; lvl++) {
     total += fundicionGoldUpgradeCost(lvl);
@@ -2564,7 +2595,7 @@ export function roomInvestedGold(room: Room): number {
   return total;
 }
 /** Oro exacto que devuelve demoler esta sala (75% del oro
- *  invertido; solo la Fundición invierte oro). */
+ *  invertido: Fundición y subida a nivel 5). */
 export function demolishRefundGold(room: Room): number {
   return Math.floor(roomInvestedGold(room) * DEMOLISH_REFUND);
 }
@@ -3246,10 +3277,10 @@ export function tick(s: GameState, dt: number, now: number) {
       s.resources.agua + fundicionCut * FUNDICION_WATER_PER_GOLD,
     );
   }
-  // Oro: entra lo de la Fundición (con tope) y sale el
-  // mantenimiento nivel 5 si había oro.
+  // Oro: lo de la Fundición (con tope) se ACUMULA sin reclamar
+  // (v0.209): no entra en el saldo hasta reclamarlo desde 1 oro,
+  // cuando el servidor lo valida y se mintea a la wallet.
   if (fundicionGold > 0) {
-    addGold(s, fundicionGold, "smeltery");
     recordFundicionGold(s, fundicionGold, now);
   }
   if (goldBefore > 0.01 && d.goldUpkeep > 0) {
@@ -4108,7 +4139,7 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     }
     s.resources.hierro = Math.max(0, s.resources.hierro + d.net.hierro * step * OFFLINE_RATE);
     if (fundicionGoldStep > 0) {
-      addGold(s, fundicionGoldStep, "smeltery");
+      // Offline igual: se acumula sin reclamar (v0.209).
       recordFundicionGold(s, fundicionGoldStep, simStart);
     }
     if (goldBeforeStep > 0.01 && d.goldUpkeep > 0) {
@@ -4410,11 +4441,11 @@ export function upgradeRoom(
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = upgradeGoldCost(room);
   if (s.resources.oro < goldCost) {
-    return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para subir la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
+    return { ok: false, msg: `Faltan ${goldCost - Math.floor(s.resources.oro)} de oro para subir ${ROOMS[room.type].name} a nivel ${room.level + 1} (cuesta ${cost} de hierro y ${goldCost} de oro, que se quema al instante).` };
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) {
-    burnGold(s, goldCost, "upgrade", paidOnChain); // mejorar la sala quema oro de una vez (v0.186)
+    burnGold(s, goldCost, "upgrade", paidOnChain); // mejorar quema el oro de una vez (v0.186; nivel 5 de cualquier sala desde v0.209)
     room.investedGold = roomInvestedGold(room) + goldCost;
   }
   room.invested = roomInvested(room) + cost;
