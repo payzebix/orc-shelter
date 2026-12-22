@@ -651,7 +651,20 @@
 // migración y guardado sin reparsear la partida entera.
 // Es normal: +0,001 => 0.314, anuncio 24 h exacto
 // «v0.314 — Menos consumo» / «Servidor optimizado para no pausarse.»
-export const GAME_VERSION = "0.314";
+// La ronda de ataques offline (2026-12-22, orden del usuario
+// «deberían de aparecer también, así incita a los jugadores a
+// estar pendiente del juego»): los enemigos también atacan
+// mientras no estás, cada 3-7 min en la ventana offline de
+// 3 h, resueltos según la defensa real (sala + vigías) con
+// resumen al volver; botín de hierro al 50%, robo con topes,
+// ningún orco cae ni ninguna sala se arruina offline. Además
+// la caja de bienvenida muestra la imagen del ítem ganado con
+// su rareza, y vender oro GANADO en el Banco exige nivel 15
+// de jugador (el oro comprado se vende a cualquier nivel).
+// Es normal: +0,001 => 0.315, anuncio 24 h exacto
+// «v0.315 — Ataques offline» / «Los enemigos también atacan
+// mientras no estás.»
+export const GAME_VERSION = "0.315";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

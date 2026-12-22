@@ -561,6 +561,9 @@ export const GOLD_UPKEEP_LV5_TOTAL_PER_HOUR =
  *  produce. Tope diario de oro por
  *  nivel de sala (día UTC): ni con 4 orcos se pasa del tope. */
 export const FUNDICION_PLAYER_LEVEL = 15;
+/** Nivel mínimo de jugador para VENDER oro en el Banco
+ *  (v0.315, orden del usuario). Comprar y gastar no cambian. */
+export const SELL_GOLD_MIN_PLAYER_LEVEL = 15;
 export const FUNDICION_ORC_LEVEL = 6;
 export const FUNDICION_SKILL_MIN = 5;
 export const FUNDICION_SKILLS_NEEDED = 3;
@@ -5046,10 +5049,314 @@ export interface OfflineSummary {
   overflowIron: number;
   /** Avisos: insumos agotados durante la ausencia. */
   notes: string[];
+  /** Ataques enemigos resueltos mientras no estabas (v0.315). */
+  attacks: OfflineAttacks;
 }
+
+/** Resumen de los ataques enemigos offline (v0.315, orden del
+ *  usuario: «deberían de aparecer también, así incita a los
+ *  jugadores a estar pendiente del juego»). */
+export interface OfflineAttacks {
+  total: number;
+  /** Repelidos por los defensores (botín al 50%, como la
+   *  producción offline). */
+  won: number;
+  /** Venció el plazo: robaron y dañaron. */
+  lost: number;
+  lootIron: number;
+  goldDrop: number;
+  stolenFood: number;
+  stolenIron: number;
+  /** Oro robado por saqueadores NV2 y no recuperado. */
+  stolenGold: number;
+  /** Daño total a salas (nunca arruina una sala offline). */
+  roomDamage: number;
+  roomsDamaged: { room: RoomType; damage: number }[];
+  /** Orcos distintos heridos defendiendo (nunca caen offline). */
+  orcsHurt: number;
+  prisoners: number;
+  bosses: number;
+}
+
+/** Cadencia de ataques offline: la misma que en línea, uno cada
+ *  3-7 min, dentro de la ventana offline de 3 h. */
+export const OFFLINE_ATTACK_MIN_MIN = 3;
+export const OFFLINE_ATTACK_MAX_MIN = 7;
+/** Suelo de vida de sala offline: un ataque sin conexión nunca
+ *  arruina una sala ni destruye la cueva entera. */
+export const OFFLINE_ROOM_HP_FLOOR_FRAC = 0.2;
+/** Topes de robo acumulado en una ausencia (fracción del stock
+ *  al salir, con mínimo): perder por no entrar, sin vaciar la
+ *  cueva. */
+export const OFFLINE_STEAL_FOOD_CAP_FRAC = 0.3;
+export const OFFLINE_STEAL_IRON_CAP_FRAC = 0.2;
+export const OFFLINE_STEAL_GOLD_CAP = 6;
 
 /** Tope de generación offline: 3 horas. */
 export const OFFLINE_CAP_MIN = 3 * 60;
+
+interface OfflineAttackSpec {
+  type: EnemyType;
+  level: EnemyLevel;
+  cell: number;
+  hp: number;
+  attack: number;
+  reward: number;
+  deadlineSec: number;
+}
+
+interface OfflineAttackAcc {
+  total: number;
+  won: number;
+  lost: number;
+  lootIron: number;
+  goldDrop: number;
+  stolenFood: number;
+  stolenIron: number;
+  stolenGold: number;
+  roomDamage: number;
+  rooms: Map<RoomType, number>;
+  hurt: Set<number>;
+  prisoners: number;
+  bosses: number;
+  foodCap: number;
+  ironCap: number;
+  happinessLost: number;
+}
+
+/** Tira un enemigo offline con las MISMAS reglas que el spawn en
+ *  línea (sala al azar no almacén ni arruinada, elegibilidad por
+ *  salas/población, escala de progreso y nivel 1/2/3 JEFE). */
+function rollOfflineAttack(
+  s: GameState, rand: () => number,
+): OfflineAttackSpec | null {
+  const built = s.cells
+    .map((r, i) => (r ? i : -1))
+    .filter((i) => i >= 0 && s.cells[i]?.type !== "almacen" && !s.cells[i]?.ruined);
+  if (!built.length || s.orcs.length < 4) return null;
+  const cell = built[Math.floor(rand() * built.length)] ?? 0;
+  const roomsBuilt = s.cells.filter(Boolean).length;
+  const eligible = (Object.keys(ENEMIES) as EnemyType[]).filter(
+    (type) =>
+      roomsBuilt >= ENEMIES[type].minRooms &&
+      s.orcs.length >= ENEMIES[type].minPop,
+  );
+  if (!eligible.length) return null;
+  const totalWeight = eligible.reduce((a, type) => a + ENEMIES[type].weight, 0);
+  let roll = rand() * totalWeight;
+  let type: EnemyType = eligible[0] ?? "rata";
+  for (const candidate of eligible) {
+    roll -= ENEMIES[candidate].weight;
+    if (roll <= 0) { type = candidate; break; }
+  }
+  const def = ENEMIES[type];
+  const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
+  const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 +
+    maxLevel * 0.05 + deepestFloor(s) * 0.45;
+  const level = rollEnemyLevel(roomsBuilt, s.orcs.length, playerLevel(s), rand);
+  const lvl = ENEMY_LEVELS[level];
+  return {
+    type, level, cell,
+    hp: Math.round(def.hp * scale * lvl.hpMult),
+    attack: def.attack * (1.0 + scale * 0.3) * lvl.attackMult,
+    reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult),
+    deadlineSec: def.deadlineSec * lvl.deadlineMult,
+  };
+}
+
+/**
+ * Resuelve UN ataque offline según la defensa real (v0.315):
+ * pelean los orcos de la sala atacada (y los de las vecinas
+ * contra un JEFE); si la sala está vacía, los vigías de la
+ * Estación de vigilancia corren a defenderla, igual que en
+ * línea. El combate se simula a golpes de 1,2 s con el daño de
+ * equipo de cada defensor: si lo matan antes del plazo hay
+ * botín (hierro al 50%, como la producción offline; oro raro y
+ * captura en prisión como en línea); si vence el plazo roban
+ * comida/hierro con topes por ausencia. Guardarraíles para no
+ * destruir la cueva entera: ningún orco cae offline (al bajar
+ * al 20% de vida deja de pelear y se retira, así que una
+ * ausencia larga desgasta la defensa y los ataques tardíos se
+ * pierden), ninguna sala queda arruinada (suelo del 20% de su
+ * vida máxima, además del tope por ataque en línea) y el robo
+ * acumulado tiene tope. Entrar seguido evita el desgaste.
+ */
+function resolveOfflineAttack(
+  s: GameState, spec: OfflineAttackSpec, simNow: number,
+  rand: () => number, acc: OfflineAttackAcc,
+) {
+  const room = s.cells[spec.cell];
+  if (!room || room.ruined) return;
+  acc.total++;
+  const lvl = ENEMY_LEVELS[spec.level];
+  const isBoss = spec.level === 3;
+  if (isBoss) acc.bosses++;
+  const neighbors = isBoss ? neighborCells(spec.cell) : [];
+  const canFight = (o: Orc) =>
+    o.health > o.maxHealth * LOW_HEALTH_FRAC;
+  const defendersOf = (cell: number) =>
+    roomWorkers(s, cell).filter((o) => orcArrived(o, simNow) && canFight(o));
+  let defenders = defendersOf(spec.cell);
+  if (!defenders.length) {
+    // Sala vacía: los vigías corren a defenderla (v0.268).
+    defenders = s.cells.flatMap((r, cell) =>
+      r?.type === "torre" && !r.ruined && cell !== spec.cell
+        ? roomWorkers(s, cell).filter((o) =>
+            canFight(o) && !orcOnBreak(o) && o.templeVisitUntil == null)
+        : []);
+  }
+  const neighborDefenders = neighbors.flatMap((cell) => defendersOf(cell));
+  const attackers = [...new Map(
+    [...defenders, ...neighborDefenders].map((o) => [o.id, o]),
+  ).values()];
+  const boost =
+    (1 + Math.min(10, Math.max(0, s.clanDefensePct ?? 0)) / 100) *
+    ((s.guardBoostUntil ?? 0) > simNow ? 1.25 : 1);
+  const dpsOf = (o: Orc) => (orcDamage(o) / 0.9) * boost;
+
+  const dealtByCell = new Map<number, number>();
+  const damageRoomOffline = (cell: number, rawDmg: number, capFrac: number) => {
+    const target = s.cells[cell];
+    if (!target || target.ruined) return;
+    const max = roomMaxHp(target.level);
+    const hp = target.hp ?? max;
+    const floorHp = Math.ceil(max * OFFLINE_ROOM_HP_FLOOR_FRAC);
+    const dealt = dealtByCell.get(cell) ?? 0;
+    const dmg = Math.min(
+      Math.max(1, Math.round(rawDmg * ROOM_DAMAGE_MULT)),
+      Math.max(0, Math.ceil(max * capFrac - dealt)),
+      Math.max(0, hp - floorHp),
+    );
+    if (dmg <= 0) return;
+    dealtByCell.set(cell, dealt + dmg);
+    target.hp = hp - dmg;
+    acc.roomDamage += dmg;
+    acc.rooms.set(target.type, (acc.rooms.get(target.type) ?? 0) + dmg);
+  };
+  const hitDefender = (target: Orc, rawDmg: number) => {
+    const floorHp = Math.max(1, target.maxHealth * LOW_HEALTH_FRAC);
+    const dmg = Math.min(rawDmg, Math.max(0, target.health - floorHp));
+    if (dmg <= 0) return;
+    target.health -= dmg;
+    acc.hurt.add(target.id);
+  };
+
+  let enemyHp = spec.hp;
+  let elapsedSec = 0;
+  let hitCount = 0;
+  let targetIdx = 0;
+  let stolenGoldThis = 0;
+  while (enemyHp > 0 && elapsedSec < spec.deadlineSec) {
+    elapsedSec += 1.2;
+    hitCount++;
+    const active = attackers.filter(canFight);
+    enemyHp -= active.reduce((a, o) => a + dpsOf(o), 0) * 1.2;
+    if (enemyHp <= 0) break;
+    const special = hitCount % ENEMY_SPECIAL_EVERY === 0;
+    const baseDmg = spec.attack * 1.2 * (0.85 + rand() * 0.3) *
+      (special ? 1.3 : 1);
+    const activeDef = defenders.filter(canFight);
+    if (activeDef.length) {
+      const target = activeDef[targetIdx % activeDef.length]!;
+      targetIdx++;
+      hitDefender(target, baseDmg);
+      // Saqueador NV2: roba oro como en línea (tope 3 por
+      // ataque y tope por ausencia); se recupera si lo vencen.
+      if (special && spec.level === 2 &&
+          (spec.type === "goblin" || spec.type === "saqueador")) {
+        const stolen = Math.min(
+          Math.max(0, 3 - stolenGoldThis),
+          Math.max(0, OFFLINE_STEAL_GOLD_CAP - acc.stolenGold - stolenGoldThis),
+          Math.max(0, 1 - 0.2 * roomLevelOf(s, "tesoreria")) *
+            Math.floor(displayGold(s)),
+          Math.max(1, Math.round(1 + spec.attack * 0.25)),
+        );
+        if (stolen > 0) {
+          burnGold(s, stolen, "item", 0, "steal");
+          stolenGoldThis += stolen;
+        }
+      }
+      if (isBoss) damageRoomOffline(spec.cell, baseDmg * lvl.areaFrac, lvl.roomCapFrac);
+    } else {
+      damageRoomOffline(spec.cell, baseDmg, lvl.roomCapFrac);
+    }
+    if (isBoss) {
+      for (const cell of neighbors) {
+        const nRoom = s.cells[cell];
+        if (!nRoom || nRoom.ruined) continue;
+        const nDef = defendersOf(cell);
+        if (nDef.length) {
+          hitDefender(nDef[targetIdx % nDef.length]!, baseDmg * lvl.areaFrac);
+          targetIdx++;
+        } else {
+          damageRoomOffline(cell, baseDmg * lvl.areaFrac, lvl.neighborCapFrac);
+        }
+      }
+    }
+  }
+
+  if (enemyHp <= 0) {
+    acc.won++;
+    if (stolenGoldThis > 0) addGold(s, stolenGoldThis);
+    const luck = attackers.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
+    const loot = Math.round(
+      (spec.reward + luckLootBonus(luck) + rand() * 20) * OFFLINE_RATE,
+    );
+    if (loot > 0) {
+      s.resources.hierro += loot;
+      addGeneratedIron(s, loot);
+      addEarnedIron(s, loot);
+      acc.lootIron += loot;
+    }
+    let goldDrop = 0;
+    if (spec.level === 3 && rand() < ENEMY_GOLD_DROP.p3) {
+      goldDrop = ENEMY_GOLD_DROP.min3 +
+        Math.floor(rand() * (ENEMY_GOLD_DROP.max3 - ENEMY_GOLD_DROP.min3 + 1));
+    } else if (spec.level === 2 && rand() < ENEMY_GOLD_DROP.p2) {
+      goldDrop = ENEMY_GOLD_DROP.min2 +
+        Math.floor(rand() * (ENEMY_GOLD_DROP.max2 - ENEMY_GOLD_DROP.min2 + 1));
+    }
+    if (goldDrop > 0) {
+      addGold(s, goldDrop);
+      acc.goldDrop += goldDrop;
+    }
+    s.counters.incidentsWon++;
+    if (spec.level >= 2) s.counters.elitesWon = (s.counters.elitesWon ?? 0) + 1;
+    if (spec.level === 3) s.counters.bossesWon = (s.counters.bossesWon ?? 0) + 1;
+    prisonerDayReset(s, simNow);
+    if ((spec.type === "goblin" || spec.type === "saqueador") &&
+        roomLevelOf(s, "prision") > 0 &&
+        (s.prisonersCapturedToday ?? 0) < PRISON_CAPTURE_DAILY_CAP &&
+        (s.prisoners ?? 0) < prisonerCapacity(roomLevelOf(s, "prision")) &&
+        rand() < prisonCaptureChance(roomLevelOf(s, "prision"))) {
+      s.prisoners = (s.prisoners ?? 0) + 1;
+      s.prisonersCapturedToday = (s.prisonersCapturedToday ?? 0) + 1;
+      acc.prisoners++;
+    }
+  } else {
+    acc.lost++;
+    acc.stolenGold += stolenGoldThis;
+    const stolenFood = Math.min(
+      Math.round(s.resources.comida * 0.15),
+      Math.max(0, acc.foodCap - acc.stolenFood),
+      Math.floor(s.resources.comida),
+    );
+    const stolenIron = Math.min(
+      Math.round(s.resources.hierro * 0.1),
+      Math.max(0, acc.ironCap - acc.stolenIron),
+      Math.floor(s.resources.hierro),
+    );
+    s.resources.comida -= stolenFood;
+    s.resources.hierro -= stolenIron;
+    acc.stolenFood += stolenFood;
+    acc.stolenIron += stolenIron;
+    if (acc.happinessLost < 12) {
+      const drop = Math.min(2, 12 - acc.happinessLost);
+      acc.happinessLost += drop;
+      for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - drop);
+    }
+  }
+}
 
 /**
  * Ganancias offline coherentes (corrección de auditoría
@@ -5071,7 +5378,9 @@ export const OFFLINE_CAP_MIN = 3 * 60;
  * antes 64 asignaciones manuales), si la sala sigue válida y
  * hay cupo. La producción offline sigue capada a 3 h al 50%.
  */
-export function applyOffline(s: GameState, now: number): OfflineSummary | null {
+export function applyOffline(
+  s: GameState, now: number, rand: () => number = Math.random,
+): OfflineSummary | null {
   const awayMin = (now - s.lastSeen) / 60_000;
   if (awayMin < 2) {
     s.lastSeen = now;
@@ -5092,11 +5401,39 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
     notes.push(msg);
   };
 
-  // v0.288: el incidente no desaparece offline; se pausa y
-  // conserva al menos un minuto al volver.
-  if (s.incident) {
+  // Ataques offline (v0.315): los enemigos también aparecen
+  // mientras no estás, cada 3-7 min dentro de la ventana de
+  // 3 h, y se resuelven según la defensa al volver (resumen en
+  // el modal). Un incidente ya en curso al salir se resuelve
+  // como primer ataque con su vida restante; el jefe de piso
+  // sigue pausado (v0.288: conserva al menos un minuto).
+  const attacksAcc: OfflineAttackAcc = {
+    total: 0, won: 0, lost: 0, lootIron: 0, goldDrop: 0,
+    stolenFood: 0, stolenIron: 0, stolenGold: 0, roomDamage: 0,
+    rooms: new Map(), hurt: new Set(), prisoners: 0, bosses: 0,
+    foodCap: Math.max(20, Math.round(before.comida * OFFLINE_STEAL_FOOD_CAP_FRAC)),
+    ironCap: Math.max(30, Math.round(before.hierro * OFFLINE_STEAL_IRON_CAP_FRAC)),
+    happinessLost: 0,
+  };
+  let pendingAttack: OfflineAttackSpec | null = null;
+  let nextAttackMin = Infinity;
+  if (s.incident && s.incident.floorBoss == null) {
+    const inc = s.incident;
+    pendingAttack = {
+      type: enemyOf(inc), level: enemyLevelOf(inc), cell: inc.cell,
+      hp: Math.max(1, inc.hp),
+      attack: inc.attack ?? ENEMIES[enemyOf(inc)].attack,
+      reward: inc.reward ?? ENEMIES[enemyOf(inc)].reward,
+      deadlineSec: Math.max(10,
+        (inc.combatMs ?? ENEMIES[enemyOf(inc)].deadlineSec * 1000) / 1000),
+    };
+    s.incident = null;
+    nextAttackMin = 0;
+  } else if (s.incident) {
     const remainingMs = Math.max(60_000, s.incident.deadline - s.lastSeen);
     s.incident.deadline = now + remainingMs;
+  } else {
+    nextAttackMin = Math.max(0, (s.nextIncidentAt - s.lastSeen) / 60_000);
   }
   let remaining = minutes;
   let elapsed = 0;
@@ -5335,6 +5672,23 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
 
     elapsed += step;
     remaining -= step;
+
+    // Ataques que vencieron en este tramo (v0.315): se
+    // resuelven con la defensa y la vida de ESTE momento, así
+    // la curación/producción entre ataques cuenta y el
+    // desgaste de una ausencia larga se nota.
+    while (nextAttackMin <= elapsed && nextAttackMin <= minutes &&
+           attacksAcc.total < 40) {
+      const spec = pendingAttack ?? rollOfflineAttack(s, rand);
+      pendingAttack = null;
+      if (spec) {
+        resolveOfflineAttack(
+          s, spec, s.lastSeen + elapsed * 60_000, rand, attacksAcc,
+        );
+      }
+      nextAttackMin += OFFLINE_ATTACK_MIN_MIN +
+        rand() * (OFFLINE_ATTACK_MAX_MIN - OFFLINE_ATTACK_MIN_MIN);
+    }
   }
 
   // Excavación offline (v0.242): avanza con el mismo tope de
@@ -5445,11 +5799,37 @@ export function applyOffline(s: GameState, now: number): OfflineSummary | null {
   s.chatFx = [];
   s.nextChatAt = now + 20_000;
   s.candidates = s.candidates!.filter((cand) => cand.expiresAt > now);
-  if (s.nextIncidentAt < now) s.nextIncidentAt = now + 2 * 60_000;
+  if (attacksAcc.total > 0) {
+    logEvent(s,
+      `Mientras no estabas hubo ${attacksAcc.total} ataques enemigos: ` +
+      `${attacksAcc.won} repelidos (+${attacksAcc.lootIron} de hierro de botín` +
+      `${attacksAcc.goldDrop > 0 ? ` y +${attacksAcc.goldDrop} de oro` : ""}) y ` +
+      `${attacksAcc.lost} saquearon (-${attacksAcc.stolenFood} comida, ` +
+      `-${attacksAcc.stolenIron} hierro` +
+      `${attacksAcc.stolenGold > 0 ? `, -${attacksAcc.stolenGold} de oro` : ""}).`);
+  }
+  // Al volver hay respiro: el próximo ataque en 3-7 min, como
+  // tras cualquier incidente en línea.
+  if (attacksAcc.total > 0 || s.nextIncidentAt < now) {
+    s.nextIncidentAt = now +
+      (OFFLINE_ATTACK_MIN_MIN +
+        rand() * (OFFLINE_ATTACK_MAX_MIN - OFFLINE_ATTACK_MIN_MIN)) * 60_000;
+  }
   return {
     minutes, awayMinutes: awayMin, slept, reassigned, gains, trained,
     xpGained: Math.round(xpGained), levelUps,
     overflowIron: Math.floor(overflowGold), notes,
+    attacks: {
+      total: attacksAcc.total, won: attacksAcc.won, lost: attacksAcc.lost,
+      lootIron: attacksAcc.lootIron, goldDrop: attacksAcc.goldDrop,
+      stolenFood: attacksAcc.stolenFood, stolenIron: attacksAcc.stolenIron,
+      stolenGold: attacksAcc.stolenGold, roomDamage: attacksAcc.roomDamage,
+      roomsDamaged: [...attacksAcc.rooms.entries()]
+        .map(([room, damage]) => ({ room, damage }))
+        .sort((a, b) => b.damage - a.damage),
+      orcsHurt: attacksAcc.hurt.size,
+      prisoners: attacksAcc.prisoners, bosses: attacksAcc.bosses,
+    },
   };
 }
 

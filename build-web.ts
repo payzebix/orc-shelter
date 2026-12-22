@@ -257,6 +257,14 @@ const serverSaveVersionByWallet: Record<string, number> = {};
 // (banner persistente) y reintenta con backoff 5s..60s.
 let saveFailures = 0;
 let saveRetryTimer: number | undefined = undefined;
+// v0.315: un solo envío en vuelo. Antes el temporizador, el
+// reintento y pagehide/visibility podían lanzar dos POST con
+// el mismo expectedVersion: uno ganaba, el otro recibía 409
+// y el aviso quedaba pegado. Si piden guardar en pleno envío,
+// se repite al terminar con lo último pendiente.
+let saveInFlight = false;
+let saveFlushAgain = false;
+let saveConflictRetries = 0;
 function saveFailed(pending: { wallet: string; state: string }) {
   if (!pendingServerSave) pendingServerSave = pending;
   window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
@@ -270,7 +278,8 @@ function saveHash(text: string): string {
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
   return text.length + ":" + h;
 }
-async function flushServerSave() {
+async function flushServerSave(urgent = false) {
+  if (saveInFlight) { saveFlushAgain = true; return; }
   const pending = pendingServerSave;
   if (!pending) return;
   // v0.288: nunca enviar la partida de A con el token de B.
@@ -278,17 +287,25 @@ async function flushServerSave() {
   pendingServerSave = null;
   const token = getWalletToken();
   if (!token) { saveFailed(pending); return; }
+  saveInFlight = true;
+  let failed = false;
   try {
+    const body = JSON.stringify({ action: "save", state: pending.state,
+      // v0.301: obligatorio en servidor; 0 = aún sin fila.
+      expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 });
     const res = await fetch("api/save", {
       method: "POST",
       headers: {
         "content-type": "application/json",
         authorization: "Bearer " + token,
       },
-      body: JSON.stringify({ action: "save", state: pending.state,
-        // v0.301: obligatorio en servidor; 0 = aún sin fila.
-        expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 }),
-      keepalive: true,
+      body,
+      // v0.315: keepalive SOLO al ocultar/cerrar y con cuerpo
+      // pequeño. El navegador rechaza keepalive con cuerpos
+      // de más de ~64 KB y una cueva grande los supera: cada
+      // guardado fallaba en bucle con el aviso pegado. En
+      // juego normal va sin keepalive, como cualquier POST.
+      keepalive: urgent && body.length < 60_000,
     });
     if (res.status === 409) {
       // La BD tenía progreso y lo nuestro era vacío: se
@@ -299,6 +316,27 @@ async function flushServerSave() {
           data.wallet.toLowerCase() !== pending.wallet) return;
       if (data && typeof data.version === "number")
         serverSaveVersionByWallet[pending.wallet] = data.version;
+      // v0.315: conflicto CAS puro (respuesta perdida u otra
+      // pestaña adelantó la versión) con lo nuestro igual o
+      // más nuevo: adoptar la versión del servidor y
+      // reintentar el MISMO guardado, sin fusionar hacia
+      // atrás ni dejar el aviso pegado. Solo si la del
+      // servidor es claramente mejor se recupera la suya.
+      const ownP = saveProgressOf(pending.state);
+      const serverP = data && typeof data.state === "string"
+        ? saveProgressOf(data.state) : null;
+      const errKind = (data as { error?: unknown } | null)?.error;
+      if (errKind === "save_conflict" && ownP && !ownP.fresh &&
+          (!serverP || ownP.score >= serverP.score - 20_000) &&
+          saveConflictRetries < 3) {
+        saveConflictRetries += 1;
+        if (!pendingServerSave) pendingServerSave = pending;
+        saveFlushAgain = true;
+        return;
+      }
+      saveConflictRetries = 0;
+      saveFailures = 0;
+      window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       if (data && typeof data.state === "string") {
         const book = JSON.stringify({
           v: 2, saves: { [pending.wallet.toLowerCase()]: data.state },
@@ -319,6 +357,7 @@ async function flushServerSave() {
       lastSentSaveHash = saveHash(pending.state);
       lastServerSaveAt = Date.now();
       saveFailures = 0;
+      saveConflictRetries = 0;
       window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       const data = (await res.json().catch(() => null)) as
         { version?: unknown; wallet?: unknown } | null;
@@ -329,10 +368,22 @@ async function flushServerSave() {
       return;
     }
     // No-OK (no 409): pendiente restaurado + aviso + reintento.
+    failed = true;
     saveFailed(pending);
   } catch {
     // Sin red: pendiente restaurado + aviso + reintento solo.
+    failed = true;
     saveFailed(pending);
+  } finally {
+    saveInFlight = false;
+    // Lo pedido en pleno envío sale ahora (con la versión ya
+    // actualizada); si falló, manda el backoff de saveFailed.
+    if (saveFlushAgain && !failed) {
+      saveFlushAgain = false;
+      void flushServerSave();
+    } else {
+      saveFlushAgain = false;
+    }
   }
 }
 function scheduleServerSave(bookJson: string) {
@@ -356,13 +407,13 @@ function scheduleServerSave(bookJson: string) {
 }
 // Al ocultar o cerrar, lo pendiente sube ya (keepalive en
 // flushServerSave), sin esperar al suelo de 1/min.
-window.addEventListener("pagehide", () => void flushServerSave());
+window.addEventListener("pagehide", () => void flushServerSave(true));
 document.addEventListener("visibilitychange", () => {
   // Ocultar envía ya salvo que se acabe de enviar (<15 s):
   // cambiar de pestaña en bucle no debe multiplicar envíos.
   if (document.visibilityState === "hidden" &&
       Date.now() - lastServerSaveAt >= 15_000)
-    void flushServerSave();
+    void flushServerSave(true);
 });
 let loadRetryTimer: number | undefined = undefined;
 async function loadServerSave(
@@ -557,8 +608,6 @@ function persistGame(state: string): boolean {
           // reintenta solo con backoff (5s..60s).
           dirtyRef.current = true;
           setSaveError(true);
-          showToastRef.current(
-            t(settingsRef.current.lang, "saveRetryToast"));
           const delay = Math.min(
             60_000, 5_000 * 2 ** saveFailuresRef.current);
           saveFailuresRef.current += 1;
@@ -573,8 +622,6 @@ function persistGame(state: string): boolean {
         // servidor además avisa por eventos si su flush falla.
         dirtyRef.current = true;
         setSaveError(true);
-        showToastRef.current(
-          t(settingsRef.current.lang, "saveRetryToast"));
         const delay = Math.min(
           60_000, 5_000 * 2 ** saveFailuresRef.current);
         saveFailuresRef.current += 1;
@@ -1217,8 +1264,8 @@ function pageBody(lang: Lang, id: string): string {
         ul([
           T(lang, "<b>Buy</b> a package with your browser wallet; the gold lands in your Bank balance.",
             "<b>Compra</b> un paquete con tu wallet del navegador; el oro llega a tu saldo del Banco."),
-          T(lang, "<b>Sell / withdraw:</b> withdrawing charges a 30% commission — you receive 70%. The breakdown is always shown before you confirm.",
-            "<b>Vender / retirar:</b> retirar cobra una comisión del 30%: recibes el 70%. El desglose siempre se muestra antes de confirmar."),
+          T(lang, "<b>Sell / withdraw:</b> withdrawing charges a 30% commission — you receive 70%. The breakdown is always shown before you confirm. <b>Earned gold needs player level 15 to sell; gold you bought can be sold at any level.</b>",
+            "<b>Vender / retirar:</b> retirar cobra una comisión del 30%: recibes el 70%. El desglose siempre se muestra antes de confirmar. <b>El oro ganado exige nivel 15 de jugador para venderlo; el oro que compraste se vende a cualquier nivel.</b>"),
           T(lang, "<b>History</b> shows your purchases, sales and spends.",
             "<b>Historial</b> muestra tus compras, ventas y gastos."),
           T(lang, "Your gold balance is the same everywhere in the game: top bar, shop and Bank.",
@@ -1253,6 +1300,9 @@ function pageBody(lang: Lang, id: string): string {
       p(T(lang,
         "Before leaving, make sure food, water and energy are positive — a shelter in the red produces little.",
         "Antes de salir, deja comida, agua y energía en positivo: un refugio en rojo produce poco.")),
+      p(T(lang,
+        "<b>Enemies also attack while you're away</b>, every 3–7 minutes in that same 3-hour window. Your orcs defend their rooms on their own (watchtower guards run to empty rooms): repelled enemies drop half loot, and if the timer runs out they steal and damage rooms — with caps, so your cave is never wiped out while you're gone. Wounded defenders stop fighting, so long absences get looted: <b>check in often</b>. When you return, a summary shows every attack, the loot, what was stolen and the room damage.",
+        "<b>Los enemigos también atacan mientras no estás</b>, cada 3-7 minutos en esa misma ventana de 3 horas. Tus orcos defienden sus salas solos (los vigías corren a las salas vacías): los repelidos dejan medio botín y si vence el plazo roban y dañan salas, con topes para que tu cueva nunca quede destruida. Los defensores heridos dejan de pelear, así que las ausencias largas se saquean: <b>entra seguido</b>. Al volver, un resumen muestra cada ataque, el botín, lo robado y el daño a las salas.")),
     ].join("");
     case "faq": {
       const faqs: [string, string][] = [

@@ -171,6 +171,11 @@ export interface GoldEconomyServerState {
   walletGoldMigrated: number;
   /** Consumo automático ya debitado del Banco. */
   consumptionDebited: number;
+  /** Oro comprado en paquetes del Banco (v0.315): junto a
+   *  soldOnChain marca cuánto del saldo es comprado y por
+   *  tanto vendible a cualquier nivel; el ganado exige
+   *  nivel 15 de jugador. */
+  bankPurchasedGold: number;
 }
 
 /** Movimiento de oro fuera de cadena (v0.313): oro inicial,
@@ -1144,6 +1149,7 @@ function parseEconomy(raw: unknown): GoldEconomyServerState | null {
     bankMigrationRemaining: Number(e.bankMigrationRemaining) || 0,
     walletGoldMigrated: Number(e.walletGoldMigrated) || 0,
     consumptionDebited: Number(e.consumptionDebited) || 0,
+    bankPurchasedGold: Number(e.bankPurchasedGold) || 0,
   };
 }
 

@@ -131,6 +131,14 @@ const serverSaveVersionByWallet: Record<string, number> = {};
 // (banner persistente) y reintenta con backoff 5s..60s.
 let saveFailures = 0;
 let saveRetryTimer: number | undefined = undefined;
+// v0.315: un solo envío en vuelo. Antes el temporizador, el
+// reintento y pagehide/visibility podían lanzar dos POST con
+// el mismo expectedVersion: uno ganaba, el otro recibía 409
+// y el aviso quedaba pegado. Si piden guardar en pleno envío,
+// se repite al terminar con lo último pendiente.
+let saveInFlight = false;
+let saveFlushAgain = false;
+let saveConflictRetries = 0;
 function saveFailed(pending: { wallet: string; state: string }) {
   if (!pendingServerSave) pendingServerSave = pending;
   window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
@@ -144,7 +152,8 @@ function saveHash(text: string): string {
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
   return text.length + ":" + h;
 }
-async function flushServerSave() {
+async function flushServerSave(urgent = false) {
+  if (saveInFlight) { saveFlushAgain = true; return; }
   const pending = pendingServerSave;
   if (!pending) return;
   // v0.288: nunca enviar la partida de A con el token de B.
@@ -152,17 +161,25 @@ async function flushServerSave() {
   pendingServerSave = null;
   const token = getWalletToken();
   if (!token) { saveFailed(pending); return; }
+  saveInFlight = true;
+  let failed = false;
   try {
+    const body = JSON.stringify({ action: "save", state: pending.state,
+      // v0.301: obligatorio en servidor; 0 = aún sin fila.
+      expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 });
     const res = await fetch("api/save", {
       method: "POST",
       headers: {
         "content-type": "application/json",
         authorization: "Bearer " + token,
       },
-      body: JSON.stringify({ action: "save", state: pending.state,
-        // v0.301: obligatorio en servidor; 0 = aún sin fila.
-        expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 }),
-      keepalive: true,
+      body,
+      // v0.315: keepalive SOLO al ocultar/cerrar y con cuerpo
+      // pequeño. El navegador rechaza keepalive con cuerpos
+      // de más de ~64 KB y una cueva grande los supera: cada
+      // guardado fallaba en bucle con el aviso pegado. En
+      // juego normal va sin keepalive, como cualquier POST.
+      keepalive: urgent && body.length < 60_000,
     });
     if (res.status === 409) {
       // La BD tenía progreso y lo nuestro era vacío: se
@@ -173,6 +190,27 @@ async function flushServerSave() {
           data.wallet.toLowerCase() !== pending.wallet) return;
       if (data && typeof data.version === "number")
         serverSaveVersionByWallet[pending.wallet] = data.version;
+      // v0.315: conflicto CAS puro (respuesta perdida u otra
+      // pestaña adelantó la versión) con lo nuestro igual o
+      // más nuevo: adoptar la versión del servidor y
+      // reintentar el MISMO guardado, sin fusionar hacia
+      // atrás ni dejar el aviso pegado. Solo si la del
+      // servidor es claramente mejor se recupera la suya.
+      const ownP = saveProgressOf(pending.state);
+      const serverP = data && typeof data.state === "string"
+        ? saveProgressOf(data.state) : null;
+      const errKind = (data as { error?: unknown } | null)?.error;
+      if (errKind === "save_conflict" && ownP && !ownP.fresh &&
+          (!serverP || ownP.score >= serverP.score - 20_000) &&
+          saveConflictRetries < 3) {
+        saveConflictRetries += 1;
+        if (!pendingServerSave) pendingServerSave = pending;
+        saveFlushAgain = true;
+        return;
+      }
+      saveConflictRetries = 0;
+      saveFailures = 0;
+      window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       if (data && typeof data.state === "string") {
         const book = JSON.stringify({
           v: 2, saves: { [pending.wallet.toLowerCase()]: data.state },
@@ -193,6 +231,7 @@ async function flushServerSave() {
       lastSentSaveHash = saveHash(pending.state);
       lastServerSaveAt = Date.now();
       saveFailures = 0;
+      saveConflictRetries = 0;
       window.dispatchEvent(new CustomEvent("ghorzun-save-ok"));
       const data = (await res.json().catch(() => null)) as
         { version?: unknown; wallet?: unknown } | null;
@@ -203,10 +242,22 @@ async function flushServerSave() {
       return;
     }
     // No-OK (no 409): pendiente restaurado + aviso + reintento.
+    failed = true;
     saveFailed(pending);
   } catch {
     // Sin red: pendiente restaurado + aviso + reintento solo.
+    failed = true;
     saveFailed(pending);
+  } finally {
+    saveInFlight = false;
+    // Lo pedido en pleno envío sale ahora (con la versión ya
+    // actualizada); si falló, manda el backoff de saveFailed.
+    if (saveFlushAgain && !failed) {
+      saveFlushAgain = false;
+      void flushServerSave();
+    } else {
+      saveFlushAgain = false;
+    }
   }
 }
 function scheduleServerSave(bookJson: string) {
@@ -230,13 +281,13 @@ function scheduleServerSave(bookJson: string) {
 }
 // Al ocultar o cerrar, lo pendiente sube ya (keepalive en
 // flushServerSave), sin esperar al suelo de 1/min.
-window.addEventListener("pagehide", () => void flushServerSave());
+window.addEventListener("pagehide", () => void flushServerSave(true));
 document.addEventListener("visibilitychange", () => {
   // Ocultar envía ya salvo que se acabe de enviar (<15 s):
   // cambiar de pestaña en bucle no debe multiplicar envíos.
   if (document.visibilityState === "hidden" &&
       Date.now() - lastServerSaveAt >= 15_000)
-    void flushServerSave();
+    void flushServerSave(true);
 });
 let loadRetryTimer: number | undefined = undefined;
 async function loadServerSave(
@@ -341,7 +392,7 @@ function persistGame(state: string): boolean {
 import {
   BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
   FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
-  REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST,
+  REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST, SELL_GOLD_MIN_PLAYER_LEVEL,
   RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
   SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, canTrain,
   buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
@@ -1343,7 +1394,8 @@ export function App() {
         }));
       }
       const summary = applyOffline(state, now);
-      if (summary && summary.minutes >= 5) setOffline(summary);
+      if (summary && (summary.minutes >= 5 || summary.attacks.total > 0))
+        setOffline(summary);
     }
     state.ownerUserId = currentUserId;
     state.walletAddress = currentUserId;
@@ -2845,8 +2897,6 @@ export function App() {
         // servidor además avisa por eventos si su flush falla.
         dirtyRef.current = true;
         setSaveError(true);
-        showToastRef.current(
-          t(settingsRef.current.lang, "saveRetryToast"));
         const delay = Math.min(
           60_000, 5_000 * 2 ** saveFailuresRef.current);
         saveFailuresRef.current += 1;
@@ -2891,8 +2941,6 @@ export function App() {
     // eventos (v0.311); en el Space no se disparan.
     const onSaveError = () => {
       setSaveError(true);
-      showToastRef.current(
-        t(settingsRef.current.lang, "saveRetryToast"));
     };
     const onSaveOk = () => setSaveError(false);
     const onSaveLoadError = () => {
@@ -3479,16 +3527,16 @@ export function App() {
 
       {saveError && (
         <div
-          className="px-frame fixed inset-x-4 bottom-56 z-40 mx-auto flex max-w-md items-center gap-2 bg-[#4a1420] px-3 py-2 min-[480px]:bottom-44"
+          className="px-frame fixed inset-x-3 bottom-52 z-40 mx-auto flex max-w-md items-center gap-2 bg-[#4a1420] px-2.5 py-1.5 min-[480px]:bottom-40"
           style={{ ["--frame" as string]: "#e04a5a" }}
           role="alert"
         >
-          <p className="flex-1 text-lg leading-5 text-white">
+          <p className="flex-1 text-base leading-4 text-white">
             {t(lang, "saveRetryToast")}
           </p>
           <button
             type="button"
-            className="px-btn font-pixel shrink-0 bg-[#e04a5a] px-2.5 py-2 text-[8px] text-white"
+            className="px-btn font-pixel shrink-0 bg-[#e04a5a] px-2 py-1.5 text-[8px] text-white"
             onClick={() => flushSaveRef.current()}
           >
             {t(lang, "retry")}
@@ -3625,6 +3673,73 @@ export function App() {
                   </li>
                 ))}
               </ul>
+              {offline.attacks && offline.attacks.total > 0 && (
+                <div className="mt-2 border-2 border-[#e04a5a]/80 bg-[#3d1420]/70 px-2.5 py-2" role="alert">
+                  <p className="font-pixel text-center text-[9px] leading-4 text-[#ffb3ba]">
+                    {pxText(t(lang, "offlineAttacksTitle"))}
+                  </p>
+                  <p className="mt-1 text-center text-lg leading-5 text-white">
+                    {t(lang, "offlineAttacksLine", {
+                      total: offline.attacks.total,
+                      won: offline.attacks.won,
+                      lost: offline.attacks.lost,
+                    })}
+                  </p>
+                  {offline.attacks.won > 0 && (
+                    <p className="text-center text-lg leading-5 text-[#a7f070]">
+                      {t(lang, "offlineAttacksLoot", {
+                        iron: fmt(offline.attacks.lootIron, lang),
+                      })}
+                      {offline.attacks.goldDrop > 0 && (
+                        <span className="text-[#ffcd75]">
+                          {" · "}{t(lang, "offlineAttacksGold", {
+                            n: offline.attacks.goldDrop,
+                          })}
+                        </span>
+                      )}
+                    </p>
+                  )}
+                  {offline.attacks.lost > 0 && (
+                    <p className="text-center text-lg leading-5 text-[#ffb3ba]">
+                      {t(lang, "offlineAttacksStolen", {
+                        food: fmt(offline.attacks.stolenFood, lang),
+                        iron: fmt(offline.attacks.stolenIron, lang),
+                      })}
+                      {offline.attacks.stolenGold > 0 && (
+                        <>{" · "}{t(lang, "offlineAttacksStolenGold", {
+                          n: offline.attacks.stolenGold,
+                        })}</>
+                      )}
+                    </p>
+                  )}
+                  {offline.attacks.roomsDamaged.length > 0 && (
+                    <p className="text-center text-base leading-5 text-[#ffcd75]">
+                      {t(lang, "offlineAttacksDamage", {
+                        list: offline.attacks.roomsDamaged.slice(0, 4)
+                          .map((r) => `${roomName(lang, r.room)} −${fmt(r.damage, lang)}`)
+                          .join(", "),
+                      })}
+                    </p>
+                  )}
+                  {offline.attacks.orcsHurt > 0 && (
+                    <p className="text-center text-base leading-5 text-[#cdbcf5]">
+                      {t(lang, "offlineAttacksHurt", {
+                        n: offline.attacks.orcsHurt,
+                      })}
+                    </p>
+                  )}
+                  {offline.attacks.prisoners > 0 && (
+                    <p className="text-center text-base leading-5 text-[#a7f070]">
+                      {t(lang, "offlineAttacksPrisoners", {
+                        n: offline.attacks.prisoners,
+                      })}
+                    </p>
+                  )}
+                  <p className="mt-0.5 text-center text-sm leading-4 text-[#8fa3c9]">
+                    {t(lang, "offlineAttacksNote")}
+                  </p>
+                </div>
+              )}
               {offline.xpGained > 0 && (
                 <div className="mt-2 text-center">
                   <p className="text-lg leading-5 text-[#cdbcf5]">
@@ -3725,6 +3840,34 @@ export function App() {
                 </span>
               )}
             </p>
+            {welcomeBox.itemId && (() => {
+              const item = SHOP.find((i) => i.id === welcomeBox.itemId);
+              if (!item) return null;
+              const rarityColor = item.rarity
+                ? RARITY_COLORS[item.rarity] : "#c026d3";
+              return (
+                <div
+                  className="mx-auto mt-3 flex max-w-[240px] flex-col items-center border-[3px] border-black bg-[#100c26] px-3 py-3"
+                  style={{ boxShadow: `inset 0 0 0 2px ${rarityColor}` }}
+                >
+                  <PxIcon name={item.icon} size={72} alt={shopName(lang, item.id)} />
+                  <p className="font-pixel mt-2 text-[10px] leading-5 text-white">
+                    {pxText(shopName(lang, item.id).toUpperCase())}
+                  </p>
+                  {item.rarity && (
+                    <span
+                      className="font-pixel mt-1.5 px-1.5 py-0.5 text-[8px] leading-4 text-[#100c26]"
+                      style={{ backgroundColor: rarityColor }}
+                    >
+                      {pxText(rarityName(lang, item.rarity).toUpperCase())}
+                    </span>
+                  )}
+                  <p className="mt-1.5 text-lg leading-5 text-[#cdbcf5]">
+                    {shopDesc(lang, item.id)}
+                  </p>
+                </div>
+              );
+            })()}
             <p className="mt-1 text-xl leading-6 text-[#cdbcf5]">
               {t(lang, "refWelcomeBody", {
                 gold: fmt(welcomeBox.iron, lang),
@@ -7727,15 +7870,34 @@ function BankActionsPanel({
   // más que el saldo, la cantidad se ajusta al máximo y se
   // avisa; cotización 0 o ilegible nunca sin explicación.
   const walletGgold = chain ? chain.bankBalance : null;
+  // Nivel mínimo para vender oro GANADO (v0.315, orden del
+  // usuario): el oro comprado se vende a cualquier nivel. Lo
+  // comprado vendible es lo comprado en paquetes del Banco
+  // menos lo ya vendido, capado por el saldo real (el gasto
+  // en juego consume primero el oro inicial/ganado).
+  const sellPlayerLevel = playerLevel(game);
+  const sellEarnedLocked = sellPlayerLevel < SELL_GOLD_MIN_PLAYER_LEVEL;
+  const purchasedSellable = economy
+    ? Math.max(0, economy.bankPurchasedGold - economy.soldOnChain)
+    : null;
+  const sellCap = sellEarnedLocked
+    ? (purchasedSellable === null
+        ? null
+        : walletGgold === null
+          ? purchasedSellable
+          : Math.min(purchasedSellable, walletGgold))
+    : walletGgold;
   const requestedSellAmount = Math.min(
     Math.max(0, Number(sellAmount.replace(",", ".")) || 0),
     240,
   );
-  const sellGoldAmount = walletGgold === null
-    ? requestedSellAmount
-    : Math.min(requestedSellAmount, walletGgold);
+  const sellGoldAmount = sellCap === null
+    ? (sellEarnedLocked ? 0 : requestedSellAmount)
+    : Math.min(requestedSellAmount, sellCap);
   const sellOverWallet = walletGgold !== null &&
     requestedSellAmount > walletGgold + 0.000001;
+  const sellOverPurchased = sellEarnedLocked && sellCap !== null &&
+    requestedSellAmount > sellCap + 0.000001 && !sellOverWallet;
   const sellQuoteZero = sellQuote !== null && sellGoldAmount > 0 &&
     !(sellQuote.grossEth > 0);
   useEffect(() => {
@@ -7774,6 +7936,13 @@ function BankActionsPanel({
     : null;
   const onSell = async () => {
     if (withdrawPaused) return;
+    if (sellEarnedLocked && !(sellGoldAmount > 0)) {
+      setBurnMsg(t(lang, "econSellLevelLocked", {
+        req: SELL_GOLD_MIN_PLAYER_LEVEL, level: sellPlayerLevel,
+        n: fmtGold(sellCap ?? 0),
+      }));
+      return;
+    }
     if (!walletAddress || sellBusy || !(sellGoldAmount > 0)) return;
     const amount = sellGoldAmount;
     if (amount <= 0.000001) {
@@ -8019,6 +8188,19 @@ function BankActionsPanel({
           </p>
         </div>
       )}
+      {sellEarnedLocked && (
+        <p className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2 text-lg leading-5 text-[#ffcd75]" role="alert">
+          {t(lang, "econSellLevelLocked", {
+            req: SELL_GOLD_MIN_PLAYER_LEVEL, level: sellPlayerLevel,
+            n: fmtGold(sellCap ?? 0),
+          })}
+        </p>
+      )}
+      {sellOverPurchased && (
+        <p className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2 text-lg leading-5 text-[#ffcd75]" role="alert">
+          {t(lang, "econSellOverPurchased", { n: fmtGold(sellCap ?? 0) })}
+        </p>
+      )}
       {sellOverWallet && walletGgold !== null && (
         <p className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2 text-lg leading-5 text-[#ffcd75]" role="alert">
           {t(lang, "econSellOverWallet", { n: fmtGold(walletGgold) })}
@@ -8068,13 +8250,13 @@ function BankActionsPanel({
           type="number"
           inputMode="decimal"
           min="0"
-          max={walletGgold === null ? 240 : Math.min(240, walletGgold)}
+          max={sellCap === null ? 240 : Math.min(240, sellCap)}
           step="1"
           value={sellAmount}
           onChange={(e) => setSellAmount(e.target.value)}
           onBlur={() => {
-            // Ajuste visible al máximo en wallet (v0.222).
-            if (sellOverWallet) {
+            // Ajuste visible al máximo vendible (v0.222/v0.315).
+            if (sellOverWallet || sellOverPurchased) {
               setSellAmount(String(Math.round(sellGoldAmount * 100) / 100));
             }
           }}
@@ -8084,11 +8266,11 @@ function BankActionsPanel({
         <button
           type="button"
           className="px-btn font-pixel bg-[#4a5fc9] px-2 py-2.5 text-[8px] leading-4 text-white"
-          disabled={walletGgold === null || walletGgold <= 0.000001}
+          disabled={sellCap === null || sellCap <= 0.000001}
           aria-label={t(lang, "bankMaxBtn")}
           onClick={() => {
-            if (walletGgold !== null) {
-              setSellAmount(String(Math.min(240, Math.round(walletGgold * 100) / 100)));
+            if (sellCap !== null) {
+              setSellAmount(String(Math.min(240, Math.round(sellCap * 100) / 100)));
             }
           }}
         >
@@ -9585,6 +9767,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "19:23",
+    title: { es: "v0.315 — Ataques offline", en: "v0.315 — Offline attacks" },
+    body: {
+      es: "Los enemigos también atacan mientras no estás.",
+      en: "Enemies also attack while you're away.",
+    },
+  },
   {
     date: "2026-12-22", time: "19:16",
     title: { es: "v0.314 — Menos consumo", en: "v0.314 — Less usage" },

@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.314",
+  "version": "0.315",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -4013,5 +4013,23 @@
       "version": "chequeo cada 15 min sin cache-buster ni focus, maximo 1/min entre eventos",
       "servidor": "firma de sesion verificada cacheada por token, gate de revocacion cacheado 5 s (save 15 s), mutaciones sobre copia cacheada con CAS y structuredClone, RPC por lotes con cache legacy/migracion 2 min, guardado sin reparsear ni devolver la fila entera"
     }
+  },
+  "actualizacion_0_315": {
+    "version": "0.315",
+    "anuncio_24h": {
+      "titulo": "v0.315 — Ataques offline",
+      "cuerpo": "Los enemigos también atacan mientras no estás."
+    },
+    "ataques_offline": {
+      "cadencia": "cada 3-7 min dentro de la ventana offline de 3 h, mismas reglas de spawn/nivel que en linea",
+      "defensa": "orcos de la sala atacada (vecinas contra JEFE); si esta vacia, los vigias de la Estacion de vigilancia corren a defenderla",
+      "botin": "hierro al 50% como la produccion offline; oro raro NV2/NV3 y captura en prision como en linea",
+      "guardarrailes": "ningun orco cae offline (al 20% de vida deja de pelear: la ausencia larga desgasta la defensa), ninguna sala se arruina (suelo 20% de vida maxima + tope por ataque), robo acumulado con tope (comida 30%, hierro 20%, oro 6)",
+      "resumen": "modal al volver con ataques/repelidos/saqueos, botin, robado, dano a salas y heridos; una linea en el log de la tribu",
+      "incidente_en_curso": "se resuelve como primer ataque offline; el jefe de piso sigue pausado"
+    },
+    "caja_bienvenida": "muestra la imagen del item ganado con su rareza y descripcion, no solo el nombre",
+    "vender_oro": "oro GANADO exige nivel 15 de jugador; el oro COMPRADO (bankPurchasedGold - soldOnChain, capado por el saldo del Banco) se vende a cualquier nivel, con aviso claro en el Banco",
+    "guardado": "un solo aviso compacto (sin toast duplicado); keepalive solo al ocultar/cerrar con cuerpo <60 KB (el navegador lo rechaza >~64 KB y una cueva grande fallaba en bucle); un solo envio en vuelo; conflicto CAS con progreso igual o mayor reintenta con la version del servidor sin retroceder ni dejar el aviso pegado"
   }
 }

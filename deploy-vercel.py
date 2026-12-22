@@ -42,7 +42,11 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.314 (menos consumo): guardado 1/min, sync oro 2/5 min,
 # referidos 5/15 min, firma cacheada, gate cacheado, RPC por
 # lotes; sin SQL nuevo ni variables nuevas.
-assert json.loads(version_json).get('version') == '0.314', f'version.json no es 0.314: {version_json}'
+# v0.315 (ataques offline): enemigos cada 3-7 min sin
+# conexion con resumen al volver; caja de bienvenida con
+# imagen y rareza del item; vender oro ganado exige nivel 15
+# (el comprado, a cualquier nivel). Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.315', f'version.json no es 0.315: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
