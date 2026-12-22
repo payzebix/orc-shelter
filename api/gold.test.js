@@ -28,7 +28,8 @@ const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyOnChain, LEGACY_CREDIT_CUTOFF_MS, mutateDb, rateLimited,
   V5_PACKAGE_CREDIT_CUTOFF_MS, rpc, clientIp,
   persistentRateLimited, sessionRevoked, revokeSessionDb,
-  createBurnIntentDb } =
+  createBurnIntentDb, addressFromPrivateKey, selectorOf,
+  signLegacyTx } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -1043,7 +1044,183 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(limitedAt, 30);
   }
 
-  console.log("OK gold.test.js v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  // v0.210: claim de Fundición con mint real firmado por el
+  // operator (clave de prueba 0x00..01, nunca la real):
+  // reserva -> mintSmeltery -> confirmación -> acredita.
+  // Idempotente por claimId; fallo devuelve la reserva; sin
+  // variable de entorno, error claro sin acreditar.
+  {
+    assert.equal(
+      addressFromPrivateKey(1n),
+      "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf",
+    );
+    assert.equal(selectorOf("balanceOf(address)"), "0x70a08231");
+    assert.equal(
+      selectorOf("mintSmeltery(address,uint256,uint256)"),
+      "0xf451b29b",
+    );
+    const CLAIM_USER = "0x3333333333333333333333333333333333333333";
+    const FAIL_USER = "0x4444444444444444444444444444444444444444";
+    const MINT_HASH = "0x" + "ef".repeat(32);
+    const word = (n) => BigInt(n).toString(16).padStart(64, "0");
+    const topicAddr = (a) => "0x" + "0".repeat(24) + a.slice(2);
+    let ggoldWei = 18n * 10n ** 18n;
+    let sendCount = 0;
+    let failEstimate = false;
+    let lastMintWei = 0n;
+    const seedLedger = (balance, queued) => ({
+      balance, lastSyncAt: Date.now(), totalEarned: 0,
+      totalSpent: 0, totalPurchased: balance, earnAllowance: 0,
+      ironAllowance: 0, lastSnapshot: null,
+      economy: {
+        migrationEntitlement: 0, migrationMinted: 0,
+        startCredit: 0, reconciledV183: true,
+        reconciledV184: true, reconciledV208: true,
+        pendingSmelteryMint: queued, fundicionAllowance: 12,
+        smelteryAcceptedByDay: {},
+      },
+    });
+    db.balances = db.balances || {};
+    db.balances[CLAIM_USER] = seedLedger(20, 2);
+    db.balances[FAIL_USER] = seedLedger(10, 0);
+    const realFetch2 = global.fetch;
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes("private.blob.vercel-storage.com")) {
+        return new Response(JSON.stringify(db), {
+          status: 200, headers: { etag: '"e1"' },
+        });
+      }
+      if (u.includes("vercel.com/api/blob")) {
+        db = JSON.parse(opts.body);
+        return new Response("{}", { status: 200 });
+      }
+      const { method, params } = JSON.parse(opts.body);
+      const reply = (result) => new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result }),
+        { status: 200 },
+      );
+      if (method === "eth_chainId") return reply("0x14a34");
+      if (method === "eth_blockNumber") return reply("0x102");
+      if (method === "eth_getBlockByNumber")
+        return reply({
+          number: "0x102",
+          timestamp: "0x" + Math.floor(Date.now() / 1000).toString(16),
+        });
+      if (method === "eth_call") {
+        const data = String(params[0].data || "");
+        if (data.startsWith("0x70a08231"))
+          return reply("0x" + word(ggoldWei));
+        return reply("0x" + word(0)); // mintedOn/globalOn = 0
+      }
+      if (method === "eth_getTransactionCount") return reply("0x0");
+      if (method === "eth_gasPrice") return reply("0x3b9aca00");
+      if (method === "eth_estimateGas") {
+        if (failEstimate)
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            error: { message: "execution reverted: daily cap" },
+          }), { status: 200 });
+        return reply("0x186a0");
+      }
+      if (method === "eth_sendRawTransaction") {
+        sendCount++;
+        ggoldWei += lastMintWei;
+        return reply(MINT_HASH);
+      }
+      if (method === "eth_getTransactionReceipt") {
+        return reply({
+          status: "0x1", blockNumber: "0x100",
+          transactionHash: MINT_HASH,
+          logs: [{
+            address: GOLD_CONFIG.economyAddressV6,
+            topics: [
+              "0x57d2340f8ce345f35336c52d6d8171c4d91d678ecaec46faf1ccbb5fa1ee0c00",
+              topicAddr(lastMintPlayer),
+            ],
+            data: "0x" + word(lastMintWei) + word(lastMintWei) +
+              word(12n * 10n ** 18n),
+          }],
+        });
+      }
+      throw new Error("RPC no simulado: " + method);
+    };
+    let lastMintPlayer = CLAIM_USER;
+    const fundSnap2 = { fundicion: { level: 5, playerLevel: 26, qualifiedOrcs: 4, workers: 4, population: 40, roomsBuilt: 19 } };
+    const deps = {
+      operatorPrivateKey: "0x" + "00".repeat(31) + "01",
+      operatorAddress: "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf",
+      mintPollMs: 1, mintTimeoutMs: 5000,
+    };
+    // Reclama 5 nuevos + 2 en cola de un reclamo anterior:
+    // mintea 7 en una tx y acredita solo los 5 nuevos.
+    lastMintWei = 7n * 10n ** 18n;
+    const claimedMint = await handleAction(CLAIM_USER, {
+      action: "syncBalance", smelteryClaim: true,
+      smelteryClaimId: "test-claim-0001",
+      pendingSmelteryMint: 5, snapshot: fundSnap2,
+    }, null, deps);
+    assert.equal(claimedMint.smelteryMint.amount, 7);
+    assert.equal(claimedMint.smelteryMint.txHash, MINT_HASH);
+    assert.equal(claimedMint.acceptedSmelteryMint, 5);
+    assert.equal(claimedMint.balance, 25);
+    assert.equal(claimedMint.economy.pendingSmelteryMint, 0);
+    assert.equal(claimedMint.economy.smelteryMintedOnChain, 7);
+    assert.equal(
+      claimedMint.economy.lastSmelteryMint.txHash, MINT_HASH,
+    );
+    assert.equal(sendCount, 1);
+    // Mismo claimId otra vez: devuelve el mint, no mintea.
+    const repeatClaim = await handleAction(CLAIM_USER, {
+      action: "syncBalance", smelteryClaim: true,
+      smelteryClaimId: "test-claim-0001",
+      pendingSmelteryMint: 5, snapshot: fundSnap2,
+    }, null, deps);
+    assert.equal(repeatClaim.smelteryMint.amount, 7);
+    assert.equal(repeatClaim.balance, 25);
+    assert.equal(sendCount, 1);
+    // Fallo antes de enviar: reserva devuelta, sin acreditar.
+    lastMintPlayer = FAIL_USER;
+    ggoldWei = 10n * 10n ** 18n;
+    failEstimate = true;
+    const failedClaim = await handleAction(FAIL_USER, {
+      action: "syncBalance", smelteryClaim: true,
+      smelteryClaimId: "test-claim-0002",
+      pendingSmelteryMint: 4, snapshot: fundSnap2,
+    }, null, deps);
+    assert.match(failedClaim.smelteryMintError, /mint_failed/);
+    assert.equal(failedClaim.acceptedSmelteryMint, 0);
+    assert.equal(failedClaim.balance, 10);
+    assert.equal(
+      db.balances[FAIL_USER].economy.fundicionAllowance, 12,
+    );
+    assert.equal(sendCount, 1);
+    // Reintento con el mismo id tras el fallo: mintea.
+    failEstimate = false;
+    lastMintWei = 4n * 10n ** 18n;
+    const retriedClaim = await handleAction(FAIL_USER, {
+      action: "syncBalance", smelteryClaim: true,
+      smelteryClaimId: "test-claim-0002",
+      pendingSmelteryMint: 4, snapshot: fundSnap2,
+    }, null, deps);
+    assert.equal(retriedClaim.smelteryMint.amount, 4);
+    assert.equal(retriedClaim.balance, 14);
+    assert.equal(sendCount, 2);
+    // Sin variable de entorno: error claro, nada se acredita.
+    delete process.env.GHORZUN_OPERATOR_PRIVATE_KEY;
+    await assert.rejects(
+      handleAction(FAIL_USER, {
+        action: "syncBalance", smelteryClaim: true,
+        smelteryClaimId: "test-claim-0003",
+        pendingSmelteryMint: 4, snapshot: fundSnap2,
+      }),
+      /mint_not_configured/,
+    );
+    assert.equal(db.balances[FAIL_USER].balance, 14);
+    global.fetch = realFetch2;
+  }
+
+  console.log("OK gold.test.js v0.210: claim de Fundición mintea en cadena al reclamar (reserva, firma operator, confirmación, idempotencia por claimId, fallo devuelve reserva, sin variable mint_not_configured); v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

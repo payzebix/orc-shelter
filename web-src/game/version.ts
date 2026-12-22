@@ -251,7 +251,22 @@
 // con su confirmación; las salas ya a nivel 5 no se tocan.
 // Panel, motor, servidor y /docs EN/ES actualizados; anuncio
 // 24 h exacto de esta ronda. Es normal: +0,001 => 0.209.
-export const GAME_VERSION = "0.209";
+// La ronda del mint real al reclamar en la Fundición
+// (2026-12-22, bug del usuario «fundición no hace la
+// transacción del mint cuando se presiona reclamar» + pregunta
+// «esta bien el tope diario de la fundición?»): el claim ya no
+// encola un mint que nadie firma; el servidor firma
+// mintSmeltery a la economía V6 activa con la clave del
+// operator de GHORZUN_OPERATOR_PRIVATE_KEY (variable de
+// entorno, nunca en código), espera confirmación, devuelve el
+// hash y el panel muestra el mint confirmado con enlace al
+// explorador. Si la tx falla no se acredita ni se descuenta el
+// acumulado; idempotente por claimId; sin la variable, error
+// claro sin acreditar. Tope diario revisado contra producción
+// real y payback: se mantiene 3/4,5/6,5/9/12 y global 240/día
+// (números en /docs EN/ES). Anuncio 24 h exacto de esta ronda.
+// Es normal: +0,001 => 0.210.
+export const GAME_VERSION = "0.210";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

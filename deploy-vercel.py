@@ -38,7 +38,12 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # 60/30/10, retiro 30% a tesorería) antes de acreditar; también
 # registra quema/mint/migración (319,1) de la economía
 # (fuente en api/gold.js; build-web.ts la copia a web/api/).
-# Mismo store Blob privado.
+# Mismo store Blob privado. v0.210: al reclamar en la Fundición
+# firma mintSmeltery con la clave del operator de la variable de
+# entorno GHORZUN_OPERATOR_PRIVATE_KEY (puesta en Vercel por el
+# agente principal, nunca en código) y espera confirmación antes
+# de acreditar; sin la variable el claim responde
+# mint_not_configured sin acreditar.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del
 # navegador (EIP-1193, sin WalletConnect); no hay bundle que

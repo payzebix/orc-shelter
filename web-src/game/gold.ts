@@ -1,5 +1,9 @@
 // Ghorzun — cliente del Banco de oro en ETH Sepolia
-// (v0.208: token GGOLD NUEVO
+// (v0.210: reclamar en la Fundición mintea de verdad en la
+// misma petición —el servidor firma mintSmeltery con la clave
+// del operator de su variable de entorno, espera confirmación
+// y devuelve el hash; idempotente por smelteryClaimId—.
+// v0.208: token GGOLD NUEVO
 // 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3 bloque 74976398
 // + economía V6 ACTIVA 0x70899A514ecCcc6F6a735c079a53F69C524E4988
 // bloque 74976424, 2 ETH de liquidez real, setMinter bloque
@@ -102,6 +106,10 @@ export interface GoldEconomyServerState {
    *  y pendiente de que el operador lo mintee en cadena. */
   pendingSmelteryMint: number;
   smelteryMintedOnChain: number;
+  /** Mint reservado/enviado aún sin confirmar (v0.210). */
+  smelteryMintInFlight: number;
+  /** Último mint de Fundición confirmado, con su hash (v0.210). */
+  lastSmelteryMint: { amount: number; txHash: string; at: number } | null;
   burnedOnChain: number;
   /** Derecho de mint del oro ganado (v0.183) y quema neteada
    *  contra derecho sin mintear. */
@@ -766,6 +774,18 @@ function parseEconomy(raw: unknown): GoldEconomyServerState | null {
     pendingBurnUpgrade: Number(e.pendingBurnUpgrade) || 0,
     pendingSmelteryMint: Number(e.pendingSmelteryMint) || 0,
     smelteryMintedOnChain: Number(e.smelteryMintedOnChain) || 0,
+    smelteryMintInFlight: Number(e.smelteryMintInFlight) || 0,
+    lastSmelteryMint: (() => {
+      const m = e.lastSmelteryMint as Record<string, unknown> | null;
+      return m && typeof m === "object" &&
+        typeof m.txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(m.txHash)
+        ? {
+            amount: Number(m.amount) || 0,
+            txHash: m.txHash,
+            at: Number(m.at) || 0,
+          }
+        : null;
+    })(),
     burnedOnChain: Number(e.burnedOnChain) || 0,
     earnedEntitlement: Number(e.earnedEntitlement) || 0,
     earnedMinted: Number(e.earnedMinted) || 0,
@@ -1038,6 +1058,17 @@ export interface GoldSyncResult {
   /** Mint de Fundición aceptado por el servidor en esta sync
    *  (tope diario); el resto sigue pendiente en la partida. */
   acceptedSmelteryMint: number;
+  /** Mint de Fundición confirmado en cadena en esta sync
+   *  (v0.210): importe minteado y hash para el explorador. */
+  smelteryMint: {
+    amount: number;
+    txHash: string;
+    explorerUrl: string;
+    queuedRemaining: number;
+  } | null;
+  /** Error del mint (v0.210): no se acreditó ni se descontó
+   *  el acumulado; sigue reclamable. */
+  smelteryMintError: string | null;
   /** Quema neteada contra derecho sin mintear en esta sync. */
   nettedBurn: number;
   /** Reclamo calculado (GGOLD + derecho - quema) y GGOLD real. */
@@ -1066,6 +1097,9 @@ export async function syncGoldBalance(args: {
    *  >= 1 oro el servidor acepta/mintea; sin claim, la
    *  producción solo se acumula en la partida. */
   smelteryClaim?: boolean;
+  /** Id idempotente del claim (v0.210): repetirlo nunca
+   *  mintea dos veces; se conserva hasta respuesta definitiva. */
+  smelteryClaimId?: string;
   snapshot: Record<string, unknown>;
 }): Promise<GoldSyncResult> {
   const data = await callGoldApi("syncBalance", { ...args });
@@ -1076,6 +1110,24 @@ export async function syncGoldBalance(args: {
     creditedEarned: Number(data.creditedEarned) || 0,
     appliedSpent: Number(data.appliedSpent) || 0,
     acceptedSmelteryMint: Number(data.acceptedSmelteryMint) || 0,
+    smelteryMint: (() => {
+      const m = data.smelteryMint as Record<string, unknown> | null;
+      return m && typeof m === "object" &&
+        typeof m.txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(m.txHash)
+        ? {
+            amount: Number(m.amount) || 0,
+            txHash: m.txHash,
+            explorerUrl: typeof m.explorerUrl === "string"
+              ? m.explorerUrl
+              : explorerTxUrl(m.txHash),
+            queuedRemaining: Number(m.queuedRemaining) || 0,
+          }
+        : null;
+    })(),
+    smelteryMintError:
+      typeof data.smelteryMintError === "string" && data.smelteryMintError
+        ? data.smelteryMintError
+        : null,
     nettedBurn: Number(data.nettedBurn) || 0,
     claimBalance:
       typeof data.claimBalance === "number" ? data.claimBalance : null,
@@ -1104,7 +1156,7 @@ export async function syncGoldBalance(args: {
 
 export type BankTxKind =
   | "compra" | "gasto_item" | "gasto_mejora" | "gasto_otro" | "retiro"
-  | "migracion";
+  | "migracion" | "fundicion";
 
 export interface BankTransaction {
   kind: BankTxKind;
@@ -1139,6 +1191,10 @@ const BANK_TOPICS: Record<string, BankTxKind> = {
   // MigrationClaimed(address,uint256,uint256): reclamo de la
   // migración 1:1 en el token nuevo (v0.208).
   "0xdc119af32a8db82f48d6cf3d8347399c4253fb47b8313c43afd4af6243b4a54c": "migracion",
+  // SmelteryGoldMinted(address,uint256,uint256,uint256): mint
+  // de la Fundición al reclamar (v0.210), firmado por el
+  // operator en la economía V6 activa.
+  "0x57d2340f8ce345f35336c52d6d8171c4d91d678ecaec46faf1ccbb5fa1ee0c00": "fundicion",
   // GoldBurnedForUpkeep / GoldBurnedForSteal(address,uint256)
   "0x4c32dfcd5a149658cf4cce2cf786b22c38c2df730cff9c890c6a218f1ccd9bdd": "gasto_otro",
   "0x6cd4f6e5804bf883864fccb792f0f186dfd194e6afacc3f8a519e41c208e4fdd": "gasto_otro",

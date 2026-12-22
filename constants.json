@@ -2920,5 +2920,49 @@
         "ya_nivel_5": "no se tocan, sin cargo retroactivo"
       }
     }
+  },
+  "actualizacion_0_210": {
+    "version": "0.210",
+    "orden_usuario": "2026-12-22: «fundición no hace la transacción del mint cuando se presiona reclamar. esta bien el tope diario de la fundición?»",
+    "anuncio": {
+      "titulo": "v0.210 — Fundición: mint al reclamar",
+      "cuerpo": "Al reclamar, tu oro se mintea en cadena y ves la transacción.",
+      "vigencia_horas": 24
+    },
+    "bug": "el claim solo sumaba a pendingSmelteryMint (cola del operador) y nadie firmaba mintSmeltery en cadena",
+    "correccion": {
+      "al_reclamar": "el servidor (api/gold.js) valida con los topes existentes, reserva el importe (incluida la cola ya aceptada sin mintear), firma mintSmeltery(jugador, importe, topeDiario) a la economia V6 activa 0x70899A514ecCcc6F6a735c079a53F69C524E4988 con la clave del operator de la variable de entorno GHORZUN_OPERATOR_PRIVATE_KEY (nunca en codigo), espera el recibo con confirmaciones seguras y solo entonces acredita el saldo y devuelve el hash",
+      "panel": "muestra el mint confirmado con enlace al explorador; el historial del Banco lo lista como Mint de Fundición",
+      "si_falla": "no se acredita ni se descuenta el acumulado: la reserva (allowance/topes/cola) se devuelve entera, queda reclamable y se muestra el error",
+      "idempotente": "smelteryClaimId persistente del cliente: repetir el mismo claim devuelve el mint ya hecho, nunca mintea dos veces; un mint enviado sin confirmar se finaliza al reintentar",
+      "sin_variable": "sin GHORZUN_OPERATOR_PRIVATE_KEY el claim responde mint_not_configured sin acreditar nada"
+    },
+    "tope_diario_revision": {
+      "veredicto": "se mantiene: 3/4,5/6,5/9/12 por nivel y 240/dia global",
+      "produccion_24h_1_orco_base_int8_sin_tope": [
+        6.1,
+        8.5,
+        11.9,
+        16.6,
+        23.3
+      ],
+      "tope_por_nivel": [
+        3,
+        4.5,
+        6.5,
+        9,
+        12
+      ],
+      "sesion_real_2h_mas_offline_1_orco_base": [
+        0.9,
+        1.2,
+        1.7,
+        2.4,
+        3.4
+      ],
+      "horas_para_tocar_tope": "~12 h con 1 orco, ~3 h con 4 orcos",
+      "payback": "al tope nv5: 120 de oro invertidos / 12 al dia = 10 dias; en sesiones reales nv1: ~34 dias solo para recuperar los 30 de construirla",
+      "global": "240/dia = 20 fundiciones maxeadas al tope; tambien aplicado en cadena por el contrato V6"
+    }
   }
 }

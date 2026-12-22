@@ -1,6 +1,34 @@
 // Ghorzun — backend del Banco de oro por ETH de Base Sepolia
-// (función serverless de Vercel, v0.208).
+// (función serverless de Vercel, v0.210).
 //
+// v0.210 (2026-12-22, bug reportado por el usuario: «fundición
+// no hace la transacción del mint cuando se presiona
+// reclamar»): el claim de Fundición ahora MINTEA de verdad en
+// la misma petición. Al reclamar >= 1 oro el servidor valida
+// con los topes de siempre (diario por nivel 3/4,5/6,5/9/12,
+// allowance de tiempo, global 240/día), reserva el importe
+// (incluida la cola ya aceptada sin mintear de reclamos
+// anteriores), firma mintSmeltery(jugador, importe, tope) a la
+// economía V6 activa con la clave del operator leída SOLO de la
+// variable de entorno GHORZUN_OPERATOR_PRIVATE_KEY (nunca en
+// código), espera el recibo con confirmaciones seguras y solo
+// entonces acredita el saldo y devuelve el hash al cliente.
+// Si la tx falla o revierte, la reserva se devuelve entera
+// (allowance/topes/cola) y el oro sigue reclamable; sin la
+// variable de entorno el claim responde mint_not_configured
+// sin acreditar nada. Idempotente por smelteryClaimId del
+// cliente: repetir el mismo claim devuelve el mint ya hecho,
+// nunca mintea dos veces; un mint enviado sin confirmar queda
+// reservado y el reintento con el mismo id lo finaliza.
+// Tope diario revisado (pregunta del usuario): se mantiene.
+// Producción real 1 orco base INT 8 24 h = 6,1/8,5/11,9/16,6/
+// 23,3 oro/día por nivel, así que el tope (3/4,5/6,5/9/12) es
+// ~la mitad y solo muerde tras ~12 h con 1 orco (~3 h con 4);
+// en sesiones reales (2 h + offline) se producen 0,9-3,4/día,
+// por debajo del tope: no frena el juego normal, acota el mint
+// gratuito a 12/día por jugador (un paquete de 240 en 20 días)
+// y 240/día global entre todas las wallets. Detalle en /docs.
+
 // v0.208 (2026-12-22, orden del usuario «Activa de una vez»
 // + «Token nuevo con migración inmediata», desplegado y
 // verificado en cadena por el agente principal): token GGOLD
@@ -1372,6 +1400,429 @@ async function fetchLegacyGgoldBalance(address, deps = {}) {
 }
 
 /** Rechaza pagos viejos: más de 1 hora (o del futuro). */
+
+// ------------------------------------------------------------------
+// Mint de Fundición firmado por el operator (v0.210): al
+// reclamar, el servidor firma mintSmeltery(jugador, importe,
+// topeDiario) a la economía V6 activa y espera confirmación.
+// La clave se lee SOLO de GHORZUN_OPERATOR_PRIVATE_KEY (variable
+// de entorno de Vercel); nunca va en código ni en respuestas.
+// Sin dependencias: keccak/secp256k1 ya están arriba para las
+// sesiones; aquí se añade firma ECDSA RFC 6979 + RLP legacy
+// EIP-155 (Base Sepolia lo acepta y el gas es mínimo).
+// ------------------------------------------------------------------
+
+const OPERATOR_KEY_ENV = "GHORZUN_OPERATOR_PRIVATE_KEY";
+
+function operatorPrivateKey(deps = {}) {
+  const raw = String(
+    deps.operatorPrivateKey || process.env[OPERATOR_KEY_ENV] || "",
+  ).trim();
+  const hex = raw.replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) return null;
+  const value = BigInt("0x" + hex);
+  if (value <= 0n || value >= SECP_N) return null;
+  return value;
+}
+
+function addressFromPrivateKey(priv) {
+  const point = ecMul(priv, SECP_G);
+  if (!point) return null;
+  const pub = new Uint8Array(64);
+  pub.set(hexToBytes(point[0].toString(16).padStart(64, "0")), 0);
+  pub.set(hexToBytes(point[1].toString(16).padStart(64, "0")), 32);
+  return "0x" + bytesToHex(keccak256(pub).subarray(12));
+}
+
+function bigintToBytes(value) {
+  if (value === 0n) return new Uint8Array(0);
+  let hex = value.toString(16);
+  if (hex.length % 2) hex = "0" + hex;
+  return hexToBytes(hex);
+}
+
+function rlpEncode(item) {
+  if (Array.isArray(item)) {
+    const payload = Buffer.concat(item.map((x) => Buffer.from(rlpEncode(x))));
+    if (payload.length < 56)
+      return Buffer.concat([Buffer.from([0xc0 + payload.length]), payload]);
+    const len = bigintToBytes(BigInt(payload.length));
+    return Buffer.concat([
+      Buffer.from([0xf7 + len.length]), Buffer.from(len), payload,
+    ]);
+  }
+  const bytes = Buffer.from(item);
+  if (bytes.length === 1 && bytes[0] < 0x80) return bytes;
+  if (bytes.length < 56)
+    return Buffer.concat([Buffer.from([0x80 + bytes.length]), bytes]);
+  const len = bigintToBytes(BigInt(bytes.length));
+  return Buffer.concat([
+    Buffer.from([0xb7 + len.length]), Buffer.from(len), bytes,
+  ]);
+}
+
+/** Firma ECDSA determinista RFC 6979 (HMAC-SHA256) sobre un
+ *  hash de 32 bytes; devuelve {r, s, recovery} con s bajo. */
+function signHash(priv, hash) {
+  const z = BigInt("0x" + bytesToHex(hash)) % SECP_N;
+  const x = bigintToBytes(priv);
+  const h1 = bigintToBytes(z);
+  const bx = Buffer.concat([
+    Buffer.from(x), Buffer.from(new Uint8Array(32 - h1.length)),
+    Buffer.from(h1),
+  ]);
+  let v = Buffer.alloc(32, 0x01);
+  let k = Buffer.alloc(32, 0x00);
+  const hmac = (key, data) =>
+    crypto.createHmac("sha256", key).update(data).digest();
+  k = hmac(k, Buffer.concat([v, Buffer.from([0x00]), bx]));
+  v = hmac(k, v);
+  k = hmac(k, Buffer.concat([v, Buffer.from([0x01]), bx]));
+  v = hmac(k, v);
+  for (;;) {
+    v = hmac(k, v);
+    const candidate = BigInt("0x" + v.toString("hex"));
+    if (candidate >= 1n && candidate < SECP_N) {
+      const point = ecMul(candidate, SECP_G);
+      if (point) {
+        const r = point[0] % SECP_N;
+        if (r !== 0n) {
+          const sRaw = modPow(candidate, SECP_N - 2n, SECP_N) *
+            ((z + r * priv) % SECP_N) % SECP_N;
+          if (sRaw !== 0n) {
+            let recovery = Number(point[1] & 1n) |
+              (point[0] >= SECP_N ? 2 : 0);
+            let sigS = sRaw;
+            if (sigS > SECP_N / 2n) {
+              sigS = SECP_N - sigS;
+              recovery ^= 1;
+            }
+            return { r, s: sigS, recovery };
+          }
+        }
+      }
+    }
+    k = hmac(k, Buffer.concat([v, Buffer.from([0x00])]));
+    v = hmac(k, v);
+  }
+}
+
+/** Transacción legacy EIP-155 firmada (hex con 0x). */
+function signLegacyTx(priv, { nonce, gasPrice, gasLimit, to, value, data, chainId }) {
+  const fields = [
+    bigintToBytes(BigInt(nonce)),
+    bigintToBytes(BigInt(gasPrice)),
+    bigintToBytes(BigInt(gasLimit)),
+    hexToBytes(to),
+    bigintToBytes(BigInt(value || 0)),
+    hexToBytes(data),
+  ];
+  const signing = rlpEncode([
+    ...fields,
+    bigintToBytes(BigInt(chainId)),
+    new Uint8Array(0),
+    new Uint8Array(0),
+  ]);
+  const { r, s, recovery } = signHash(priv, keccak256(signing));
+  const v = BigInt(chainId) * 2n + 35n + BigInt(recovery);
+  return "0x" + rlpEncode([
+    ...fields,
+    bigintToBytes(v),
+    bigintToBytes(r),
+    bigintToBytes(s),
+  ]).toString("hex");
+}
+
+const selectorOf = (signature) =>
+  "0x" + bytesToHex(keccak256(new TextEncoder().encode(signature))).slice(0, 8);
+const wordHex = (value) => BigInt(value).toString(16).padStart(64, "0");
+/** Oro decimal (2 decimales del libro) a wei exacto. */
+const goldToWei = (gold) => BigInt(Math.round(gold * 100)) * 10n ** 16n;
+
+class MintError extends Error {
+  constructor(message, { txHash = null, sent = false, amount = null } = {}) {
+    super(message);
+    this.txHash = txHash;
+    this.sent = sent;
+    this.amount = amount;
+  }
+}
+
+/** Lee un uint256 de un eth_call a la economía V6. */
+async function economyUint(data, deps) {
+  const hex = await rpc("eth_call", [
+    { to: GOLD_CONFIG.economyAddressV6, data }, "latest",
+  ], deps);
+  return BigInt(hex || "0x0");
+}
+
+/** Mintea en cadena hasta `amount` de oro de Fundición para el
+ *  jugador, acotado por lo ya minteado hoy en cadena (tope
+ *  diario por nivel y global 240/día del contrato). Espera el
+ *  recibo con confirmaciones seguras y verifica el evento
+ *  SmelteryGoldMinted exacto. Devuelve {amount, txHash,
+ *  blockNumber} con el importe realmente minteado (puede ser
+ *  menor si el tope en cadena ya estaba parcialmente usado).
+ *  Lanza MintError: sent=false si no se envió nada (se puede
+ *  devolver la reserva), sent=true con txHash si se envió y el
+ *  resultado aún no se conoce (la reserva se mantiene). */
+async function mintSmelteryOnChain({ player, amount, dailyCap }, deps = {}) {
+  const priv = operatorPrivateKey(deps);
+  if (!priv)
+    throw new MintError(
+      `mint_not_configured: falta la variable de entorno ${OPERATOR_KEY_ENV} en el servidor; el oro sigue acumulado sin acreditar`,
+    );
+  const operator = addressFromPrivateKey(priv);
+  const expectedOperator = lower(
+    deps.operatorAddress || GOLD_CONFIG.v6OperatorWallet,
+  );
+  if (!operator || lower(operator) !== expectedOperator)
+    throw new MintError(
+      "mint_operator_mismatch: la clave configurada no es la del operator de la economía V6; el oro sigue acumulado sin acreditar",
+    );
+  const chainHex = await rpc("eth_chainId", [], deps).catch((e) => {
+    throw new MintError(`mint_rpc: ${e.message}`);
+  });
+  if (parseInt(chainHex, 16) !== GOLD_CONFIG.chainId)
+    throw new MintError(`mint_rpc: RPC en cadena ${chainHex}`);
+  const capGold = Math.min(12, Math.max(0, dailyCap || 0));
+  let mintable = round2(Math.min(amount, capGold));
+  try {
+    const latest = await rpc(
+      "eth_getBlockByNumber", ["latest", false], deps,
+    );
+    const blockTs = latest && latest.timestamp
+      ? parseInt(latest.timestamp, 16) : Math.floor(Date.now() / 1000);
+    const day = Math.floor(blockTs / 86400);
+    const [mintedTodayWei, mintedGlobalWei] = await Promise.all([
+      economyUint(
+        selectorOf("smelteryMintedOn(address,uint256)") +
+          lower(player).replace(/^0x/, "").padStart(64, "0") + wordHex(day),
+        deps,
+      ),
+      economyUint(
+        selectorOf("smelteryMintedGlobalOn(uint256)") + wordHex(day),
+        deps,
+      ),
+    ]);
+    const mintedToday = Number(mintedTodayWei) / 1e18;
+    const mintedGlobal = Number(mintedGlobalWei) / 1e18;
+    mintable = round2(Math.max(0, Math.min(
+      mintable,
+      capGold - mintedToday,
+      SMELTERY_GLOBAL_DAILY_CAP - mintedGlobal,
+    )));
+  } catch (error) {
+    if (error instanceof MintError) throw error;
+    throw new MintError(`mint_rpc: ${error.message}`);
+  }
+  if (!(mintable > 0))
+    throw new MintError(
+      "mint_cap_reached: el tope diario de mint de la Fundición ya está cubierto hoy en cadena; el oro sigue reclamable mañana",
+    );
+  const data = selectorOf("mintSmeltery(address,uint256,uint256)") +
+    lower(player).replace(/^0x/, "").padStart(64, "0") +
+    wordHex(goldToWei(mintable)) +
+    wordHex(goldToWei(capGold));
+  let txHash;
+  try {
+    const [nonceHex, gasPriceHex, gasHex] = await Promise.all([
+      rpc("eth_getTransactionCount", [operator, "pending"], deps),
+      rpc("eth_gasPrice", [], deps),
+      rpc("eth_estimateGas", [{
+        from: operator, to: GOLD_CONFIG.economyAddressV6, data,
+      }], deps),
+    ]);
+    const gasLimit = (BigInt(gasHex) * 120n) / 100n + 5000n;
+    const gasPrice = (BigInt(gasPriceHex) * 150n) / 100n + 1n;
+    const raw = signLegacyTx(priv, {
+      nonce: BigInt(nonceHex),
+      gasPrice,
+      gasLimit,
+      to: GOLD_CONFIG.economyAddressV6,
+      value: 0n,
+      data,
+      chainId: GOLD_CONFIG.chainId,
+    });
+    txHash = await rpc("eth_sendRawTransaction", [raw], deps);
+    if (!isHash(txHash))
+      throw new MintError("mint_rpc: el RPC no devolvió hash de transacción");
+  } catch (error) {
+    if (error instanceof MintError) throw error;
+    // Estimación/envío rechazado antes de minar: no se minteó.
+    throw new MintError(`mint_failed: ${error.message}`);
+  }
+  let receipt;
+  try {
+    receipt = await waitMintReceipt(txHash, deps);
+  } catch (error) {
+    if (error instanceof MintError && error.amount === null)
+      error.amount = mintable;
+    throw error;
+  }
+  verifySmelteryMintReceipt(receipt, player, mintable);
+  return {
+    amount: mintable,
+    txHash: lower(txHash),
+    blockNumber: parseInt(String(receipt.blockNumber || "0x0"), 16),
+  };
+}
+
+/** Espera el recibo con confirmaciones seguras. Revertida =
+ *  MintError sent=false (se devuelve la reserva); sin recibo
+ *  tras el plazo = sent=true con hash (reserva mantenida, el
+ *  reintento con el mismo claimId finaliza). */
+async function waitMintReceipt(txHash, deps = {}) {
+  const deadline = Date.now() + (deps.mintTimeoutMs ?? 45_000);
+  const pollMs = deps.mintPollMs ?? 1_500;
+  for (;;) {
+    let receipt = null;
+    try {
+      receipt = await rpc("eth_getTransactionReceipt", [txHash], deps);
+    } catch {
+      receipt = null;
+    }
+    if (receipt) {
+      if (receipt.status !== "0x1")
+        throw new MintError(
+          "mint_reverted: la transacción de mint falló en cadena; el oro sigue reclamable",
+          { txHash: lower(txHash), sent: false },
+        );
+      if (await receiptConfirmed(receipt, deps)) return receipt;
+      // Recibo bueno pero aún sin confirmaciones seguras: se
+      // sigue esperando hasta el plazo; pasado este, el recibo
+      // exitoso ya es confirmación suficiente para acreditar.
+      if (Date.now() > deadline) return receipt;
+    } else if (Date.now() > deadline) {
+      throw new MintError(
+        "mint_pending: el mint se envió pero aún no se confirma; reintenta reclamar para finalizarlo sin mintear dos veces",
+        { txHash: lower(txHash), sent: true },
+      );
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/** El recibo debe traer SmelteryGoldMinted de la V6 activa
+ *  para este jugador por el importe exacto. */
+function verifySmelteryMintReceipt(receipt, player, amount) {
+  const topicAddress = (topic) => "0x" + lower(topic).slice(-40);
+  for (const log of receipt.logs || []) {
+    if (!log || !Array.isArray(log.topics)) continue;
+    if (lower(log.address) !== lower(GOLD_CONFIG.economyAddressV6)) continue;
+    if (lower(log.topics[0]) !== SMELTERY_MINTED_TOPIC) continue;
+    if (topicAddress(log.topics[1]) !== lower(player)) continue;
+    const words = String(log.data || "0x").replace(/^0x/, "");
+    const minted = Number(BigInt("0x" + (words.slice(0, 64) || "0"))) / 1e18;
+    if (Math.abs(minted - amount) < 0.001) return true;
+  }
+  throw new MintError(
+    "mint_wrong_event: el recibo no muestra el mint de Fundición esperado",
+    { txHash: lower(receipt.transactionHash || ""), sent: true },
+  );
+}
+
+// ------------------------------------------------------------------
+// Claim de Fundición con mint real (v0.210): reserva ->
+// mint en cadena -> finalización. La reserva consume
+// allowance/topes y mueve la cola aceptada a in-flight; solo
+// al confirmar el mint se acredita el saldo nuevo. Fallo sin
+// envío o revertido devuelve la reserva entera. Idempotente
+// por claimId: un claim minteado devuelve su mint; uno
+// enviado sin confirmar se finaliza al reintentar.
+// ------------------------------------------------------------------
+
+const SMELTERY_CLAIM_TTL_MS = 15 * 60_000;
+
+function publicSmelteryMint(claim) {
+  if (!claim || claim.status !== "minted") return null;
+  return {
+    amount: claim.mintedAmount || 0,
+    txHash: claim.txHash,
+    explorerUrl: `${GOLD_CONFIG.explorerUrl}/tx/${claim.txHash}`,
+    queuedRemaining: claim.queuedRemaining || 0,
+  };
+}
+
+/** Devuelve la reserva de un claim que no minteó: allowance,
+ *  topes del día y cola vuelven a como estaban. */
+function refundSmelteryClaimDb(db, claim) {
+  const ledger = db.balances[claim.userId];
+  if (ledger) {
+    const eco = ensureEconomy(ledger);
+    eco.smelteryMintInFlight = round2(Math.max(
+      0, (eco.smelteryMintInFlight || 0) - (claim.total || 0),
+    ));
+    eco.pendingSmelteryMint = round2(
+      (eco.pendingSmelteryMint || 0) + (claim.queuedAmount || 0),
+    );
+    if ((claim.newAmount || 0) > 0) {
+      eco.fundicionAllowance = round2(Math.min(
+        FUNDICION_DAILY_CAP[5],
+        (eco.fundicionAllowance || 0) + claim.newAmount,
+      ));
+      if (eco.smelteryAcceptedByDay &&
+          typeof eco.smelteryAcceptedByDay[claim.dayKey] === "number")
+        eco.smelteryAcceptedByDay[claim.dayKey] = round2(Math.max(
+          0, eco.smelteryAcceptedByDay[claim.dayKey] - claim.newAmount,
+        ));
+      if (db.globalCaps && db.globalCaps.smelteryByDay &&
+          typeof db.globalCaps.smelteryByDay[claim.dayKey] === "number")
+        db.globalCaps.smelteryByDay[claim.dayKey] = round2(Math.max(
+          0, db.globalCaps.smelteryByDay[claim.dayKey] - claim.newAmount,
+        ));
+    }
+  }
+  claim.status = "failed";
+  claim.failedAt = Date.now();
+}
+
+/** Acredita un mint confirmado: saldo nuevo entra, la cola
+ *  minteada sale, el resto no minteado por tope en cadena
+ *  vuelve a la cola (ya aceptado, reclamable otro día). */
+function finalizeSmelteryClaimDb(db, claim, mintedAmount, txHash, nowMs) {
+  const ledger = db.balances[claim.userId];
+  const queuedMinted = Math.min(mintedAmount, claim.queuedAmount || 0);
+  const queuedRemaining = round2(
+    (claim.total || 0) - mintedAmount,
+  );
+  if (ledger) {
+    const eco = ensureEconomy(ledger);
+    eco.smelteryMintInFlight = round2(Math.max(
+      0, (eco.smelteryMintInFlight || 0) - (claim.total || 0),
+    ));
+    eco.pendingSmelteryMint = round2(
+      (eco.pendingSmelteryMint || 0) + queuedRemaining,
+    );
+    eco.smelteryMintedOnChain = round2(
+      (eco.smelteryMintedOnChain || 0) + mintedAmount,
+    );
+    eco.lastSmelteryMint = {
+      amount: mintedAmount, txHash: lower(txHash), at: nowMs,
+    };
+    // El oro nuevo aceptado entra en saldo ahora que el mint
+    // confirmó (la parte no minteada por tope queda en cola
+    // como derecho, igual que antes de la v0.210).
+    ledger.balance = round2(ledger.balance + (claim.newAmount || 0));
+  }
+  claim.status = "minted";
+  claim.mintedAmount = mintedAmount;
+  claim.queuedRemaining = queuedRemaining;
+  claim.txHash = lower(txHash);
+  claim.mintedAt = nowMs;
+  // Registrado como tx de economía: verifyEconomyTx con este
+  // hash ya no descuenta la cola otra vez.
+  db.economyTxs = db.economyTxs && typeof db.economyTxs === "object"
+    ? db.economyTxs : {};
+  if (!db.economyTxs[lower(txHash)])
+    db.economyTxs[lower(txHash)] = {
+      userId: claim.userId, kind: "smelteryMint",
+      amount: mintedAmount, at: nowMs,
+      events: [{ kind: "smelteryMint", amount: mintedAmount }],
+    };
+  return { queuedMinted, queuedRemaining };
+}
+
 function assertTxFresh(blockTsMs, nowMs) {
   if (nowMs - blockTsMs > MAX_TX_AGE_MS || blockTsMs - nowMs > 5 * 60_000)
     throw new Error(
@@ -1396,7 +1847,7 @@ function emptyDb() {
     version: 2, purchases: {}, balances: {}, intents: {},
     migrated: {}, economyTxs: {}, burnIntents: {},
     sessionRevocations: {}, sessionEpochs: {}, globalCaps: {},
-    rateLimits: {},
+    rateLimits: {}, smelteryClaims: {},
   };
 }
 
@@ -1474,7 +1925,7 @@ function normalizeDb(db) {
   // topes globales y rate-limit persistente.
   for (const key of [
     "burnIntents", "sessionRevocations", "sessionEpochs",
-    "globalCaps", "rateLimits",
+    "globalCaps", "rateLimits", "smelteryClaims",
   ]) {
     db[key] = db[key] && typeof db[key] === "object" ? db[key] : {};
   }
@@ -1495,6 +1946,19 @@ function publicEconomy(ledger) {
     pendingBurnUpgrade: eco.pendingBurnUpgrade || 0,
     pendingSmelteryMint: eco.pendingSmelteryMint || 0,
     smelteryMintedOnChain: eco.smelteryMintedOnChain || 0,
+    // Mint de Fundición reservado/enviado aún sin confirmar
+    // (v0.210) y último mint confirmado con su hash, para que
+    // el panel muestre la transacción aunque se recargue.
+    smelteryMintInFlight: eco.smelteryMintInFlight || 0,
+    lastSmelteryMint:
+      eco.lastSmelteryMint && typeof eco.lastSmelteryMint === "object" &&
+      isHash(eco.lastSmelteryMint.txHash)
+        ? {
+            amount: Number(eco.lastSmelteryMint.amount) || 0,
+            txHash: lower(eco.lastSmelteryMint.txHash),
+            at: Number(eco.lastSmelteryMint.at) || 0,
+          }
+        : null,
     burnedOnChain: eco.burnedOnChain || 0,
     // Fuente única v0.183: derecho de mint del oro ganado,
     // quema neteada contra derecho sin mintear y GGOLD real.
@@ -1539,11 +2003,17 @@ function unmintedEntitlement(eco) {
   const earned = Math.max(
     0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0),
   );
+  // El mint reservado/enviado sin confirmar (v0.210) sigue
+  // siendo reclamo del jugador mientras se confirma: sin esto
+  // una sync concurrente recortaría el saldo ya acreditado de
+  // la cola que se está minteando.
+  const smeltery = (eco.pendingSmelteryMint || 0) +
+    (eco.smelteryMintInFlight || 0);
   return {
     migration,
     earned,
-    smeltery: eco.pendingSmelteryMint || 0,
-    total: migration + earned + (eco.pendingSmelteryMint || 0),
+    smeltery,
+    total: migration + earned + smeltery,
   };
 }
 
@@ -1778,10 +2248,18 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     for (const k of Object.keys(db.globalCaps.smelteryByDay)) {
       if (k < dayKey) delete db.globalCaps.smelteryByDay[k];
     }
-    eco.pendingSmelteryMint = round2(
-      (eco.pendingSmelteryMint || 0) + acceptedSmelteryMint,
-    );
-    ledger.balance = round2(ledger.balance + acceptedSmelteryMint);
+    // Modo reserva (v0.210): el claim real mintea en cadena en
+    // la misma petición; allowance y topes se consumen aquí,
+    // pero el saldo y la cola solo se acreditan al confirmar
+    // el mint (finalizeSmelteryClaimDb). Si el mint falla, la
+    // reserva se devuelve entera. Sin reserva (pruebas y
+    // compatibilidad) entra en saldo + cola como hasta v0.209.
+    if (!opts.smelteryReserve) {
+      eco.pendingSmelteryMint = round2(
+        (eco.pendingSmelteryMint || 0) + acceptedSmelteryMint,
+      );
+      ledger.balance = round2(ledger.balance + acceptedSmelteryMint);
+    }
   }
   // Gastado y quema reportada (capada a lo gastado: reportar
   // quema sin gasto no crea obligación ni netea derecho).
@@ -2007,6 +2485,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     creditedEarned,
     appliedSpent,
     acceptedSmelteryMint,
+    // Tope diario del nivel validado y día UTC (v0.210): el
+    // mint en cadena pasa ese tope a mintSmeltery.
+    smelteryDailyCap: dailyCap,
+    smelteryDayKey: dayKey,
     nettedBurn: round2(netted),
     claimBalance,
     ggoldBalance,
@@ -2338,11 +2820,218 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       fetchGgoldBalance(userId, null, deps),
       fetchLegacyGgoldBalance(userId, deps),
     ]);
-    return mutateDb((db) =>
-      syncBalanceDb(db, userId, body, now, {
-        ggoldBalance, legacyGgoldBalance,
-      }),
-    );
+    if (body.smelteryClaim !== true) {
+      return mutateDb((db) =>
+        syncBalanceDb(db, userId, body, now, {
+          ggoldBalance, legacyGgoldBalance,
+        }),
+      );
+    }
+    // Claim de Fundición (v0.210): mintea de verdad en esta
+    // petición. Sin clave del operator se responde error
+    // claro ANTES de tocar el libro: nada se acredita ni se
+    // descuenta, el oro sigue acumulado en la sala.
+    if (!operatorPrivateKey(deps))
+      throw new Error(
+        `mint_not_configured: falta la variable de entorno ${OPERATOR_KEY_ENV} en el servidor; el oro sigue acumulado sin acreditar`,
+      );
+    const claimId = /^[a-zA-Z0-9-]{8,64}$/.test(
+      String(body.smelteryClaimId || ""),
+    )
+      ? String(body.smelteryClaimId)
+      : crypto.randomUUID();
+    // Fase 1 (reserva): sync con topes en modo reserva. Un
+    // claim ya minteado devuelve su mint sin mintear otra vez;
+    // uno enviado sin confirmar se retoma; otro claim en
+    // curso de la misma wallet bloquea (nunca dos mints a la
+    // vez para el mismo jugador).
+    const phase1 = await mutateDb((db) => {
+      db.smelteryClaims = db.smelteryClaims &&
+        typeof db.smelteryClaims === "object" ? db.smelteryClaims : {};
+      for (const [id, old] of Object.entries(db.smelteryClaims)) {
+        if (old && old.status !== "minting" &&
+            now - (old.createdAt || 0) > 7 * 24 * 60 * 60_000)
+          delete db.smelteryClaims[id];
+      }
+      const existing = db.smelteryClaims[claimId];
+      if (existing && existing.userId !== userId)
+        throw new Error("bad_claim: ese claim es de otra wallet");
+      if (existing && existing.status === "minted") {
+        const result = syncBalanceDb(db, userId, {
+          ...body, smelteryClaim: false, pendingSmelteryMint: 0,
+          pendingEarned: 0, pendingSpent: 0,
+          pendingBurnItem: 0, pendingBurnUpgrade: 0,
+        }, now, { ggoldBalance, legacyGgoldBalance });
+        result.acceptedSmelteryMint = existing.newAmount || 0;
+        result.smelteryMint = publicSmelteryMint(existing);
+        result.smelteryClaimId = claimId;
+        return { done: result };
+      }
+      if (existing && existing.status === "minting") {
+        if (existing.txHash || now - (existing.createdAt || 0) <=
+            SMELTERY_CLAIM_TTL_MS)
+          return { resume: { ...existing } };
+        // Reservado hace >15 min y nunca se registró hash: el
+        // envío no llegó a hacerse; se devuelve y se re-reserva.
+        refundSmelteryClaimDb(db, existing);
+      }
+      for (const other of Object.values(db.smelteryClaims)) {
+        if (other && other.userId === userId &&
+            other.status === "minting" && other.id !== claimId &&
+            (other.txHash ||
+              now - (other.createdAt || 0) <= SMELTERY_CLAIM_TTL_MS))
+          throw new Error(
+            "mint_in_progress: ya hay un mint de Fundición en curso para tu wallet; espera a que confirme",
+          );
+      }
+      const result = syncBalanceDb(db, userId, body, now, {
+        ggoldBalance, legacyGgoldBalance, smelteryReserve: true,
+      });
+      const ledger = db.balances[userId];
+      const eco = ledger ? ensureEconomy(ledger) : {};
+      const queuedAmount = round2(eco.pendingSmelteryMint || 0);
+      const total = round2(result.acceptedSmelteryMint + queuedAmount);
+      if (!(total > 0)) {
+        // Los topes no cubren 1 oro y no hay cola: sigue
+        // acumulándose, sin mint ni descuento.
+        result.smelteryMint = null;
+        result.smelteryClaimId = claimId;
+        return { done: result };
+      }
+      const claim = {
+        id: claimId, userId,
+        newAmount: result.acceptedSmelteryMint,
+        queuedAmount, total,
+        // Solo cola ya aceptada (sin producción nueva válida):
+        // se mintea con el tope duro en cadena; la cola ya
+        // pasó los topes cuando se aceptó.
+        dailyCap: result.smelteryDailyCap ||
+          (result.acceptedSmelteryMint > 0 ? 0 : 12),
+        dayKey: result.smelteryDayKey,
+        status: "minting", txHash: null,
+        createdAt: now,
+      };
+      db.smelteryClaims[claimId] = claim;
+      eco.pendingSmelteryMint = 0;
+      eco.smelteryMintInFlight = round2(
+        (eco.smelteryMintInFlight || 0) + total,
+      );
+      result.economy = publicEconomy(ledger);
+      return { claim: { ...claim }, result };
+    });
+    if (phase1.done) return phase1.done;
+    // Retomar un mint ya enviado: se espera su recibo y se
+    // finaliza sin enviar otra transacción.
+    if (phase1.resume) {
+      const claim = phase1.resume;
+      if (!claim.txHash)
+        throw new Error(
+          "mint_in_progress: el mint de Fundición está en curso; espera unos segundos y reintenta reclamar",
+        );
+      try {
+        const receipt = await waitMintReceipt(claim.txHash, deps);
+        verifySmelteryMintReceipt(receipt, userId, claim.mintAmount || claim.total);
+      } catch (error) {
+        if (error instanceof MintError && !error.sent) {
+          await mutateDb((db) => {
+            const stored = db.smelteryClaims?.[claimId];
+            if (stored && stored.status === "minting")
+              refundSmelteryClaimDb(db, stored);
+            return { refunded: true };
+          });
+          throw new Error(error.message);
+        }
+        throw new Error(error.message);
+      }
+      const freshGgold = await fetchGgoldBalance(userId, null, deps);
+      return mutateDb((db) => {
+        const stored = db.smelteryClaims?.[claimId];
+        if (!stored) throw new Error("bad_claim: claim no encontrado");
+        if (stored.status !== "minted")
+          finalizeSmelteryClaimDb(
+            db, stored, stored.mintAmount || stored.total,
+            claim.txHash, Date.now(),
+          );
+        const result = syncBalanceDb(db, userId, {
+          ...body, smelteryClaim: false, pendingSmelteryMint: 0,
+          pendingEarned: 0, pendingSpent: 0,
+          pendingBurnItem: 0, pendingBurnUpgrade: 0,
+        }, Date.now(), {
+          ggoldBalance: freshGgold, legacyGgoldBalance,
+        });
+        result.acceptedSmelteryMint = stored.newAmount || 0;
+        result.smelteryMint = publicSmelteryMint(stored);
+        result.smelteryClaimId = claimId;
+        return result;
+      });
+    }
+    // Fase 2: mint en cadena firmado por el operator.
+    const claim = phase1.claim;
+    let minted;
+    try {
+      minted = await mintSmelteryOnChain({
+        player: userId, amount: claim.total,
+        dailyCap: claim.dailyCap,
+      }, deps);
+    } catch (error) {
+      const mintError = error instanceof MintError
+        ? error : new MintError(`mint_failed: ${error.message}`);
+      if (mintError.sent && mintError.txHash) {
+        // Enviado sin confirmar: la reserva se mantiene y el
+        // reintento con el mismo claimId finaliza este mint.
+        await mutateDb((db) => {
+          const stored = db.smelteryClaims?.[claimId];
+          if (stored && stored.status === "minting") {
+            stored.txHash = mintError.txHash;
+            stored.mintAmount = mintError.amount ?? claim.total;
+          }
+          return { kept: true };
+        }).catch(() => null);
+        throw new Error(mintError.message);
+      }
+      // No se minteó: se devuelve la reserva entera y el oro
+      // sigue reclamable; el cliente muestra el error.
+      const refunded = await mutateDb((db) => {
+        const stored = db.smelteryClaims?.[claimId];
+        if (stored && stored.status === "minting")
+          refundSmelteryClaimDb(db, stored);
+        return { economy: publicEconomy(db.balances[userId]) };
+      });
+      const result = phase1.result;
+      result.acceptedSmelteryMint = 0;
+      result.smelteryMint = null;
+      result.smelteryMintError = mintError.message;
+      result.smelteryClaimId = claimId;
+      result.economy = refunded.economy;
+      return result;
+    }
+    // Fase 3: acreditar solo con el mint confirmado.
+    const freshGgold = await fetchGgoldBalance(userId, null, deps);
+    const finalized = await mutateDb((db) => {
+      const stored = db.smelteryClaims?.[claimId];
+      if (!stored) throw new Error("bad_claim: claim no encontrado");
+      if (stored.status !== "minted") {
+        stored.mintAmount = minted.amount;
+        finalizeSmelteryClaimDb(
+          db, stored, minted.amount, minted.txHash, Date.now(),
+        );
+      }
+      return {
+        economy: publicEconomy(db.balances[userId]),
+        balance: db.balances[userId]?.balance ?? null,
+        mint: publicSmelteryMint(stored),
+      };
+    });
+    const result = phase1.result;
+    if (finalized.balance !== null) result.balance = finalized.balance;
+    result.economy = finalized.economy;
+    result.smelteryMint = finalized.mint;
+    result.smelteryClaimId = claimId;
+    if (freshGgold !== null) {
+      result.ggoldBalance = freshGgold;
+      if (result.economy) result.economy.ggoldBalance = freshGgold;
+    }
+    return result;
   }
   if (action === "confirmApplied") {
     const txHash = lower(body.txHash);
@@ -2840,6 +3529,17 @@ module.exports._test = {
   revokeSessionDb,
   createBurnIntentDb,
   sanitizeBurnDescriptor,
+  operatorPrivateKey,
+  addressFromPrivateKey,
+  signLegacyTx,
+  signHash,
+  selectorOf,
+  goldToWei,
+  mintSmelteryOnChain,
+  refundSmelteryClaimDb,
+  finalizeSmelteryClaimDb,
+  publicSmelteryMint,
+  MintError,
   handleActionInner,
   MIGRATION_CAP,
 };
