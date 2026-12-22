@@ -107,7 +107,7 @@ import {
   fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
   fetchWalletBalances, loadPendingBurnDeliveries,
   loadPendingBurnVerifies, loadPendingGoldPurchase,
-  payGoldPackage, quoteSellGold, registerGoldIntent,
+  payGoldPackage, quoteSellDetailedGold, registerGoldIntent,
   savePendingBurnDelivery, savePendingBurnVerify,
   sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
@@ -5061,7 +5061,9 @@ function BankActionsPanel({
   const [burnBusy, setBurnBusy] = useState<"item" | "upgrade" | null>(null);
   const [burnMsg, setBurnMsg] = useState<string | null>(null);
   const [sellAmount, setSellAmount] = useState("20");
-  const [sellQuoteEth, setSellQuoteEth] = useState<number | null>(null);
+  const [sellQuote, setSellQuote] = useState<
+    { grossEth: number; feeEth: number; netEth: number } | null
+  >(null);
   const [sellBusy, setSellBusy] = useState(false);
   const [claimBusy, setClaimBusy] = useState(false);
   const loadChain = useCallback(async () => {
@@ -5157,32 +5159,26 @@ function BankActionsPanel({
   );
   useEffect(() => {
     if (!(sellGoldAmount > 0)) {
-      setSellQuoteEth(null);
+      setSellQuote(null);
       return;
     }
     let alive = true;
-    quoteSellGold(sellGoldAmount)
-      .then((eth) => { if (alive) setSellQuoteEth(eth); })
-      .catch(() => { if (alive) setSellQuoteEth(null); });
+    // Desglose exacto de cadena (quoteSellDetailed V6).
+    quoteSellDetailedGold(sellGoldAmount)
+      .then((quote) => { if (alive) setSellQuote(quote); })
+      .catch(() => { if (alive) setSellQuote(null); });
     return () => { alive = false; };
   }, [sellGoldAmount]);
-  // Desglose de retiro V6 (v0.206, orden del usuario): bruto
-  // acotado por respaldo real pro-rata, comisión 30% a
-  // tesorería y neto 70%. La cotización V5 leída es neta tras
-  // su 1%, así que el bruto de curva se deriva dividiendo.
-  // v0.207: el V6 está desplegado pero el minter aún no se
-  // activa (timelock hasta el 29-12): la pausa manda sola.
+  // Desglose de retiro V6 (v0.208, Banco abierto sobre el
+  // token nuevo): bruto acotado por respaldo real pro-rata,
+  // comisión 30% a tesorería y neto 70%, leídos exactos de
+  // quoteSellDetailed en la cadena.
   const withdrawPaused = GOLD_PURCHASE_CONFIG.bankWithdrawPausedUntilV6;
-  const withdrawBreakdown = (quoteNetV5: number | null, amount: number) => {
-    if (quoteNetV5 === null || !(amount > 0)) return null;
-    const curveGross = quoteNetV5 / 0.99;
-    const backing = chain && chain.supply > 0
-      ? (chain.contractEthBalance * amount) / chain.supply
-      : curveGross;
-    const gross = Math.min(curveGross, backing);
-    const fee = gross * (GOLD_PURCHASE_CONFIG.withdrawFeeBps / 10_000);
-    return { gross, fee, net: gross - fee };
-  };
+  const withdrawBreakdown = (
+    quote: { grossEth: number; feeEth: number; netEth: number } | null,
+  ) => quote
+    ? { gross: quote.grossEth, fee: quote.feeEth, net: quote.netEth }
+    : null;
   const onSell = async () => {
     if (withdrawPaused) return;
     if (!walletAddress || sellBusy || !(sellGoldAmount > 0)) return;
@@ -5193,11 +5189,11 @@ function BankActionsPanel({
     }
     // Ventana emergente centrada (v0.186) con cotización
     // exacta fresca antes de firmar la venta.
-    let quoteEth = sellQuoteEth;
+    let quote = sellQuote;
     try {
-      quoteEth = await quoteSellGold(amount);
+      quote = await quoteSellDetailedGold(amount);
     } catch {
-      quoteEth = sellQuoteEth;
+      quote = sellQuote;
     }
     const ok = await onRequestTxConfirm({
       title: t(lang, "txSellTitle", { n: fmtGold(amount) }),
@@ -5213,7 +5209,7 @@ function BankActionsPanel({
           color: "#ffcd75",
         },
         ...(() => {
-          const breakdown = withdrawBreakdown(quoteEth, amount);
+          const breakdown = withdrawBreakdown(quote);
           return breakdown
             ? [
                 {
@@ -5372,8 +5368,8 @@ function BankActionsPanel({
           {t(lang, "econYourGgold", { n: fmtGold(chain.playerGgold) })}
         </p>
       )}
-      {sellQuoteEth !== null && sellGoldAmount > 0 && (() => {
-        const breakdown = withdrawBreakdown(sellQuoteEth, sellGoldAmount);
+      {sellQuote !== null && sellGoldAmount > 0 && (() => {
+        const breakdown = withdrawBreakdown(sellQuote);
         return breakdown ? (
           <div className="mt-1.5 border-2 border-black bg-[#100c26] px-3 py-2 text-lg leading-6">
             <p className="flex justify-between gap-3 text-[#e6defc]">
@@ -5461,10 +5457,11 @@ function BankActionsPanel({
   );
 }
 
-// Historial del Banco (v0.196): 10 transacciones por página
-// con paginación. Compras, gastos y retiros reales de la
-// cadena (V5) fusionados con las compras antiguas del
-// servidor (anteriores al V5), sin duplicar por hash.
+// Historial del Banco (v0.196; v0.208 sobre el token
+// nuevo): 10 transacciones por página con paginación.
+// Depósitos, gastos, retiros y migración reales de la
+// cadena (V6 activa + legacy) fusionados con las compras
+// antiguas del servidor, sin duplicar por hash.
 function BankHistory({
   lang, walletAddress, purchases, historyError, historyBusy,
 }: {
@@ -5526,13 +5523,15 @@ function BankHistory({
       ? "bankTxCompra"
       : kind === "retiro"
         ? "bankTxRetiro"
-        : kind === "gasto_item"
+          : kind === "migracion"
+            ? "bankTxMigracion"
+            : kind === "gasto_item"
           ? "bankTxGastoItem"
           : kind === "gasto_mejora"
             ? "bankTxGastoMejora"
             : "bankTxGastoOtro");
   const kindColor = (kind: BankTransaction["kind"]) =>
-    kind === "compra"
+    kind === "compra" || kind === "migracion"
       ? "#a7f070"
       : kind === "retiro"
         ? "#5ce1ff"
@@ -5671,16 +5670,16 @@ function GoldShopSheet({
   onRequestTxConfirm: RequestTxConfirm;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
-  // Paquetes y cotización exacta del V5 desplegado (v0.184):
-  // la tienda lee la cadena y, si la lectura falla, pausa la
+  // Paquetes y cotización exacta de la V6 activa (v0.208):
+  // el Banco lee la cadena y, si la lectura falla, pausa la
   // compra antes que cobrar un precio viejo.
   const [chainPackages, setChainPackages] = useState<GoldPackage[] | null>(null);
   const [packagesError, setPackagesError] = useState(false);
-  const packagesLoading = Boolean(cfg.v5EconomyAddress) &&
+  const packagesLoading = Boolean(cfg.v6EconomyAddress) &&
     chainPackages === null && !packagesError;
   const packages = chainPackages ?? cfg.packages;
   const loadPackages = useCallback(async () => {
-    if (!cfg.v5EconomyAddress) return;
+    if (!cfg.v6EconomyAddress) return;
     setPackagesError(false);
     try {
       const loaded = await fetchContractPackages();
@@ -5689,7 +5688,7 @@ function GoldShopSheet({
     } catch {
       setPackagesError(true);
     }
-  }, [cfg.v5EconomyAddress]);
+  }, [cfg.v6EconomyAddress]);
   useEffect(() => {
     void loadPackages();
   }, [loadPackages]);
@@ -6754,6 +6753,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "01:26",
+    title: { es: "v0.208 — Banco abierto con el V6", en: "v0.208 — Bank open with V6" },
+    body: {
+      es: "Token nuevo: reclama tu migración. Retirar cobra 30% a tesorería.",
+      en: "New token: claim your migration. Withdrawing charges 30% to treasury.",
+    },
+  },
   {
     date: "2026-12-22", time: "01:20",
     title: { es: "v0.207 — Contrato V6 desplegado", en: "v0.207 — V6 contract deployed" },

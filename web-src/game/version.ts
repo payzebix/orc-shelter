@@ -215,6 +215,18 @@
 // anti-alt (oro inicial no redimible, sin oro de bienvenida,
 // allowance acorde al ingreso) y referidos con un solo
 // backend y reentrega idempotente) es GRANDE: +0,01 => 0.206.
+// La ronda del token nuevo con migración inmediata
+// (2026-12-22, orden del usuario «Activa de una vez» +
+// «Token nuevo con migración inmediata»): GGOLD nuevo
+// 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3 bloque 74976398,
+// economía V6 activa 0x70899A514ecCcc6F6a735c079a53F69C524E4988
+// bloque 74976424 sembrada con 2 ETH, setMinter bloque
+// 74976448 verificado, migración de 319,1 registrada para
+// 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a bloque 74976457;
+// Banco abierto ya (depositar/retirar, retirar 30% a
+// tesorería con desglose), quemar/historial/migración sobre
+// el token nuevo, V6 anterior abandonada y token viejo con
+// 3,636 ETH como legacy pausado) es normal: +0,001 => 0.208.
 // La ronda de registrar el contrato V6 ya desplegado
 // (2026-12-22, confirmación expresa «Sí, despliega el
 // contrato V6»: GhorzunGoldEconomyV6
@@ -223,7 +235,7 @@
 // 2026-12-29T05:20:24Z, compras V5 pausadas en cadena bloque
 // 74974781; depositar/retirar siguen pausados hasta activar
 // el minter el 29-12) es normal: +0,001 => 0.207.
-export const GAME_VERSION = "0.207";
+export const GAME_VERSION = "0.208";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

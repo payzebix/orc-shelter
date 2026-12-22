@@ -1,4 +1,7 @@
 // Pruebas de verificación de pago ETH y sesión por wallet.
+// v0.208: token nuevo + V6 activa, Banco abierto, paquetes
+// v6, migración 319,1 convertida una sola vez sin doble
+// derecho y retiro 30/70.
 // v0.206: sesiones v2 dominio+nonce+24 h+revocación, depósito
 // pausado hasta V6, allowance 1,25/h, oro inicial no
 // redimible, fundición por tiempo con tope global, intención
@@ -20,7 +23,8 @@ const gold = require("./gold.js");
 const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
   assertTxFresh, syncBalanceDb, verifyV4Tx, v4PackageIndex,
-  verifyV5Tx, v5PackageIndex, V4_CREDIT_CUTOFF_MS, V5_DEPLOYED,
+  verifyV5Tx, v5PackageIndex, verifyV6Tx, v6PackageIndex,
+  V4_CREDIT_CUTOFF_MS, V5_DEPLOYED,
   verifyOnChain, LEGACY_CREDIT_CUTOFF_MS, mutateDb, rateLimited,
   V5_PACKAGE_CREDIT_CUTOFF_MS, rpc, clientIp,
   persistentRateLimited, sessionRevoked, revokeSessionDb,
@@ -54,6 +58,17 @@ assert.equal(GOLD_CONFIG.economyV5DeployBlock, 74844519);
 assert.equal(GOLD_CONFIG.setMinterV5Block, 74844544);
 assert.equal(V5_DEPLOYED, true);
 assert.equal(v5PackageIndex("v5:2"), 2);
+assert.equal(v6PackageIndex("v6:2"), 2);
+assert.equal(v6PackageIndex("v5:2"), null);
+assert.equal(GOLD_CONFIG.tokenAddressV6, "0x41D6a14D05D0673734c64859335bD8095Bc0f5e3");
+assert.equal(GOLD_CONFIG.economyAddressV6, "0x70899A514ecCcc6F6a735c079a53F69C524E4988");
+assert.equal(GOLD_CONFIG.tokenV6DeployBlock, 74976398);
+assert.equal(GOLD_CONFIG.economyV6DeployBlock, 74976424);
+assert.equal(GOLD_CONFIG.setMinterV6Block, 74976448);
+assert.equal(GOLD_CONFIG.v6SeededLiquidityEth, 2);
+assert.equal(GOLD_CONFIG.v6MigrationGold, 319.1);
+assert.equal(GOLD_CONFIG.v6MigrationRegisterBlock, 74976457);
+assert.equal(GOLD_CONFIG.economyAddressV6Abandoned, "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA");
 assert.equal(v5PackageIndex("v4:2"), null);
 assert.equal(GOLD_CONFIG.founderWallet, "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924");
 assert.equal(v4PackageIndex("v4:1"), 1);
@@ -392,19 +407,22 @@ global.fetch = async (url, opts = {}) => {
       }),
       /wrong_amount/,
     );
-    // v0.207: V6 desplegado, depositar pausado hasta activar el minter el 29-12.
+    // v0.208: Banco abierto con el token nuevo; intención
+    // v6 aceptada y paquete legacy v5 rechazado.
+    const intent = await handleAction(USER, {
+      action: "intent", packageId: "v6:2",
+    });
+    assert.equal(intent.intent, true);
     await assert.rejects(
       handleAction(USER, { action: "intent", packageId: "v5:2" }),
-      /bank_paused_until_v6/,
+      /bad_package/,
     );
-    assert.equal(GOLD_CONFIG.bankDepositPausedUntilV6, true);
-    assert.equal(GOLD_CONFIG.bankWithdrawPausedUntilV6, true);
+    assert.equal(GOLD_CONFIG.bankDepositPausedUntilV6, false);
+    assert.equal(GOLD_CONFIG.bankWithdrawPausedUntilV6, false);
     assert.equal(GOLD_CONFIG.withdrawFeeBps, 3000);
     assert.equal(GOLD_CONFIG.withdrawPlayerPct, 70);
     assert.equal(GOLD_CONFIG.v6Deployed, true);
-    assert.equal(GOLD_CONFIG.economyAddressV6, "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA");
-    assert.equal(GOLD_CONFIG.v6MinterActivated, false);
-    assert.equal(GOLD_CONFIG.v6MinterTimelockEndsAt, "2026-12-29T05:20:24Z");
+    assert.equal(GOLD_CONFIG.v6MinterActivated, true);
   }
 
   // A3: rutas legacy (directa/V2/V3) con bloque POSTERIOR al
@@ -579,14 +597,38 @@ global.fetch = async (url, opts = {}) => {
       HASH_V5, v5Pkg, USER, V5_PACKAGE_CREDIT_CUTOFF_MS - 300_000,
     );
     assert.equal(honored.goldTotal, 110);
-    // Posterior al corte: cerrada hasta V6 (arbitraje).
+    // Posterior al corte: legacy cerrada, depositar va por V6.
     mockBlockSec = Math.floor(V5_PACKAGE_CREDIT_CUTOFF_MS / 1000) + 60;
     await assert.rejects(
       verifyOnChain(
         HASH_V5, v5Pkg, USER, V5_PACKAGE_CREDIT_CUTOFF_MS + 120_000,
       ),
-      /bank_paused_until_v6/,
+      /legacy_route_closed/,
     );
+    // Compra V6 sobre el token nuevo: mismo evento exacto,
+    // destino V6 activo; la V6 abandonada no acredita.
+    const V6 = GOLD_CONFIG.economyAddressV6;
+    const v6Log = { ...v5Log, address: V6 };
+    const v6Tx = { ...v5Tx, to: V6 };
+    const v6Receipt = { status: "0x1", to: V6, blockNumber: "0x10", logs: [v6Log] };
+    const v6Pkg = {
+      id: "v6:1", gold: 110, eth: 0, contractIndex: 1, v6: true,
+      discountBps: 909,
+    };
+    assert.equal(
+      verifyV6Tx({ tx: v6Tx, receipt: v6Receipt, pkg: v6Pkg, buyerAddress: PLAYER }).goldTotal,
+      110,
+    );
+    assert.throws(
+      () => verifyV6Tx({
+        tx: { ...v6Tx, to: GOLD_CONFIG.economyAddressV6Abandoned },
+        receipt: v6Receipt, pkg: v6Pkg, buyerAddress: PLAYER,
+      }),
+      /wrong_destination/,
+    );
+    mockTx = v6Tx; mockReceipt = v6Receipt; mockBlockSec = null;
+    const honoredV6 = await verifyOnChain("0x" + "45".repeat(32), v6Pkg, USER);
+    assert.equal(honoredV6.goldTotal, 110);
     mockBlockSec = null;
     // Quema de ítems firmada en el V5: descuenta la cola.
     const HASH_BURN = "0x" + "55".repeat(32);
@@ -853,6 +895,32 @@ global.fetch = async (url, opts = {}) => {
       { ggoldBalance: 0, legacyGgoldBalance: 240 });
     assert.equal(convAgain.economy.migrationEntitlement, 250);
     assert.equal(convAgain.balance, 250);
+    // v0.208 token nuevo: saldo 319,1 con 319,1 GGOLD del
+    // token viejo y 0 del nuevo convierte exactamente 319,1
+    // a derecho reclamable; repetir no duplica y tras
+    // reclamar (GGOLD nuevo 319,1) el saldo se mantiene.
+    const migDb = { version: 2, balances: {}, intents: {}, purchases: {} };
+    migDb.balances[USER] = {
+      balance: 319.1, lastSyncAt: tc, totalEarned: 0, totalSpent: 0,
+      totalPurchased: 319.1, earnAllowance: 0, ironAllowance: 0,
+      lastSnapshot: null,
+      economy: {
+        migrationEntitlement: 0, migrationMinted: 0, startCredit: 0,
+        reconciledV183: true, reconciledV184: true,
+      },
+    };
+    const mig = syncBalanceDb(migDb, USER, { snapshot: {} }, tc + 3000,
+      { ggoldBalance: 0, legacyGgoldBalance: 319.1 });
+    assert.equal(mig.balance, 319.1);
+    assert.equal(mig.economy.migrationEntitlement, 319.1);
+    const migAgain = syncBalanceDb(migDb, USER, { snapshot: {} }, tc + 4000,
+      { ggoldBalance: 0, legacyGgoldBalance: 319.1 });
+    assert.equal(migAgain.economy.migrationEntitlement, 319.1);
+    migDb.balances[USER].economy.migrationMinted = 319.1;
+    const migClaimed = syncBalanceDb(migDb, USER, { snapshot: {} }, tc + 5000,
+      { ggoldBalance: 319.1, legacyGgoldBalance: 319.1 });
+    assert.equal(migClaimed.balance, 319.1);
+    assert.equal(migClaimed.economy.migrationEntitlement, 319.1);
   }
   // C3/C4/A4 (v0.183): migración capada y una sola vez,
   // fundición validada en servidor (sala/nivel/orcos) con tope
@@ -960,7 +1028,7 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(limitedAt, 30);
   }
 
-  console.log("OK gold.test.js v0.207: V6 desplegado, depósito pausado hasta activar el minter el 29-12 con retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
+  console.log("OK gold.test.js v0.208: token nuevo + V6 activa, Banco abierto, paquetes v6 y retiro 30/70; v0.206: sesiones v2/revocación, depósito pausado hasta V6 con retiro 30/70, intención de quema, todos los logs, RPC fallback, fundición por tiempo, anti-alt; v0.184: V5 compra con descuento/venta/quema forzada/reclamo acotado, V4 legacy con corte y conversión sin doble derecho; v0.183: C1 0 ETH declarando v4:2 acredita 0, C2 sync sin saldo declarado ni suelo por llamada (repetir no fabrica oro/hierro), C3 fuente única con neteo y recorte por GGOLD, C4 migración capada, A3 legacy cerrado tras el corte y honrado antes, A4 fundición validada, A5 Blob sin reescritura incondicional, rate-limit, V4 PackagePurchased 60/30/10 y quema idempotente");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

@@ -2301,13 +2301,13 @@
     "preservacion": "partida, saldos, referidos, hashes e historial intactos; reglas del usuario intactas (0,005 ETH/oro, 1 paquete/día, tienda de oro al tocar icono, anuncios cortos 24h, banner y versión); sin mainnet"
   },
   "anuncio_24h_vigente": {
-    "version": "0.184",
-    "fecha": "2026-12-21",
-    "hora": "18:06",
-    "titulo_es": "v0.184 — Contrato V5 activo",
-    "cuerpo_es": "La economía pasa al V5: cap de supply, venta de oro, descuento en paquetes grandes y quema forzada al gastar.",
-    "titulo_en": "v0.184 — V5 contract live",
-    "cuerpo_en": "The economy moves to V5: supply cap, gold selling, big-package discount and forced burn when spending.",
+    "version": "0.208",
+    "fecha": "2026-12-22",
+    "hora": "01:26",
+    "titulo_es": "v0.208 — Banco abierto con el V6",
+    "cuerpo_es": "Token nuevo: reclama tu migración. Retirar cobra 30% a tesorería.",
+    "titulo_en": "v0.208 — Bank open with V6",
+    "cuerpo_en": "New token: claim your migration. Withdrawing charges 30% to treasury.",
     "ttl_horas": 24
   },
   "fundicion_0_157": {
@@ -2828,6 +2828,58 @@
       "oro_bienvenida": 0,
       "allowance_ganado_por_hora": 1.25,
       "allowance_hierro_por_hora": 7000
+    }
+  },
+  "actualizacion_0_208": {
+    "version": "0.208",
+    "orden_usuario": "2026-12-22: «Activa de una vez» + «Token nuevo con migración inmediata»",
+    "anuncio": {
+      "titulo": "v0.208 — Banco abierto con el V6",
+      "cuerpo": "Token nuevo: reclama tu migración. Retirar cobra 30% a tesorería.",
+      "vigencia_horas": 24
+    },
+    "token_ggold_nuevo": {
+      "direccion": "0x41D6a14D05D0673734c64859335bD8095Bc0f5e3",
+      "tx": "0x2547766aca79a70dc14c36f1339a1dcaaf25e125333a54c3de7072ef813f7b70",
+      "bloque": 74976398
+    },
+    "economia_v6_activa": {
+      "direccion": "0x70899A514ecCcc6F6a735c079a53F69C524E4988",
+      "tx": "0xc572d9949b4271e9452f1b9af538d43dd87975603a98f99d66d4cc9edaed617d",
+      "bloque": 74976424,
+      "liquidez_sembrada_eth": 2,
+      "spot_eth_por_oro": 0.00511,
+      "comision_retiro_bps": 3000,
+      "jugador_pct": 70,
+      "set_minter": {
+        "tx": "0x59dbe6d66e2d8297a9e4ad635c3d4937dc3c76c10a6617435cb364ae2bb7b9c3",
+        "bloque": 74976448,
+        "minter_verificado": "economia V6 nueva"
+      }
+    },
+    "migracion_registrada": {
+      "wallet": "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a",
+      "oro": 319.1,
+      "tx": "0x9df8179946d6972976621e2f782229dcf9a5995b5a20b3ea009607b96ef43b19",
+      "bloque": 74976457,
+      "reclamo": "Banco, pestaña DEPOSITAR, mintea en el token nuevo"
+    },
+    "banco": {
+      "depositar_abierto": true,
+      "retirar_abierto": true,
+      "bankDepositPausedUntilV6": false,
+      "bankWithdrawPausedUntilV6": false,
+      "desglose_retiro_visible": [
+        "bruto",
+        "comision 30% a tesoreria",
+        "neto 70%"
+      ],
+      "quemar_historial_migracion": "token nuevo"
+    },
+    "legacy": {
+      "economia_v6_anterior_abandonada": "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA",
+      "token_viejo_liquidez_eth": 3.636,
+      "estado": "legacy pausado, sin doble derecho"
     }
   }
 }

@@ -1,4 +1,26 @@
-// Ghorzun — configuración de la tienda de oro (v0.184: el
+// Ghorzun — configuración de la tienda de oro (v0.208: token
+// GGOLD NUEVO 0x41D6a14D05D0673734c64859335bD8095Bc0f5e3
+// (tx 0x2547766aca79a70dc14c36f1339a1dcaaf25e125333a54c3de7072ef813f7b70,
+// bloque 74976398) + economía V6 ACTIVA
+// 0x70899A514ecCcc6F6a735c079a53F69C524E4988 (tx
+// 0xc572d9949b4271e9452f1b9af538d43dd87975603a98f99d66d4cc9edaed617d,
+// bloque 74976424, sembrada con 2 ETH de liquidez real),
+// setMinter tx
+// 0x59dbe6d66e2d8297a9e4ad635c3d4937dc3c76c10a6617435cb364ae2bb7b9c3
+// bloque 74976448 con minter verificado = economía V6: Banco
+// ABIERTO ya (depositar y retirar, retirar cobra 30% a
+// tesorería y el jugador recibe el 70%). Orden del usuario
+// 2026-12-22 «Activa de una vez» + «Token nuevo con migración
+// inmediata»: migración registrada para
+// 0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a por sus 319,1
+// GGOLD exactos del token anterior (tx
+// 0x9df8179946d6972976621e2f782229dcf9a5995b5a20b3ea009607b96ef43b19,
+// bloque 74976457), reclamable en el Banco sobre el token
+// nuevo. La economía V6 anterior sobre el token viejo
+// (0x16BF…ddBA) queda abandonada; el token viejo y su
+// liquidez de 3,636 ETH quedan como legacy pausado. Quemar,
+// historial y migración van sobre el token/economía nuevos.
+// Historial: v0.184: el
 // contrato V5 ya está desplegado y activo; el V4 queda legacy
 // solo para honrar compras anteriores sin doble derecho;
 // paquetes con descuento de la v0.161, orden
@@ -162,39 +184,59 @@ export const GOLD_PURCHASE_CONFIG = {
   v5SetMinterTx:
     "0x41f9b69bcf36d65fead3057669056e06ced0cbb35bd5bf45bb5ef7ab2d0043bf" as string,
   v5SetMinterBlock: 74844544,
-  /** Economía V6 DESPLEGADA (v0.207, 2026-12-22, confirmación
-   *  expresa «Sí, despliega el contrato V6»): GhorzunGoldEconomyV6
-   *  0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA (tx 0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142,
-   *  bloque 74974774, gas 4290266) sobre el mismo token GGOLD
-   *  0x9E5174FDc5b06df3a0e0d3d451F5a643dBE1BC4D. Reservas de
-   *  precio heredadas del V5: 503,636 ETH virtuales / 98.561
-   *  oro, spot 0,00511 ETH/oro verificado. Roles distintos
-   *  verificados en cadena: owner
-   *  0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77, tesorería
-   *  0x07084Fdd2C98C5EE8acB436A7f2e15442283310a, fundador
-   *  0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924, operator
-   *  0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb. Comisión de
-   *  retiro 3000 bps verificada, 3 paquetes. proposeMinter
-   *  ejecutado (tx 0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58,
-   *  bloque 74974777): el timelock de 7 días del token vence el
-   *  2026-12-29T05:20:24Z; hasta ejecutar executeMinter el V6
-   *  no puede mintear y depositar/retirar SIGUEN PAUSADOS en
-   *  Banco y servidor (hasta activar el minter el 29-12).
-   *  Compras del V5 pausadas en cadena: setPaused(true) tx
+  /** Token GGOLD NUEVO + economía V6 ACTIVA (v0.208,
+   *  2026-12-22, orden del usuario «Activa de una vez» +
+   *  «Token nuevo con migración inmediata», desplegado y
+   *  verificado en cadena por el agente principal): token
+   *  0x41D6a14D05D0673734c64859335bD8095Bc0f5e3 (tx
+   *  0x2547766aca79a70dc14c36f1339a1dcaaf25e125333a54c3de7072ef813f7b70,
+   *  bloque 74976398) y GhorzunGoldEconomyV6
+   *  0x70899A514ecCcc6F6a735c079a53F69C524E4988 (tx
+   *  0xc572d9949b4271e9452f1b9af538d43dd87975603a98f99d66d4cc9edaed617d,
+   *  bloque 74976424), sembrada con 2 ETH de liquidez real.
+   *  setMinter tx
+   *  0x59dbe6d66e2d8297a9e4ad635c3d4937dc3c76c10a6617435cb364ae2bb7b9c3
+   *  bloque 74976448, minter verificado = economía V6: el
+   *  Banco está ABIERTO ya, sin esperar el timelock del token
+   *  viejo. Spot 0,00511 ETH/oro, comisión de retiro 3000
+   *  bps (30% a tesorería, 70% al jugador), 3 paquetes.
+   *  Migración registrada para la wallet del jugador
+   *  0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a por sus 319,1
+   *  GGOLD exactos del token anterior (tx
+   *  0x9df8179946d6972976621e2f782229dcf9a5995b5a20b3ea009607b96ef43b19,
+   *  bloque 74976457): el Banco le muestra reclamar su
+   *  migración de 319,1 en el token nuevo. La economía V6
+   *  anterior sobre el token viejo (0x16BF…ddBA, v0.207)
+   *  queda ABANDONADA; el token viejo y su liquidez de 3,636
+   *  ETH quedan como legacy pausado (compras V5 pausadas en
+   *  cadena, setPaused(true) tx
    *  0xf3c956d0f9826b97cef586f188dc8350060d7a13505f4b90ece06f5043476b93,
-   *  bloque 74974781; la liquidez real de 3,636 ETH sigue en
-   *  el V5 y migrarla al V6 queda pendiente del proceso con
-   *  timelock. Quemar al gastar, reclamar migración e
-   *  historial siguen abiertos. */
+   *  bloque 74974781). Depositar, retirar, quemar, historial
+   *  y migración van sobre el token/economía nuevos. */
   v6Deployed: true,
-  v6EconomyAddress: "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA" as string,
-  v6EconomyDeployTx: "0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142" as string,
-  v6EconomyDeployBlock: 74974774,
-  v6EconomyDeployGas: 4290266,
-  v6ProposeMinterTx: "0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58" as string,
-  v6ProposeMinterBlock: 74974777,
-  v6MinterTimelockEndsAt: "2026-12-29T05:20:24Z" as string,
-  v6MinterActivated: false,
+  v6TokenAddress: "0x41D6a14D05D0673734c64859335bD8095Bc0f5e3" as string,
+  v6TokenDeployTx: "0x2547766aca79a70dc14c36f1339a1dcaaf25e125333a54c3de7072ef813f7b70" as string,
+  v6TokenDeployBlock: 74976398,
+  v6EconomyAddress: "0x70899A514ecCcc6F6a735c079a53F69C524E4988" as string,
+  v6EconomyDeployTx: "0xc572d9949b4271e9452f1b9af538d43dd87975603a98f99d66d4cc9edaed617d" as string,
+  v6EconomyDeployBlock: 74976424,
+  v6SeededLiquidityEth: 2,
+  v6SetMinterTx: "0x59dbe6d66e2d8297a9e4ad635c3d4937dc3c76c10a6617435cb364ae2bb7b9c3" as string,
+  v6SetMinterBlock: 74976448,
+  v6MinterActivated: true,
+  v6MigrationWallet: "0x898116872cC7A0C093Bfaec82d9ddD3F0dE65A0a" as string,
+  v6MigrationGold: 319.1,
+  v6MigrationRegisterTx: "0x9df8179946d6972976621e2f782229dcf9a5995b5a20b3ea009607b96ef43b19" as string,
+  v6MigrationRegisterBlock: 74976457,
+  /** Economía V6 anterior (v0.207) sobre el token viejo:
+   *  ABANDONADA en la v0.208, no se usa para nada. */
+  v6AbandonedEconomyAddress: "0x16BF5b058D7AeaE9D0DC2Dc8ED5e2B626D65ddBA" as string,
+  v6AbandonedEconomyDeployTx: "0x178f187630914cc3eebd83a87eb7e725b93e6bdd28edeae131dce9c6ba98c142" as string,
+  v6AbandonedEconomyDeployBlock: 74974774,
+  v6AbandonedEconomyDeployGas: 4290266,
+  v6AbandonedProposeMinterTx: "0x2cef0de9724ac40c0064ba2aa64b400805da571b1b229200bac71c8e432cab58" as string,
+  v6AbandonedProposeMinterBlock: 74974777,
+  v6AbandonedMinterTimelockEndsAt: "2026-12-29T05:20:24Z" as string,
   v5BuysPausedTx: "0xf3c956d0f9826b97cef586f188dc8350060d7a13505f4b90ece06f5043476b93" as string,
   v5BuysPausedBlock: 74974781,
   v6PricingReserveEth: 503.636,
@@ -205,8 +247,11 @@ export const GOLD_PURCHASE_CONFIG = {
   v6FounderWallet: "0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924" as string,
   v6OperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb" as string,
   v6PackageCount: 3,
-  bankDepositPausedUntilV6: true,
-  bankWithdrawPausedUntilV6: true,
+  /** Banco ABIERTO (v0.208): depositar y retirar abiertos
+   *  ya sobre el token nuevo; retirar cobra 30% a tesorería
+   *  con desglose visible antes de confirmar. */
+  bankDepositPausedUntilV6: false,
+  bankWithdrawPausedUntilV6: false,
   withdrawFeeBps: 3_000,
   withdrawPlayerPct: 70,
   /** Wallet del fundador (10% de cada paquete en el prototipo,
@@ -245,14 +290,16 @@ export function explorerTxUrl(txHash: string): string {
   return `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`;
 }
 
-/** Contrato de cobro activo: el V5 desplegado (v0.184). */
+/** Contrato de cobro activo: la economía V6 sobre el token
+ *  nuevo (v0.208). El V5 y la V6 abandonada son legacy. */
 export function activeGoldContract(): string {
-  return GOLD_PURCHASE_CONFIG.v5EconomyAddress;
+  return GOLD_PURCHASE_CONFIG.v6EconomyAddress;
 }
 
-/** Token GGOLD activo: el V5 (v0.184). El del V4 es legacy. */
+/** Token GGOLD activo: el nuevo (v0.208). El anterior queda
+ *  como legacy pausado, convertido a migración 1:1. */
 export function activeGoldToken(): string {
-  return GOLD_PURCHASE_CONFIG.v5TokenAddress;
+  return GOLD_PURCHASE_CONFIG.v6TokenAddress;
 }
 
 /** Selector de buyGold(uint8,address) del contrato V3
@@ -346,6 +393,17 @@ export const V5_SELECTORS = {
   migrationRegistered: "0x46b6d196", // migrationRegistered(address)
 } as const;
 
+// ------------------------------------------------------------ V6
+// Selectores de la economía V6 activa (v0.208): mismos que el
+// V5 salvo quoteSellDetailed (bruto/comisión 30%/neto exactos
+// de cadena) y WITHDRAW_FEE_BPS. Verificados contra el
+// artefacto compilado (methodIdentifiers).
+export const V6_SELECTORS = {
+  ...V5_SELECTORS,
+  quoteSellDetailed: "0xf9c1a14e", // quoteSellDetailed(uint256)
+  withdrawFeeBps: "0x4082fa9b", // WITHDRAW_FEE_BPS()
+} as const;
+
 export const GGOLD_SELECTORS = {
   balanceOf: "0x70a08231", // balanceOf(address)
   allowance: "0xdd62ed3e", // allowance(address,address)
@@ -362,7 +420,7 @@ const addressWord = (address: string): string =>
   address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
 
 /** Calldata de buyPackage(paquete, maxCostWei, referidor)
- *  del V5: el tope es la cotización exacta mostrada; si el
+ *  del V6 activo: el tope es la cotización exacta mostrada; si el
  *  precio se mueve por encima, el contrato revierte y no se
  *  cobra nada. Referidor inválido o propio = sin referido. */
 export function buyPackageCalldata(
@@ -375,46 +433,47 @@ export function buyPackageCalldata(
     ? referrer
     : "0x" + "0".repeat(40);
   return (
-    V5_SELECTORS.buyPackage +
+    V6_SELECTORS.buyPackage +
     word256(BigInt(index)) +
     word256(ethAmountWei(pkg)) +
     addressWord(ref)
   );
 }
 
-/** Calldata de approve(V5, cantidad) en el token GGOLD V5. */
+/** Calldata de approve(V6, cantidad) en el token GGOLD nuevo. */
 export function approveCalldata(amountWei: bigint): string {
   return (
     GGOLD_SELECTORS.approve +
-    addressWord(GOLD_PURCHASE_CONFIG.v5EconomyAddress) +
+    addressWord(activeGoldContract()) +
     word256(amountWei)
   );
 }
 
-/** Calldata de burnForItem/burnForUpgrade(cantidadWei) V5. */
+/** Calldata de burnForItem/burnForUpgrade(cantidadWei) V6. */
 export function burnCalldata(
   kind: "item" | "upgrade",
   amountWei: bigint,
 ): string {
   return (
-    (kind === "item" ? V5_SELECTORS.burnForItem : V5_SELECTORS.burnForUpgrade) +
+    (kind === "item" ? V6_SELECTORS.burnForItem : V6_SELECTORS.burnForUpgrade) +
     word256(amountWei)
   );
 }
 
-/** Calldata de sellGold(cantidadWei, minEthOutWei): quema
- *  GGOLD V5 y paga ETH real del pool (comisión 1%). */
+/** Calldata de sellGold(cantidadWei, minNetOutWei): quema
+ *  GGOLD nuevo y paga ETH real del pool cobrando el 30% a
+ *  tesorería; el jugador recibe el 70% neto. */
 export function sellGoldCalldata(
   amountWei: bigint,
   minEthOutWei: bigint,
 ): string {
-  return V5_SELECTORS.sellGold + word256(amountWei) + word256(minEthOutWei);
+  return V6_SELECTORS.sellGold + word256(amountWei) + word256(minEthOutWei);
 }
 
 /** Calldata de claimMigration(cantidadWei): mintea solo
  *  hasta el derecho de migración registrado en cadena. */
 export function claimMigrationCalldata(amountWei: bigint): string {
-  return V5_SELECTORS.claimMigration + word256(amountWei);
+  return V6_SELECTORS.claimMigration + word256(amountWei);
 }
 
 /** Oro del juego (decimal) a wei del token (18 decimales),

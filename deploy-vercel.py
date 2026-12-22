@@ -33,9 +33,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # "ghorzun-referrals" conectado al proyecto (BLOB_READ_WRITE_TOKEN).
 referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referrals.js'), encoding='utf-8').read()
 # Backend de compra de oro: /api/gold verifica on-chain el evento
-# PackagePurchased del prototipo V4 desplegado (ETH Sepolia,
-# v0.173, mint + reparto 60/30/10) antes de acreditar; también
-# registra quema/mint/migración de la economía
+# PackagePurchased de la economía V6 activa sobre el token GGOLD
+# nuevo (Base Sepolia, v0.208, Banco abierto, mint + reparto
+# 60/30/10, retiro 30% a tesorería) antes de acreditar; también
+# registra quema/mint/migración (319,1) de la economía
 # (fuente en api/gold.js; build-web.ts la copia a web/api/).
 # Mismo store Blob privado.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
