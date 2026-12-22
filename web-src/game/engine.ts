@@ -1000,6 +1000,14 @@ export interface Incident {
   phase?: "arriving" | "fighting";
   arriveStart?: number;
   arriveEnd?: number;
+  /** Plazo de combate en ms y momento del PRIMER ataque
+   *  (v0.290, orden del usuario): la cuenta regresiva no corre
+   *  mientras el enemigo camina; arranca cuando empieza a
+   *  atacar a los orcos o a la sala, y el deadline se fija en
+   *  ese instante (combatStartedAt + combatMs). Antes del
+   *  primer golpe el deadline es provisional y no se muestra. */
+  combatMs?: number;
+  combatStartedAt?: number;
   /** Acumulador y rotación de objetivo de los golpes del enemigo. */
   enemyHitAcc?: number;
   enemyTargetIdx?: number;
@@ -1083,6 +1091,14 @@ export const INCIDENT_NAMES: Record<IncidentType, string> = {
 };
 export function enemyOf(inc: Incident): EnemyType {
   return inc.type === "invasion" ? "goblin" : inc.type;
+}
+
+/** ¿Ya empezó la cuenta de combate? (v0.290) Solo tras el
+ *  primer ataque a los orcos o a la sala; caminando no hay
+ *  cuenta. Partidas anteriores sin combatStartedAt pero con
+ *  golpes ya dados cuentan como empezadas. */
+export function incidentCombatStarted(inc: Incident): boolean {
+  return Boolean(inc.combatStartedAt) || (inc.hitCount ?? 0) > 0;
 }
 
 /** Nivel de dificultad de cada enemigo (orden del usuario
@@ -4348,7 +4364,8 @@ export function tick(s: GameState, dt: number, now: number) {
       const lvl = ENEMY_LEVELS[level];
       const hp = Math.round(def.hp * scale * lvl.hpMult);
       // El enemigo entra caminando y baja/sube por las escaleras
-      // hasta la sala: el combate (y el plazo) empieza al llegar.
+      // hasta la sala: el combate empieza al llegar y la cuenta
+      // regresiva arranca con su primer ataque (v0.290).
       // v0.289: enemigos notablemente más rápidos al caminar
       // (antes 1500 + 500/fila: bajar 10 pisos tardaba ~7 s).
       // Cada tipo tiene su ritmo: voladores y escurridizos
@@ -4364,12 +4381,17 @@ export function tick(s: GameState, dt: number, now: number) {
         (700 + Math.floor(cell / GRID_COLS) * 240 + (cell % GRID_COLS) * 70 +
           roomLevelOf(s, "torre") * 3000) / walkSpeed[type],
       ));
+      const combatMs = def.deadlineSec * lvl.deadlineMult * 1000;
       s.incident = {
         type, cell, hp, maxHp: hp, level,
         phase: "arriving",
         arriveStart: now,
         arriveEnd: now + arriveMs,
-        deadline: now + arriveMs + def.deadlineSec * lvl.deadlineMult * 1000,
+        // v0.290: sin cuenta mientras camina. El deadline es
+        // provisional hasta el primer ataque, que lo refija a
+        // combatStartedAt + combatMs.
+        combatMs,
+        deadline: now + arriveMs + combatMs,
         reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult),
         attack: def.attack * (1.0 + scale * 0.3) * lvl.attackMult,
         hitAcc: 0,
@@ -4580,6 +4602,17 @@ export function tick(s: GameState, dt: number, now: number) {
       inc.enemyHitAcc = Math.min(3.6, (inc.enemyHitAcc ?? 0) + dt);
       while (inc.enemyHitAcc >= 1.2 && inc.hp > 0 && s.incident) {
         inc.enemyHitAcc -= 1.2;
+        // v0.290 (orden del usuario): la cuenta regresiva
+        // empieza cuando el enemigo empieza a atacar a los
+        // orcos o a la sala, no al aparecer ni caminando. El
+        // primer golpe fija el deadline de combate entero.
+        if ((inc.hitCount ?? 0) === 0 && !inc.combatStartedAt) {
+          inc.combatStartedAt = now;
+          inc.deadline = now + (inc.combatMs ??
+            (inc.floorBoss != null
+              ? 5 * 60_000
+              : ENEMIES[enemy].deadlineSec * lvl.deadlineMult * 1000));
+        }
         inc.hitCount = (inc.hitCount ?? 0) + 1;
         const special = inc.hitCount % ENEMY_SPECIAL_EVERY === 0;
         if (special) inc.lastAttackAt = now;
@@ -5498,6 +5531,8 @@ export function spawnFloorBoss(s: GameState, now: number): boolean {
   s.incident = {
     type: "troll", cell: pending.cell, hp, maxHp: hp, level: 3,
     floorBoss: floor, phase: "fighting",
+    // v0.290: la cuenta arranca con su primer ataque.
+    combatMs: 5 * 60_000,
     deadline: now + 5 * 60_000,
     reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult) + floor * 150,
     attack: def.attack * (1.0 + scale * 0.3) * lvl.attackMult,

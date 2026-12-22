@@ -265,7 +265,7 @@ import {
   buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
-  derived, displayGold, setUnifiedGold, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin,
+  derived, displayGold, setUnifiedGold, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin, incidentCombatStarted,
   isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, playerLevelProgress, pxText,
   saveProgress, wouldOverwriteProgress,
   rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
@@ -3052,30 +3052,21 @@ export function App() {
                       ).toUpperCase())}!
                     </span>
                   )}
-                  {/* v0.289: la cuenta regresiva empieza al
-                      aparecer el enemigo, mientras camina hacia
-                      la sala: primero cuánto falta para que
-                      llegue y luego el tiempo total restante. */}
-                  {game.incident.phase === "arriving" && game.incident.arriveEnd && (
-                    <span className="text-[#ffcd3b]">
-                      {" · "}{pxText(t(lang, "incidentArrivesIn", {
-                        time: (() => {
-                          const left = Math.max(0, Math.ceil(
-                            (game.incident.arriveEnd! - Date.now()) / 1000));
-                          return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-                        })(),
-                      }))}
+                  {/* v0.290 (orden del usuario): sin cuenta
+                      mientras el enemigo camina; la cuenta de
+                      combate aparece y arranca con su primer
+                      ataque a los orcos o a la sala. */}
+                  {incidentCombatStarted(game.incident) && (
+                    <span className="text-[#ffd9de]">
+                      {" · "}{(() => {
+                        const left = Math.max(
+                          0,
+                          Math.ceil((game.incident.deadline - Date.now()) / 1000),
+                        );
+                        return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+                      })()}
                     </span>
                   )}
-                  <span className="text-[#ffd9de]">
-                    {" · "}{(() => {
-                      const left = Math.max(
-                        0,
-                        Math.ceil((game.incident.deadline - Date.now()) / 1000),
-                      );
-                      return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-                    })()}
-                  </span>
                 </span>
               </div>
             )}
@@ -9141,6 +9132,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "16:03",
+    title: { es: "v0.290 — Cuenta de combate", en: "v0.290 — Combat timer" },
+    body: {
+      es: "La cuenta empieza al atacar, como pediste.",
+      en: "The timer starts when the enemy attacks, as you asked.",
+    },
+  },
   {
     date: "2026-12-22", time: "15:56",
     title: { es: "v0.289 — Comercio corregido", en: "v0.289 — Trade fixed" },

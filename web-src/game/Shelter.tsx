@@ -1674,28 +1674,9 @@ export function Shelter({
             bx + bw / 2, by + 8,
           );
           ctx.textAlign = "left";
-          if (arriving && inc.arriveStart && inc.arriveEnd) {
-            // Cuenta regresiva de llegada (v0.289): barra que se
-            // vacía desde que el enemigo aparece caminando, con
-            // los segundos que faltan para que empiece a atacar.
-            const total = Math.max(1, inc.arriveEnd - inc.arriveStart);
-            const leftMs = Math.max(0, inc.arriveEnd - Date.now());
-            const fracLeft = Math.min(1, leftMs / total);
-            ctx.fillStyle = "#000000";
-            ctx.fillRect(bx - 2, by + 11, bw + 4, 8);
-            ctx.fillStyle = "#3a2c0d";
-            ctx.fillRect(bx, by + 12, bw, 6);
-            ctx.fillStyle = "#ffcd3b";
-            ctx.fillRect(bx, by + 12, bw * fracLeft, 6);
-            ctx.font = `${Math.max(7, Math.round(cellW * 0.04))}px "Press Start 2P", monospace`;
-            ctx.fillStyle = "#ffcd3b";
-            ctx.textAlign = "center";
-            ctx.fillText(
-              `${drawLang === "es" ? "LLEGA EN" : "ARRIVES IN"} ${Math.ceil(leftMs / 1000)}s`,
-              bx + bw / 2, by + 28,
-            );
-            ctx.textAlign = "left";
-          }
+          // v0.290 (orden del usuario): sin cuenta regresiva
+          // mientras el enemigo camina; la cuenta de combate
+          // (en la banda) arranca con su primer ataque.
           // Daño flotante por golpe, color según el arma.
           const KIND_COLOR: Record<string, string> = {
             hacha: "#fff3b0", magia: "#e879f9", patada: "#ff9e3b",

@@ -559,7 +559,17 @@
 // Es normal: +0,001 => 0.289, anuncio 24 h exacto
 // «v0.289 — Comercio corregido» / «Tus ítems se pueden
 // vender sin errores.»
-export const GAME_VERSION = "0.289";
+// La ronda de la cuenta de combate (2026-12-22, orden del
+// usuario «yo quiero que empiece atacando a los orcos o a la
+// salas»): se revierte el «LLEGA EN» de la 0.289 — sin cuenta
+// regresiva mientras el enemigo aparece/camina (ni en la
+// banda ni sobre el enemigo); la cuenta de combate arranca
+// con su primer ataque a los orcos o a la sala y el deadline
+// se fija en ese instante con el plazo entero.
+// Es normal: +0,001 => 0.290, anuncio 24 h exacto
+// «v0.290 — Cuenta de combate» / «La cuenta empieza al
+// atacar, como pediste.»
+export const GAME_VERSION = "0.290";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
