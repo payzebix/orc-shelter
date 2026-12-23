@@ -147,7 +147,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # orcos e items (anticipacion/tajo/recuperacion anclados al
 # impacto real, item en mano con estela por rareza, retroceso
 # del enemigo, items flotando en paneles). Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.430', f'version.json no es 0.430: {version_json}'
+# v0.440 (avisos y orden, grande +0,01): prision/entrenamiento/
+# biblioteca avisan, anuncios arriba en el centro, retroceso
+# entre ventanas, 2 paquetes de oro mas con bonus reducido
+# (configurar los 5 en el contrato Banco), historial de
+# hierro, nada desaparece al deslizar, sin ambiente, doble
+# proposito pregunta, ataques escalonados, ropa de vigia y
+# bata de paciente, burbuja de peligro, excavacion
+# Generales/Premium, filtro de tribu y animacion de trabajo
+# por sala. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.440', f'version.json no es 0.440: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

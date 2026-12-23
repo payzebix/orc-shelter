@@ -280,6 +280,13 @@ export const Shelter = memo(function Shelter({
     );
   }
   const workersByCell = new Map<number, number>();
+  // Avisos v0.440: orcos que nunca entrenaron/estudiaron.
+  const untrainedCount = game.orcs.filter(
+    (o) => !o.down && (o.trainSessions ?? 0) === 0,
+  ).length;
+  const unstudiedCount = game.orcs.filter(
+    (o) => !o.down && (o.studySessions ?? 0) === 0,
+  ).length;
   const postIndexByOrc = new Map<number, number>();
   {
     const countByCell = new Map<number, number>();
@@ -492,7 +499,11 @@ export const Shelter = memo(function Shelter({
       // v0.420: dt para avanzar los efectos pixelfx.
       const fxDt = Math.min(0.05, Math.max(0, (t - lastFxTRef.current) / 1000));
       lastFxTRef.current = t;
-      const lite = performance.now() < scrollUntilRef.current;
+      // v0.440 (orden del usuario): al deslizar ya no desaparece
+      // nada (antes el modo ligero apagaba partículas, halos,
+      // burbujas, decoración y viñeta y volvían al parar). El
+      // rendimiento lo sigue cuidando la calidad adaptativa.
+      const lite = false;
 
       // Franja visible (con margen de una fila): el resto no se
       // redibuja ni se itera. El canvas es pegajoso y solo mide
@@ -972,6 +983,155 @@ export const Shelter = memo(function Shelter({
             ctx.fillRect(px - 1, py - 2, 2, 6);
           }
           ctx.globalAlpha = 1;
+        } else if (room.type === "armeria") {
+          // Chispas de la hoja al templarla + brillo del filo.
+          for (let i = 0; i < (q === 0 ? 4 : 9); i++) {
+            const cyc = ((t * 0.0014 + i * 0.21 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 66) + Math.sin(cyc * 8 + i * 2) * cellW * 0.05;
+            const py = sy(cell, 60) - cyc * cellH * 0.26;
+            ctx.globalAlpha = 0.95 * (1 - cyc);
+            ctx.fillStyle = i % 3 === 0 ? "#ffffff" : i % 3 === 1 ? "#c9d9e6" : "#ffcd3b";
+            ctx.fillRect(px, py, 2.5, 2.5);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "invernadero") {
+          // Gotas de riego + esporas brillantes de las plantas.
+          for (let i = 0; i < (q === 0 ? 5 : 11); i++) {
+            const cyc = ((t * 0.001 + i * 0.19) % 1 + 1) % 1;
+            const px = sx(cell, 34 + ((i * 47) % 62));
+            const py = sy(cell, 42) + cyc * cellH * 0.32;
+            ctx.globalAlpha = 0.85 * (1 - cyc * 0.4);
+            ctx.fillStyle = i % 3 === 0 ? "#a7f070" : "#41a6f6";
+            ctx.fillRect(px, py, 2.5, i % 3 === 0 ? 2.5 : 5);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "laboratorio") {
+          // Burbujas de colores subiendo del matraz.
+          for (let i = 0; i < (q === 0 ? 4 : 9); i++) {
+            const cyc = ((t * 0.0012 + i * 0.23 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 58 + ((i * 29) % 18)) + Math.sin(cyc * 7 + i) * 3;
+            const py = sy(cell, 56) - cyc * cellH * 0.3;
+            ctx.globalAlpha = 0.9 * (1 - cyc);
+            ctx.fillStyle = ["#38b764", "#e879f9", "#5ce1ff", "#a7f070"][i % 4]!;
+            ctx.beginPath();
+            ctx.arc(px, py, 1.5 + cyc * 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "tesoreria") {
+          // Monedas contadas que saltan y brillan.
+          for (let i = 0; i < 5; i++) {
+            const cyc = ((t * 0.0011 + i * 0.2 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 48 + i * 7);
+            const py = sy(cell, 64) - Math.sin(cyc * Math.PI) * cellH * 0.14;
+            ctx.globalAlpha = 0.95;
+            ctx.fillStyle = i % 2 ? "#ffcd3b" : "#fff3b0";
+            ctx.beginPath();
+            ctx.arc(px, py, 3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#b97e1e";
+            ctx.fillRect(px - 1, py - 1, 2, 2);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "guarderia") {
+          // Corazones suaves sobre la cuna.
+          for (let i = 0; i < 3; i++) {
+            const cyc = ((t * 0.0005 + i / 3 + phase * 0.05) % 1 + 1) % 1;
+            const px = sx(cell, 52 + i * 14) + Math.sin(cyc * 6 + i) * 3;
+            const py = sy(cell, 56) - cyc * cellH * 0.28;
+            ctx.globalAlpha = 0.9 * Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#ff8fb3";
+            ctx.fillRect(px - 3, py - 2, 3, 3);
+            ctx.fillRect(px + 1, py - 2, 3, 3);
+            ctx.fillRect(px - 2, py + 1, 5, 3);
+            ctx.fillRect(px - 1, py + 4, 3, 2);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "templo") {
+          // Humo de incienso y motas doradas de bendición.
+          for (let i = 0; i < (q === 0 ? 4 : 8); i++) {
+            const cyc = ((t * 0.0007 + i * 0.17 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 60) + Math.sin(cyc * 5 + i * 2) * cellW * 0.06;
+            const py = sy(cell, 62) - cyc * cellH * 0.42;
+            ctx.globalAlpha = 0.5 * (1 - cyc);
+            ctx.fillStyle = i % 3 === 0 ? "#ffcd75" : "#cdbcf5";
+            ctx.beginPath();
+            ctx.arc(px, py, 2 + cyc * 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "prision") {
+          // Llaves que tintinean: destellos en la puerta de la celda.
+          for (let i = 0; i < 4; i++) {
+            const cyc = ((t * 0.0009 + i * 0.27 + phase) % 1 + 1) % 1;
+            ctx.globalAlpha = Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#fff3b0";
+            const px = sx(cell, 34 + i * 18);
+            const py = sy(cell, 40 + (i % 2) * 14);
+            ctx.fillRect(px - 3, py, 6, 2);
+            ctx.fillRect(px - 1, py - 2, 2, 6);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "cerveceria") {
+          // Espuma y burbujas de cerveza subiendo de las jarras.
+          for (let i = 0; i < (q === 0 ? 4 : 8); i++) {
+            const cyc = ((t * 0.0013 + i * 0.25 + phase) % 1 + 1) % 1;
+            const px = sx(cell, 44 + ((i * 37) % 42));
+            const py = sy(cell, 58) - cyc * cellH * 0.2;
+            ctx.globalAlpha = 0.9 * (1 - cyc);
+            ctx.fillStyle = i % 2 ? "#fff6e0" : "#f2b83b";
+            ctx.beginPath();
+            ctx.arc(px, py, 1.5 + cyc * 2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "hospital") {
+          // Cruces de curación flotando (como enfermería, más).
+          for (let i = 0; i < 4; i++) {
+            const cyc = ((t * 0.00045 + i / 4 + phase * 0.07) % 1 + 1) % 1;
+            const px = sx(cell, 28 + i * 22);
+            const py = sy(cell, 58) - cyc * cellH * 0.3;
+            ctx.globalAlpha = 0.9 * (1 - cyc);
+            ctx.fillStyle = "#7bf0a0";
+            ctx.fillRect(px - 1.5, py - 5, 3, 10);
+            ctx.fillRect(px - 5, py - 1.5, 10, 3);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "torre") {
+          // Barrido de vigilancia: haz tenue que recorre la sala.
+          const sweep = ((t * 0.00022 + phase * 0.1) % 1 + 1) % 1;
+          const bx = sx(cell, 16 + sweep * 96);
+          ctx.globalAlpha = 0.16 + 0.1 * Math.sin(sweep * Math.PI);
+          ctx.fillStyle = "#5ce1ff";
+          ctx.fillRect(bx - 3, sy(cell, 12), 6, cellH * 0.72);
+          ctx.globalAlpha = 1;
+        } else if (room.type === "mercado" || room.type === "clanes" ||
+            room.type === "expedicion") {
+          // Monedas/puntos de ruta brillando sobre el mostrador/mapa.
+          for (let i = 0; i < 5; i++) {
+            const cyc = ((t * 0.0008 + i * 0.23 + phase) % 1 + 1) % 1;
+            ctx.globalAlpha = Math.sin(cyc * Math.PI);
+            ctx.fillStyle = room.type === "mercado" ? "#ffcd3b" : "#5ce1ff";
+            const px = sx(cell, 36 + i * 13);
+            const py = sy(cell, 58) - cyc * cellH * 0.16;
+            ctx.fillRect(px - 2, py, 4, 2);
+            ctx.fillRect(px - 1, py - 2, 2, 6);
+          }
+          ctx.globalAlpha = 1;
+        } else if (room.type === "estar" || room.type === "dormitorio") {
+          // Zzz suaves subiendo de quien descansa.
+          for (let i = 0; i < 3; i++) {
+            const cyc = ((t * 0.0004 + i / 3 + phase * 0.06) % 1 + 1) % 1;
+            const px = sx(cell, 44 + i * 18) + cyc * cellW * 0.05;
+            const py = sy(cell, 54) - cyc * cellH * 0.3;
+            ctx.globalAlpha = 0.85 * Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#a8b8e8";
+            const z = 3 + cyc * 4;
+            ctx.fillRect(px, py, z, 2);
+            ctx.fillRect(px + z * 0.35, py + 2, 2, z * 0.6);
+            ctx.fillRect(px, py + z * 0.75, z, 2);
+          }
+          ctx.globalAlpha = 1;
         }
 
         // Producción sin tablero fijo: cada 5 segundos aparece un
@@ -1031,7 +1191,7 @@ export const Shelter = memo(function Shelter({
       const walkingIds = new Set(walkerList.map((wk) => wk.id));
       const drawOrcAt = (
         skin: number, hair: number, shirt: string, frame: number,
-        tool: RoomType | null,
+        tool: RoomType | "paciente" | null,
         variant: number, pose: "work" | "walk" | "rest",
         cx: number, feetY: number, flip: boolean, scale = 1,
         // v0.430: squash (agacharse/estirarse) e inclinación del
@@ -1173,6 +1333,52 @@ export const Shelter = memo(function Shelter({
           case "dormitorio": // respirar dormido (no bajo ataque)
             bob = incidentHere ? 0 : Math.sin(ph * 0.7) * 0.8;
             break;
+          case "armeria": // martillo fino sobre la hoja
+            sway = Math.sin(ph * 3.6) * 1.2;
+            bob = Math.pow(Math.max(0, Math.sin(ph * 3.6)), 3) * 2.4;
+            break;
+          case "invernadero": // regar en arco lento
+            sway = Math.sin(ph * 1.1) * 2.2;
+            bob = Math.max(0, Math.cos(ph * 1.1)) * 1.6;
+            break;
+          case "laboratorio": // agitar el matraz en círculo
+            sway = Math.sin(ph * 2.4) * 1.8;
+            bob = Math.cos(ph * 2.4) * 1.0;
+            break;
+          case "tesoreria": // contar monedas, cabeceo
+            sway = Math.sin(ph * 2.0) * 0.8;
+            bob = Math.abs(Math.sin(ph * 4.0)) * 0.8;
+            break;
+          case "guarderia": // mecer al bebé
+            sway = Math.sin(ph * 1.4) * 2.6;
+            bob = Math.abs(Math.cos(ph * 1.4)) * 0.6;
+            break;
+          case "templo": // balanceo de rezo
+            sway = Math.sin(ph * 0.8) * 1.4;
+            bob = Math.max(0, Math.sin(ph * 0.8)) * 1.8;
+            break;
+          case "prision": // ronda: pasos cortos de ida y vuelta
+            sway = Math.sin(ph * 1.9) * 3.0;
+            bob = Math.abs(Math.sin(ph * 3.8)) * 1.2;
+            break;
+          case "cerveceria": // servir jarras, balanceo alegre
+            sway = Math.sin(ph * 2.2) * 2.0;
+            bob = Math.abs(Math.sin(ph * 2.2)) * 1.4;
+            break;
+          case "torre": // vigilar: giro lento de cabeza/cuerpo
+            sway = Math.sin(ph * 0.6) * 2.4;
+            bob = 0;
+            break;
+          case "mercado":
+          case "clanes":
+          case "expedicion": // pregonar / señalar el mapa
+            sway = Math.sin(ph * 1.8) * 1.8;
+            bob = Math.abs(Math.sin(ph * 3.6)) * 1.2;
+            break;
+          case "estar": // descansar meciéndose
+            sway = Math.sin(ph * 0.9) * 1.2;
+            bob = Math.sin(ph * 0.9) * 0.6;
+            break;
           default:
             sway = Math.sin(ph * 1.6) * 1.6;
             bob = Math.abs(Math.sin(ph * 2.8)) * 1.8;
@@ -1244,6 +1450,17 @@ export const Shelter = memo(function Shelter({
         // cruces verdes de curación subiendo.
         const drunk = orc.drunkUntil != null && Date.now() < orc.drunkUntil;
         const lying = orc.down === true || orc.medical === "recovering" || drunk;
+        // Ropa (v0.440): el vigía que sale a defender otra sala
+        // conserva su ropa de vigilante, y el paciente lleva su
+        // bata propia, no el uniforme de la sala.
+        const outfitTool = orc.medical
+          ? "paciente" as const
+          : orc.defending
+            ? "torre" as const
+            : room.type;
+        const outfitShirt = orc.medical || outfitTool === "paciente"
+          ? "#dfeef5"
+          : ROOMS[outfitTool].frame;
         let orcH: number;
         if (lying) {
           const orcW = cellW * 0.205 * depthScale;
@@ -1255,7 +1472,7 @@ export const Shelter = memo(function Shelter({
           ctx.fill();
           ctx.globalAlpha = orc.down || drunk ? 0.92 : 1;
           const img = orcSpriteCanvas(
-            orc.skin, orc.hair, ROOMS[room.type].frame, 0, room.type, orc.id, "work",
+            orc.skin, orc.hair, outfitShirt, 0, outfitTool, orc.id, "work",
           );
           ctx.save();
           ctx.translate(cx, feetY - orcW * 0.42);
@@ -1296,7 +1513,7 @@ export const Shelter = memo(function Shelter({
           }
         } else {
           orcH = drawOrcAt(
-            orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
+            orc.skin, orc.hair, outfitShirt, frame, outfitTool,
             orc.id, onBreak && !incidentHere ? "rest" : walkingInRoom ? "walk" : "work",
             cx + (flip && !incidentHere ? -lunge : lunge) - flinch * cellW * 0.035,
             feetY - guardBob,
@@ -2758,11 +2975,42 @@ export const Shelter = memo(function Shelter({
     return () => el.removeEventListener("scroll", onScroll);
   }, [cellHpx]);
 
+  // Burbuja de peligro (v0.440): si atacan una sala que no se
+  // ve en pantalla, un botón con ⚠ flota sobre la cueva y al
+  // tocarlo desliza hasta la sala atacada.
+  const incidentCell = game.incident?.cell ?? null;
+  const incidentRow = incidentCell !== null
+    ? Math.floor(incidentCell / cols) : null;
+  const incidentOffscreen = incidentRow !== null &&
+    (incidentRow < scrollRow || incidentRow > scrollRow + visibleRows - 2);
+  const scrollToIncident = () => {
+    const el = wrapRef.current;
+    if (!el || incidentRow === null) return;
+    el.scrollTo({
+      top: Math.max(0, incidentRow * cellHpx - avail.h / 3),
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  };
+
   return (
     <div
       ref={wrapRef}
-      className="cave-scroll min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden"
+      className="cave-scroll relative min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden"
     >
+    {incidentOffscreen && (
+      <button
+        type="button"
+        onClick={scrollToIncident}
+        aria-label={lang === "es"
+          ? "Ir a la sala que están atacando"
+          : "Go to the room under attack"}
+        className="px-btn font-pixel sticky top-2 z-40 float-right mr-2 flex items-center gap-1.5 bg-[#c22e2e] px-2.5 py-2 text-[10px] text-white"
+        style={{ marginBottom: "-44px" }}
+      >
+        <span className="px-blink" aria-hidden>⚠</span>
+        <span aria-hidden>{incidentRow !== null && incidentRow < scrollRow ? "▲" : "▼"}</span>
+      </button>
+    )}
     <div
       className="relative bg-[#141033]"
       style={{
@@ -2807,7 +3055,13 @@ export const Shelter = memo(function Shelter({
               ? Math.floor((game.floorBreak.progress / Math.max(1, game.floorBreak.total)) * 100)
               : null}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
-            badge={room?.type === "armeria" && armoryIdle(game)
+            badge={room?.type === "prision" && (game.prisoners ?? 0) > 0
+              ? `${lang === "es" ? "PRISIONEROS" : "PRISONERS"} ${game.prisoners}`
+              : room?.type === "entrenamiento" && untrainedCount > 0
+                ? `${lang === "es" ? "SIN ENTRENAR" : "UNTRAINED"} ${untrainedCount}`
+                : room?.type === "biblioteca" && unstudiedCount > 0
+                  ? `${lang === "es" ? "SIN ESTUDIAR" : "UNSTUDIED"} ${unstudiedCount}`
+                  : room?.type === "armeria" && armoryIdle(game)
               ? (lang === "es" ? "LIBRE" : "FREE")
               : room?.type === "laboratorio" && labIdleReason(game, cell)
                 ? (labIdleReason(game, cell) === "tope"

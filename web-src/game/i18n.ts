@@ -17,7 +17,7 @@ export interface Settings {
   lang: Lang;
   music: number; // 0-100
   sfx: number; // 0-100
-  ambience: number; // 0-100
+  // v0.440: sin ambiente, solo música y efectos.
   muted: boolean;
   // Barra superior oculta: solo hierro, oro y vida (salud %) + botón ojo.
   hudHidden: boolean;
@@ -27,7 +27,6 @@ export const DEFAULT_SETTINGS: Settings = {
   lang: "en",
   music: 55,
   sfx: 80,
-  ambience: 60,
   muted: false,
   hudHidden: false,
 };
@@ -45,7 +44,6 @@ export function loadSettings(): { settings: Settings; stored: boolean } {
           lang: parsed.lang === "es" ? "es" : "en",
           music: clampVol(parsed.music, DEFAULT_SETTINGS.music),
           sfx: clampVol(parsed.sfx, DEFAULT_SETTINGS.sfx),
-          ambience: clampVol(parsed.ambience, DEFAULT_SETTINGS.ambience),
           muted: parsed.muted === true,
           hudHidden: parsed.hudHidden === true,
         },

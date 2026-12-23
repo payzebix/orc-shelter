@@ -990,6 +990,11 @@ export interface Orc {
    *  Al terminar se aplica la tirada y queda libre (hay que mandarlo
    *  de nuevo, pagando de nuevo, para otra hora). */
   trainEndsAt?: number | null;
+  /** Sesiones completadas (v0.440): la sala de entrenamiento
+   *  avisa si hay orcos que nunca entrenaron y la biblioteca
+   *  si hay orcos que nunca estudiaron. Ausente = 0. */
+  trainSessions?: number;
+  studySessions?: number;
   trainPaid?: number; // hierro pagado por la sesión (reembolso si stat al tope)
   trainLevel?: number; // nivel de sala al pagar (manda la tirada)
   /** Momento en que el orco ENTRA físicamente a su sala tras caminar
@@ -1264,6 +1269,9 @@ export interface Incident {
    *  queda quien defienda, el enemigo destruye la sala sin
    *  tope y, si le queda tiempo de ataque, busca otra sala. */
   orcsFell?: boolean;
+  /** Próximo golpe de cada defensor (v0.440): los ataques se
+   *  escalonan por orco, no golpean todos a la vez. */
+  orcHitAt?: Record<string, number>;
 }
 export interface EnemyDef {
   name: string;
@@ -1858,6 +1866,12 @@ export interface GameState {
   clanName?: string;
   clanDefensePct?: number;
   prisoners?: number;
+  /** Historial de hierro (v0.440): ganancias y gastos con su
+   *  motivo, últimos 120. Se ve tocando el hierro del HUD. */
+  ironLedger?: { at: number; delta: number; reason: string }[];
+  /** Producción neta de hierro acumulada sin asentar aún en
+   *  el historial (se asienta en bloques, no cada segundo). */
+  ironProdAcc?: number;
   /** Cap diario de prisión (v0.311): capturas y ventas por día UTC. */
   prisonerDay?: string;
   prisonersCapturedToday?: number;
@@ -1922,7 +1936,8 @@ export interface GameState {
     lang: "en" | "es";
     music: number;
     sfx: number;
-    ambience: number;
+    // v0.440: sin ambiente; opcional por partidas viejas.
+    ambience?: number;
     muted: boolean;
     hudHidden?: boolean;
   };
@@ -4392,6 +4407,8 @@ export function resolveTrainingHour(
   const gain = 1;
   orc.stats[stat] = current + gain;
   s.counters.trained = (s.counters.trained ?? 0) + 1;
+  if (studying) orc.studySessions = (orc.studySessions ?? 0) + 1;
+  else orc.trainSessions = (orc.trainSessions ?? 0) + 1;
   logEvent(
     s,
     studying
@@ -5018,6 +5035,21 @@ export function tick(s: GameState, dt: number, now: number) {
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
+  // Historial de hierro (v0.440): la producción/consumo neto
+  // de las salas se asienta en bloques de ~10, no cada tick.
+  s.ironProdAcc = (s.ironProdAcc ?? 0) +
+    d.net.hierro * min + overflowGold +
+    fundicionCut * FUNDICION_IRON_PER_GOLD;
+  if (Math.abs(s.ironProdAcc) >= 10) {
+    recordIron(
+      s, s.ironProdAcc,
+      s.ironProdAcc > 0
+        ? "Producción de salas (forja/taller y excedentes)"
+        : "Consumo de salas (fundición y producción)",
+      now,
+    );
+    s.ironProdAcc = 0;
+  }
   s.overflowGoldPending = (s.overflowGoldPending ?? 0) + overflowGold;
   if (s.overflowGoldPending >= 1 && now - (s.lastOverflowLogAt ?? 0) > 10 * 60_000) {
     s.lastOverflowLogAt = now;
@@ -5536,20 +5568,30 @@ export function tick(s: GameState, dt: number, now: number) {
     }
     const attackers = [...attackerById.values()]
       .filter((o) => (o.stunUntil ?? 0) <= now);
-    // Golpes por orco cada ~0,9 s: daño según el equipo equipado y
-    // número flotante sobre el enemigo (combatFx lo lee el lienzo).
-    // Sin defensores dentro no se acumula: al entrar, primer golpe
-    // tras su cadencia normal, sin ráfaga instantánea.
-    inc.hitAcc = attackers.length
-      ? Math.min(2.7, (inc.hitAcc ?? 0) + dt)
-      : 0;
-    while (inc.hitAcc >= 0.9 && inc.hp > 0 && attackers.length) {
-      inc.hitAcc -= 0.9;
-      for (const o of attackers) {
-        if (inc.hp <= 0) break;
+    // Golpes escalonados por orco (v0.440, orden del usuario:
+    // «los ataques de los orcos no deben ser todo al mismo
+    // tiempo»): cada defensor tiene su propio reloj con fase
+    // y cadencia propias (0,82-1,08 s según su id); el daño se
+    // escala por su cadencia para que el DPS total no cambie.
+    // El fx lleva la hora exacta de SU golpe, así la animación
+    // y el número salen desfasados entre orcos.
+    inc.orcHitAt ??= {};
+    for (const o of attackers) {
+      if (inc.hp <= 0) break;
+      const period = 820 + ((o.id * 53) % 260);
+      let next = inc.orcHitAt[String(o.id)];
+      if (next === undefined) {
+        // Primera fase repartida en el ciclo: nadie entra en
+        // ráfaga sincronizada con los demás.
+        next = now + ((o.id * 137) % period);
+        inc.orcHitAt[String(o.id)] = next;
+      }
+      let guard = 0;
+      while (next <= now && inc.hp > 0 && guard++ < 4) {
         const dmg = Math.max(
           1,
-          Math.round(orcDamage(o) * (0.85 + Math.random() * 0.3) *
+          Math.round(orcDamage(o) * (period / 900) *
+            (0.85 + Math.random() * 0.3) *
             // Defensa aliada del clan (v0.242): +1% por miembro
             // aliado hasta +20%, fijado por el servidor social.
             (1 + Math.min(10, Math.max(0, s.clanDefensePct ?? 0)) / 100) *
@@ -5560,11 +5602,14 @@ export function tick(s: GameState, dt: number, now: number) {
         s.combatFx = [
           ...(s.combatFx ?? []),
           {
-            id: now * 100 + o.id + Math.floor(Math.random() * 90),
-            orcId: o.id, dmg, kind: weaponKind(o), at: now,
+            id: next * 100 + o.id + Math.floor(Math.random() * 90),
+            orcId: o.id, dmg, kind: weaponKind(o), at: next,
           },
         ].slice(-24);
+        next += period;
       }
+      // Si el tick venía muy atrasado, no se acumula ráfaga.
+      inc.orcHitAt[String(o.id)] = next <= now ? now + period : next;
     }
     // Golpe del enemigo a un orco: daño flotante rojo; si queda
     // con vida muy baja corre a la enfermería (si hay) y si queda
@@ -7702,6 +7747,128 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
       ? `${name} demolida. ${refundText}. Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`
       : `${name} demolida. ${refundText}.`,
   };
+}
+
+/** Asienta un movimiento de hierro en el historial (v0.440). */
+export function recordIron(
+  s: GameState, delta: number, reason: string, now: number = Date.now(),
+) {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.5) return;
+  const entry = {
+    at: now,
+    delta: Math.round(delta * 10) / 10,
+    reason: reason.slice(0, 140),
+  };
+  s.ironLedger = [...(s.ironLedger ?? []), entry].slice(-120);
+}
+
+/** Salas de doble propósito (v0.440): el orco puede ir a
+ *  TRABAJAR o a USAR el servicio. Devuelve las dos opciones
+ *  solo si ambas están disponibles ahora; si no, null y se
+ *  asigna directo como antes. */
+export interface DualPurpose {
+  workLabel: string;
+  serviceLabel: string;
+}
+export function dualPurposeOptions(
+  s: GameState, orc: Orc, cell: number, now: number = Date.now(),
+): DualPurpose | null {
+  const room = s.cells[cell];
+  if (!room || room.ruined || orc.down || orc.medical) return null;
+  const staffFull = orc.room !== cell &&
+    roomStaff(s, cell).length >= roomWorkerCap(room.type);
+  const canWork = !staffFull && !roomRequirementMsg(room.type, orc);
+  switch (room.type) {
+    case "enfermeria":
+    case "hospital":
+      // Trabajar de médico o tumbarse de paciente (si está herido).
+      return canWork && orc.health < orc.maxHealth
+        ? { workLabel: "Trabajar curando", serviceLabel: "Curarse como paciente" }
+        : null;
+    case "cerveceria":
+      // Tabernero o cliente de break (con tabernero presente).
+      return canWork && tavernHasKeeper(s, cell, now) &&
+          tavernGuests(s, cell, orc.id) < TAVERN_GUESTS
+        ? { workLabel: "Trabajar de tabernero", serviceLabel: "Tomar algo de break" }
+        : null;
+    case "templo":
+      return canWork
+        ? { workLabel: "Trabajar de padre", serviceLabel: "Visitar el templo" }
+        : null;
+    case "dormitorio":
+      return canWork && restOccupants(s, cell, orc.id) < dormSleepSpots(s, cell)
+        ? { workLabel: "Quedarse asignado", serviceLabel: "Dormir" }
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** Asigna con propósito elegido (v0.440): "work" es la
+ *  asignación normal; "service" manda al orco a curarse,
+ *  dormir, tomar algo o visitar el templo según la sala. */
+export function assignOrcPurpose(
+  s: GameState, orcId: number, cell: number,
+  purpose: "work" | "service", now: number = Date.now(),
+): ActionResult {
+  if (purpose === "work") return assignOrc(s, orcId, cell, now);
+  const orc = s.orcs.find((o) => o.id === orcId);
+  const room = s.cells[cell];
+  if (!orc || !room) return { ok: false, msg: "Orco o sala no encontrados." };
+  const from = orc.room;
+  switch (room.type) {
+    case "enfermeria":
+    case "hospital": {
+      orc.returnRoom = from !== cell ? from : orc.returnRoom ?? null;
+      orc.room = cell;
+      orc.medical = from === cell ? "recovering" : "toInfirmary";
+      orc.arrivesAt = from === cell ? null : now + travelMs(from, cell);
+      orc.onBreak = false;
+      orc.breakUntil = null;
+      logEvent(s, `${orc.name} va a ${room.type === "hospital" ? "el hospital" : "la enfermería"} a curarse como paciente.`);
+      return { ok: true, msg: `${orc.name} se tumba como paciente a curarse.` };
+    }
+    case "dormitorio": {
+      orc.sleeping = true;
+      orc.onBreak = false;
+      orc.breakUntil = null;
+      orc.noRestSpot = false;
+      orc.restlessMin = 0;
+      if (from !== cell) {
+        orc.returnRoom = from;
+        orc.arrivesAt = now + travelMs(from, cell);
+        orc.room = cell;
+      }
+      logEvent(s, `${orc.name} se va a dormir al dormitorio.`);
+      return { ok: true, msg: `${orc.name} se va a dormir.` };
+    }
+    case "cerveceria": {
+      orc.onBreak = true;
+      orc.breakUntil = now + 15 * 60_000;
+      orc.noRestSpot = false;
+      orc.restlessMin = 0;
+      if (from !== cell) {
+        orc.returnRoom = from;
+        orc.arrivesAt = now + travelMs(from, cell);
+        orc.room = cell;
+      }
+      logEvent(s, `${orc.name} se toma un break en la taberna, a tomar y divertirse.`);
+      return { ok: true, msg: `${orc.name} de break en la taberna.` };
+    }
+    case "templo": {
+      const kinds = ["confesion", "pedir", "misa"] as const;
+      orc.templeVisitKind = kinds[Math.floor(Math.random() * kinds.length)]!;
+      orc.returnRoom = from;
+      const travel = travelMs(from, cell);
+      orc.arrivesAt = now + travel;
+      orc.room = cell;
+      orc.templeVisitUntil = now + travel + (60 + Math.random() * 45) * 1000;
+      logEvent(s, `${orc.name} visita el templo.`);
+      return { ok: true, msg: `${orc.name} visita el templo.` };
+    }
+    default:
+      return assignOrc(s, orcId, cell, now);
+  }
 }
 
 export function assignOrc(

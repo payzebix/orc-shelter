@@ -951,7 +951,9 @@ const SKINS: [string, string, string, string][] = [
 ];
 const HAIRS = ["#201408", "#c23b2e", "#6b2d8f", "#e8c04a"];
 
-function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: number) {
+function drawTool(c: Ctx, tool: RoomType | "paciente" | null, hx: number, hy: number, frame: number) {
+  // v0.440: el paciente no lleva herramienta, lleva su bata.
+  if (tool === "paciente") return;
   switch (tool) {
     case "taller":
       // Destornillador con engranaje girando.
@@ -1184,7 +1186,7 @@ function drawOrc(
   hair: number,
   shirt: string,
   frame: number,
-  tool: RoomType | null,
+  tool: RoomType | "paciente" | null,
   variant: number,
   pose: OrcPose,
 ) {
@@ -1269,6 +1271,16 @@ function drawOrc(
   // Ropa propia de cada oficio (en descanso, sin uniforme).
   if (resting) {
     // nada: solo el chaleco de la sala
+  } else if (tool === "paciente") {
+    // Bata de paciente (v0.440): blanca azulada, cruz roja,
+    // bolsillo y ribete; distinta del uniforme de médico.
+    R(c, 16 + lean, 24 + dy, 17, 15, "#dfeef5");
+    R(c, 16 + lean, 24 + dy, 17, 2, "#ffffff");
+    R(c, 16 + lean, 37 + dy, 17, 2, "#9fc6d8");
+    R(c, 24 + lean, 26 + dy, 1, 11, "#b8d4e2");
+    R(c, 27 + lean, 29 + dy, 3, 7, "#c22e3e");
+    R(c, 25 + lean, 31 + dy, 7, 3, "#c22e3e");
+    R(c, 18 + lean, 33 + dy, 4, 4, "#cfe4ee");
   } else if (tool === "cocina") {
     R(c, 18 + lean, 27 + dy, 13, 12, "#e8dcc0");
     R(c, 18 + lean, 27 + dy, 13, 2, "#fff6e0");
@@ -1543,6 +1555,14 @@ function drawOrc(
     R(c, 33 + lean, 10 + dy, 5, 7, "#48596a");
     limb(c, 35 + lean, 17 + dy, 30 + lean, 20 + dy, 2, "#33424f");
     R(c, 28 + lean, 19 + dy, 3, 3, "#e03a2e");
+  } else if (!resting && tool === "paciente") {
+    // Venda en la cabeza con nudo y cruz pequeña.
+    R(c, 13 + lean, 4 + dy, 22, 6, "#f4efe2");
+    R(c, 13 + lean, 4 + dy, 22, 2, "#ffffff");
+    R(c, 13 + lean, 8 + dy, 22, 2, "#d8cfb8");
+    R(c, 32 + lean, 2 + dy, 4, 4, "#e8dcc0");
+    R(c, 19 + lean, 5 + dy, 2, 4, "#c22e3e");
+    R(c, 18 + lean, 6 + dy, 4, 2, "#c22e3e");
   } else if (!resting && tool === "cocina") {
     // Gorro de cocinero.
     ell(c, 19 + lean, 2 + dy, 6, 5, "#f4efe2");
@@ -1634,7 +1654,7 @@ export function orcSpriteCanvas(
   hair: number,
   shirt: string,
   frame: number,
-  tool: RoomType | null = null,
+  tool: RoomType | "paciente" | null = null,
   variant = 0,
   pose: OrcPose = "work",
 ): HTMLCanvasElement {
@@ -1675,7 +1695,7 @@ export function orcSprite(
   hair: number,
   shirt: string,
   frame: number,
-  tool: RoomType | null = null,
+  tool: RoomType | "paciente" | null = null,
   variant = 0,
   pose: OrcPose = "work",
 ): string {

@@ -485,16 +485,21 @@ export const GOLD_PURCHASE_CONFIG = {
   /** Faucet de ETH Base Sepolia: sin saldo para el paquete o
    *  para el gas no se cobra nada y se enlaza aquí. */
   ethFaucetUrl: "https://www.alchemy.com/faucets/base-sepolia",
-  /** Paquetes iniciales (oro fijo; en el V4 el precio flota
-   *  con la curva y la tienda lee la cotización exacta de la
-   *  cadena). Respaldo local de cantidades. El de 110
-   *  lleva +10% de oro extra frente al precio base (antes
-   *  costaba 0,55) y el de 240 +20% (antes 1,2). Sin
-   *  limitación diaria por ahora (v0.158). */
+  /** Paquetes (v0.440, orden del usuario): 2 paquetes más
+   *  (500 y 1.200) y bonus reducido a la mitad en los de
+   *  siempre: 110 pasa de +10% a +5%, 240 de +20% a +10%;
+   *  los nuevos llevan +15% y +20%. Precio base 0,005/oro.
+   *  La tienda lee los paquetes del contrato Banco: para que
+   *  se vendan así en cadena, el dueño debe configurar los
+   *  5 paquetes en el contrato (descuentos 0/476/909/1304/
+   *  1667 bps); hasta entonces la cadena manda y este es el
+   *  catálogo local de respaldo. Sin limitación diaria. */
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1, bonusPct: 0 },
-    { id: "oro_110", gold: 110, eth: 0.5, bonusPct: 10 },
-    { id: "oro_240", gold: 240, eth: 1.0, bonusPct: 20 },
+    { id: "oro_110", gold: 110, eth: 0.524, bonusPct: 5 },
+    { id: "oro_240", gold: 240, eth: 1.091, bonusPct: 10 },
+    { id: "oro_500", gold: 500, eth: 2.174, bonusPct: 15 },
+    { id: "oro_1200", gold: 1200, eth: 5.0, bonusPct: 20 },
   ] as GoldPackage[],
 } as const;
 

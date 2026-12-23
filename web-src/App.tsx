@@ -436,7 +436,7 @@ import {
   FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, OBJECTIVES, RADIO_THRESHOLD,
   REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST, SELL_GOLD_MIN_PLAYER_LEVEL,
   RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
-  SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, canTrain,
+  SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, assignOrcPurpose, dualPurposeOptions, recordIron, buildCost, canTrain,
   buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
@@ -546,6 +546,7 @@ type Sheet =
   | { kind: "perfil" }
   | { kind: "referidos" }
   | { kind: "social" }
+  | { kind: "hierro" }
   | null;
 
 const fmt = (n: number, lang: Lang = "en") =>
@@ -992,6 +993,35 @@ export function App() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const sheetRef = useRef<Sheet>(null);
   sheetRef.current = sheet;
+  // Botón de retroceso (v0.440): pila de ventanas abiertas.
+  // Abrir una ventana desde otra guarda la anterior; el botón
+  // ← vuelve a ella sin cerrar todo. Cerrar con X limpia.
+  const [sheetHistory, setSheetHistory] = useState<NonNullable<Sheet>[]>([]);
+  const prevSheetRef = useRef<Sheet>(null);
+  const sheetBackRef = useRef(false);
+  useEffect(() => {
+    const prev = prevSheetRef.current;
+    prevSheetRef.current = sheet;
+    if (sheetBackRef.current) {
+      sheetBackRef.current = false;
+      return;
+    }
+    if (sheet === null) {
+      setSheetHistory([]);
+    } else if (prev !== null &&
+        JSON.stringify(prev) !== JSON.stringify(sheet)) {
+      setSheetHistory((h) => [...h.slice(-11), prev]);
+    }
+  }, [sheet]);
+  const goBackSheet = useCallback(() => {
+    setSheetHistory((h) => {
+      const last = h[h.length - 1];
+      if (!last) return h;
+      sheetBackRef.current = true;
+      setSheet(last);
+      return h.slice(0, -1);
+    });
+  }, []);
   // Derivados una vez por tick/acción (v0.312): antes derived()
   // corría en cada render (tick, frame de panel, toast, perf)
   // y los objetivos se evaluaban dos veces por objetivo.
@@ -1015,6 +1045,10 @@ export function App() {
   // caché. Se puede cerrar por esta sesión (sessionStorage).
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [assigning, setAssigning] = useState<number | null>(null);
+  // Doble propósito (v0.440): pregunta antes de enviar.
+  const [purposeAsk, setPurposeAsk] = useState<{
+    orcId: number; cell: number; workLabel: string; serviceLabel: string;
+  } | null>(null);
   const [toast, setToast] = useState("");
   // Aviso persistente de guardado (v0.311): si guardar falla
   // se reintenta solo con backoff y se avisa hasta lograrlo.
@@ -1176,7 +1210,18 @@ export function App() {
   useEffect(() => {
     if (!sheet) return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSheet(null);
+      if (e.key !== "Escape") return;
+      // Retroceso antes que cerrar todo (v0.440).
+      setSheetHistory((h) => {
+        const last = h[h.length - 1];
+        if (last) {
+          sheetBackRef.current = true;
+          setSheet(last);
+          return h.slice(0, -1);
+        }
+        setSheet(null);
+        return h;
+      });
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -1308,6 +1353,12 @@ export function App() {
         gameAudio.play(opts.sfx);
       }
       if (!result || result.ok) {
+        // Historial de hierro (v0.440): cada acción que mueve
+        // hierro queda asentada con su motivo.
+        const ironDelta = s.resources.hierro - before.hierro;
+        if (Math.abs(ironDelta) >= 1) {
+          recordIron(s, ironDelta, result?.msg ?? "Acción del jugador");
+        }
         spawnFloaters(before, s.resources);
         if (opts?.burstCell !== undefined) {
           const burst: Burst = {
@@ -2965,7 +3016,7 @@ export function App() {
     };
   }, []);
 
-  // Ambiente según salas activas + sonidos de eventos del tick
+  // Sonidos de eventos del tick
   // (incidente, candidato nuevo, recluta aceptado, objetivo listo).
   const prevEventsRef = useRef<{ incident: boolean; orcs: number; candidates: number; claimable: number; trainFxId: number; down: number } | null>(null);
   const lastCombatFxRef = useRef<number | null>(null);
@@ -2974,21 +3025,7 @@ export function App() {
   const lastAttackSoundRef = useRef(0);
   useEffect(() => {
     if (!game) return;
-    // Salas con trabajadores en una pasada por la tribu
-    // (v0.312; antes roomWorkers filtraba 68 orcos por celda).
-    const staffed = new Set<number>();
-    for (const o of game.orcs) {
-      if (o.room !== null && !o.down && !o.medical &&
-          !orcSleeping(o) && !orcMothering(o)) staffed.add(o.room);
-    }
-    let fire = 0, hum = 0, water = 0;
-    game.cells.forEach((room, i) => {
-      if (!room || !staffed.has(i)) return;
-      if (room.type === "forja" || room.type === "cocina" || room.type === "fundicion") fire = Math.min(1, fire + 0.6);
-      if (room.type === "generador") hum = 1;
-      if (room.type === "destileria") water = 1;
-    });
-    gameAudio.setLayers({ fire, hum, water });
+    // Sin ambiente (v0.440): solo música y efectos.
 
     const claimableNow = derivedMemo?.claimable ?? 0;
     // Música de invasión mientras haya enemigo; sonido de ataque
@@ -3284,6 +3321,19 @@ export function App() {
     setUpdateVersion(null);
   }, [updateVersion]);
 
+  // Enviar un orco a una sala (v0.440): si la sala es de doble
+  // propósito y ambos están disponibles, se pregunta a qué va.
+  const requestAssign = useCallback((orcId: number, cell: number) => {
+    const g = gameRef.current;
+    const orc = g?.orcs.find((o) => o.id === orcId);
+    const options = g && orc ? dualPurposeOptions(g, orc, cell) : null;
+    if (options) {
+      setPurposeAsk({ orcId, cell, ...options });
+      return;
+    }
+    update((st) => assignOrc(st, orcId, cell), { sfx: "assign" });
+  }, [update]);
+
   const onCellTap = useCallback(
     (cell: number) => {
       const g = gameRef.current;
@@ -3295,13 +3345,13 @@ export function App() {
           showToast(t(settingsRef.current.lang, "rockOnly"));
           return;
         }
-        update((s) => assignOrc(s, assigningId, cell), { sfx: "assign" });
+        requestAssign(assigningId, cell);
         setAssigning(null);
         return;
       }
       setSheet(room ? { kind: "room", cell } : { kind: "build", cell });
     },
-    [showToast, update],
+    [showToast, requestAssign],
   );
 
   const onOrcTap = useCallback((orc: Orc) => {
@@ -3453,7 +3503,7 @@ export function App() {
                 {tribeLevel}
               </span>
             </button>
-            <HudChip compact icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} rateAlways valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
+            <HudChip compact icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} rateAlways valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => setSheet({ kind: "hierro" })} />
             <HudChip compact icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmtGoldAmount(displayGold(game), lang)} rate={d.net.oro} raw={displayGold(game)} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
             <HudChip compact icon="corazon" label={t(lang, "health")} accent="#ff6b8a" value={`${Math.round(healthAvg)}%`} danger={healthAvg < 40} onDetail={() => openRateDetail("vida")} />
             <button
@@ -3492,7 +3542,7 @@ export function App() {
               al dejar presionado el chip. Hierro en rojo si genera
               poco (<0,25/min neto); oro en rojo solo si las salas
               nv5 consumen y no queda oro. */}
-          <HudChip grow={0.9} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => openRateDetail("hierro")} />
+          <HudChip grow={0.9} icon="hierro" label={resourceName(lang, "hierro")} accent={ironLow ? "#e04a5a" : "#a8b8e8"} value={fmt(game.resources.hierro, lang)} rate={d.net.hierro} raw={game.resources.hierro} valueColor={ironLow ? "#ff6b7a" : "#a7f070"} ariaExtra={ironLow ? t(lang, "goldLowAria") : undefined} onDetail={() => setSheet({ kind: "hierro" })} />
           <HudChip grow={0.9} icon="oro" label={resourceName(lang, "oro")} accent={goldDry ? "#e04a5a" : "#f2b83b"} value={fmtGoldAmount(displayGold(game), lang)} rate={d.net.oro} raw={displayGold(game)} valueColor={goldDry ? "#ff6b7a" : "#ffcd75"} badge={goldDry ? t(lang, "goldUpkeepBadge") : fundicionBlocked ? t(lang, "smelteryBadge") : undefined} ariaExtra={t(lang, "goldShopAria")} onDetail={() => setSheet({ kind: "oro" })} />
           <span className="mx-0.5 hidden h-7 w-[2px] shrink-0 bg-white/30 min-[760px]:block" aria-hidden />
           <HudChip grow={0.8} icon="comida" label={resourceName(lang, "comida")} accent="#ef7d57" value={`${fmt(game.resources.comida, lang)}/${d.storage.comida}`} rate={d.net.comida} danger={game.resources.comida <= 0.01} capacity={[game.resources.comida, d.storage.comida]} raw={game.resources.comida} onDetail={() => openRateDetail("comida")} />
@@ -3686,7 +3736,7 @@ export function App() {
         )}
         {logBanner && (
           <p
-            className={`pointer-events-none absolute bottom-2 left-1/2 z-20 max-w-[92%] -translate-x-1/2 truncate border border-[#ffcd75]/50 bg-[#0d1226]/78 px-2.5 py-0.5 text-center text-lg leading-5 text-[#ffcd75] transition-opacity duration-500 ${logFading ? "opacity-0" : "opacity-100"}`}
+            className={`pointer-events-none absolute left-1/2 top-9 z-40 w-max max-w-[94%] -translate-x-1/2 border border-[#ffcd75]/70 bg-[#0d1226]/92 px-3 py-1 text-center text-lg leading-5 text-[#ffcd75] transition-opacity duration-500 ${logFading ? "opacity-0" : "opacity-100"}`}
             aria-live="polite"
           >
             {engineText(lang, logBanner)}
@@ -3734,11 +3784,83 @@ export function App() {
 
       {toast && (
         <div
-          className={`px-frame font-pixel fixed inset-x-4 bottom-40 z-40 min-[480px]:bottom-28 mx-auto max-w-md bg-[#2c2360] px-3 py-3 text-center text-[9px] leading-4 text-white transition-opacity duration-500 ${toastFading ? "opacity-0" : "opacity-100"}`}
+          className={`px-frame font-pixel fixed inset-x-4 top-[8.5rem] z-[60] mx-auto max-w-md bg-[#2c2360] px-3 py-3 text-center text-[9px] leading-4 text-white transition-opacity duration-500 min-[760px]:top-24 ${toastFading ? "opacity-0" : "opacity-100"}`}
           style={{ ["--frame" as string]: "#5ce1ff" }}
           role="status"
         >
           {pxText(toast.toUpperCase())}
+        </div>
+      )}
+
+      {purposeAsk && game && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+          <button
+            type="button"
+            aria-label={lang === "es" ? "Cancelar" : "Cancel"}
+            onClick={() => setPurposeAsk(null)}
+            className="px-backdrop absolute inset-0 h-full w-full bg-[#0b0820]/75"
+          />
+          <section
+            className="px-frame px-rise relative w-full max-w-sm bg-[#1e1845] px-4 py-4"
+            style={{ ["--frame" as string]: "#f2b83b" }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "es" ? "¿A qué va el orco?" : "What is the orc going to do?"}
+          >
+            <p className="font-pixel text-center text-[10px] leading-5 text-white">
+              {pxText((lang === "es"
+                ? `¿A QUE VA ${game.orcs.find((o) => o.id === purposeAsk.orcId)?.name.toUpperCase() ?? ""}?`
+                : `WHAT WILL ${game.orcs.find((o) => o.id === purposeAsk.orcId)?.name.toUpperCase() ?? ""} DO?`))}
+            </p>
+            <p className="mt-1 text-center text-lg leading-5 text-[#cdbcf5]">
+              {game.cells[purposeAsk.cell]
+                ? roomName(lang, game.cells[purposeAsk.cell]!.type)
+                : ""}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                update(
+                  (st) => assignOrcPurpose(st, purposeAsk.orcId, purposeAsk.cell, "work"),
+                  { sfx: "assign" },
+                );
+                setPurposeAsk(null);
+              }}
+              className="px-btn font-pixel mt-3 w-full bg-[#38b764] px-3 py-3 text-[9px] leading-4 text-[#100c26]"
+            >
+              {pxText((lang === "es" ? purposeAsk.workLabel : ({
+                "Trabajar curando": "Work healing",
+                "Trabajar de tabernero": "Work as barkeep",
+                "Trabajar de padre": "Work as priest",
+                "Quedarse asignado": "Stay assigned",
+              } as Record<string, string>)[purposeAsk.workLabel] ?? purposeAsk.workLabel).toUpperCase())}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                update(
+                  (st) => assignOrcPurpose(st, purposeAsk.orcId, purposeAsk.cell, "service"),
+                  { sfx: "assign" },
+                );
+                setPurposeAsk(null);
+              }}
+              className="px-btn font-pixel mt-2 w-full bg-[#2b7fd4] px-3 py-3 text-[9px] leading-4 text-white"
+            >
+              {pxText((lang === "es" ? purposeAsk.serviceLabel : ({
+                "Curarse como paciente": "Heal as a patient",
+                "Tomar algo de break": "Take a break drink",
+                "Visitar el templo": "Visit the temple",
+                "Dormir": "Sleep",
+              } as Record<string, string>)[purposeAsk.serviceLabel] ?? purposeAsk.serviceLabel).toUpperCase())}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPurposeAsk(null)}
+              className="px-btn font-pixel mt-2 w-full bg-[#b13e53] px-3 py-2.5 text-[9px] text-white"
+            >
+              {t(lang, "cancel")}
+            </button>
+          </section>
         </div>
       )}
 
@@ -4202,7 +4324,7 @@ export function App() {
       )}
 
       {sheet && (
-        <SheetShell title={sheetTitle(sheet, game, lang)} lang={lang} onClose={() => setSheet(null)}>
+        <SheetShell title={sheetTitle(sheet, game, lang)} lang={lang} onClose={() => setSheet(null)} onBack={sheetHistory.length > 0 ? goBackSheet : undefined}>
           {sheet.kind === "build" && (
             <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy}
               onFloorBreak={(floor, orcIds) => {
@@ -4353,7 +4475,7 @@ export function App() {
                 setSheet(null); // cerrar para ver los escombros y el hierro
               }}
               onOrc={(id) => setSheet({ kind: "orc", id })}
-              onAssign={(orcId) => update((s) => assignOrc(s, orcId, sheet.cell), { sfx: "assign" })}
+              onAssign={(orcId) => requestAssign(orcId, sheet.cell)}
               onUnassign={(orcId) => update((s) => assignOrc(s, orcId, null), { sfx: "unassign" })}
               onAcceptCandidate={(id) => update((s) => acceptCandidate(s, id, Date.now()))}
               onRejectCandidate={(id) => update((s) => rejectCandidate(s, id), { sfx: "unassign" })}
@@ -4371,7 +4493,7 @@ export function App() {
                 setSheet(null);
               }}
               onAssignRoom={(cell) => {
-                update((s) => assignOrc(s, sheet.id, cell), { sfx: "assign" });
+                requestAssign(sheet.id, cell);
                 setSheet(null);
               }}
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
@@ -4552,6 +4674,9 @@ export function App() {
             <SocialSheet game={game} lang={lang} onGame={(fn) => update(fn, { sfx: "objective" })} />
           )}
           {sheet.kind === "anuncios" && <AnunciosSheet lang={lang} />}
+          {sheet.kind === "hierro" && (
+            <IronHistorySheet game={game} lang={lang} netPerMin={d.net.hierro} />
+          )}
           {sheet.kind === "referidos" && (
             <ReferidosSheet
               lang={lang}
@@ -4642,6 +4767,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "oro": return t(lang, "buyGoldTitle");
     case "objetivos": return t(lang, "questsTitle");
     case "anuncios": return t(lang, "newsTitle");
+    case "hierro": return lang === "es" ? "HISTORIAL DE HIERRO" : "IRON HISTORY";
     case "ajustes": return t(lang, "settingsTitle");
     case "perfil": return t(lang, "profile");
     case "referidos": return t(lang, "refTitle");
@@ -4896,11 +5022,14 @@ function NavBtn({
 // ------------------------------------------------------------ paneles
 
 function SheetShell({
-  title, lang, onClose, children,
+  title, lang, onClose, onBack, children,
 }: {
   title: string;
   lang: Lang;
   onClose: () => void;
+  /** Retroceso (v0.440): vuelve a la ventana anterior sin
+   *  cerrar todas. Ausente si no hay ventana anterior. */
+  onBack?: () => void;
   children: React.ReactNode;
 }) {
   // v0.410 (game-ui-ux): el panel es un diálogo modal de
@@ -4931,8 +5060,18 @@ function SheetShell({
         aria-modal="true"
         aria-label={title}
       >
-        <div className="modal-header sticky top-0 z-10 flex items-center justify-between border-b-[3px] border-black px-3 py-2.5">
-          <h2 className="font-pixel px-1 text-[11px] text-white" style={{ textShadow: "2px 2px 0 #0b0820" }}>{pxText(title)}</h2>
+        <div className="modal-header sticky top-0 z-10 flex items-center justify-between gap-2 border-b-[3px] border-black px-3 py-2.5">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={lang === "es" ? "Volver a la ventana anterior" : "Back to the previous window"}
+              className="px-btn font-pixel shrink-0 bg-[#3b5dc9] px-2.5 py-1.5 text-[10px] text-white"
+            >
+              ←
+            </button>
+          )}
+          <h2 className="font-pixel min-w-0 flex-1 truncate px-1 text-[11px] text-white" style={{ textShadow: "2px 2px 0 #0b0820" }}>{pxText(title)}</h2>
           <button
             ref={closeRef}
             type="button"
@@ -5688,6 +5827,9 @@ function BuildSheet({
   // curación, entrenamiento ni expedición, por FUE descendente.
   const freeOrcs = availableDiggers(game, Date.now());
   const [selectedType, setSelectedType] = useState<RoomType | null>(null);
+  // Excavación organizada (v0.440): generales a un lado y
+  // premium al otro, con 2 botones arriba para verlas.
+  const [buildTab, setBuildTab] = useState<"general" | "premium">("general");
   const [infoType, setInfoType] = useState<RoomType | null>(null);
   const [query, setQuery] = useState("");
   const [diggers, setDiggers] = useState<number[]>([]);
@@ -5999,8 +6141,32 @@ function BuildSheet({
           {t(lang, locked ? "digLevelReq" : "digLevelOk", { req: required, level })}
         </span>
       </p>
+      <div className="sticky top-0 z-10 mb-2 grid grid-cols-2 gap-1.5 bg-[#1e1845] py-1" role="tablist" aria-label={es ? "Tipo de sala" : "Room type"}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={buildTab === "general"}
+          onClick={() => setBuildTab("general")}
+          className={`px-btn font-pixel px-3 py-2.5 text-[9px] ${buildTab === "general" ? "bg-[#38b764] text-[#100c26]" : "bg-[#2c2360] text-[#cdbcf5]"}`}
+        >
+          {pxText(es ? "GENERALES" : "GENERAL")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={buildTab === "premium"}
+          onClick={() => setBuildTab("premium")}
+          className={`px-btn font-pixel px-3 py-2.5 text-[9px] ${buildTab === "premium" ? "bg-[#ffc21f] text-[#100c26]" : "bg-[#2c2360] text-[#cdbcf5]"}`}
+        >
+          {pxText("PREMIUM")}
+        </button>
+      </div>
       <ul className="space-y-1.5">
-        {BUILD_ORDER.map((type) => {
+        {BUILD_ORDER.filter((type) =>
+          buildTab === "premium"
+            ? isPremiumRoom(type) || type === "fundicion"
+            : !isPremiumRoom(type) && type !== "fundicion",
+        ).map((type) => {
           const def = ROOMS[type];
           const cost = buildCost(game, type);
           const goldCost = buildGoldCost(type);
@@ -6237,7 +6403,18 @@ function OrcRow({
   detail?: "tribe" | "room" | "heal";
 }) {
   const room = orc.room !== null ? game.cells[orc.room] : null;
-  const shirt = room ? ROOMS[room.type].frame : "#4a5fc9";
+  // Ropa (v0.440): vigía defensor con su ropa de vigilante y
+  // paciente con su bata, también en las listas.
+  const outfitTool = orc.medical
+    ? "paciente" as const
+    : orc.defending
+      ? "torre" as const
+      : room?.type ?? null;
+  const shirt = orc.medical
+    ? "#dfeef5"
+    : outfitTool && outfitTool !== "paciente"
+      ? ROOMS[outfitTool].frame
+      : "#4a5fc9";
   return (
     <li className="border-[3px] border-black bg-[#100c26] px-2 py-1.5">
       <div className="flex items-center gap-2.5">
@@ -6247,7 +6424,7 @@ function OrcRow({
         aria-label={t(lang, "orcCardAria", { name: orc.name })}
         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
       >
-        <img src={orcSprite(orc.skin, orc.hair, shirt, orcOnBreak(orc) ? 0 : frame, room?.type ?? null, orc.id, orcOnBreak(orc) ? "rest" : "work")} alt="" width={40} height={47} className="pixelated shrink-0" draggable={false} />
+        <img src={orcSprite(orc.skin, orc.hair, shirt, orcOnBreak(orc) ? 0 : frame, outfitTool, orc.id, orcOnBreak(orc) ? "rest" : "work")} alt="" width={40} height={47} className="pixelated shrink-0" draggable={false} />
         <span className="min-w-0">
           <span className="font-pixel block truncate text-[9px] leading-4 text-white">
             {pxText(orc.name.toUpperCase())} <span className="text-[#5ce1ff]">{t(lang, "levelShort")} {orc.level}</span>
@@ -8350,22 +8527,90 @@ function OrcosSheet({
   onOrc: (id: number) => void;
 }) {
   const d = derived(game);
-  // Ordenados por nivel de orco, de mayor a menor (2026-12-21);
-  // desempate: XP, luego % de vida, luego nombre.
-  const sorted = [...game.orcs].sort((a, b) =>
-    b.level - a.level ||
-    b.xp - a.xp ||
-    (b.maxHealth > 0 ? b.health / b.maxHealth : 0) -
-      (a.maxHealth > 0 ? a.health / a.maxHealth : 0) ||
-    a.name.localeCompare(b.name),
+  const es = lang === "es";
+  // Filtro de la tribu (v0.440): buscar por nombre, ordenar
+  // por nivel, nombre o habilidad, y ver solo desocupados
+  // o caídos.
+  const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<string>("nivel");
+  const [only, setOnly] = useState<"todos" | "desocupados" | "caidos">("todos");
+  const idleCount = game.orcs.filter(
+    (o) => o.room === null && !o.down && !o.medical && o.expeditionId == null,
+  ).length;
+  const downCount = game.orcs.filter((o) => o.down).length;
+  const q = query.trim().toLowerCase();
+  const filtered = game.orcs.filter((o) =>
+    (!q || o.name.toLowerCase().includes(q)) &&
+    (only === "todos" ||
+      (only === "caidos" ? o.down
+        : o.room === null && !o.down && !o.medical && o.expeditionId == null)),
   );
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === "nombre") return a.name.localeCompare(b.name);
+    if (sortBy !== "nivel") {
+      const stat = sortBy as keyof Orc["stats"];
+      return (effectiveStat(b, stat) - effectiveStat(a, stat)) ||
+        b.level - a.level || a.name.localeCompare(b.name);
+    }
+    return b.level - a.level || b.xp - a.xp ||
+      (b.maxHealth > 0 ? b.health / b.maxHealth : 0) -
+        (a.maxHealth > 0 ? a.health / a.maxHealth : 0) ||
+      a.name.localeCompare(b.name);
+  });
   return (
     <div>
       <p className="mb-1 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "tribeSummary", { n: game.orcs.length, cap: d.cap, happiness: Math.round(d.happinessAvg) })}
       </p>
-      <p className="mb-3 text-lg leading-5 text-[#8fa3c9]">{t(lang, "tribeSortHint")}</p>
-      <ul className="space-y-2">
+      <div className="sticky top-0 z-10 -mx-1 bg-[#1e1845] px-1 py-1.5">
+        <div className="flex gap-1.5">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={es ? "Buscar orco…" : "Search orc…"}
+            aria-label={es ? "Buscar orco por nombre" : "Search orc by name"}
+            className="min-w-0 flex-1 border-[3px] border-black bg-[#100c26] px-3 py-2 text-xl text-white outline-none focus:border-[#ffcd75]"
+          />
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            aria-label={es ? "Ordenar la tribu" : "Sort the tribe"}
+            className="shrink-0 border-[3px] border-black bg-[#2c2360] px-2 py-2 text-lg text-white outline-none"
+          >
+            <option value="nivel">{es ? "Nivel" : "Level"}</option>
+            <option value="nombre">{es ? "Nombre" : "Name"}</option>
+            {STATS.map((stat) => (
+              <option key={stat} value={stat}>
+                {statCode(lang, stat)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="mt-1.5 grid grid-cols-3 gap-1.5" role="group" aria-label={es ? "Filtrar la tribu" : "Filter the tribe"}>
+          {([
+            ["todos", es ? `TODOS ${game.orcs.length}` : `ALL ${game.orcs.length}`],
+            ["desocupados", es ? `LIBRES ${idleCount}` : `IDLE ${idleCount}`],
+            ["caidos", es ? `CAIDOS ${downCount}` : `DOWN ${downCount}`],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={only === id}
+              onClick={() => setOnly(id)}
+              className={`px-btn font-pixel px-2 py-2 text-[8px] ${only === id ? "bg-[#38b764] text-[#100c26]" : "bg-[#2c2360] text-[#cdbcf5]"}`}
+            >
+              {pxText(label)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {sorted.length === 0 && (
+        <p className="mt-2 border-[3px] border-black bg-[#100c26] px-3 py-4 text-center text-xl leading-6 text-[#cdbcf5]">
+          {es ? "Ningún orco coincide con el filtro." : "No orc matches the filter."}
+        </p>
+      )}
+      <ul className="mt-2 space-y-2">
         {sorted.map((orc) => (
           <OrcRow
             key={orc.id}
@@ -10844,6 +11089,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "16:20",
+    title: { es: "v0.440 — Mejoras", en: "v0.440 — Improvements" },
+    body: {
+      es: "Avisos, filtros y animaciones.",
+      en: "Alerts, filters and animations.",
+    },
+  },
+  {
     date: "2026-12-23", time: "15:46",
     title: { es: "v0.430 — Combate", en: "v0.430 — Combat" },
     body: {
@@ -11705,6 +11958,80 @@ function saveNewsReadAt(readAt: number) {
   }
 }
 
+/** Historial de hierro (v0.440): se abre tocando el hierro
+ *  de la barra superior. Ganancias, gastos y de qué fue cada
+ *  movimiento, del más reciente al más viejo. */
+function IronHistorySheet({
+  game, lang, netPerMin,
+}: {
+  game: GameState;
+  lang: Lang;
+  netPerMin: number;
+}) {
+  const es = lang === "es";
+  const entries = [...(game.ironLedger ?? [])].reverse();
+  const gained = entries.filter((e) => e.delta > 0)
+    .reduce((a, e) => a + e.delta, 0);
+  const spent = entries.filter((e) => e.delta < 0)
+    .reduce((a, e) => a - e.delta, 0);
+  const fmtDelta = (n: number) =>
+    `${n > 0 ? "+" : "−"}${Math.abs(n).toLocaleString(es ? "es-ES" : "en-US", { maximumFractionDigits: 1 })}`;
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xl leading-6 text-[#cdbcf5]">
+        <span className="inline-flex items-center gap-1.5">
+          <PxIcon name="hierro" size={20} />
+          <span className="font-pixel text-[12px] text-[#dbe4ff]">
+            {fmt(game.resources.hierro, lang)}
+          </span>
+        </span>
+        <span className={netPerMin < 0 ? "text-[#ff8fa3]" : "text-[#a7f070]"}>
+          {netPerMin >= 0 ? "+" : "−"}
+          {Math.abs(netPerMin).toFixed(2)}/min
+        </span>
+        <span className="text-[#a7f070]">
+          {es ? "Ganado" : "Earned"} {fmtDelta(gained)}
+        </span>
+        <span className="text-[#ff8fa3]">
+          {es ? "Gastado" : "Spent"} −{fmt(spent, lang)}
+        </span>
+      </div>
+      {entries.length === 0 ? (
+        <p className="mt-3 border-[3px] border-black bg-[#100c26] px-3 py-4 text-center text-xl leading-6 text-[#cdbcf5]">
+          {es
+            ? "Todavía no hay movimientos registrados. Al ganar o gastar hierro aparecerán aquí con su motivo."
+            : "No movements recorded yet. Iron you earn or spend will show here with its reason."}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-1.5">
+          {entries.map((e, i) => (
+            <li
+              key={`${e.at}-${i}`}
+              className="flex items-center gap-2.5 border-[3px] border-black bg-[#100c26] px-2.5 py-1.5"
+            >
+              <PxIcon name="hierro" size={18} />
+              <span
+                className={`font-pixel w-20 shrink-0 text-right text-[10px] ${e.delta > 0 ? "text-[#a7f070]" : "text-[#ff8fa3]"}`}
+              >
+                {fmtDelta(e.delta)}
+              </span>
+              <span className="min-w-0 flex-1 text-lg leading-5 text-[#e6defc]">
+                {engineText(lang, e.reason)}
+              </span>
+              <span className="shrink-0 text-base leading-4 text-[#8fa3c9]">
+                {new Date(e.at).toLocaleTimeString(
+                  es ? "es-ES" : "en-US",
+                  { hour: "2-digit", minute: "2-digit" },
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function AnunciosSheet({ lang }: { lang: Lang }) {
   const entries = visibleNews(Date.now());
   const fmtDate = (date: string, time: string) => {
@@ -12236,10 +12563,9 @@ function AjustesSheet({
   paused: boolean;
   onTogglePause: () => void;
 } & WalletPanelProps) {
-  const sliders: { key: "music" | "sfx" | "ambience"; label: string; icon: string }[] = [
+  const sliders: { key: "music" | "sfx"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
     { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
-    { key: "ambience", label: t(lang, "ambienceVol"), icon: "hoguera" },
   ];
   return (
     <div>

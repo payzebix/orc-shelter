@@ -1011,7 +1011,21 @@
 // con el brillo de su rareza. Sin cambios de daño ni cadencia.
 // Es GRANDE: +0,01 => 0.430, anuncio 24 h exacto
 // «v0.430 — Combate» / «Animaciones de ataque mejoradas.»
-export const GAME_VERSION = "0.430";
+// v0.440 (ronda de avisos y orden, 2026-12-23): prisión avisa
+// prisioneros, entrenamiento/biblioteca avisan orcos sin
+// entrenar/estudiar, anuncios arriba en el centro, botón de
+// retroceso entre ventanas, 2 paquetes de oro más (500 y
+// 1.200) con bonus reducido, historial de hierro al tocar el
+// chip, nada desaparece al deslizar, sin ambiente (solo
+// música y efectos), salas de doble propósito preguntan a qué
+// va el orco, ataques escalonados por orco, vigía con su ropa
+// al defender, bata de paciente, burbuja ⚠ que desliza a la
+// sala atacada, excavación Generales/Premium con 2 botones,
+// filtro de tribu (buscar/ordenar/libres/caídos) y animación
+// de trabajo en cada sala. Es GRANDE: +0,01 => 0.440, anuncio
+// 24 h exacto «v0.440 — Mejoras» / «Avisos, filtros y
+// animaciones.»
+export const GAME_VERSION = "0.440";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

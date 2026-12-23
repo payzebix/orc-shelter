@@ -2,9 +2,8 @@
 // Música de cueva rehecha (2026-12-21): 8 compases Am9–Fmaj7–
 // Cmaj7–G6–Am9–Em7–Fmaj7–E7 a 72 BPM con melodía pentatónica,
 // colchón armónico, bajo raíz/quinta y eco de caverna; invasión
-// en Re menor a 132 BPM con tambores. Ambiente suave (viento,
-// goteo con eco, crepitar, zumbido según salas) equilibrado con
-// la música, y efectos con golpes de combate por equipo.
+// en Re menor a 132 BPM con tambores. Sin ambiente (v0.440,
+// orden del usuario): solo música y efectos.
 // Arranca tras la primera interacción (política del navegador) y
 // respeta los volúmenes/mute de Configuración en vivo.
 
@@ -19,14 +18,7 @@ export type OrcHitKind = "hacha" | "magia" | "patada" | "grito" | "puno";
 export interface AudioSettings {
   music: number; // 0-100
   sfx: number; // 0-100
-  ambience: number; // 0-100
   muted: boolean;
-}
-
-interface AmbienceLayers {
-  fire: number; // 0..1 salas con fuego trabajando (forja/cocina)
-  hum: number; // 0..1 generador trabajando
-  water: number; // 0..1 destilería trabajando
 }
 
 class GameAudio {
@@ -34,13 +26,9 @@ class GameAudio {
   private master: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
-  private ambGain: GainNode | null = null;
-  private settings: AudioSettings = { music: 55, sfx: 80, ambience: 60, muted: false };
-  private layers: AmbienceLayers = { fire: 0, hum: 0, water: 0 };
+  private settings: AudioSettings = { music: 55, sfx: 80, muted: false };
   private nextStepTime = 0;
   private step = 0;
-  private humGain: GainNode | null = null;
-  private waterGain: GainNode | null = null;
   private started = false;
   private battle = false;
   private melodyEcho: DelayNode | null = null;
@@ -68,14 +56,11 @@ class GameAudio {
     this.master.connect(comp);
     this.musicGain = ctx.createGain();
     this.sfxGain = ctx.createGain();
-    this.ambGain = ctx.createGain();
     this.musicGain.connect(this.master);
     this.sfxGain.connect(this.master);
-    this.ambGain.connect(this.master);
     this.applySettings();
 
     this.startMusic();
-    this.startAmbience();
     this.started = true;
 
     document.addEventListener("visibilitychange", () => {
@@ -97,20 +82,12 @@ class GameAudio {
     }
   }
 
-  setLayers(layers: AmbienceLayers) {
-    this.layers = layers;
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    this.humGain?.gain.setTargetAtTime(layers.hum * 0.018, now, 0.8);
-    this.waterGain?.gain.setTargetAtTime(layers.water * 0.028, now, 0.8);
-  }
-
   /** Tema de invasión: más rápido y tenso mientras haya enemigo. */
   setBattle(on: boolean) {
     if (this.battle === on) return;
     this.battle = on;
     // v0.410 (audio-design): ducking — en batalla la música
-    // y el ambiente bajan para que golpes y alarmas se oigan
+    // baja para que golpes y alarmas se oigan
     // sin subir el volumen general; al terminar vuelven.
     this.applySettings();
     // Realinea el paso para que el cambio se note al instante.
@@ -261,14 +238,13 @@ class GameAudio {
   }
 
   private applySettings() {
-    if (!this.ctx || !this.master || !this.musicGain || !this.sfxGain || !this.ambGain) return;
+    if (!this.ctx || !this.master || !this.musicGain || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const vol = (v: number, max: number) => Math.pow(v / 100, 1.6) * max;
     this.master.gain.setTargetAtTime(this.settings.muted ? 0 : 0.9, now, 0.05);
     const duck = this.battle ? 0.5 : 1;
     this.musicGain.gain.setTargetAtTime(vol(this.settings.music, 0.42) * duck, now, 0.25);
     this.sfxGain.gain.setTargetAtTime(vol(this.settings.sfx, 0.9), now, 0.05);
-    this.ambGain.gain.setTargetAtTime(vol(this.settings.ambience, 0.8) * (this.battle ? 0.6 : 1), now, 0.25);
   }
 
   // ---------------------------------------------------------- música
@@ -421,10 +397,6 @@ class GameAudio {
     window.setInterval(tick, 120);
   }
 
-  // -------------------------------------------------------- ambiente
-  // Viento de cueva (ruido filtrado con LFO), goteo con eco,
-  // crepitar de fuego y capas según salas activas.
-
   private noiseBuffer(): AudioBuffer {
     const ctx = this.ctx!;
     const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -437,125 +409,6 @@ class GameAudio {
       data[i] = last * 3.2;
     }
     return buf;
-  }
-
-  private startAmbience() {
-    const ctx = this.ctx!;
-    const amb = this.ambGain!;
-    const noise = this.noiseBuffer();
-
-    // Viento continuo.
-    const wind = ctx.createBufferSource();
-    wind.buffer = noise;
-    wind.loop = true;
-    const windFilter = ctx.createBiquadFilter();
-    windFilter.type = "lowpass";
-    windFilter.frequency.value = 240;
-    const windGain = ctx.createGain();
-    windGain.gain.value = 0.07;
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.07;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.025;
-    lfo.connect(lfoGain);
-    lfoGain.connect(windGain.gain);
-    wind.connect(windFilter);
-    windFilter.connect(windGain);
-    windGain.connect(amb);
-    wind.start();
-    lfo.start();
-
-    // Zumbido del generador (ganancia según capa).
-    const hum = ctx.createOscillator();
-    hum.type = "sawtooth";
-    hum.frequency.value = 55;
-    const humFilter = ctx.createBiquadFilter();
-    humFilter.type = "lowpass";
-    humFilter.frequency.value = 220;
-    this.humGain = ctx.createGain();
-    this.humGain.gain.value = 0;
-    hum.connect(humFilter);
-    humFilter.connect(this.humGain);
-    this.humGain.connect(amb);
-    hum.start();
-
-    // Agua de la destilería: ruido en banda alta, muy suave.
-    const water = ctx.createBufferSource();
-    water.buffer = noise;
-    water.loop = true;
-    water.playbackRate.value = 1.7;
-    const waterFilter = ctx.createBiquadFilter();
-    waterFilter.type = "bandpass";
-    waterFilter.frequency.value = 1400;
-    waterFilter.Q.value = 0.6;
-    this.waterGain = ctx.createGain();
-    this.waterGain.gain.value = 0;
-    water.connect(waterFilter);
-    waterFilter.connect(this.waterGain);
-    this.waterGain.connect(amb);
-    water.start();
-    this.setLayers(this.layers);
-
-    // Eventos aleatorios: goteo y crepitar.
-    const schedule = () => {
-      if (!this.ctx) return;
-      const roll = Math.random();
-      if (roll < 0.30) this.drip();
-      if (this.layers.fire > 0 && Math.random() < 0.35 + this.layers.fire * 0.5) {
-        this.crackle();
-      }
-      window.setTimeout(schedule, 1400 + Math.random() * 3400);
-    };
-    window.setTimeout(schedule, 1200);
-  }
-
-  private drip() {
-    const ctx = this.ctx!;
-    const when = ctx.currentTime + Math.random() * 0.4;
-    const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    if (pan) pan.pan.value = Math.random() * 1.4 - 0.7;
-    const out: AudioNode = pan ?? this.ambGain!;
-    if (pan) pan.connect(this.ambGain!);
-    // Gota: seno que cae de tono, con dos ecos de cueva.
-    for (let echo = 0; echo < 3; echo++) {
-      const t0 = when + echo * 0.34;
-      const osc = ctx.createOscillator();
-      osc.type = "sine";
-      const f = 900 + Math.random() * 500;
-      osc.frequency.setValueAtTime(f, t0);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.45, t0 + 0.09);
-      const g = ctx.createGain();
-      const peak = 0.07 / (echo + 1);
-      g.gain.setValueAtTime(0, t0);
-      g.gain.linearRampToValueAtTime(peak, t0 + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.2);
-    }
-  }
-
-  private crackle() {
-    const ctx = this.ctx!;
-    const bursts = 2 + Math.floor(Math.random() * 4);
-    for (let i = 0; i < bursts; i++) {
-      const t0 = ctx.currentTime + Math.random() * 0.5;
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer();
-      const filter = ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = 900 + Math.random() * 2200;
-      filter.Q.value = 1.2;
-      const g = ctx.createGain();
-      const peak = (0.018 + Math.random() * 0.04) * (0.4 + this.layers.fire * 0.6);
-      g.gain.setValueAtTime(peak, t0);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.03 + Math.random() * 0.05);
-      src.connect(filter);
-      filter.connect(g);
-      g.connect(this.ambGain!);
-      src.start(t0, Math.random() * 1.5, 0.12);
-    }
   }
 
   // ---------------------------------------------------------- efectos
