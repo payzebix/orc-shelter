@@ -19,6 +19,7 @@ enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roo
 } from "./sprites";
 import { CHAT_DIALOGUES, CHAT_PHRASES, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
+import { createPixelfx, type PixelfxEffect } from "./fxPixelfx";
 
 export interface Walker {
   id: number; // id del orco
@@ -206,7 +207,14 @@ export const Shelter = memo(function Shelter({
   // que los golpes pequeños apenas muevan la cueva.
   const traumaRef = useRef<{ value: number; at: number }>({ value: 0, at: 0 });
   const burstSeenRef = useRef<Set<number>>(new Set());
-  const burstFxRef = useRef<{ cell: number; kind: string; start: number; seed: number }[]>([]);
+  const burstFxRef = useRef<{ cell: number; kind: string; start: number; seed: number; fx: PixelfxEffect }[]>([]);
+  // v0.420 (pixelfx): antorchas en bucle por celda caliente,
+  // estallidos de curación periódicos y golpes de combate.
+  const torchFxRef = useRef<Map<number, PixelfxEffect>>(new Map());
+  const ambientFxRef = useRef<{ cell: number; fx: PixelfxEffect }[]>([]);
+  const healNextRef = useRef<Map<number, number>>(new Map());
+  const hitFxRef = useRef<Map<string, PixelfxEffect>>(new Map());
+  const lastFxTRef = useRef(0);
   const walkerStartRef = useRef<Map<number, number>>(new Map());
   const walkerDoneRef = useRef<Set<number>>(new Set());
 
@@ -449,6 +457,9 @@ export const Shelter = memo(function Shelter({
       const cellW = W / cols;
       const cellH = H / rows;
       const q = qualityRef.current;
+      // v0.420: dt para avanzar los efectos pixelfx.
+      const fxDt = Math.min(0.05, Math.max(0, (t - lastFxTRef.current) / 1000));
+      lastFxTRef.current = t;
       const lite = performance.now() < scrollUntilRef.current;
 
       // Franja visible (con margen de una fila): el resto no se
@@ -624,6 +635,59 @@ export const Shelter = memo(function Shelter({
         }
 
         if (lite) return;
+        // v0.420 (procedural-gen + create-game-assets): decoración
+        // de roca sembrada por celda (hongos luminosos y cristales
+        // dibujados por código, deterministas: misma celda, mismo
+        // dibujo en cada visita).
+        if (!room) {
+          const { x: rx } = cellXY(cell);
+          for (let i = 0; i < 5; i++) {
+            const h1 = Math.sin(cell * 127.1 + i * 311.7) * 43758.5453;
+            const frac = h1 - Math.floor(h1);
+            const h2 = Math.sin(cell * 269.5 + i * 183.3) * 28001.8384;
+            const frac2 = h2 - Math.floor(h2);
+            const mx = rx + cellW * (0.08 + frac * 0.84);
+            const my = cellY + cellH * (0.72 + frac2 * 0.2);
+            const pulse = 0.55 + 0.45 * Math.sin(t * 0.002 + cell + i * 1.7);
+            if (i % 2 === 0) {
+              // Hongo magenta: tallo + sombrero pixelado + brillo.
+              ctx.globalAlpha = 0.5 * pulse;
+              ctx.fillStyle = "#c026d3";
+              ctx.beginPath(); ctx.arc(mx, my - 5, 7, 0, Math.PI * 2); ctx.fill();
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = "#e8d9f5"; ctx.fillRect(mx - 1.5, my - 4, 3, 6);
+              ctx.fillStyle = "#c026d3"; ctx.fillRect(mx - 5, my - 8, 10, 4);
+              ctx.fillStyle = "#ff9df5"; ctx.fillRect(mx - 3, my - 7, 2, 2); ctx.fillRect(mx + 2, my - 6, 2, 2);
+            } else {
+              // Cristal cian: rombo pixelado con filo claro.
+              ctx.globalAlpha = 0.45 * pulse;
+              ctx.fillStyle = "#2b7fd4";
+              ctx.beginPath(); ctx.arc(mx, my - 6, 8, 0, Math.PI * 2); ctx.fill();
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = "#41a6f6";
+              ctx.beginPath();
+              ctx.moveTo(mx, my - 14); ctx.lineTo(mx + 4, my - 5); ctx.lineTo(mx, my + 2); ctx.lineTo(mx - 4, my - 5);
+              ctx.closePath(); ctx.fill();
+              ctx.fillStyle = "#bdf3ff"; ctx.fillRect(mx - 1, my - 12, 2, 7);
+            }
+          }
+          ctx.globalAlpha = 1;
+          return;
+        }
+        // v0.420 (game-visuals): motas de polvo luminosas flotando
+        // en salas encendidas (atmósfera sin halo que manche).
+        if (working && q > 0) {
+          const { x: mx0 } = cellXY(cell);
+          for (let i = 0; i < 6; i++) {
+            const cyc = ((t * 0.00006 * (1 + i * 0.23) + i / 6 + phase * 0.05) % 1 + 1) % 1;
+            const px = mx0 + cellW * (0.1 + ((i * 37 + cell * 11) % 80) / 100) + Math.sin(t * 0.001 + i * 2.1) * 5;
+            const py = cellY + cellH * (0.85 - cyc * 0.65);
+            ctx.globalAlpha = 0.35 * Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#ffedbe";
+            ctx.fillRect(px, py, 2, 2);
+          }
+          ctx.globalAlpha = 1;
+        }
         // Sin halo de luz por sala (v0.373, orden del usuario
         // «hay una neblina como amarilla quítala que se ve mal»):
         // el degradado radial cálido que se derramaba sobre las
@@ -676,6 +740,29 @@ export const Shelter = memo(function Shelter({
           ctx.globalAlpha = 1;
         }
         if (!working) return;
+        // v0.420 (pixelfx): antorcha de pared en salas calientes
+        // y estallido de curación periódico en enfermería/hospital.
+        // Fuera en calidad baja (q=0) y deslizando (lite ya salió).
+        if (q > 0 && !drawPaused) {
+          if (room.type === "forja" || room.type === "fundicion" ||
+              room.type === "cocina" || room.type === "destileria" ||
+              room.type === "cerveceria") {
+            let torchFx = torchFxRef.current.get(cell);
+            if (!torchFx) {
+              torchFx = createPixelfx("torch", cell * 7 + 3);
+              torchFxRef.current.set(cell, torchFx);
+            }
+            torchFx.update(fxDt);
+            torchFx.draw(ctx, sx(cell, 14), sy(cell, 62), cellW * 0.30);
+          }
+          if (room.type === "enfermeria" || room.type === "hospital") {
+            const next = healNextRef.current.get(cell) ?? 0;
+            if (t >= next) {
+              healNextRef.current.set(cell, t + 2600 + (cell % 5) * 300);
+              ambientFxRef.current.push({ cell, fx: createPixelfx("heal", cell * 13 + Math.floor(t / 1000)) });
+            }
+          }
+        }
         const workFrame = Math.floor(t / 280 + cell) % 4;
 
         // Efectos de trabajo por oficio.
@@ -1683,6 +1770,21 @@ export const Shelter = memo(function Shelter({
             ctx.drawImage(img, ex - ew / 2, feet - eh - hover, ew, eh);
           }
           ctx.filter = "none";
+          // v0.420 (pixelfx): estallido de golpe por cada impacto
+          // de los defensores (uno por golpe, paleta roja).
+          if (!arriving && !drawPaused && q > 0) {
+            for (const cfx of g.combatFx ?? []) {
+              const key = `${cfx.at}-${cfx.orcId}`;
+              if (!hitFxRef.current.has(key) && Date.now() - cfx.at < 300) {
+                hitFxRef.current.set(key, createPixelfx("hit", cfx.at % 100000));
+              }
+            }
+            for (const [key, hfx] of hitFxRef.current) {
+              if (hfx.done()) { hitFxRef.current.delete(key); continue; }
+              hfx.update(fxDt);
+              hfx.draw(ctx, ex, feet - hover, cellW * 0.62);
+            }
+          }
           // Ataque especial reciente: estallido de color del tipo
           // y nombre flotante sobre el enemigo.
           const attackAge = inc.lastAttackAt ? Date.now() - inc.lastAttackAt : Infinity;
@@ -1929,7 +2031,7 @@ export const Shelter = memo(function Shelter({
       for (const burst of drawPaused ? [] : burstList) {
         if (!burstSeenRef.current.has(burst.id)) {
           burstSeenRef.current.add(burst.id);
-          burstFxRef.current.push({ cell: burst.cell, kind: burst.kind, start: t, seed: burst.id });
+          burstFxRef.current.push({ cell: burst.cell, kind: burst.kind, start: t, seed: burst.id, fx: createPixelfx(burst.kind, burst.id) });
           // Demoler sacude más que construir/mejorar.
           const kick = burst.kind === "demolish" ? 0.55 : 0.3;
           traumaRef.current = {
@@ -1938,9 +2040,9 @@ export const Shelter = memo(function Shelter({
           };
         }
       }
-      burstFxRef.current = burstFxRef.current.filter((fx) => t - fx.start < 1100);
+      burstFxRef.current = burstFxRef.current.filter((fx) => t - fx.start < 1400 && !fx.fx.done());
       for (const fx of drawPaused ? [] : burstFxRef.current) {
-        const k = (t - fx.start) / 1100;
+        const k = Math.min(1, (t - fx.start) / 1100);
         const { x: cellX, y: cellY } = cellXY(fx.cell);
         const demolish = fx.kind === "demolish";
         const count = q === 0 ? 14 : 30;
@@ -1985,6 +2087,19 @@ export const Shelter = memo(function Shelter({
           cellW * (1 - inset * 2), cellH * (1 - inset * 2),
         );
         ctx.globalAlpha = 1;
+        // v0.420 (pixelfx): estallido collect-burst recoloreado
+        // (dorado construir, violeta/oro mejorar, polvo demoler).
+        fx.fx.update(fxDt);
+        fx.fx.draw(ctx, cellX + cellW * 0.5, cellY + cellH * 0.92, cellW * 1.05);
+      }
+
+      // v0.420 (pixelfx): estallidos ambientales (curación).
+      ambientFxRef.current = ambientFxRef.current.filter((a) => !a.fx.done());
+      for (const a of drawPaused ? [] : ambientFxRef.current) {
+        const { x: ax, y: ay } = cellXY(a.cell);
+        if (!inView(ay)) continue;
+        a.fx.update(fxDt);
+        a.fx.draw(ctx, ax + cellW * 0.5, ay + cellH * 0.88, cellW * 0.85);
       }
 
       // --- Primer plano (profundidad): estalactitas oscuras y cadenas
@@ -2264,6 +2379,51 @@ export const Shelter = memo(function Shelter({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.w, size.h, avail.h, cols, quality, reducedMotion, visibleCells, rows]);
 
+  // v0.420 (camera-systems): al llegar un enemigo la cámara
+  // enfoca su sala una vez (scroll suave; instantáneo con
+  // movimiento reducido). No roba el control después.
+  const incidentKey = game.incident
+    ? `${game.incident.type}-${game.incident.cell}-${game.incident.arriveStart ?? game.incident.deadline}`
+    : null;
+  const focusedIncidentRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!incidentKey || paused || !cellHpx) return;
+    if (focusedIncidentRef.current === incidentKey) return;
+    focusedIncidentRef.current = incidentKey;
+    const el = wrapRef.current;
+    if (!el || !game.incident) return;
+    const row = Math.floor(game.incident.cell / cols);
+    el.scrollTo({
+      top: Math.max(0, row * cellHpx - avail.h / 3),
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [incidentKey, paused, cellHpx, cols, avail.h, game.incident, reducedMotion]);
+
+  // v0.420 (input-systems): teclado para la cueva — flechas y
+  // RePág/AvPág desplazan, Inicio/Fin van a los extremos y
+  // «c» centra la sala atacada. Fuera si se escribe en un campo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      const el = wrapRef.current;
+      if (!el) return;
+      const step = cellHpx || 160;
+      if (e.key === "ArrowDown") { el.scrollBy({ top: step, behavior: reducedMotion ? "auto" : "smooth" }); e.preventDefault(); }
+      else if (e.key === "ArrowUp") { el.scrollBy({ top: -step, behavior: reducedMotion ? "auto" : "smooth" }); e.preventDefault(); }
+      else if (e.key === "PageDown") { el.scrollBy({ top: el.clientHeight * 0.9 }); e.preventDefault(); }
+      else if (e.key === "PageUp") { el.scrollBy({ top: -el.clientHeight * 0.9 }); e.preventDefault(); }
+      else if (e.key === "Home") { el.scrollTo({ top: 0 }); e.preventDefault(); }
+      else if (e.key === "End") { el.scrollTo({ top: el.scrollHeight }); e.preventDefault(); }
+      else if ((e.key === "c" || e.key === "C") && stateRef.current.game.incident) {
+        const row = Math.floor(stateRef.current.game.incident.cell / cols);
+        el.scrollTo({ top: Math.max(0, row * step - el.clientHeight / 3), behavior: reducedMotion ? "auto" : "smooth" });
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [cellHpx, cols, reducedMotion]);
+
   // Listener de scroll pasivo (v0.312): React lo registraba
   // como no pasivo y el navegador esperaba al handler en cada
   // gesto; ahora el desplazamiento va por el compositor.
@@ -2456,7 +2616,7 @@ const CellOverlay = memo(function CellOverlay({
             <span className="iron-badge font-pixel cell-badge pointer-events-none absolute left-1 top-1 z-20 px-1.5 py-0.5 text-[#ffcd75]">
               {floorBreakPct !== null
                 ? `${lang === "es" ? "ROMPIENDO" : "BREAKING"} ${floorBreakPct}%`
-                : `${lang === "es" ? "PISO" : "FLOOR"} ${floor + 1} · NV${floorRequiredLevel(floor)}`}
+                : `${lang === "es" ? "PISO" : "FLOOR"} ${floor + 1} · NV${floorRequiredLevel(floor)} · ${"☠".repeat(Math.min(3, 1 + Math.floor(floor / 3)))}`}
             </span>
           )}
           {adjacent && floorBroken && (

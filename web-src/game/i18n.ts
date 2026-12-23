@@ -2579,6 +2579,12 @@ export const CHAT_PHRASES: Record<Lang, string[]> = {
     "¿Entrenas hoy?",
     "Buen turno, compañero",
     "¡A por el oro!",
+    "Esa antorcha nueva alumbra bien",
+    "Si viene el jefe, a la torre",
+    "Guardé raciones para el invierno",
+    "Mi título ya suena a veterano",
+    "Abajo brillan hongos morados",
+    "¿Oíste pasos en la escalera?",
   ],
   en: [
     "Seen that crystal?",
@@ -2597,6 +2603,12 @@ export const CHAT_PHRASES: Record<Lang, string[]> = {
     "Training today?",
     "Good shift, mate",
     "For the gold!",
+    "That new torch lights well",
+    "If the boss comes, to the tower",
+    "I saved rations for winter",
+    "My title sounds veteran already",
+    "Purple mushrooms glow below",
+    "Heard steps on the stairs?",
   ],
 };
 

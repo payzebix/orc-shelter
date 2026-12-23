@@ -975,7 +975,27 @@
 // completo en tests/engine-0.410.test.ts. Es GRANDE:
 // +0,01 => 0.410, anuncio 24 h exacto «v0.410 — Mejoras» /
 // «Rendimiento y jugabilidad mejorados.»
-export const GAME_VERSION = "0.410";
+// La ronda pixelfx (2026-12-23, orden del usuario con
+// https://github.com/patch-gg/pixelfx y skill local
+// ~/workspace/custom-skills/pixelfx): núcleo mínimo y dos
+// efectos reales de la librería (collect-burst y torch, MIT)
+// en client/src/game/pixelfx/, compuestos color+luz aditiva
+// a baja resolución. Estallidos al construir/mejorar/demoler
+// recoloreados, antorchas en salas calientes, curación
+// periódica en enfermería/hospital y estallido por golpe en
+// combate; fuera en calidad baja, deslizando o en pausa.
+// Misma ronda (orden «hazlo»): game-visuals (motas en salas
+// encendidas), input-systems (teclado en la cueva),
+// camera-systems (enfoca la sala atacada), dialogue-systems
+// (frases nuevas), procedural-gen + create-game-assets
+// (hongos/cristales sembrados por celda), level-design
+// (peligro ☠ por piso), rpg (título por nivel del orco),
+// survival-crafting (aviso de raciones en cocina),
+// tower-defense (defensa y vigías en la torre) e itch-publish
+// (paquete y guía en el repo, sin publicar: falta cuenta).
+// Es GRANDE: +0,01 => 0.420, anuncio 24 h exacto
+// «v0.420 — Efectos» / «Efectos pixel mejorados.»
+export const GAME_VERSION = "0.420";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

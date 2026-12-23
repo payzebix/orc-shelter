@@ -130,9 +130,11 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "social.ts", "MigrationPage.tsx"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "fxPixelfx.ts", "social.ts", "MigrationPage.tsx"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
+  // v0.420: efectos pixelfx (núcleo + collect-burst/torch).
+  await cp(join(SPACE_SRC, "game", "pixelfx"), join(STAGE, "game", "pixelfx"), { recursive: true });
   // Fondos de sala (AVIF ~22 KB, carga perezosa por tipo presente).
   await mkdir(join(STAGE, "assets"), { recursive: true });
   await cp(join(SPACE_SRC, "assets", "rooms"), join(STAGE, "assets", "rooms"), { recursive: true });

@@ -6484,6 +6484,13 @@ function RoomSheet({
               )}
             </p>
           )}
+          {room.type === "cocina" && game.resources.comida < 25 && (
+            <p className="text-xl leading-6 text-[#ffcd75]">
+              {lang === "en"
+                ? "Survival: food is low — keep the farm and kitchen staffed and stock rations before digging deeper."
+                : "Supervivencia: comida baja — mantén granja y cocina con personal y acumula raciones antes de excavar más hondo."}
+            </p>
+          )}
           {room.type === "forja" && workers.length > 0 && (
             <p className="flex items-center gap-1.5 text-xl leading-6">
               <PxIcon name="minerales" size={18} />
@@ -6840,13 +6847,18 @@ function RoomSheet({
               </div>
             );
           })()}
-          {room.type === "torre" && (
+          {room.type === "torre" && (() => {
+            const lookouts = game.orcs.filter((o) => o.room !== null && game.cells[o.room]?.type === "torre" && !o.down).length;
+            const armed = game.orcs.filter((o) => o.room !== null && game.cells[o.room]?.type === "armeria" && !o.down).length;
+            const defense = lookouts * 2 + armed + room.level;
+            return (
             <p className="text-xl leading-6 text-[#a7f070]">
               {lang === "en"
-                ? `+${4 * room.level}s invasion warning · lookouts patrol corridors and rooms; if a room has no defenders they run armed to defend it`
-                : `+${4 * room.level}s de aviso de invasión · los vigías patrullan pasillos y salas; si una sala no tiene defensores corren armados a defenderla`}
+                ? `Defense ${defense} · ${lookouts} lookouts · +${4 * room.level}s invasion warning · lookouts patrol corridors and rooms; if a room has no defenders they run armed to defend it`
+                : `Defensa ${defense} · ${lookouts} vigías · +${4 * room.level}s de aviso de invasión · los vigías patrullan pasillos y salas; si una sala no tiene defensores corren armados a defenderla`}
             </p>
-          )}
+            );
+          })()}
           {room.type === "estar" && (
             <p className="text-xl leading-6 text-[#a7f070]">
               {lang === "en"
@@ -7692,7 +7704,9 @@ function OrcSheet({
         />
         <div className="min-w-0 flex-1">
           <p className="font-pixel text-[10px] leading-5 text-white">
-            {t(lang, "levelWord")} {orc.level} <span className="text-[#cdbcf5]">· {room ? roomName(lang, room.type) : t(lang, "noRoomUpper")}</span>
+            {t(lang, "levelWord")} {orc.level} <span className="text-[#ffcd75]">· {lang === "en"
+              ? (orc.level >= 15 ? "Legend" : orc.level >= 10 ? "Veteran" : orc.level >= 6 ? "Seasoned" : orc.level >= 3 ? "Handy" : "Rookie")
+              : (orc.level >= 15 ? "Leyenda" : orc.level >= 10 ? "Veterano" : orc.level >= 6 ? "Curtido" : orc.level >= 3 ? "Manitas" : "Novato")}</span> <span className="text-[#cdbcf5]">· {room ? roomName(lang, room.type) : t(lang, "noRoomUpper")}</span>
           </p>
           <div className="mt-1.5">
             <p className="flex justify-between text-lg leading-5">
@@ -10823,6 +10837,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "15:20",
+    title: { es: "v0.420 — Efectos", en: "v0.420 — Effects" },
+    body: {
+      es: "Efectos pixel mejorados.",
+      en: "Improved pixel effects.",
+    },
+  },
   {
     date: "2026-12-23", time: "15:14",
     title: { es: "v0.410 — Mejoras", en: "v0.410 — Improvements" },
