@@ -416,7 +416,17 @@ export const GOLD_PURCHASE_CONFIG = {
    *  0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb, BankV5
    *  0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D, pausado y
    *  con minter fijado al desplegar; el principal siembra
-   *  el pool USDC, registra la migración y despausa). El
+   *  el pool USDC, registra la migración y despausa).
+   *  REDESPLEGADO en v0.396 con la reserva correcta (la
+   *  primera BankV5 llevaba pricingReserveUsd en escala 6
+   *  decimales y el precio salía 0, v0.395): GGOLD nuevo
+   *  0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300 (bloque
+   *  75618883) y BankV5 nuevo
+   *  0x476fFB664780549412f525806568C9f3365EA43F (bloque
+   *  75618894), spot 5000 (0,005 USDC/oro), pool USDC
+   *  sembrado con 10.000 USDC y despausado; verificado en
+   *  cadena. Cliente y api/gold.js apuntan a estas
+   *  direcciones. El
    *  botón de migrar/reclamar oro lee y firma contra este
    *  BankV5 (activeGoldContract), nunca contra BankV4. El
    *  token lleva nombre, símbolo y logo
@@ -433,11 +443,11 @@ export const GOLD_PURCHASE_CONFIG = {
    *  actual y la UI muestra el token como próximo. */
   bankV5Deployed: true,
   bankV5Active: true,
-  bankV5Address: "0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D" as string,
-  bankV5DeployBlock: 75615307,
+  bankV5Address: "0x476fFB664780549412f525806568C9f3365EA43F" as string,
+  bankV5DeployBlock: 75618894,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb" as string,
-  ggoldTokenDeployBlock: 75615281,
+  ggoldTokenAddress: "0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300" as string,
+  ggoldTokenDeployBlock: 75618883,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -836,6 +846,7 @@ export const BANK_V5_SELECTORS = {
   availableLiquidityWei: "0xb28797fd", // pool ETH
   availableLiquidityUsdc: "0x00258c56", // pool USDC
   liquidityAccumulatedUsdc: "0x8761c8d1",
+  unclaimedMigration: "0xff1e94b5", // unclaimedMigration()
 } as const;
 
 export function usdcAmountUnits(pkg: GoldPackage): bigint {

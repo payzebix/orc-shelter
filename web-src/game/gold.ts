@@ -487,6 +487,42 @@ const uintArg = (n: number): string => n.toString(16).padStart(64, "0");
 const addressArg = (address: string): string =>
   address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
 
+// Precio base 0,005 USDC/oro (v0.395, capturas del usuario:
+// «Precio: 0,00 USDC por oro» y paquetes a 0,000001 USDC).
+// Causa verificada en cadena: BankV5 se desplegó con
+// pricingReserveUsd en escala USDC de 6 decimales
+// (500.000.000) en vez de USD de 18 decimales (500 ether),
+// así que spotPriceUsdc() devuelve 0 y quotePackageUsdc()
+// cobra 1 unidad (0,000001 USDC) por paquete. La curva en
+// sí es correcta: con esa escala, el coste crudo de la
+// curva ya viene en unidades USDC (20 oro ≈ 0,10 USDC).
+// Aquí se recalcula el coste desde las reservas leídas en
+// cadena, detectando la escala por magnitud: si un BankV5
+// redesplegado trae la reserva en 18 decimales, se divide
+// entre 1e12 como hace el contrato y todo sigue igual.
+const reserveUsdDivisor = (reserveUsdRaw: bigint): bigint =>
+  reserveUsdRaw >= 10n ** 15n ? 10n ** 12n : 1n;
+
+/** Coste exacto de la curva en unidades USDC (6 dec.):
+ *  espejo de quoteGold + _usdToUsdcCeil del contrato, con
+ *  la escala de reserva detectada (ver arriba). */
+export function curveCostUsdcUnits(
+  reserveUsdRaw: bigint,
+  reserveGoldWei: bigint,
+  goldWei: bigint,
+  discountBps: number,
+): bigint {
+  if (reserveUsdRaw <= 0n || goldWei <= 0n ||
+      reserveGoldWei <= goldWei) return 0n;
+  const denominator = reserveGoldWei - goldWei;
+  const curve = (reserveUsdRaw * goldWei + denominator - 1n) /
+    denominator;
+  const discounted = (curve * BigInt(10_000 - discountBps) +
+    9_999n) / 10_000n;
+  const divisor = reserveUsdDivisor(reserveUsdRaw);
+  return (discounted + divisor - 1n) / divisor;
+}
+
 /** Paquetes y cotización exacta leídos del Banco activo
  *  (v0.232): packages(i) da (oro, descuentoBps, activo) y
  *  quotePackage(i) el coste exacto en wei con el descuento de
@@ -545,25 +581,75 @@ export async function fetchContractPackages(
     // el feed falla, ETH sigue disponible y USDC queda sin
     // precio (la UI lo muestra no disponible, sin inventar).
     let usdcQuoteHexes: string[] = [];
+    // Reservas de la curva (v0.395): con BankV5 activo el
+    // coste USDC se recalcula desde ellas (escala detectada),
+    // porque quotePackageUsdc devuelve 1 unidad con la
+    // reserva desplegada en 6 decimales. Van en el mismo lote.
+    let reserveUsdRaw = 0n;
+    let reserveGoldWei = 0n;
     if (bankUsdcActive()) {
       try {
-        usdcQuoteHexes = await rpcBatch(active.map(({ index }) => ({
-          method: "eth_call",
-          params: [
+        const batch = await rpcBatch([
+          ...active.map(({ index }) => ({
+            method: "eth_call",
+            params: [
+              {
+                to: contract,
+                data: BANK_V4_SELECTORS.quotePackageUsdc + uintArg(index),
+              },
+              "latest",
+            ],
+          })),
+          ...(bankV5Active() ? [
             {
-              to: contract,
-              data: BANK_V4_SELECTORS.quotePackageUsdc + uintArg(index),
+              method: "eth_call",
+              params: [
+                { to: contract, data: BANK_V5_SELECTORS.pricingReserveUsd },
+                "latest",
+              ],
             },
-            "latest",
-          ],
-        }))) as string[];
+            {
+              method: "eth_call",
+              params: [
+                { to: contract, data: BANK_SELECTORS.pricingReserveGold },
+                "latest",
+              ],
+            },
+          ] : []),
+        ]) as string[];
+        usdcQuoteHexes = batch.slice(0, active.length);
+        if (bankV5Active()) {
+          const reserveWord = (hex: string | undefined) =>
+            BigInt("0x" + (String(hex || "0x")
+              .replace(/^0x/, "").slice(0, 64) || "0"));
+          reserveUsdRaw = reserveWord(batch[active.length]);
+          reserveGoldWei = reserveWord(batch[active.length + 1]);
+        }
       } catch { usdcQuoteHexes = []; }
     }
     const packages = active.map(({ index, goldWei, discountBps }, i) => {
       const uHex = String(usdcQuoteHexes[i] || "0x").replace(/^0x/, "");
       const uWord = (w: number) =>
         BigInt("0x" + (uHex.slice(w * 64, w * 64 + 64) || "0"));
-      const usdcCost = uHex ? uWord(1) : 0n;
+      // Coste USDC corregido desde la curva (v0.395): base
+      // 0,005 USDC/oro. Sin reservas legibles se usa la
+      // cotización del contrato tal cual.
+      const curveCost = bankV5Active()
+        ? curveCostUsdcUnits(
+            reserveUsdRaw, reserveGoldWei, goldWei, discountBps,
+          )
+        : 0n;
+      const usdcCost = curveCost > 0n
+        ? curveCost
+        : (uHex ? uWord(1) : 0n);
+      // Reparto 60/30/10 sobre el coste corregido (espejo de
+      // _split: liquidez y fundador truncan, tesorería resto).
+      const liquidityUsdc = curveCost > 0n
+        ? (usdcCost * 6_000n) / 10_000n : uWord(2);
+      const founderUsdc = curveCost > 0n
+        ? (usdcCost * 1_000n) / 10_000n : uWord(4);
+      const treasuryUsdc = curveCost > 0n
+        ? usdcCost - liquidityUsdc - founderUsdc : uWord(3);
       const hex = String(quoteHexes[i] || "0x").replace(/^0x/, "");
       const word = (w: number) =>
         BigInt("0x" + (hex.slice(w * 64, w * 64 + 64) || "0"));
@@ -587,9 +673,9 @@ export async function fetchContractPackages(
         ...(usdcCost > 0n ? {
           usdc: Number(usdcCost) / 1e6,
           priceUsdc: usdcCost.toString(),
-          liquidityUsdc: uWord(2).toString(),
-          treasuryUsdc: uWord(3).toString(),
-          founderUsdc: uWord(4).toString(),
+          liquidityUsdc: liquidityUsdc.toString(),
+          treasuryUsdc: treasuryUsdc.toString(),
+          founderUsdc: founderUsdc.toString(),
           ethUsdPrice: uWord(6).toString(),
         } : {}),
       };
@@ -756,16 +842,25 @@ async function fetchEconomyChainStateInner(
   let ggoldSupply: number | null = null;
   if (bankV5Active()) {
     try {
-      const [spotUsdc, poolEth, poolUsdc, supplyToken] = await Promise.all([
-        ethCallWord(bank, BANK_V5_SELECTORS.spotPriceUsdc),
-        ethCallWord(bank, BANK_V5_SELECTORS.availableLiquidityWei),
-        ethCallWord(bank, BANK_V5_SELECTORS.availableLiquidityUsdc),
-        ethCallWord(
-          GOLD_PURCHASE_CONFIG.ggoldTokenAddress,
-          GGOLD_SELECTORS.totalSupply,
-        ),
-      ]);
-      spotUsdcPerGold = Number(spotUsdc) / 1e6;
+      const [spotUsdRaw, poolEth, poolUsdc, supplyToken] =
+        await Promise.all([
+          // spotPriceUsd, no spotPriceUsdc (v0.395): con la
+          // reserva desplegada en 6 decimales, spotPriceUsdc()
+          // da 0 («Precio: 0,00 USDC por oro») y el crudo de
+          // spotPriceUsd() ya viene en unidades USDC (5019 =
+          // 0,005019). Con reserva en 18 decimales el crudo
+          // viene en USD-wei y se divide entre 1e18.
+          ethCallWord(bank, BANK_V5_SELECTORS.spotPriceUsd),
+          ethCallWord(bank, BANK_V5_SELECTORS.availableLiquidityWei),
+          ethCallWord(bank, BANK_V5_SELECTORS.availableLiquidityUsdc),
+          ethCallWord(
+            GOLD_PURCHASE_CONFIG.ggoldTokenAddress,
+            GGOLD_SELECTORS.totalSupply,
+          ),
+        ]);
+      spotUsdcPerGold = spotUsdRaw >= 10n ** 12n
+        ? Number(spotUsdRaw) / 1e18
+        : Number(spotUsdRaw) / 1e6;
       liquidityEthPool = Number(poolEth) / 1e18;
       liquidityUsdcPool = Number(poolUsdc) / 1e6;
       ggoldSupply = weiToGold(supplyToken);
@@ -1051,27 +1146,64 @@ export interface WithdrawQuoteUsdc {
   netUnits: bigint;
 }
 
-/** Desglose exacto de venta en USDC (Banco USDC activo). */
+/** Desglose exacto de venta en USDC (Banco USDC activo).
+ *  Con BankV5 el bruto se recalcula desde las reservas
+ *  (v0.395, misma escala detectada que en la compra):
+ *  quoteSellDetailedUsdc devuelve 0 con la reserva
+ *  desplegada en 6 decimales. Espejo del contrato: bruto =
+ *  mín(50% de la curva, parte proporcional del pool USDC),
+ *  comisión 30% a tesorería. El minNetOut al firmar sale de
+ *  aquí, así que una venta a 0 revierte en vez de regalar
+ *  el oro. */
 export async function quoteSellDetailedUsdcGold(
   goldAmount: number,
 ): Promise<WithdrawQuoteUsdc> {
   if (!bankUsdcActive()) throw new Error("usdc_not_active");
-  const hex = await rpc<string>("eth_call", [
-    {
-      to: activeGoldContract(),
-      data: BANK_V4_SELECTORS.quoteSellDetailedUsdc +
-        goldToWei(goldAmount).toString(16).padStart(64, "0"),
-    },
-    "latest",
-  ]);
-  const words = String(hex || "0x").replace(/^0x/, "");
-  const raw = (i: number) =>
-    BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+  const contract = activeGoldContract();
+  const goldWei = goldToWei(goldAmount);
+  const calls = [
+    BANK_V4_SELECTORS.quoteSellDetailedUsdc +
+      goldWei.toString(16).padStart(64, "0"),
+    ...(bankV5Active() ? [
+      BANK_V5_SELECTORS.pricingReserveUsd,
+      BANK_SELECTORS.pricingReserveGold,
+      BANK_SELECTORS.totalGoldSupply,
+      BANK_V5_SELECTORS.unclaimedMigration,
+      BANK_V5_SELECTORS.availableLiquidityUsdc,
+    ] : []),
+  ];
+  const results = await rpcBatch(calls.map((data) => ({
+    method: "eth_call",
+    params: [{ to: contract, data }, "latest"],
+  }))) as string[];
+  const wordOf = (hex: string | undefined, i = 0) =>
+    BigInt("0x" + (String(hex || "0x").replace(/^0x/, "")
+      .slice(i * 64, i * 64 + 64) || "0"));
+  let gross = wordOf(results[0], 0);
+  let fee = wordOf(results[0], 1);
+  let net = wordOf(results[0], 2);
+  if (bankV5Active() && goldWei > 0n) {
+    const reserveUsdRaw = wordOf(results[1]);
+    const reserveGoldWei = wordOf(results[2]);
+    const denominator = wordOf(results[3]) + wordOf(results[4]);
+    const poolUsdc = wordOf(results[5]);
+    if (reserveUsdRaw > 0n && reserveGoldWei > 0n) {
+      const curveGrossRaw = (reserveUsdRaw * goldWei) /
+        (reserveGoldWei + goldWei);
+      const curveCap = (curveGrossRaw / 2n) /
+        reserveUsdDivisor(reserveUsdRaw);
+      const proRata = denominator === 0n
+        ? 0n : (poolUsdc * goldWei) / denominator;
+      gross = curveCap < proRata ? curveCap : proRata;
+      fee = (gross * 3_000n) / 10_000n;
+      net = gross - fee;
+    }
+  }
   return {
-    grossUsdc: Number(raw(0)) / 1e6,
-    feeUsdc: Number(raw(1)) / 1e6,
-    netUsdc: Number(raw(2)) / 1e6,
-    netUnits: raw(2),
+    grossUsdc: Number(gross) / 1e6,
+    feeUsdc: Number(fee) / 1e6,
+    netUsdc: Number(net) / 1e6,
+    netUnits: net,
   };
 }
 

@@ -107,7 +107,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.394 (Banco nuevo): GGOLD + BankV5 desplegados y
 # activados (bankV5Active en cliente y api/gold.js), compras
 # en USDC y boton de migrar oro contra BankV5.
-assert json.loads(version_json).get('version') == '0.394', f'version.json no es 0.394: {version_json}'
+# v0.395 (precio): el Banco mostraba 0,00 USDC por oro y
+# paquetes a 0,000001 USDC (reserva BankV5 desplegada en
+# escala 6 decimales); el cliente recalcula spot/paquetes/
+# venta desde la curva: base 0,005 USDC por oro.
+# v0.396 (Banco redesplegado): BankV5 con reserva correcta
+# (500 ether): GGOLD 0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300
+# y BankV5 0x476fFB664780549412f525806568C9f3365EA43F, spot
+# 5000 (0,005 USDC), pool 10.000 USDC y despausado; cliente
+# y api/gold.js apuntan a estas direcciones.
+assert json.loads(version_json).get('version') == '0.396', f'version.json no es 0.396: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

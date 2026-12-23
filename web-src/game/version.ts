@@ -855,7 +855,42 @@
 // redespliega y sube a GitHub. Es grande: +0,01 => 0.394,
 // anuncio 24 h exacto «v0.394 — Banco nuevo» / «GGOLD y
 // compras en USDC activas.»
-export const GAME_VERSION = "0.394";
+// La ronda del precio del oro (2026-12-23, capturas del
+// usuario: el Banco mostraba «Precio: 0,00 USDC por oro» y
+// paquetes 20/110/240 a 0,000001 USDC; orden: corregir a
+// 0,005 USDC por oro base): causa verificada en cadena —
+// BankV5 se desplegó con pricingReserveUsd en escala USDC
+// de 6 decimales (500.000.000) en vez de USD de 18
+// decimales (500 ether), así que spotPriceUsdc() da 0 y
+// quotePackageUsdc() cobra 1 unidad por paquete. El
+// cliente recalcula spot, coste de paquete y venta USDC
+// desde las reservas de la curva detectando la escala
+// (base 0,005 USDC/oro; spot en vivo ≈0,005019 tras las
+// compras ya hechas, paquetes ≈0,1004/0,5025/1,0063 USDC).
+// OJO: el contrato sigue cobrando 1 unidad por paquete y
+// pagando 0 al vender en USDC hasta redesplegar BankV5 con
+// la reserva en 500 ether; el minNetOut corregido hace que
+// vender revierta en vez de regalar el oro. El principal
+// redespliega la web y sube a GitHub. Es normal: +0,001
+// => 0.395, anuncio 24 h exacto «v0.395 — Precio» / «Oro a
+// 0,005 USDC base.»
+// La ronda del Banco redesplegado (2026-12-23): BankV5
+// redesplegado con la reserva correcta (500 ether; la
+// primera llevaba pricingReserveUsd en escala 6 decimales
+// y el precio salía 0, v0.395): token GGOLD nuevo
+// 0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300 (bloque
+// 75618883) y BankV5 nuevo
+// 0x476fFB664780549412f525806568C9f3365EA43F (bloque
+// 75618894), spot 5000 (0,005 USDC por oro), pool USDC
+// sembrado con 10.000 USDC y despausado; verificado en
+// cadena (spotPriceUsdc=5000, reserva 500 ether,
+// liquidez USDC 10.000, paused=false). Cliente
+// (gold-config.ts) y servidor (api/gold.js) apuntan a
+// estas direcciones; la corrección de escala de v0.395
+// detecta la reserva de 18 decimales y sigue valiendo.
+// Es normal: +0,001 => 0.396, anuncio 24 h exacto
+// «v0.396 — Banco» / «Precio del oro corregido en cadena.»
+export const GAME_VERSION = "0.396";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

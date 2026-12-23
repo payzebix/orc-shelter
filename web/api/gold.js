@@ -424,6 +424,15 @@ const GOLD_CONFIG = {
   bankV4Active: false,
   bankV4Address: "0xA59Cb647632F8d16fF94903cd7e69Ba761b7a19D",
   bankV4DeployBlock: 0,
+  // v0.396: BankV5 redesplegado con la reserva correcta
+  // (500 ether; la primera llevaba escala 6 decimales y el
+  // precio salia 0, v0.395): GGOLD
+  // 0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300 (bloque
+  // 75618883), BankV5
+  // 0x476fFB664780549412f525806568C9f3365EA43F (bloque
+  // 75618894), spot 5000 (0,005 USDC/oro), pool 10.000
+  // USDC y despausado; verificado en cadena. Mismas
+  // direcciones que gold-config.ts.
   // Token nuevo Ghorzun Gold (GGOLD) + BankV5 (v0.370):
   // compilados y testeados, SIN desplegar ni firmar; el
   // agente principal firma token + BankV5, setMinter,
@@ -436,11 +445,11 @@ const GOLD_CONFIG = {
   // con el feed ETH/USD.
   bankV5Deployed: true,
   bankV5Active: true,
-  bankV5Address: "0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D",
-  bankV5DeployBlock: 75615307,
+  bankV5Address: "0x476fFB664780549412f525806568C9f3365EA43F",
+  bankV5DeployBlock: 75618894,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb",
-  ggoldTokenDeployBlock: 75615281,
+  ggoldTokenAddress: "0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300",
+  ggoldTokenDeployBlock: 75618883,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,

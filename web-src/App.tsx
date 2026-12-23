@@ -10686,6 +10686,22 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "13:07",
+    title: { es: "v0.396 — Banco", en: "v0.396 — Bank" },
+    body: {
+      es: "Precio del oro corregido en cadena.",
+      en: "Gold price fixed on-chain.",
+    },
+  },
+  {
+    date: "2026-12-23", time: "13:03",
+    title: { es: "v0.395 — Precio", en: "v0.395 — Price" },
+    body: {
+      es: "Oro a 0,005 USDC base.",
+      en: "Gold at 0.005 USDC base.",
+    },
+  },
+  {
     date: "2026-12-23", time: "12:57",
     title: { es: "v0.394 — Banco nuevo", en: "v0.394 — New bank" },
     body: {
