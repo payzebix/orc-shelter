@@ -890,7 +890,20 @@
 // detecta la reserva de 18 decimales y sigue valiendo.
 // Es normal: +0,001 => 0.396, anuncio 24 h exacto
 // «v0.396 — Banco» / «Precio del oro corregido en cadena.»
-export const GAME_VERSION = "0.396";
+// La ronda del gasto de romper piso (2026-12-23, captura
+// del usuario intentando romper el piso: «NO SE PUDO
+// COMPLETAR EL GASTO» y el historial con dos «gasto en
+// mejoras -10»): causa — el cliente firma floorBreak con
+// categoría 1 (mejora) pero verifyEconomyTx en api/gold.js
+// esperaba categoría 2 (premium) para todo descriptor que
+// no fuera build/upgrade, así que la quema no coincidía
+// con la intención, el oro se cobraba y no se entregaba.
+// Corregido: floorBreak espera categoría 1 y una intención
+// activa del mismo piso bloquea crear otra (sin doble
+// cobro al reintentar); la recuperación entrega la ya
+// pagada al volver. Es normal: +0,001 => 0.397, anuncio
+// 24 h exacto «v0.397 — Gastos» / «Gasto de oro corregido.»
+export const GAME_VERSION = "0.397";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

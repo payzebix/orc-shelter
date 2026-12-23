@@ -116,7 +116,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # y BankV5 0x476fFB664780549412f525806568C9f3365EA43F, spot
 # 5000 (0,005 USDC), pool 10.000 USDC y despausado; cliente
 # y api/gold.js apuntan a estas direcciones.
-assert json.loads(version_json).get('version') == '0.396', f'version.json no es 0.396: {version_json}'
+# v0.397 (gastos): romper piso firmaba categoria 1 y
+# verifyEconomyTx esperaba 2; se cobraba sin entregar.
+# floorBreak espera categoria 1 y duplicado bloqueado.
+assert json.loads(version_json).get('version') == '0.397', f'version.json no es 0.397: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

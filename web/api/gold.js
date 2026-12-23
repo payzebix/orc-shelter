@@ -5660,6 +5660,15 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       i.descriptor.cell === descriptor.cell &&
       burnIntentReserving(i, nowMs)))
     throw new Error("burn_intent_duplicate: ya hay una aceleración pagada o en curso para esa celda");
+  // Romper piso (v0.397): igual que acelerar, si ya hay una
+  // intención activa para ese piso (pagada sin entregar) no
+  // se crea otra: reintentar tras un fallo ya no cobra dos
+  // veces la misma losa; la recuperación entrega la pagada.
+  if (descriptor.type === "floorBreak" && mine.some((i) =>
+      i.descriptor && i.descriptor.type === "floorBreak" &&
+      i.descriptor.floor === descriptor.floor &&
+      burnIntentReserving(i, nowMs)))
+    throw new Error("burn_intent_duplicate: ya hay un gasto pagado o en curso para romper ese piso");
   const active = mine.filter((i) => burnIntentReserving(i, nowMs));
   // Cuota justa (v0.326, medio 41): con el pool global casi
   // lleno, cuentas sin progreso verificado reservan menos.
@@ -7371,9 +7380,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         // Una quema premium del mismo importe ya no paga un
         // ítem/comercio, ni una anterior a la intención.
         if ((intent.onChainAmount || 0) > 0.001) {
+          // v0.397: floorBreak firma categoría 1 (mejora, como
+          // construir/mejorar y como su kind burnUpgrade); sin
+          // incluirlo aquí se esperaba premium (2), la quema
+          // no coincidía, se cobraba el oro y no se entregaba
+          // romper el piso («no se pudo completar el gasto»).
           const expectedCategory = intent.descriptor?.type === "buyItem" ? 0
             : intent.descriptor?.type === "build" ||
-                intent.descriptor?.type === "upgrade" ? 1 : 2;
+                intent.descriptor?.type === "upgrade" ||
+                intent.descriptor?.type === "floorBreak" ? 1 : 2;
           const expectedRef = String(intent.id).replace(/-/g, "").toLowerCase()
             .padStart(64, "0");
           const matching = bankSpends.filter((spend) =>

@@ -10686,6 +10686,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "13:20",
+    title: { es: "v0.397 — Gastos", en: "v0.397 — Spending" },
+    body: {
+      es: "Gasto de oro corregido.",
+      en: "Gold spending fixed.",
+    },
+  },
+  {
     date: "2026-12-23", time: "13:07",
     title: { es: "v0.396 — Banco", en: "v0.396 — Bank" },
     body: {
