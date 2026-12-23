@@ -921,8 +921,12 @@ export const Shelter = memo(function Shelter({
         postFrac(orcIndex.get(a.id) ?? 0).feet - postFrac(orcIndex.get(b.id) ?? 0).feet);
       sortedOrcs.forEach((orc) => {
         if (orc.room === null || walkingIds.has(orc.id)) return;
+        // v0.398: quien rompe el piso pica sobre roca sin sala
+        // construida; sin este respaldo el lienzo lo saltaba y
+        // no se veía ningún orco picando las 9 salas del piso.
         const room = g.cells[orc.room] ??
-          (orc.digCell != null || g.pendingFloorRoom?.cell === orc.room
+          (orc.digCell != null || orc.floorBreakFloor != null ||
+              g.pendingFloorRoom?.cell === orc.room
             ? { type: "mina" as RoomType, level: 1 }
             : null);
         if (!room) return;
@@ -941,6 +945,7 @@ export const Shelter = memo(function Shelter({
         // trabaja ahí mirando al otro lado y vuelve. Ciclo de 16 s
         // desfasado por orco; dormitorio y gym no se desplazan.
         const canRoam = !incidentHere && !reducedMotion && !orc.down && !orc.medical && !onBreak &&
+          orc.digCell == null && orc.floorBreakFloor == null &&
           room.type !== "dormitorio" && room.type !== "entrenamiento";
         const roamDir = post.x < 0.5 ? 1 : -1; // hacia el centro/mueble
         const cycle = canRoam ? ((t / 16000 + orc.id * 0.37) % 1 + 1) % 1 : 0;
@@ -2030,6 +2035,75 @@ export const Shelter = memo(function Shelter({
           );
         }
         ctx.globalAlpha = 1;
+      }
+      // Romper el piso a pico (v0.398): las 9 celdas de la losa
+      // se agrietan y sueltan polvo según el progreso, con barra
+      // y % sobre la primera; los orcos se dibujan picando en
+      // sus celdas (mina) repartidos por el piso.
+      if (g.floorBreak) {
+        const job = g.floorBreak;
+        const frac = Math.max(0, Math.min(1, job.progress / Math.max(1, job.total)));
+        for (let offset = 0; offset < FLOOR_CELLS; offset++) {
+          const cell = job.floor * FLOOR_CELLS + offset;
+          if (cell >= visibleCells || g.cells[cell]) continue;
+          const { x: cellX, y: cellY } = cellXY(cell);
+          if (!inView(cellY)) continue;
+          // Grietas que crecen con el progreso (deterministas).
+          const cracks = 1 + Math.floor(frac * 4);
+          ctx.strokeStyle = "rgba(5,4,24,0.85)";
+          ctx.lineWidth = 2;
+          for (let i = 0; i < cracks; i++) {
+            const gx = cellX + cellW * (0.16 + ((cell * 31 + i * 23) % 68) / 100);
+            const gy = cellY + cellH * (0.14 + ((cell * 17 + i * 29) % 30) / 100);
+            const len = cellH * (0.18 + frac * 0.42);
+            ctx.beginPath();
+            ctx.moveTo(gx, gy);
+            ctx.lineTo(gx + cellW * 0.05, gy + len * 0.4);
+            ctx.lineTo(gx - cellW * 0.04, gy + len * 0.75);
+            ctx.lineTo(gx + cellW * 0.03, gy + len);
+            ctx.stroke();
+            ctx.strokeStyle = "rgba(201,217,230,0.35)";
+            ctx.beginPath();
+            ctx.moveTo(gx + 2, gy);
+            ctx.lineTo(gx + cellW * 0.05 + 2, gy + len * 0.4);
+            ctx.stroke();
+            ctx.strokeStyle = "rgba(5,4,24,0.85)";
+          }
+          // Polvo de roca cayendo en cada celda de la losa.
+          for (let i = 0; i < 4; i++) {
+            const cyc = ((t * 0.0011 + i / 4 + cell * 0.13) % 1 + 1) % 1;
+            ctx.globalAlpha = 0.65 * (1 - cyc);
+            ctx.fillStyle = "#c8b8a8";
+            ctx.fillRect(
+              cellX + cellW * (0.18 + ((i * 37 + cell * 11) % 64) / 100),
+              cellY + cellH * (0.3 + cyc * 0.5), 3, 3,
+            );
+          }
+          ctx.globalAlpha = 1;
+          if (offset === 0) {
+            const bw = cellW * 0.72;
+            const bx = cellX + (cellW - bw) / 2;
+            const by = cellY + cellH * 0.16;
+            ctx.fillStyle = "rgba(0,0,0,0.78)";
+            ctx.fillRect(bx - 2, by - 2, bw + 4, 12);
+            ctx.fillStyle = "#14213d";
+            ctx.fillRect(bx, by, bw, 8);
+            ctx.fillStyle = "#f2b83b";
+            ctx.fillRect(bx, by, bw * frac, 8);
+            const pickBounce = Math.abs(Math.sin(t * 0.012 + cell)) * 4;
+            const pis = Math.min(34, cellW * 0.16);
+            ctx.drawImage(iconCanvas("pico"), cellX + cellW / 2 - pis / 2, by + 12 - pickBounce, pis, pis);
+            ctx.font = `${Math.max(8, Math.round(cellW * 0.05))}px "Press Start 2P", monospace`;
+            ctx.textAlign = "center";
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "#0b0820";
+            const label = `${drawLang === "es" ? "PISO" : "FLOOR"} ${job.floor + 1} ${Math.floor(frac * 100)}%`;
+            ctx.strokeText(label, cellX + cellW / 2, by + 24 + pis);
+            ctx.fillStyle = "#ffcd75";
+            ctx.fillText(label, cellX + cellW / 2, by + 24 + pis);
+            ctx.textAlign = "left";
+          }
+        }
       }
       // Viñeta de cueva profunda sobre los bordes (fuera en lite).
       if (!lite) {

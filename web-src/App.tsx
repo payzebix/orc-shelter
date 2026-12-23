@@ -2474,15 +2474,35 @@ export function App() {
             case "upgrade":
               return upgradeRoom(state, descriptor.cell, paidOnChain);
             case "floorBreak": {
-              // Ya pagado: rompe el piso con los orcos elegidos
-              // (o los mejores libres si ya no pueden).
-              const chosen = descriptor.orcIds.filter((id) =>
-                state.orcs.some((o) => o.id === id && !o.down &&
-                  !o.medical && o.digCell == null &&
-                  o.expeditionId == null));
-              const diggers = chosen.length > 0 ? chosen
-                : availableDiggers(state, now).slice(0, 2).map((o) => o.id);
-              return startFloorBreak(state, descriptor.floor, diggers, now, paidOnChain);
+              // Ya pagado (v0.398): rompe el piso con los orcos
+              // elegidos si siguen libres; si no, los mejores
+              // libres, y si nadie está libre se saca a los
+              // capaces de su puesto. Antes los elegidos podían
+              // estar ya asignados, la entrega fallaba tras el
+              // claim y el piso quedaba sin picar con el gasto
+              // cobrado («ya está pagado o en curso»).
+              const free = availableDiggers(state, now);
+              const freeIds = new Set(free.map((o) => o.id));
+              const chosenFree = descriptor.orcIds.filter((id) =>
+                freeIds.has(id));
+              if (chosenFree.length > 0)
+                return startFloorBreak(state, descriptor.floor,
+                  chosenFree, now, paidOnChain, { alreadyPaid: true });
+              if (free.length > 0)
+                return startFloorBreak(state, descriptor.floor,
+                  free.slice(0, 2).map((o) => o.id), now, paidOnChain,
+                  { alreadyPaid: true });
+              const capable = state.orcs
+                .filter((o) => !o.down && !o.medical &&
+                  o.digCell == null && o.floorBreakFloor == null &&
+                  o.expeditionId == null && !orcOnBreak(o) &&
+                  !orcSleeping(o) && !orcMothering(o))
+                .sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a))
+                .slice(0, 2)
+                .map((o) => o.id);
+              return startFloorBreak(state, descriptor.floor, capable,
+                now, paidOnChain,
+                { alreadyPaid: true, allowAssigned: true });
             }
             case "rerollCandidates":
               return rerollCandidates(state, now, paidOnChain);
@@ -2679,7 +2699,14 @@ export function App() {
     // Quemar de una vez (v0.186): registrar en el servidor las
     // quemas ya confirmadas cuyo registro falló al comprar.
     for (const hash of loadPendingBurnVerifies()) {
-      void verifyEconomyTx(hash)
+      // v0.398: verificar CONTRA su intención si la entrega
+      // pendiente la conoce; sin intentId la quema quedaba
+      // registrada huérfana y la recuperación la rechazaba
+      // por no coincidir con la intención pagada.
+      const pendingIntent = loadPendingBurnDeliveries()
+        .find((p) => p.txHash === hash);
+      void verifyEconomyTx(hash,
+        pendingIntent ? { intentId: pendingIntent.intentId } : undefined)
         .then((economy) => {
           clearPendingBurnVerify(hash);
           if (economy) setGoldEconomy(economy);
@@ -4152,14 +4179,33 @@ export function App() {
           {sheet.kind === "build" && (
             <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy}
               onFloorBreak={(floor, orcIds) => {
-                // Romper piso desde el 5 cuesta oro (v0.384):
-                // quema con intención como construir premium;
-                // sin oro (pisos 2-4) va directo.
-                void spendWithBurn(
-                  "upgrade", floorBreakGoldCost(floor),
-                  (s, paid) => startFloorBreak(s, floor, orcIds, Date.now(), paid),
-                  { sfx: "build", confirmTitle: lang === "en" ? `Break floor ${floor + 1}` : `Romper piso ${floor + 1}`, descriptor: { type: "floorBreak", floor, orcIds } },
-                );
+                // v0.398: si este piso ya tiene un gasto pagado
+                // sin entregar, se entrega ese (los orcos se
+                // ponen a picar) en vez de crear otra intención
+                // y responder «ya está pagado o en curso» sin
+                // que se vea ningún orco picando.
+                void (async () => {
+                  try {
+                    await recoverBurnIntents();
+                  } catch {
+                    // Sin recuperación se sigue con el gasto normal.
+                  }
+                  const g = gameRef.current;
+                  if (g && (g.floorBreak?.floor === floor ||
+                      isFloorBroken(g, floor))) {
+                    setSheet(null);
+                    return;
+                  }
+                  // Romper piso desde el 5 cuesta oro (v0.384):
+                  // quema con intención como construir premium;
+                  // sin oro (pisos 2-4) va directo.
+                  const ok = await spendWithBurn(
+                    "upgrade", floorBreakGoldCost(floor),
+                    (s, paid) => startFloorBreak(s, floor, orcIds, Date.now(), paid),
+                    { sfx: "build", confirmTitle: lang === "en" ? `Break floor ${floor + 1}` : `Romper piso ${floor + 1}`, descriptor: { type: "floorBreak", floor, orcIds } },
+                  );
+                  if (ok) setSheet(null);
+                })();
               }}
               onFloorBreakCancel={() => {
                 update((s) => cancelFloorBreak(s), { sfx: "demolish" });
@@ -10685,6 +10731,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "13:30",
+    title: { es: "v0.398 — Piso", en: "v0.398 — Floor" },
+    body: {
+      es: "Orcos picando el piso visibles.",
+      en: "Orcs picking the floor now visible.",
+    },
+  },
   {
     date: "2026-12-23", time: "13:20",
     title: { es: "v0.397 — Gastos", en: "v0.397 — Spending" },

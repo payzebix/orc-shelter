@@ -119,7 +119,12 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.397 (gastos): romper piso firmaba categoria 1 y
 # verifyEconomyTx esperaba 2; se cobraba sin entregar.
 # floorBreak espera categoria 1 y duplicado bloqueado.
-assert json.loads(version_json).get('version') == '0.397', f'version.json no es 0.397: {version_json}'
+# v0.398 (piso): orcos picando el piso visibles (lienzo sin
+# respaldo floorBreakFloor y amontonados en la 1a celda);
+# repartidos por las 9 celdas con grietas/polvo/barra y la
+# entrega ya pagada se completa al tocar romper (api/gold
+# enlaza la quema huerfana con su intencion). Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.398', f'version.json no es 0.398: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

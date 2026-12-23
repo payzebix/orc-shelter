@@ -903,7 +903,26 @@
 // cobro al reintentar); la recuperación entrega la ya
 // pagada al volver. Es normal: +0,001 => 0.397, anuncio
 // 24 h exacto «v0.397 — Gastos» / «Gasto de oro corregido.»
-export const GAME_VERSION = "0.397";
+// La ronda de los orcos picando el piso (2026-12-23, captura
+// del usuario «no se ven los orcos picando con el pico las 9
+// salas» con el aviso «ese gasto ya está pagado o en curso»):
+// causa doble — el lienzo saltaba a los picadores porque su
+// celda de roca no tiene sala construida (faltaba el respaldo
+// floorBreakFloor como mina, igual que excavar) y todos
+// picaban amontonados en la primera celda; y la entrega del
+// gasto ya pagado podía fallar tras el claim (elegidos ya
+// asignados) o quedar huérfana (quema registrada sin
+// intención), dejando el piso sin romper y bloqueando el
+// reintento por duplicado. Corregido: picadores visibles con
+// pico repartidos por las 9 celdas (0, 2, 4, 6) con grietas,
+// polvo, barra y %; tocar «romper» entrega primero lo ya
+// pagado; la recuperación usa orcos libres o saca a los
+// capaces de su puesto sin reexigir el oro cobrado; y
+// api/gold.js enlaza la quema huérfana con su intención si
+// categoría/ref/importe coinciden. Es normal: +0,001 =>
+// 0.398, anuncio 24 h exacto «v0.398 — Piso» / «Orcos
+// picando el piso visibles.»
+export const GAME_VERSION = "0.398";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

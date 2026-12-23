@@ -2472,6 +2472,17 @@ export function ensureState(s: GameState): GameState {
       }
     }
   }
+  // v0.398: los picadores de una rotura ya en curso se reparten
+  // por las 9 celdas de la losa (antes todos en la primera y,
+  // sin sala construida, ni se dibujaban en el lienzo).
+  if (s.floorBreak) {
+    s.floorBreak.orcIds.forEach((id, index) => {
+      const orc = s.orcs.find((o) => o.id === id);
+      if (!orc || orc.down) return;
+      orc.floorBreakFloor = s.floorBreak!.floor;
+      orc.room = floorBreakCellFor(s.floorBreak!.floor, index);
+    });
+  }
   s.pendingFloorRoom ??= null;
   s.counters.digsDone ??= 0;
   s.counters.expeditionsDone ??= 0;
@@ -7116,17 +7127,35 @@ export function floorBreakEtaMin(s: GameState): number {
   return power > 0 ? Math.max(0, job.total - job.progress) / power : Infinity;
 }
 
+/** Celdas de la losa donde pica cada orco (v0.398): repartidos
+ *  por las 9 salas del piso (0, 2, 4, 6) en vez de amontonados
+ *  en la primera celda; así se les ve picando todo el piso. */
+export const FLOOR_BREAK_CELL_OFFSETS = [0, 2, 4, 6];
+export function floorBreakCellFor(floor: number, index: number): number {
+  const offset = FLOOR_BREAK_CELL_OFFSETS[
+    Math.max(0, Math.min(FLOOR_BREAK_CELL_OFFSETS.length - 1, index))
+  ] ?? 0;
+  return floor * FLOOR_CELLS + offset;
+}
+
 export function startFloorBreak(
   s: GameState, floor: number, orcIds: number[], now: number,
   paidOnChain = 0,
+  opts: { alreadyPaid?: boolean; allowAssigned?: boolean } = {},
 ): ActionResult {
   if (floor <= 0 || floor >= FLOOR_COUNT) {
     return { ok: false, msg: "Ese piso no se puede romper." };
   }
   if (isFloorBroken(s, floor)) {
+    // Entrega ya pagada (v0.398): si el piso ya se rompió, la
+    // entrega está cumplida; no se cobra ni se bloquea otra vez.
+    if (opts.alreadyPaid)
+      return { ok: true, msg: `El piso ${floor + 1} ya estaba roto.` };
     return { ok: false, msg: `El piso ${floor + 1} ya está roto: excava salas en él.` };
   }
   if (s.floorBreak) {
+    if (opts.alreadyPaid && s.floorBreak.floor === floor)
+      return { ok: true, msg: `El piso ${floor + 1} ya se está rompiendo a pico.` };
     return { ok: false, msg: `Ya se está rompiendo el piso ${s.floorBreak.floor + 1}: termina ese primero.` };
   }
   if (!isFloorBroken(s, floor - 1)) {
@@ -7146,7 +7175,12 @@ export function startFloorBreak(
     return { ok: false, msg: `Máximo ${MAX_WORKERS} orcos rompiendo el piso.` };
   }
   for (const orc of diggers) {
-    const busy = orcBusyReason(s, orc, now, { requireUnassigned: true });
+    // Recuperación ya pagada (v0.398): si no queda nadie libre,
+    // se saca a los elegidos de su puesto; el oro ya se cobró
+    // y la losa no puede quedar sin picar por eso.
+    const busy = orcBusyReason(s, orc, now, {
+      requireUnassigned: !opts.allowAssigned,
+    });
     if (busy) return { ok: false, msg: `${orc.name} no puede picar ahora: ${busy}.` };
   }
   // Coste (v0.384): hierro creciente por piso y, desde el
@@ -7156,23 +7190,28 @@ export function startFloorBreak(
   if (s.resources.hierro < ironCost) {
     return { ok: false, msg: `Faltan ${ironCost - Math.floor(s.resources.hierro)} de hierro para romper el piso ${floor + 1} (cuesta ${ironCost} de hierro${goldCost > 0 ? ` y ${goldCost} de oro` : ""}).` };
   }
-  if (displayGold(s) < goldCost) {
+  // Ya pagado (v0.398): el oro salió del Banco al firmar; no se
+  // vuelve a exigir saldo para entregar lo cobrado.
+  if (!opts.alreadyPaid && displayGold(s) < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para romper el piso ${floor + 1} (cuesta ${ironCost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= ironCost;
   if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "floorBreak", undefined, now);
-  const cell = floor * FLOOR_CELLS;
   s.floorBreak = {
     floor, progress: 0, total: floorBreakTotalWork(floor),
     orcIds: diggers.map((o) => o.id), startedAt: now,
     ironCost, goldCost,
   };
-  for (const orc of diggers) {
+  diggers.forEach((orc, index) => {
+    const cell = floorBreakCellFor(floor, index);
     orc.arrivesAt = now + travelMs(orc.room, cell);
     orc.room = cell;
     orc.floorBreakFloor = floor;
     orc.returnRoom = null;
-  }
+    orc.onBreak = false;
+    orc.breakUntil = null;
+    orc.train = 0;
+  });
   const eta = Math.ceil(floorBreakEtaMin(s));
   logEvent(s, `Rompiendo el piso ${floor + 1} a pico con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (-${ironCost} hierro${goldCost > 0 ? ` y -${goldCost} oro` : ""}, ~${eta} min). Al romperlo se podrán excavar sus 9 salas.`);
   return { ok: true, msg: `Rompiendo el piso ${floor + 1}: ~${eta} min con ${diggers.length} orco${diggers.length > 1 ? "s" : ""}.` };

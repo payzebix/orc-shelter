@@ -7347,6 +7347,48 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const now = Date.now();
     return mutateDb((db) => {
       if (db.economyTxs[txHash]) {
+        // v0.398: quema registrada huérfana (verificación
+        // pendiente sin intentId tras un fallo, p. ej. romper
+        // piso antes de v0.397): si la tx trae el gasto exacto
+        // de ESTA intención (categoría + refId + importe +
+        // ventana), se enlaza y la intención pasa a quemada
+        // para entregar lo ya pagado. La economía ya se contó
+        // al registrarla: no se cuenta otra vez. Una quema
+        // registrada con OTRA intención sigue rechazándose.
+        if (intentId && !db.economyTxs[txHash].intentId) {
+          const orphanIntent = ownBurnIntent(db, userId, intentId);
+          if (orphanIntent && orphanIntent.status === "issued" &&
+              orphanIntent.expiresAt >= now &&
+              (!blockTs || (blockTs >= orphanIntent.createdAt - 1000 &&
+                blockTs <= orphanIntent.expiresAt)) &&
+              (orphanIntent.onChainAmount || 0) > 0.001) {
+            const expectedCategory =
+              orphanIntent.descriptor?.type === "buyItem" ? 0
+              : orphanIntent.descriptor?.type === "build" ||
+                  orphanIntent.descriptor?.type === "upgrade" ||
+                  orphanIntent.descriptor?.type === "floorBreak" ? 1 : 2;
+            const expectedRef = String(orphanIntent.id)
+              .replace(/-/g, "").toLowerCase().padStart(64, "0");
+            const matching = bankSpends.filter((spend) =>
+              spend.category === expectedCategory &&
+              spend.refId === expectedRef);
+            const burned = matching.reduce(
+              (sum, spend) => sum + spend.amount, 0);
+            if (matching.length === 1 &&
+                Math.abs(burned - orphanIntent.onChainAmount) <= 0.001) {
+              db.economyTxs[txHash].intentId = intentId;
+              orphanIntent.status = "burned";
+              orphanIntent.txHash = txHash;
+              orphanIntent.burnedAt = now;
+              return {
+                economy: publicEconomy(db.balances[userId]),
+                intent: publicBurnIntent(orphanIntent),
+                alreadyCredited: true,
+                ...clockFields(now),
+              };
+            }
+          }
+        }
         if (intentId && db.economyTxs[txHash].intentId !== intentId)
           throw new Error(
             "burn_intent_mismatch: esa quema ya se registró sin esta intención",
