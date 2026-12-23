@@ -946,7 +946,20 @@
 // justo (descuenta lo que haya). Es normal: +0,001
 // => 0.399, anuncio 24 h exacto «v0.399 — Piso» / «Piso
 // pagado se rompe sin volver a cobrar.»
-export const GAME_VERSION = "0.399";
+// La ronda del jefe sin tiempo (2026-12-23, capturas del
+// usuario: «ese jefe dejo 22 caído y la celda sigue bloqueada
+// y ya se le acabó el tiempo al jefe que pasa en ese caso?»,
+// jefe del piso 5 guardando la celda del Mercado): causa —
+// al vencer el plazo el jefe se retiraba 10 min y volvía en
+// bucle (v0.288), la sala pagada quedaba en cola y la celda
+// bloqueada para siempre, con más caídos en cada vuelta.
+// Corregido: si se le acaba el tiempo, el jefe se retira
+// para siempre y libera la celda (la sala pagada se construye
+// y el piso queda abierto, sin botín); las partidas ya
+// bloqueadas se liberan al cargar. Es normal: +0,001
+// => 0.400, anuncio 24 h exacto «v0.400 — Jefe» / «Jefe sin
+// tiempo libera la celda.»
+export const GAME_VERSION = "0.400";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

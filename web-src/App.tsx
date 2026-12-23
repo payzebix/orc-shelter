@@ -5707,8 +5707,8 @@ function BuildSheet({
     return (
       <p className="text-xl leading-6 text-[#ffcd75]" role="alert">
         {es
-          ? `El jefe del piso ${floorOfCell(cell) + 1} guarda esta celda. Derróbalo para construir ${roomName(lang, pending.type)}.`
-          : `The floor ${floorOfCell(cell) + 1} boss holds this cell. Defeat it to build ${roomName(lang, pending.type)}.`}
+          ? `El jefe del piso ${floorOfCell(cell) + 1} guarda esta celda. Derróbalo para construir ${roomName(lang, pending.type)}; si se le acaba el tiempo, se retira y libera la celda.`
+          : `The floor ${floorOfCell(cell) + 1} boss holds this cell. Defeat it to build ${roomName(lang, pending.type)}; if its time runs out, it leaves and frees the cell.`}
       </p>
     );
   }
@@ -10802,6 +10802,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "14:40",
+    title: { es: "v0.400 — Jefe", en: "v0.400 — Boss" },
+    body: {
+      es: "Jefe sin tiempo libera la celda.",
+      en: "A boss out of time frees the cell.",
+    },
+  },
   {
     date: "2026-12-23", time: "13:40",
     title: { es: "v0.399 — Piso", en: "v0.399 — Floor" },

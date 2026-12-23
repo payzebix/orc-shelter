@@ -1831,7 +1831,11 @@ export interface GameState {
   pendingFloorRoom?: { cell: number; type: RoomType; ironCost: number; goldCost: number } | null;
   /** Cola de salas pagadas esperando jefe de piso (v0.288): ninguna se pierde. */
   pendingFloorRooms?: { cell: number; type: RoomType; ironCost: number; goldCost: number }[];
-  /** Tras vencer el plazo el jefe se retira un rato: no bloquea incidentes para siempre. */
+  /** Legado (hasta v0.399): tras vencer el plazo el jefe se
+   *  retiraba 10 min y volvía, bloqueando la celda en bucle.
+   *  Desde v0.400, si se le acaba el tiempo libera la celda
+   *  para siempre; un valor >0 en una partida vieja marca que
+   *  ya se le acabó el tiempo y ensureState libera al cargar. */
   floorBossCooldownUntil?: number;
   patrolDay?: string;
   patrolLootToday?: number;
@@ -2830,6 +2834,19 @@ export function ensureState(s: GameState): GameState {
     const seen = new Set<number>();
     s.pendingFloorRooms = valid.filter((q) => !seen.has(q.cell) && seen.add(q.cell));
     s.pendingFloorRoom = s.pendingFloorRooms[0] ?? null;
+    // v0.400 (jefe sin tiempo): en partidas de v0.399 o antes,
+    // al jefe que se le acababa el tiempo se retiraba 10 min
+    // (floorBossCooldownUntil > 0) y volvía a por la celda en
+    // bucle, dejando caídos y la celda bloqueada para siempre
+    // (captura del usuario: jefe del piso 5, 22 caídos). Si ya
+    // se le acabó el tiempo una vez y no está peleando ahora,
+    // libera la celda al cargar: la sala pagada se construye
+    // y el piso queda abierto, sin botín.
+    if (s.pendingFloorRooms.length > 0 &&
+        (s.floorBossCooldownUntil ?? 0) > 0 &&
+        s.incident?.floorBoss == null) {
+      releaseFloorBossTimeout(s, floorOfCell(s.pendingFloorRooms[0]!.cell));
+    }
     s.prisoners = Math.max(0, Math.min(
       Math.floor(s.prisoners ?? 0),
       Math.max(2, 2 * roomLevelOf(s, "prision")),
@@ -5948,15 +5965,17 @@ export function tick(s: GameState, dt: number, now: number) {
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       returnGuardsToPost(s, now);
     } else if (s.incident && now >= inc.deadline) {
-      // El jefe de piso no se va: si vence el plazo sigue ahí
-      // con plazo nuevo hasta que lo derrotes (v0.242).
       if (inc.floorBoss != null) {
-        // v0.288: se retira y libera el hueco de incidentes; la
-        // sala pagada queda en cola y el jefe vuelve tras el respiro.
-        logEvent(s, `El jefe del piso ${inc.floorBoss + 1} se retira por ahora. La sala sigue pendiente: reagrupa a tus orcos y vuelve a por él.`);
+        // v0.400 (jefe sin tiempo): si se le acaba el tiempo,
+        // el jefe se retira PARA SIEMPRE y libera la celda: la
+        // sala ya pagada se construye y el piso queda abierto,
+        // sin botín ni contador de jefes derrotados. Antes
+        // (v0.288-v0.399) se retiraba 10 min y volvía en bucle:
+        // la celda quedaba bloqueada y cada vuelta dejaba más
+        // caídos (captura del usuario: 22 caídos en el piso 5).
+        releaseFloorBossTimeout(s, inc.floorBoss);
         s.incident = null;
         returnGuardsToPost(s, now);
-        s.floorBossCooldownUntil = now + 10 * 60_000;
         s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       } else {
       const stolenFood = Math.round(s.resources.comida * 0.15);
@@ -7032,6 +7051,38 @@ function completeDig(s: GameState, job: DigJob, now: number) {
   s.counters.built = (s.counters.built ?? 0) + 1;
   if (!s.counters.builtTypes.includes(job.type)) s.counters.builtTypes.push(job.type);
   logEvent(s, `Excavación terminada: ${ROOMS[job.type].name} construida en el piso ${floor + 1}. Los excavadores se quedan trabajando en ella.`);
+}
+
+/** Jefe de piso sin tiempo (v0.400): se retira para siempre y
+ *  libera la celda. La sala ya pagada que guardaba se construye
+ *  al instante y el piso queda abierto (floorsCleared), igual
+ *  que al derrotarlo pero SIN botín y sin contar como jefe
+ *  derrotado: el premio de vencerlo sigue siendo el botín. */
+function releaseFloorBossTimeout(s: GameState, floor: number) {
+  s.floorsCleared = [...new Set([...(s.floorsCleared ?? []), floor])];
+  const pending = (s.pendingFloorRooms ?? [])
+    .filter((q) => floorOfCell(q.cell) === floor);
+  const built: string[] = [];
+  for (const p of pending) {
+    if (s.cells[p.cell]) continue;
+    s.cells[p.cell] = {
+      type: p.type, level: 1, invested: p.ironCost,
+      hp: roomMaxHp(1),
+      ...(p.goldCost > 0 ? { investedGold: p.goldCost } : {}),
+    };
+    s.counters.built = (s.counters.built ?? 0) + 1;
+    if (!s.counters.builtTypes.includes(p.type)) {
+      s.counters.builtTypes.push(p.type);
+    }
+    built.push(ROOMS[p.type].name);
+  }
+  s.pendingFloorRooms = (s.pendingFloorRooms ?? [])
+    .filter((q) => floorOfCell(q.cell) !== floor);
+  s.pendingFloorRoom = s.pendingFloorRooms[0] ?? null;
+  s.floorBossCooldownUntil = 0;
+  logEvent(s, built.length
+    ? `Se acabó el tiempo del jefe del piso ${floor + 1}: se retira y libera la celda. ${built.join(", ")} construida y el piso queda abierto.`
+    : `Se acabó el tiempo del jefe del piso ${floor + 1}: se retira y libera la celda. El piso queda abierto.`);
 }
 
 /** Aparece el jefe guardián del piso pendiente (si no hay

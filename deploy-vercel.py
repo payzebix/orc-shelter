@@ -128,7 +128,12 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.398 era inalcanzable (chequeo previo de tx registrada
 # lanzaba mismatch); piso pagado se rompe sin volver a
 # cobrar. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.399', f'version.json no es 0.399: {version_json}'
+# v0.400 (jefe sin tiempo): al jefe de piso que se le acaba
+# el tiempo se retira para siempre y libera la celda (sala
+# pagada construida, piso abierto, sin botin); antes volvia
+# en bucle cada 10 min bloqueando la celda. Partidas ya
+# bloqueadas se liberan al cargar. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.400', f'version.json no es 0.400: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
