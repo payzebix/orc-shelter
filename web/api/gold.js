@@ -4908,7 +4908,12 @@ const SHOP_GOLD_RANGE = {
   guantes_titan: [42, 42], colmillo_dragon: [42, 42],
   hacha_montana: [95, 95], cetro_estrella: [95, 95],
   botas_vacio: [95, 95], manto_rey: [95, 95],
-  pocion_salud: [2, 2], pocion_mayor: [4, 4], festin_tribu: [5, 12],
+  pocion_salud: [2, 2], pocion_mayor: [4, 4],
+  // Festín (v0.450): 4 + 1 por cada 8 orcos; con 96 orcos
+  // son 16 y el rango viejo [5,12] lo rechazaba siempre en
+  // tribus grandes. El precio exacto se exige abajo con el
+  // descriptor.orcs; el rango solo acota sin ese dato.
+  festin_tribu: [5, 68],
   kit_reparacion: [10, 10], antena_imant: [15, 15],
   caja_comida: [3, 3], caja_agua: [3, 3], caja_energia: [3, 3],
   caja_minerales: [4, 4], banquete: [6, 6], barril_agua: [6, 6],
@@ -4986,6 +4991,13 @@ function burnDescriptorPriceRange(descriptor) {
     case "rerollMissions":
       return descriptor.period === "weekly" ? [5, 5] : [3, 3];
     case "buyItem": {
+      // Festín con tamaño de tribu: precio exacto (v0.450).
+      if (descriptor.itemId === "festin_tribu" &&
+          typeof descriptor.orcs === "number") {
+        const exact = (4 + Math.ceil(descriptor.orcs / 8)) *
+          descriptor.qty;
+        return [exact, exact];
+      }
       const range = Object.prototype.hasOwnProperty.call(
         SHOP_GOLD_RANGE, descriptor.itemId,
       ) ? SHOP_GOLD_RANGE[descriptor.itemId] : null;

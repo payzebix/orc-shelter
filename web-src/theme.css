@@ -208,7 +208,11 @@ button:focus-visible {
   to { transform: translateY(0); opacity: 1; }
 }
 .px-rise {
-  animation: px-rise 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* backwards, no both (v0.450): con both el transform final
+     quedaba retenido y el panel se volvía el bloque contenedor
+     de los fixed de dentro: la confirmación de compra salía
+     arriba del contenido desplazado, no en la pantalla. */
+  animation: px-rise 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @keyframes px-backdrop {

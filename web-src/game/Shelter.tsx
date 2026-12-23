@@ -280,13 +280,18 @@ export const Shelter = memo(function Shelter({
     );
   }
   const workersByCell = new Map<number, number>();
-  // Avisos v0.440: orcos que nunca entrenaron/estudiaron.
-  const untrainedCount = game.orcs.filter(
-    (o) => !o.down && (o.trainSessions ?? 0) === 0,
-  ).length;
-  const unstudiedCount = game.orcs.filter(
-    (o) => !o.down && (o.studySessions ?? 0) === 0,
-  ).length;
+  // Avisos v0.440/v0.450: orcos DE ESA SALA que nunca
+  // entrenaron/estudiaron (antes contaba toda la tribu y el
+  // aviso salía igual en cada sala de entrenamiento).
+  const untrainedByCell = new Map<number, number>();
+  const unstudiedByCell = new Map<number, number>();
+  for (const o of game.orcs) {
+    if (o.room === null || o.down) continue;
+    if ((o.trainSessions ?? 0) === 0)
+      untrainedByCell.set(o.room, (untrainedByCell.get(o.room) ?? 0) + 1);
+    if ((o.studySessions ?? 0) === 0)
+      unstudiedByCell.set(o.room, (unstudiedByCell.get(o.room) ?? 0) + 1);
+  }
   const postIndexByOrc = new Map<number, number>();
   {
     const countByCell = new Map<number, number>();
@@ -3057,10 +3062,10 @@ export const Shelter = memo(function Shelter({
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             badge={room?.type === "prision" && (game.prisoners ?? 0) > 0
               ? `${lang === "es" ? "PRISIONEROS" : "PRISONERS"} ${game.prisoners}`
-              : room?.type === "entrenamiento" && untrainedCount > 0
-                ? `${lang === "es" ? "SIN ENTRENAR" : "UNTRAINED"} ${untrainedCount}`
-                : room?.type === "biblioteca" && unstudiedCount > 0
-                  ? `${lang === "es" ? "SIN ESTUDIAR" : "UNSTUDIED"} ${unstudiedCount}`
+              : room?.type === "entrenamiento" && (untrainedByCell.get(cell) ?? 0) > 0
+                ? `${lang === "es" ? "SIN ENTRENAR" : "UNTRAINED"} ${untrainedByCell.get(cell)}`
+                : room?.type === "biblioteca" && (unstudiedByCell.get(cell) ?? 0) > 0
+                  ? `${lang === "es" ? "SIN ESTUDIAR" : "UNSTUDIED"} ${unstudiedByCell.get(cell)}`
                   : room?.type === "armeria" && armoryIdle(game)
               ? (lang === "es" ? "LIBRE" : "FREE")
               : room?.type === "laboratorio" && labIdleReason(game, cell)

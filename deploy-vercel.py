@@ -174,7 +174,15 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # tras comprar, distintivo HOSPITAL, precio actual releido
 # de cadena) y tope de 3 pacientes por hospital (de camino
 # y rescates asignados cuentan). Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.443', f'version.json no es 0.443: {version_json}'
+# v0.450 (Banco limpio, grande +0,01): confirmacion de compra
+# centrada en pantalla (portal + px-rise sin transform
+# retenido), festin comprable en tribus grandes (precio
+# exacto servidor 4+1/8 orcos), SIN ENTRENAR/SIN ESTUDIAR
+# solo orcos de esa sala, tarjeta GGOLD solo precio actual
+# + ultima actualizacion + boton wallet, paquetes sin
+# precio por oro y liquidar funcionando (refId unico,
+# trozos de 1.000, tope diario 2.000 con parcial). Sin SQL.
+assert json.loads(version_json).get('version') == '0.450', f'version.json no es 0.450: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

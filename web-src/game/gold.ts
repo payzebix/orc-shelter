@@ -1016,7 +1016,15 @@ export async function spendGoldOnBank(args: {
   if (amountWei <= 0n) throw new Error("bad_spend_amount");
   // refId = intención del servidor (uuid): sus 32 hex van en
   // el bytes32 del evento GoldSpent para recuperar la compra.
-  const refHex = args.refId.replace(/-/g, "");
+  // Nunca bytes32 cero (v0.450): el Banco revierte con refId
+  // vacío — era el fallo de «liquidar» — así que sin intención
+  // se genera un refId único al momento.
+  let refHex = args.refId.replace(/-/g, "");
+  if (!/^[0-9a-fA-F]{1,64}$/.test(refHex) || /^0+$/.test(refHex)) {
+    refHex = typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID().replace(/-/g, "")
+      : `${Date.now().toString(16)}${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
+  }
   return signEconomyTx(
     bank,
     bankSpendCalldata(

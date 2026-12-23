@@ -1064,7 +1064,23 @@
 // pestaña y cada 20 s (antes quedaba el 0,005 de al abrir).
 // Es normal: +0,001 => 0.443, anuncio 24 h exacto
 // «v0.443 — Banco» / «Etiquetas corregidas.»
-export const GAME_VERSION = "0.443";
+// v0.450 (capturas del usuario, 2026-12-23): la confirmación
+// de compra de la tienda salía arriba del panel desplazado
+// (portal al body + px-rise sin transform retenido, centrada
+// en pantalla); el festín de la tribu se puede comprar en
+// tribus grandes (el rango servidor [5,12] rechazaba su
+// precio 4+1/8 orcos: 96 orcos = 16, ahora precio exacto);
+// SIN ENTRENAR/SIN ESTUDIAR cuenta solo los orcos de esa
+// sala, no toda la tribu; la tarjeta GGOLD deja solo precio
+// actual, última actualización y botón de añadir a la
+// wallet; los paquetes ya no muestran el precio por oro;
+// liquidar funciona (antes firmaba spendGold sin refId —
+// bytes32 cero, revertía siempre— y de una vez contra el
+// tope 1.000/firma y 2.000/día: ahora trozos de 1.000 con
+// refId único, progreso parcial y explicación de para qué
+// sirve). Es GRANDE: +0,01 => 0.450, anuncio 24 h exacto
+// «v0.450 — Banco» / «Confirmaciones y Banco limpios.»
+export const GAME_VERSION = "0.450";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

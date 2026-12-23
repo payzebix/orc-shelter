@@ -1,4 +1,5 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 // Versión estática: el libro de partidas se guarda en
 // localStorage del navegador (una partida por wallet,
 // {v:2, saves:{address: partida}}; la partida de la cuenta
@@ -8749,11 +8750,32 @@ function BankActionsPanel({
   const onBurn = async (kind: "item" | "upgrade") => {
     const pending = kind === "item" ? pendingBurnItem : pendingBurnUpgrade;
     if (!walletAddress || burnBusy || pending <= 0) return;
+    // Liquidar (v0.450): antes nunca funcionaba — se firmaba
+    // spendGold sin refId (bytes32 cero, el Banco revierte) y
+    // de una sola vez (tope 1.000/firma y 2.000/día; el
+    // pendiente de mejoras pasaba de 2.700). Ahora: saldo
+    // releído fresco, trozos de máx. 1.000 con refId único
+    // por firma y progreso parcial si choca el tope diario.
+    setBurnBusy(kind);
+    setBurnMsg(null);
+    let bankBalance = chain?.bankBalance ?? 0;
+    try {
+      bankBalance = Math.max(
+        bankBalance, (await fetchBankBalance(walletAddress)) ?? 0,
+      );
+    } catch { /* se sigue con la lectura del panel */ }
     // Solo se liquida contra el saldo único del Banco.
-    const amount = Math.min(pending, chain?.bankBalance ?? 0);
+    const amount = Math.min(pending, bankBalance);
     if (amount <= 0.000001) {
+      setBurnBusy(null);
       setBurnMsg(t(lang, "econBurnNoGgold"));
       return;
+    }
+    const chunks: number[] = [];
+    for (let left = amount; left > 0.000001;) {
+      const chunk = Math.min(1000, Math.round(left * 100) / 100);
+      chunks.push(chunk);
+      left = Math.round((left - chunk) * 100) / 100;
     }
     // Ventana emergente centrada (v0.186) antes de firmar.
     const ok = await onRequestTxConfirm({
@@ -8765,7 +8787,11 @@ function BankActionsPanel({
           value: t(lang, "txBurnSignLine", {
             fn: "spendGold",
             n: fmtGold(amount),
-          }),
+          }) + (chunks.length > 1
+            ? (lang === "es"
+              ? ` · ${chunks.length} firmas (máx. 1.000 por firma)`
+              : ` · ${chunks.length} signatures (max 1,000 each)`)
+            : ""),
         },
         {
           label: t(lang, "txCost"),
@@ -8774,7 +8800,7 @@ function BankActionsPanel({
         },
         {
           label: t(lang, "txBalanceAfter"),
-          value: `${fmtGold((chain?.bankBalance ?? 0) - amount)} ${t(lang, "txGoldUnit")}`,
+          value: `${fmtGold(bankBalance - amount)} ${t(lang, "txGoldUnit")}`,
         },
         {
           label: t(lang, "txPendingAfter"),
@@ -8782,27 +8808,46 @@ function BankActionsPanel({
         },
       ],
     });
-    if (!ok) return;
-    setBurnBusy(kind);
-    setBurnMsg(null);
+    if (!ok) {
+      setBurnBusy(null);
+      return;
+    }
+    let settled = 0;
     try {
-      const hash = await burnGoldOnChain(kind, amount, walletAddress);
-      await waitForReceipt(hash);
-      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
-      // La cola local incluye la del servidor (v0.183): lo
-      // quemado sale entero de la cola local.
-      onBurned(kind, amount, serverEconomy);
-      setBurnMsg(t(lang, "econBurnDone", { n: fmtGold(amount) }));
-      void loadChain();
+      for (const chunk of chunks) {
+        const refId = typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now().toString(16)}${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
+        const hash = await burnGoldOnChain(kind, chunk, walletAddress, {
+          refId,
+        });
+        await waitForReceipt(hash);
+        const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+        settled = Math.round((settled + chunk) * 100) / 100;
+        // La cola local incluye la del servidor (v0.183): lo
+        // quemado sale entero de la cola local, trozo a trozo.
+        onBurned(kind, chunk, serverEconomy);
+      }
+      setBurnMsg(t(lang, "econBurnDone", { n: fmtGold(settled) }));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      setBurnMsg(
-        message.startsWith("signing_rejected")
-          ? t(lang, "buyGoldSigningRejected")
-          : clearErrorText(lang, e),
-      );
+      if (settled > 0.000001) {
+        // Parcial (tope diario 2.000 o rechazo en un trozo):
+        // lo ya liquidado queda hecho; el resto, mañana.
+        setBurnMsg(t(lang, "econBurnPartial", {
+          n: fmtGold(settled),
+          left: fmtGold(pending - settled),
+        }));
+      } else {
+        setBurnMsg(
+          message.startsWith("signing_rejected")
+            ? t(lang, "buyGoldSigningRejected")
+            : clearErrorText(lang, e),
+        );
+      }
     } finally {
       setBurnBusy(null);
+      void loadChain();
     }
   };
   // Vender desde el saldo único del Banco (v0.232): si pide
@@ -9708,12 +9753,10 @@ function BankHistory({
   );
 }
 
-/** Tarjeta del token nuevo Ghorzun Gold (GGOLD) con logo
- *  (v0.370): nombre, símbolo, precio base 0,005 USDC/oro con
- *  curva flotante y pools separados ETH/USDC. Sin BankV5
- *  activo se muestra como próximo, sin cobrar nada; activo,
- *  lee spot/pools de cadena y permite añadir GGOLD (con su
- *  logo) a la wallet. */
+/** Tarjeta del token Ghorzun Gold (GGOLD) con logo
+ *  (v0.370; limpia v0.450 por orden del usuario): solo
+ *  precio actual, última actualización y el botón de
+ *  añadirlo a la wallet. Sin texto de pools ni curva. */
 function GgoldTokenCard({ lang, walletAddress, refreshKey = "" }: {
   lang: Lang;
   walletAddress: string;
@@ -9725,13 +9768,16 @@ function GgoldTokenCard({ lang, walletAddress, refreshKey = "" }: {
   const cfg = GOLD_PURCHASE_CONFIG;
   const active = bankV5Active();
   const [chain, setChain] = useState<EconomyChainState | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [addMsg, setAddMsg] = useState("");
   useEffect(() => {
     if (!active) return;
     let alive = true;
     const load = () => {
       fetchEconomyChainState(walletAddress)
-        .then((state) => { if (alive) setChain(state); })
+        .then((state) => {
+          if (alive) { setChain(state); setUpdatedAt(new Date()); }
+        })
         .catch(() => { /* sin cifras inventadas */ });
     };
     load();
@@ -9767,22 +9813,20 @@ function GgoldTokenCard({ lang, walletAddress, refreshKey = "" }: {
             </span>
           )}
         </p>
-        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "ggoldTokenLine")}
-        </p>
         {active && chain?.spotUsdcPerGold != null && (
-          <p className="text-lg leading-5 text-[#a7f070]">
+          <p className="mt-1 text-lg leading-5 text-[#a7f070]">
             {t(lang, "ggoldSpotLine", {
               price: fmtUsdcAmount(chain.spotUsdcPerGold, lang),
             })}
           </p>
         )}
-        {active && chain?.liquidityEthPool != null &&
-          chain?.liquidityUsdcPool != null && (
+        {active && updatedAt && (
           <p className="text-lg leading-5 text-[#a8b8e8]">
-            {t(lang, "ggoldPoolsLine", {
-              eth: fmtEthAmount(chain.liquidityEthPool, lang),
-              usdc: fmtUsdcAmount(chain.liquidityUsdcPool, lang),
+            {t(lang, "ggoldUpdatedLine", {
+              time: updatedAt.toLocaleTimeString(
+                lang === "es" ? "es-ES" : "en-US",
+                { hour: "2-digit", minute: "2-digit", second: "2-digit" },
+              ),
             })}
           </p>
         )}
@@ -10162,15 +10206,6 @@ function GoldShopSheet({
     else setPhase("idle");
   };
 
-  // ETH por oro con 4 decimales: con descuento sale 0,0045
-  // (110) y 0,0042 (240), no el 0,005 base redondeado.
-  const perGold = (pkg: GoldPackage) => {
-    const text = (pkg.eth / pkg.gold).toFixed(4).replace(/\.?0+$/, "");
-    return lang === "es" ? text.replace(".", ",") : text;
-  };
-  const perGoldUsdc = (pkg: GoldPackage) =>
-    fmtUsdcAmount((pkg.usdc ?? 0) / pkg.gold, lang);
-
   return (
     <section
       className="px-frame mb-4 bg-[#241a52] px-3 py-3"
@@ -10403,17 +10438,13 @@ function GoldShopSheet({
                   ? `${fmtUsdcAmount(pkg.usdc ?? 0, lang)} USDC`
                   : `${fmtEthAmount(pkg.eth, lang)} ETH`}
               </span>
-              <span className="text-base leading-4 text-[#cdbcf5]">
-                {`${pkg.bonusPct > 0
-                  ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
-                  : ""}${payCurrency === "usdc"
-                    ? t(lang, "buyGoldPerGoldUsdc", {
-                        price: perGoldUsdc(pkg),
-                      })
-                    : t(lang, "buyGoldPerGold", {
-                        price: perGold(pkg),
-                      })}`}
-              </span>
+              {/* Sin precio por oro (v0.450, orden del
+                  usuario): solo el bonus del paquete. */}
+              {pkg.bonusPct > 0 && (
+                <span className="text-base leading-4 text-[#cdbcf5]">
+                  {t(lang, "buyGoldBonus", { n: pkg.bonusPct })}
+                </span>
+              )}
             </button>
           </li>
           );
@@ -10611,7 +10642,10 @@ function TiendaSheet({
           </button>
         ))}
       </div>
-      {confirmItem && (
+      {/* Portal al body (v0.450): dentro del panel desplazado
+          la confirmación salía arriba del contenido, no donde
+          está la pantalla; centrada en el viewport siempre. */}
+      {confirmItem && createPortal((
         <div
           className="fixed inset-0 z-[80] flex items-center justify-center bg-[#0b0820]/75 px-3 py-3"
           role="alertdialog"
@@ -10746,7 +10780,7 @@ function TiendaSheet({
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
       {items.length === 0 ? (
         <p className="py-6 text-center text-xl text-[#cdbcf5]">{t(lang, "shopNoResults")}</p>
       ) : (
@@ -11096,6 +11130,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "17:31",
+    title: { es: "v0.450 — Banco", en: "v0.450 — Bank" },
+    body: {
+      es: "Confirmaciones y Banco limpios.",
+      en: "Clean confirmations and Bank.",
+    },
+  },
   {
     date: "2026-12-23", time: "16:46",
     title: { es: "v0.443 — Banco", en: "v0.443 — Bank" },
