@@ -664,7 +664,23 @@
 // Es normal: +0,001 => 0.315, anuncio 24 h exacto
 // «v0.315 — Ataques offline» / «Los enemigos también atacan
 // mientras no estás.»
-export const GAME_VERSION = "0.315";
+// La ronda de la aceleración rechazada (2026-12-22, capturas
+// del usuario: 15,46 de oro, acelerar cuesta 10 y salía «no
+// tienes oro suficiente en el Banco»; además «fuera del
+// Banco: -0,01»): las intenciones de gasto ya quemadas
+// reservaban otra vez su importe (ya debitado del Banco) y
+// las emitidas sin firmar reservaban 7 días, así que el
+// saldo disponible del servidor quedaba por debajo del
+// precio con saldo de sobra. Ahora solo reserva lo emitido
+// hace menos de 30 min sin firmar, una aceleración
+// abandonada ya no bloquea su celda, sin lectura fresca del
+// servidor se respeta la lectura del cliente (la entrega
+// sigue exigiendo la quema verificada) y ningún saldo se
+// muestra negativo.
+// Es normal: +0,001 => 0.316, anuncio 24 h exacto
+// «v0.316 — Aceleración» / «Acelerar excavación funciona con
+// tu saldo.»
+export const GAME_VERSION = "0.316";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

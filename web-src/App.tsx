@@ -497,9 +497,11 @@ type Sheet =
 
 const fmt = (n: number, lang: Lang = "en") =>
   Math.floor(n).toLocaleString(lang === "es" ? "es-ES" : "en-US");
-/** Oro con hasta 2 decimales (saldos GGOLD/pendientes). */
+/** Oro con hasta 2 decimales (saldos GGOLD/pendientes).
+ *  v0.316: nunca un saldo negativo visible (un pendiente de
+ *  0,01 por liquidar salía como «fuera del Banco: -0,01»). */
 const fmtGoldAmount = (n: number, lang: Lang = "en") =>
-  (Math.round(n * 100) / 100).toLocaleString(
+  (Math.round(Math.max(0, n) * 100) / 100).toLocaleString(
     lang === "es" ? "es-ES" : "en-US",
     { maximumFractionDigits: 2 },
   );
@@ -7803,7 +7805,7 @@ function BankActionsPanel({
     game.goldPendingBurnUpgrade ?? 0, economy?.pendingBurnUpgrade ?? 0,
   );
   const fmtGold = (n: number) =>
-    (Math.round(n * 100) / 100).toLocaleString(
+    (Math.round(Math.max(0, n) * 100) / 100).toLocaleString(
       lang === "es" ? "es-ES" : "en-US",
       { maximumFractionDigits: 2 },
     );
@@ -8373,7 +8375,7 @@ function BankHistory({
     return () => { alive = false; };
   }, [walletAddress]);
   const fmtGold = (n: number) =>
-    (Math.round(n * 100) / 100).toLocaleString(
+    (Math.round(Math.max(0, n) * 100) / 100).toLocaleString(
       lang === "es" ? "es-ES" : "en-US",
       { maximumFractionDigits: 2 },
     );
@@ -8928,8 +8930,11 @@ function GoldShopSheet({
             })}
           </span>
         </p>
+        {/* v0.316: el desglose solo sale si hay oro positivo
+            fuera del Banco que explicar; un pendiente por
+            liquidar no se muestra como saldo negativo. */}
         {bankBalance !== null &&
-          Math.abs(bankBalance - displayGold(game)) > 0.005 && (
+          displayGold(game) - bankBalance > 0.005 && (
           <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
             {t(lang, "bankGoldBreakdown", {
               bank: fmtGoldAmount(bankBalance, lang),
@@ -9767,6 +9772,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-22", time: "20:42",
+    title: { es: "v0.316 — Aceleración", en: "v0.316 — Speed-up" },
+    body: {
+      es: "Acelerar excavación funciona con tu saldo.",
+      en: "Speeding up digging works with your balance.",
+    },
+  },
   {
     date: "2026-12-22", time: "19:23",
     title: { es: "v0.315 — Ataques offline", en: "v0.315 — Offline attacks" },

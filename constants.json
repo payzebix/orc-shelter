@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.315",
+  "version": "0.316",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -4031,5 +4031,14 @@
     "caja_bienvenida": "muestra la imagen del item ganado con su rareza y descripcion, no solo el nombre",
     "vender_oro": "oro GANADO exige nivel 15 de jugador; el oro COMPRADO (bankPurchasedGold - soldOnChain, capado por el saldo del Banco) se vende a cualquier nivel, con aviso claro en el Banco",
     "guardado": "un solo aviso compacto (sin toast duplicado); keepalive solo al ocultar/cerrar con cuerpo <60 KB (el navegador lo rechaza >~64 KB y una cueva grande fallaba en bucle); un solo envio en vuelo; conflicto CAS con progreso igual o mayor reintenta con la version del servidor sin retroceder ni dejar el aviso pegado"
+  },
+  "actualizacion_0_316": {
+    "version": "0.316",
+    "anuncio_24h": {
+      "titulo": "v0.316 — Aceleración",
+      "cuerpo": "Acelerar excavación funciona con tu saldo."
+    },
+    "acelerar": "con 15,47 en el Banco acelerar por 10 salia sin oro suficiente: las intenciones ya quemadas reservaban otra vez su importe ya debitado y las emitidas sin firmar reservaban 7 dias; ahora solo reserva lo emitido hace menos de 30 min sin firmar, una aceleracion abandonada no bloquea su celda y sin lectura fresca del servidor se respeta la del cliente (la entrega sigue exigiendo la quema verificada en cadena)",
+    "saldos": "ningun saldo negativo visible: el desglose del Banco solo sale con oro positivo fuera y los importes de oro se muestran desde 0"
   }
 }

@@ -4113,6 +4113,22 @@ function userPurchases(db, userId) {
 // ------------------------------------------------------------------
 
 const BURN_INTENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// v0.316: una intención "issued" sin firmar solo reserva
+// saldo del Banco (y bloquea duplicados/límite) durante
+// 30 min: confirmar y firmar lleva minutos, y la cadena ya
+// exige saldo al firmar spendGold. Antes reservaba 7 días:
+// intenciones abandonadas en la ventana de confirmación
+// (o ya quemadas, cuyo importe ya salió del Banco) hacían
+// que acelerar por 10 saliera «sin oro suficiente» con
+// 15,47 en el Banco. La intención sigue viva para
+// recuperación; solo deja de reservar/bloquear.
+const BURN_INTENT_RESERVE_MS = 30 * 60 * 1000;
+function burnIntentReserving(intent, nowMs) {
+  return intent && (intent.status === "burned" ||
+    intent.status === "no_burn_required" ||
+    (intent.status === "issued" &&
+      nowMs - (intent.createdAt || 0) <= BURN_INTENT_RESERVE_MS));
+}
 const BURN_KINDS = new Set(["burnItem", "burnUpgrade"]);
 /** Kind que corresponde a un descriptor (v0.301): construir/
  *  mejorar quema como burnUpgrade (categoría 1 en cadena);
@@ -4355,12 +4371,17 @@ function reservedStartCredit(db, userId, excludeId = null, startCredit = 0) {
     total + legacyRemainder,
   ));
 }
-function reservedBurnOnChain(db, userId, excludeId = null) {
+function reservedBurnOnChain(db, userId, excludeId = null, nowMs = Date.now()) {
   let total = 0;
   for (const intent of Object.values(db.burnIntents || {})) {
     if (!intent || intent.userId !== userId || intent.id === excludeId)
       continue;
-    if (intent.status === "issued" || intent.status === "burned")
+    // v0.316: solo reserva lo emitido hace poco y aún sin
+    // firmar. Lo "burned" ya se debitó del Banco al firmar
+    // spendGold: reservarlo otra vez descontaba dos veces
+    // el mismo oro y rechazaba gastos con saldo de sobra.
+    if (intent.status === "issued" &&
+        nowMs - (intent.createdAt || 0) <= BURN_INTENT_RESERVE_MS)
       total += Math.max(0, intent.onChainAmount || 0);
   }
   return round2(total);
@@ -4864,16 +4885,16 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // Acelerar (v0.256): si ya hay una intención activa para esa
   // celda (pagada sin entregar), no se crea otra: cobrar dos
   // veces la misma aceleración queda bloqueado en servidor.
+  // v0.316: una "issued" vieja sin firmar (abandonada en la
+  // confirmación) ya no bloquea la celda 7 días; sigue viva
+  // para recuperación y si se pagó, su entrega es inocua
+  // (la sala ya construida se da por entregada sin cobrar).
   if (descriptor.type === "accelerateDig" && mine.some((i) =>
       i.descriptor && i.descriptor.type === "accelerateDig" &&
       i.descriptor.cell === descriptor.cell &&
-      (i.status === "issued" || i.status === "no_burn_required" ||
-        i.status === "burned")))
+      burnIntentReserving(i, nowMs)))
     throw new Error("burn_intent_duplicate: ya hay una aceleración pagada o en curso para esa celda");
-  const active = mine.filter(
-    (i) => i.status === "issued" || i.status === "no_burn_required" ||
-      i.status === "burned",
-  );
+  const active = mine.filter((i) => burnIntentReserving(i, nowMs));
   if (active.length >= BURN_INTENT_MAX_ACTIVE_PER_WALLET ||
       mine.length >= 100)
     throw new Error("burn_intent_limit");
@@ -4905,14 +4926,19 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const knownBank = freshBank !== null
     ? freshBank
     : (typeof eco.lastBankBalance === "number" ? eco.lastBankBalance : 0);
-  const reservedOnChain = reservedBurnOnChain(db, userId);
+  const reservedOnChain = reservedBurnOnChain(db, userId, null, nowMs);
   const bankAvailable = Math.max(0, knownBank - reservedOnChain);
-  // Sin lectura ni saldo conocido se respeta lo pedido: la
-  // entrega exige la quema verificada en cadena, así que una
-  // intención que el Banco no pueda pagar nunca entrega.
-  const onChainAmount = knownBank > 0 || freshBank !== null
+  // Sin lectura fresca del servidor (RPC caído) se respeta
+  // lo pedido por el cliente, que acaba de leer su Banco:
+  // la entrega exige la quema verificada en cadena, así que
+  // una intención que el Banco no pueda pagar nunca entrega
+  // (v0.316: antes un lastBankBalance viejo y bajo rechazaba
+  // el gasto aunque el Banco tuviera saldo de sobra). Con
+  // lectura fresca manda ella, para no romper el pago
+  // partido Banco + cobertura off-chain.
+  const onChainAmount = freshBank !== null
     ? round2(Math.min(amount, bankAvailable))
-    : requestedOnChain;
+    : round2(Math.min(amount, Math.max(bankAvailable, requestedOnChain)));
   const remainder = round2(amount - onChainAmount);
   if (descriptor.type === "trade" && remainder > 0.001)
     throw new Error(
@@ -4927,7 +4953,7 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // cubren el gasto, el saldo del libro se reconcilia hasta
   // el importe, respaldado por ese oro real.
   if ((ledger.balance || 0) + 0.001 < amount) {
-    if (bankAvailable + available + 0.001 < amount)
+    if (onChainAmount + available + 0.001 < amount)
       throw new Error(
         "insufficient_gold: no tienes oro suficiente en el Banco para este gasto",
       );
