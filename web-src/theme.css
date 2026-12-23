@@ -375,8 +375,26 @@ button:focus-visible {
   cursor: default;
 }
 
+/* Ítem flotando (v0.430): sube y baja en pasos pixel con un
+   leve balanceo y el brillo de su rareza (--item-glow) latiendo
+   detrás. En tienda, mochila, equipo y caja de bienvenida. */
+@keyframes item-bob {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-3px) rotate(2deg); }
+}
+@keyframes item-glow-pulse {
+  0%, 100% { filter: drop-shadow(0 0 2px var(--item-glow, transparent)); }
+  50% { filter: drop-shadow(0 0 7px var(--item-glow, transparent)); }
+}
+.item-anim {
+  animation:
+    item-bob 1.6s steps(4) infinite,
+    item-glow-pulse 1.6s ease-in-out infinite;
+  will-change: transform, filter;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .px-blink, .px-shake, .px-rise, .px-backdrop, .px-float-up, .px-rotate-phone, .px-dig, .px-pick-pulse, .px-chip-pop {
+  .px-blink, .px-shake, .px-rise, .px-backdrop, .px-float-up, .px-rotate-phone, .px-dig, .px-pick-pulse, .px-chip-pop, .item-anim {
     animation: none;
   }
   .px-btn {

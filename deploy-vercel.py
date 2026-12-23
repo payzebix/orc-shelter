@@ -143,7 +143,11 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # collect-burst/torch de patch-gg/pixelfx (MIT) en el cliente;
 # estallidos construir/mejorar/demoler, antorchas en salas
 # calientes, curacion periodica y golpe en combate. Sin SQL.
-assert json.loads(version_json).get('version') == '0.420', f'version.json no es 0.420: {version_json}'
+# v0.430 (combate, grande +0,01): animaciones de ataque de
+# orcos e items (anticipacion/tajo/recuperacion anclados al
+# impacto real, item en mano con estela por rareza, retroceso
+# del enemigo, items flotando en paneles). Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.430', f'version.json no es 0.430: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

@@ -995,7 +995,23 @@
 // (paquete y guía en el repo, sin publicar: falta cuenta).
 // Es GRANDE: +0,01 => 0.420, anuncio 24 h exacto
 // «v0.420 — Efectos» / «Efectos pixel mejorados.»
-export const GAME_VERSION = "0.420";
+// v0.430 (orden «mejora la animación de ataques de los orcos
+// y de los ítems»): el ciclo de golpe se ancla al impacto real
+// (combatFx/enemyFx) con anticipación (echarse atrás y
+// agacharse), tajo rápido, recuperación, guardia botando,
+// squash/lean del cuerpo, retroceso al ser golpeado y polvo en
+// los pies; el enemigo carga su golpe igual y retrocede con
+// cada impacto; el número de daño salta (pop). El ítem
+// equipado se ve en la mano todo el combate con animación
+// propia (hacha con estela, escudo que embiste, guantes a doble
+// puño, cetro/amuleto con proyectil en espiral, botas con
+// fantasmas, tambor con onda y notas, collar que brilla al
+// rugir, colmillo a zarpazos), estela teñida por la rareza y
+// chispas desde épico. Ítems de tienda/mochila/equipo flotan
+// con el brillo de su rareza. Sin cambios de daño ni cadencia.
+// Es GRANDE: +0,01 => 0.430, anuncio 24 h exacto
+// «v0.430 — Combate» / «Animaciones de ataque mejoradas.»
+export const GAME_VERSION = "0.430";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

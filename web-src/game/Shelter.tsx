@@ -11,13 +11,13 @@
 
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-ROOMS, FLOOR_CELLS, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
-type GameState, type Orc, type RoomBlock, type RoomType,
+ROOMS, FLOOR_CELLS, SHOP, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
+type GameState, type Orc, type RoomBlock, type RoomType, type ShopItem,
 } from "./engine";
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { CHAT_DIALOGUES, CHAT_PHRASES, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
+import { CHAT_DIALOGUES, CHAT_PHRASES, RARITY_COLORS, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
 import { createPixelfx, type PixelfxEffect } from "./fxPixelfx";
 
@@ -91,6 +91,38 @@ const ORC_FRAME_MS: Record<string, number> = {
   laboratorio: 380, tesoreria: 460, guarderia: 440, templo: 600,
   prision: 480, cerveceria: 320, fundicion: 300,
 };
+
+// v0.430 (combate): ítem equipado que manda la animación de
+// ataque. Antes solo se veían el hacha y las botas al golpear;
+// el cetro, el amuleto, el collar, el tambor, el escudo, los
+// guantes y el colmillo no aparecían nunca en la sala.
+const ITEM_BY_ID = new Map<string, ShopItem>(SHOP.map((i) => [i.id, i]));
+const RARITY_RANK: Record<string, number> = {
+  comun: 0, poco_comun: 1, raro: 2, epico: 3, legendario: 4, mitico: 5,
+};
+/** Ítem que se ve en la mano al atacar: el del arma que manda
+ *  (FUE/INT/AGI/CAR) o, si no lleva ninguno, el de SUE/EFI. */
+function attackItem(orc: Orc): ShopItem | null {
+  const id = orc.equip.FUE ?? orc.equip.INT ?? orc.equip.AGI ??
+    orc.equip.CAR ?? orc.equip.SUE ?? orc.equip.EFI;
+  return id ? ITEM_BY_ID.get(id) ?? null : null;
+}
+/** Suavizado 0..1 con extremos blandos (anticipación/recuperación). */
+const smooth01 = (v: number) => {
+  const k = Math.max(0, Math.min(1, v));
+  return k * k * (3 - 2 * k);
+};
+/** Fase del ciclo de golpe anclada al último impacto real
+ *  (combatFx/enemyFx): p=0 justo al impactar y p→1 en el
+ *  siguiente golpe, así la anticipación y el tajo caen sobre
+ *  el número de daño y no en un ciclo decorativo desfasado.
+ *  Sin impacto reciente, ciclo libre desfasado por id. */
+function strikePhase(now: number, lastHitAt: number | null, cycleMs: number, seed: number): number {
+  if (lastHitAt != null && now - lastHitAt < cycleMs * 2.2) {
+    return (((now - lastHitAt) % cycleMs) + cycleMs) % cycleMs / cycleMs;
+  }
+  return (((now + seed * 170) % cycleMs) + cycleMs) % cycleMs / cycleMs;
+}
 
 function colsForWidth(w: number): number {
   return w >= 900 ? 7 : 3;
@@ -543,6 +575,7 @@ export const Shelter = memo(function Shelter({
       };
       const chatByOrc = fxByOrc(g.chatFx);
       const enemyFxByOrc = fxByOrc(g.enemyFx);
+      const combatFxByOrc = fxByOrc(g.combatFx);
       const trainFxByOrc = fxByOrc(g.trainFx);
 
       // --- Ambiente por sala: solo filas visibles.
@@ -1001,25 +1034,25 @@ export const Shelter = memo(function Shelter({
         tool: RoomType | null,
         variant: number, pose: "work" | "walk" | "rest",
         cx: number, feetY: number, flip: boolean, scale = 1,
+        // v0.430: squash (agacharse/estirarse) e inclinación del
+        // cuerpo para anticipación, golpe y retroceso en combate.
+        squash = 0, lean = 0,
       ) => {
         const orcW = cellW * 0.205 * scale;
         const orcH = (orcW * 56) / 48;
-        // Sombra de contacto.
+        // Sombra de contacto (se ensancha al agacharse).
         ctx.globalAlpha = 0.42;
         ctx.fillStyle = "#000000";
         ctx.beginPath();
-        ctx.ellipse(cx, feetY + 2, orcW * 0.34, orcH * 0.055, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, feetY + 2, orcW * (0.34 + Math.max(0, squash) * 0.10), orcH * 0.055, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = 1;
         const img = orcSpriteCanvas(skin, hair, shirt, frame, tool, variant, pose);
         ctx.save();
-        if (flip) {
-          ctx.translate(cx, 0);
-          ctx.scale(-1, 1);
-          ctx.drawImage(img, -orcW / 2, feetY - orcH, orcW, orcH);
-        } else {
-          ctx.drawImage(img, cx - orcW / 2, feetY - orcH, orcW, orcH);
-        }
+        ctx.translate(cx, feetY);
+        if (lean) ctx.rotate(lean);
+        ctx.scale((flip ? -1 : 1) * (1 + squash * 0.45), 1 - squash);
+        ctx.drawImage(img, -orcW / 2, -orcH, orcW, orcH);
         ctx.restore();
         return orcH;
       };
@@ -1162,12 +1195,48 @@ export const Shelter = memo(function Shelter({
             : room.type === "entrenamiento"
               ? (Math.floor(t / 300) + orc.id * 4) % 8
               : Math.floor(t / (ORC_FRAME_MS[room.type] ?? 300) + orc.id) % 4;
-        const jitter = incidentHere ? Math.sin(t * 0.06 + orc.id) * 2.5 : 0;
-        // Combate: ciclo de golpe de 0,9 s por orco; embiste hacia el
-        // enemigo y ataca según el equipo equipado.
-        const hitPhase = incidentHere ? ((t + orc.id * 170) % 900) / 900 : 0;
+        // v0.430 (combate): ciclo de golpe de 0,9 s anclado al
+        // último impacto real del orco (combatFx), con fases de
+        // animación de verdad: recuperación tras el golpe
+        // (p<0,28), guardia botando (0,28-0,62), anticipación
+        // echándose atrás y agachándose (0,62-0,88) y tajo
+        // rápido hacia el enemigo (0,88-1). Antes era un seno
+        // continuo desfasado del daño: el orco «golpeaba» sin
+        // que pasara nada y el número salía en otro momento.
+        const nowMs = Date.now();
+        const lastHitAt = incidentHere
+          ? Math.max(0, ...(combatFxByOrc?.get(orc.id) ?? []).map((fx) => fx.at)) || null
+          : null;
+        const hitPhase = incidentHere
+          ? strikePhase(nowMs, lastHitAt, 900, orc.id)
+          : 0;
+        const windup = incidentHere ? smooth01((hitPhase - 0.62) / 0.26) : 0;
+        const strikeK = incidentHere ? smooth01((hitPhase - 0.88) / 0.12) : 0;
+        const recover = incidentHere && hitPhase < 0.28
+          ? 1 - smooth01(hitPhase / 0.28)
+          : 0;
+        const guardBob = incidentHere && hitPhase >= 0.28 && hitPhase < 0.62
+          ? Math.abs(Math.sin((hitPhase - 0.28) / 0.34 * Math.PI * 2)) * cellH * 0.012
+          : 0;
+        // Desplazamiento del cuerpo: atrás al cargar, embestida
+        // al golpear y vuelta suave en la recuperación.
         const lunge = incidentHere
-          ? Math.max(0, Math.sin(hitPhase * Math.PI * 2 - 0.6)) * cellW * 0.045
+          ? (strikeK * 0.055 + recover * 0.055 - windup * (1 - strikeK) * 0.028) * cellW
+          : 0;
+        const squash = reducedMotion || !incidentHere
+          ? 0
+          : windup * (1 - strikeK) * 0.10 - strikeK * 0.06 - recover * 0.03;
+        const lean = reducedMotion || !incidentHere
+          ? 0
+          : -windup * (1 - strikeK) * 0.10 + (strikeK + recover) * 0.12;
+        // Retroceso al recibir el golpe del enemigo (enemyFx):
+        // empujón hacia atrás que decae en ~0,3 s.
+        const lastHurtAt = Math.max(
+          0, ...(enemyFxByOrc?.get(orc.id) ?? []).map((fx) => fx.at),
+        );
+        const hurtAge = lastHurtAt ? nowMs - lastHurtAt : Infinity;
+        const flinch = !reducedMotion && hurtAge < 320
+          ? (1 - hurtAge / 320) ** 2
           : 0;
         // Caído en el piso o paciente en camilla: sprite tumbado
         // de lado, sin pose de trabajo ni de dormir. El caído
@@ -1229,121 +1298,327 @@ export const Shelter = memo(function Shelter({
           orcH = drawOrcAt(
             orc.skin, orc.hair, ROOMS[room.type].frame, frame, room.type,
             orc.id, onBreak && !incidentHere ? "rest" : walkingInRoom ? "walk" : "work",
-            cx + jitter + (flip ? -lunge : lunge), feetY,
+            cx + (flip && !incidentHere ? -lunge : lunge) - flinch * cellW * 0.035,
+            feetY - guardBob,
             incidentHere ? false : flip, depthScale,
+            squash + flinch * 0.08, lean - flinch * 0.14,
           );
         }
         if (incidentHere && g.incident) {
+          // v0.430: el ítem equipado se ve en la mano durante
+          // todo el combate (guardia, carga y golpe), cada uno
+          // con su animación: tajo de hacha con estela, embestida
+          // de escudo, doble puño con guantes, proyectil de
+          // cetro/amuleto, patada con botas, onda de tambor,
+          // rugido con collar y zarpazo de colmillo. La rareza
+          // tiñe la estela y, de épico en adelante, deja chispas.
           const kind = weaponKind(orc);
+          const item = attackItem(orc);
+          const icon = item?.icon ?? null;
+          const rank = item?.rarity ? RARITY_RANK[item.rarity] ?? 0 : 0;
+          const trail = item?.rarity ? RARITY_COLORS[item.rarity] : "#fff3b0";
           const ex = cellX + cellW * 0.80;
           const ey = cellY + cellH * 0.62;
-          const hx = cx + lunge + cellW * 0.10;
-          const hy = feetY - orcH * 0.62;
-          const strike = hitPhase > 0.42 && hitPhase < 0.82;
-          const k = Math.min(1, Math.max(0, (hitPhase - 0.42) / 0.4));
-          ctx.save();
-          if (kind === "hacha") {
-            // Tajo: arco de acero que barre hacia el enemigo.
-            if (strike) {
-              ctx.strokeStyle = "#fff3b0";
-              ctx.lineWidth = Math.max(3, cellW * 0.022);
-              ctx.globalAlpha = 0.95 * (1 - k * 0.5);
-              ctx.beginPath();
-              ctx.arc(hx, hy, cellW * 0.17, -2.2 + k * 2.4, -1.5 + k * 2.4);
-              ctx.stroke();
-              const ax = hx + Math.cos(-1.85 + k * 2.4) * cellW * 0.17;
-              const ay = hy + Math.sin(-1.85 + k * 2.4) * cellW * 0.17;
-              ctx.translate(ax, ay);
-              ctx.rotate(-0.6 + k * 2.2);
-              const is = cellW * 0.14;
-              ctx.drawImage(iconCanvas("hacha"), -is / 2, -is / 2, is, is);
+          const bodyX = cx + lunge - flinch * cellW * 0.035;
+          const hx = bodyX + cellW * 0.10;
+          const hy = feetY - guardBob - orcH * 0.62;
+          const striking = hitPhase >= 0.88;
+          const k = strikeK;
+          const ghosts = reducedMotion || q === 0 ? 0 : rank >= 3 ? 3 : 2;
+          const drawItem = (
+            x: number, y: number, size: number, rot: number, alpha: number,
+          ) => {
+            if (!icon) return;
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(x, y);
+            ctx.rotate(rot);
+            ctx.drawImage(iconCanvas(icon), -size / 2, -size / 2, size, size);
+            ctx.restore();
+          };
+          // Chispas de rareza alta al cargar y al impactar.
+          const sparkles = (x: number, y: number, spread: number, n: number) => {
+            if (reducedMotion || q === 0 || rank < 3) return;
+            ctx.fillStyle = trail;
+            for (let i = 0; i < n; i++) {
+              const a = t * 0.012 + i * 2.4 + orc.id;
+              const r = spread * (0.5 + 0.5 * Math.sin(t * 0.02 + i * 1.7));
+              ctx.globalAlpha = 0.55 + 0.4 * Math.sin(t * 0.03 + i * 2.1);
+              ctx.fillRect(x + Math.cos(a) * r - 2, y + Math.sin(a) * r * 0.7 - 2, 4, 4);
             }
+            ctx.globalAlpha = 1;
+          };
+          // Estrella de impacto donde pega el golpe (p≈0).
+          const impactStar = (x: number, y: number) => {
+            if (hitPhase >= 0.16 || reducedMotion) return;
+            const ik = 1 - hitPhase / 0.16;
+            ctx.save();
+            ctx.globalAlpha = ik;
+            ctx.fillStyle = trail;
+            const r = cellW * (0.05 + (1 - ik) * 0.05) * (1 + rank * 0.08);
+            for (let i = 0; i < 8; i++) {
+              const a = (i / 8) * Math.PI * 2 + 0.4;
+              ctx.fillRect(x + Math.cos(a) * r - 2, y + Math.sin(a) * r - 2, 5, 5);
+            }
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(x - 3, y - 3, 6, 6);
+            ctx.restore();
+          };
+          ctx.save();
+          if (kind === "hacha" && icon === "escudo") {
+            // Embestida de escudo: lo levanta al cargar y lo
+            // estrella contra el enemigo con onda de choque.
+            const ext = striking ? k : recover;
+            const sx = hx + (windup * (1 - k) * -0.02 + ext * 0.17) * cellW;
+            const sy = hy - windup * (1 - k) * cellH * 0.05;
+            for (let gi = ghosts; gi >= 1; gi--) {
+              drawItem(sx - gi * cellW * 0.035, sy, cellW * 0.16, -0.15 * ext, 0.16);
+            }
+            drawItem(sx, sy, cellW * 0.17, -0.15 * ext, 1);
+            if (hitPhase < 0.22 && !reducedMotion) {
+              ctx.globalAlpha = 0.7 * (1 - hitPhase / 0.22);
+              ctx.strokeStyle = trail;
+              ctx.lineWidth = 3;
+              ctx.beginPath();
+              ctx.arc(sx + cellW * 0.09, sy, cellW * (0.06 + hitPhase * 0.5), -1.2, 1.2);
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+            impactStar(sx + cellW * 0.10, sy);
+          } else if (kind === "hacha") {
+            // Tajo de hacha: levantada tras la cabeza al cargar,
+            // barrido con estela de rareza y fantasmas al golpear.
+            const baseA = -2.35 + windup * -0.35;
+            const sweep = striking ? k : recover > 0 ? 1 : 0;
+            const ang = baseA + sweep * 2.5;
+            const radius = cellW * 0.19;
+            if (striking || recover > 0.55) {
+              ctx.strokeStyle = trail;
+              ctx.lineWidth = Math.max(3, cellW * 0.026);
+              ctx.globalAlpha = striking ? 0.85 : 0.4 * recover;
+              ctx.beginPath();
+              ctx.arc(hx, hy, radius, baseA + 0.5, ang + 0.5);
+              ctx.stroke();
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = Math.max(2, cellW * 0.012);
+              ctx.beginPath();
+              ctx.arc(hx, hy, radius * 0.92, baseA + 0.5, ang + 0.5);
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+            for (let gi = ghosts; gi >= 1; gi--) {
+              const ga = ang - gi * 0.32 * (striking ? 1 : 0);
+              drawItem(
+                hx + Math.cos(ga + 0.5) * radius, hy + Math.sin(ga + 0.5) * radius,
+                cellW * 0.15, ga + 0.9, striking ? 0.20 : 0,
+              );
+            }
+            const ax = hx + Math.cos(ang + 0.5) * radius;
+            const ay = hy + Math.sin(ang + 0.5) * radius;
+            drawItem(ax, ay, cellW * (0.15 + rank * 0.006), ang + 0.9, 1);
+            sparkles(ax, ay, cellW * 0.09, 4);
+            impactStar(hx + cellW * 0.20, hy + cellH * 0.06);
           } else if (kind === "magia") {
-            // Rayo mágico: proyectil violeta con estela hasta el enemigo.
-            if (strike) {
-              const px = hx + (ex - hx) * k;
-              const py = hy + (ey - hy) * k - Math.sin(k * Math.PI) * cellH * 0.08;
-              for (let i = 0; i < 5; i++) {
-                const tk = Math.max(0, k - i * 0.07);
-                ctx.globalAlpha = 0.85 - i * 0.16;
-                ctx.fillStyle = i === 0 ? "#f0abfc" : "#a855f7";
+            // Cetro/amuleto en alto: el orbe crece al cargar y
+            // sale como proyectil con estela en espiral que
+            // estalla sobre el enemigo justo al impactar.
+            const staffX = hx + cellW * 0.02;
+            const staffY = hy - cellH * (0.10 + windup * 0.10);
+            drawItem(staffX, staffY, cellW * 0.16, -0.25 - windup * 0.35 + k * 0.7, 1);
+            const orbR = cellW * (0.026 + windup * 0.030) * (1 + rank * 0.07);
+            if (!striking) {
+              ctx.globalAlpha = 0.35 + 0.3 * windup;
+              ctx.fillStyle = trail;
+              ctx.beginPath();
+              ctx.arc(staffX + cellW * 0.045, staffY - cellH * 0.07, orbR * 1.9, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = "#e879f9";
+              ctx.beginPath();
+              ctx.arc(staffX + cellW * 0.045, staffY - cellH * 0.07, orbR, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(staffX + cellW * 0.045 - 2, staffY - cellH * 0.07 - 2, 4, 4);
+              sparkles(staffX + cellW * 0.045, staffY - cellH * 0.07, cellW * 0.08, 5);
+            } else {
+              const sx0 = staffX + cellW * 0.045;
+              const sy0 = staffY - cellH * 0.07;
+              for (let i = 6; i >= 0; i--) {
+                const tk = Math.max(0, k - i * 0.055);
+                const px = sx0 + (ex - sx0) * tk;
+                const py = sy0 + (ey - sy0) * tk -
+                  Math.sin(tk * Math.PI) * cellH * 0.10 +
+                  Math.sin(tk * 14 + orc.id) * cellH * 0.018 * (i > 0 ? 1 : 0);
+                ctx.globalAlpha = i === 0 ? 1 : 0.75 - i * 0.11;
+                ctx.fillStyle = i === 0 ? "#f0abfc" : i % 2 ? "#a855f7" : trail;
                 ctx.beginPath();
-                ctx.arc(
-                  hx + (ex - hx) * tk,
-                  hy + (ey - hy) * tk - Math.sin(tk * Math.PI) * cellH * 0.08,
-                  cellW * (0.035 - i * 0.005), 0, Math.PI * 2,
-                );
+                ctx.arc(px, py, cellW * (0.040 - i * 0.0045) * (1 + rank * 0.06), 0, Math.PI * 2);
                 ctx.fill();
               }
               ctx.globalAlpha = 1;
               ctx.fillStyle = "#ffffff";
-              ctx.fillRect(px - 2, py - 2, 4, 4);
-            } else {
-              // Orbe cargándose en la mano.
-              ctx.globalAlpha = 0.55 + 0.4 * Math.sin(t * 0.02 + orc.id);
-              ctx.fillStyle = "#c084fc";
-              ctx.beginPath();
-              ctx.arc(hx, hy - cellH * 0.05, cellW * 0.032, 0, Math.PI * 2);
-              ctx.fill();
+              const px = sx0 + (ex - sx0) * k;
+              const py = sy0 + (ey - sy0) * k - Math.sin(k * Math.PI) * cellH * 0.10;
+              ctx.fillRect(px - 2, py - 2, 5, 5);
             }
+            if (hitPhase < 0.20 && !reducedMotion) {
+              ctx.globalAlpha = 0.8 * (1 - hitPhase / 0.20);
+              ctx.strokeStyle = trail;
+              ctx.lineWidth = 3;
+              ctx.beginPath();
+              ctx.arc(ex, ey, cellW * (0.05 + hitPhase * 0.55), 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+            impactStar(ex, ey);
           } else if (kind === "patada") {
-            // Patada: bota extendida con líneas de velocidad.
-            if (strike) {
-              const ext = Math.sin(k * Math.PI);
-              const bx = cx + lunge + cellW * (0.10 + ext * 0.16);
-              const by = feetY - orcH * (0.18 + ext * 0.30);
-              ctx.strokeStyle = "#ffcd75";
-              ctx.lineWidth = 2.5;
-              ctx.globalAlpha = 0.8;
+            // Patada con botas: se agacha y recoge la pierna al
+            // cargar; la bota sale con fantasmas y arco de viento.
+            const ext = striking ? Math.sin(k * Math.PI * 0.72) : recover * 0.85;
+            const bx = bodyX + cellW * (0.07 + ext * 0.20 - windup * (1 - k) * 0.03);
+            const by = feetY - orcH * (0.14 + ext * 0.34);
+            if (striking && !reducedMotion) {
+              ctx.strokeStyle = trail;
+              ctx.lineWidth = Math.max(2, cellW * 0.018);
+              ctx.globalAlpha = 0.7;
+              ctx.beginPath();
+              ctx.arc(bodyX + cellW * 0.04, feetY - orcH * 0.16, cellW * 0.24, -1.15, -1.15 + k * 1.1);
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+            for (let gi = ghosts; gi >= 1; gi--) {
+              drawItem(bx - gi * cellW * 0.04, by + gi * cellH * 0.03, cellW * 0.15, -0.55 * ext, striking ? 0.18 : 0);
+            }
+            drawItem(bx, by, cellW * (0.15 + rank * 0.006), -0.55 * ext, 1);
+            sparkles(bx, by, cellW * 0.08, 4);
+            impactStar(bx + cellW * 0.09, by);
+          } else if (kind === "grito" && icon === "tambor") {
+            // Tambor de guerra: lo golpea al cargar y la onda
+            // sónica sale en anillos con notas al impactar.
+            const dx = bodyX + cellW * 0.11;
+            const dy = feetY - orcH * 0.42 + Math.sin(t * 0.02 + orc.id) * 1.5;
+            const beat = striking ? 1 - k : windup;
+            drawItem(dx, dy, cellW * (0.17 + beat * 0.02), Math.sin(t * 0.015 + orc.id) * 0.12, 1);
+            if ((striking || hitPhase < 0.3) && !reducedMotion) {
+              const rk = striking ? k * 0.35 : 0.35 + hitPhase * 2.2;
               for (let i = 0; i < 3; i++) {
+                const rr = Math.min(1, rk + i * 0.16);
+                ctx.globalAlpha = 0.85 * (1 - rr);
+                ctx.strokeStyle = i === 0 ? trail : "#5ce1ff";
+                ctx.lineWidth = 3;
                 ctx.beginPath();
-                ctx.moveTo(bx - cellW * 0.10, by - 6 + i * 6);
-                ctx.lineTo(bx - cellW * 0.02, by - 6 + i * 6);
+                ctx.arc(dx, dy, cellW * (0.06 + rr * 0.34), -1.0, 1.0);
                 ctx.stroke();
               }
               ctx.globalAlpha = 1;
-              const is = cellW * 0.15;
-              ctx.translate(bx, by);
-              ctx.rotate(-0.5 * ext);
-              ctx.drawImage(iconCanvas("botas"), -is / 2, -is / 2, is, is);
+              ctx.fillStyle = trail;
+              ctx.font = `${Math.max(10, Math.round(cellW * 0.07))}px "VT323", monospace`;
+              ctx.fillText("♪", dx + cellW * (0.10 + rk * 0.22), dy - cellH * (0.10 + rk * 0.18));
             }
+            sparkles(dx, dy, cellW * 0.09, 4);
           } else if (kind === "grito") {
-            // Grito de guerra: anillos sónicos desde la boca.
-            if (strike) {
+            // Rugido con collar/manto: echa la cabeza atrás al
+            // cargar (el collar brilla) y suelta anillos sónicos.
+            const mx = bodyX + cellW * 0.075;
+            const my = feetY - guardBob - orcH * 0.80;
+            if (icon) {
+              const glow = 0.55 + 0.45 * windup;
+              ctx.globalAlpha = glow * 0.5;
+              ctx.fillStyle = trail;
+              ctx.beginPath();
+              ctx.arc(bodyX + cellW * 0.03, feetY - orcH * 0.68, cellW * 0.075, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.globalAlpha = 1;
+              drawItem(bodyX + cellW * 0.03, feetY - orcH * 0.68, cellW * 0.11, Math.sin(t * 0.01 + orc.id) * 0.1, 0.95);
+            }
+            if ((striking || hitPhase < 0.3) && !reducedMotion) {
+              const rk = striking ? k * 0.35 : 0.35 + hitPhase * 2.2;
               for (let i = 0; i < 3; i++) {
-                const rk = Math.min(1, k + i * 0.18);
-                ctx.globalAlpha = 0.85 * (1 - rk);
-                ctx.strokeStyle = "#5ce1ff";
+                const rr = Math.min(1, rk + i * 0.18);
+                ctx.globalAlpha = 0.9 * (1 - rr);
+                ctx.strokeStyle = i === 0 ? "#ffffff" : trail;
                 ctx.lineWidth = 3;
                 ctx.beginPath();
-                ctx.arc(cx + lunge + cellW * 0.07, feetY - orcH * 0.80,
-                  cellW * (0.05 + rk * 0.30), -0.9, 0.9);
+                ctx.arc(mx, my, cellW * (0.05 + rr * 0.32), -0.95, 0.95);
                 ctx.stroke();
               }
+              ctx.globalAlpha = 1;
             }
+            sparkles(mx, my, cellW * 0.08, 4);
+          } else if (icon === "colmillo") {
+            // Zarpazo de colmillo: tres arcos paralelos con el
+            // colmillo en la garra, cargado tras el hombro.
+            const sweep = striking ? k : recover > 0 ? 1 : 0;
+            const baseA = -2.1 - windup * 0.3;
+            const ang = baseA + sweep * 2.2;
+            const radius = cellW * 0.18;
+            if (striking || recover > 0.55) {
+              for (let i = 0; i < 3; i++) {
+                ctx.strokeStyle = i === 1 ? "#ffffff" : trail;
+                ctx.lineWidth = Math.max(2, cellW * 0.016);
+                ctx.globalAlpha = striking ? 0.9 : 0.45 * recover;
+                ctx.beginPath();
+                ctx.arc(hx, hy, radius - i * cellW * 0.035, baseA + 0.5, ang + 0.5);
+                ctx.stroke();
+              }
+              ctx.globalAlpha = 1;
+            }
+            drawItem(
+              hx + Math.cos(ang + 0.5) * radius, hy + Math.sin(ang + 0.5) * radius,
+              cellW * 0.13, ang + 1.1, 1,
+            );
+            sparkles(hx + cellW * 0.14, hy, cellW * 0.08, 4);
+            impactStar(hx + cellW * 0.19, hy + cellH * 0.05);
           } else {
-            // Puñetazos: puños alternos con estrella de impacto.
-            if (strike) {
-              const ext = Math.sin(k * Math.PI);
-              const fx = hx + ext * cellW * 0.13;
-              const fy = hy + (orc.id % 2 === 0 ? -4 : 5);
-              ctx.fillStyle = "#6fca3a";
-              ctx.beginPath();
-              ctx.arc(fx, fy, cellW * 0.045, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.fillStyle = "#b8f06e";
-              ctx.beginPath();
-              ctx.arc(fx - 2, fy - 2, cellW * 0.026, 0, Math.PI * 2);
-              ctx.fill();
-              if (k > 0.35 && k < 0.8) {
-                ctx.fillStyle = "#fff3b0";
-                const ix = fx + cellW * 0.07;
-                for (let i = 0; i < 6; i++) {
-                  const a = (i / 6) * Math.PI * 2;
-                  ctx.fillRect(ix + Math.cos(a) * cellW * 0.05 - 2, fy + Math.sin(a) * cellW * 0.05 - 2, 4, 4);
+            // Puñetazos (con guantes si los lleva): puños que se
+            // recogen al cargar y salen alternos con líneas de
+            // velocidad; el guante se ve en cada puño.
+            const ext = striking ? Math.sin(k * Math.PI * 0.8) : recover * 0.8;
+            const alt = Math.floor(nowMs / 900 + orc.id) % 2 === 0 ? 1 : -1;
+            for (const side of [1, -1]) {
+              const lead = side === alt;
+              const fx = hx + (lead ? ext * cellW * 0.15 - windup * (1 - k) * cellW * 0.03 : cellW * 0.015);
+              const fy = hy + side * cellH * 0.055 - (lead ? ext * cellH * 0.02 : 0);
+              if (lead && striking && !reducedMotion) {
+                ctx.strokeStyle = trail;
+                ctx.lineWidth = 2.5;
+                ctx.globalAlpha = 0.75;
+                for (let i = 0; i < 3; i++) {
+                  ctx.beginPath();
+                  ctx.moveTo(fx - cellW * 0.13, fy - 7 + i * 7);
+                  ctx.lineTo(fx - cellW * 0.04, fy - 7 + i * 7);
+                  ctx.stroke();
                 }
+                ctx.globalAlpha = 1;
+              }
+              if (icon === "guantes") {
+                drawItem(fx, fy, cellW * (0.13 + (lead ? ext * 0.02 : 0)), side * 0.3, 1);
+              } else {
+                ctx.fillStyle = "#6fca3a";
+                ctx.beginPath();
+                ctx.arc(fx, fy, cellW * (0.042 + (lead ? ext * 0.012 : 0)), 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "#b8f06e";
+                ctx.beginPath();
+                ctx.arc(fx - 2, fy - 2, cellW * 0.024, 0, Math.PI * 2);
+                ctx.fill();
               }
             }
+            sparkles(hx + cellW * 0.16, hy, cellW * 0.07, 3);
+            impactStar(hx + cellW * 0.20, hy);
+          }
+          // Polvo en los pies al embestir.
+          if (striking && !reducedMotion && q > 0) {
+            ctx.fillStyle = "rgba(168,184,232,0.55)";
+            for (let i = 0; i < 3; i++) {
+              const dk = (k + i * 0.3) % 1;
+              ctx.globalAlpha = 0.5 * (1 - dk);
+              ctx.fillRect(
+                bodyX - cellW * (0.06 + dk * 0.10), feetY - 3 - dk * cellH * 0.05,
+                5, 4,
+              );
+            }
+            ctx.globalAlpha = 1;
           }
           ctx.restore();
           ctx.globalAlpha = 1;
@@ -1668,6 +1943,8 @@ export const Shelter = memo(function Shelter({
         let feet = cellY + cellH * 0.875;
         let enemyFlip = false;
         let enemyClimbing = false;
+        let enemySquash = 0;
+        let enemyLean = 0;
         if (arriving && inc.arriveStart && inc.arriveEnd) {
           const shaftX = W - 9;
           const entry = { x: cellW * 0.45, y: cellH * 0.875 };
@@ -1697,10 +1974,27 @@ export const Shelter = memo(function Shelter({
           ex = pos.x;
           feet = pos.y + (enemyClimbing ? Math.sin(t * 0.02) * 1.5 : 0);
         } else if (!arriving) {
-          // Embiste hacia los defensores en cada golpe (~1,2 s).
-          const phase = (t % 1200) / 1200;
-          const lunge = Math.max(0, Math.sin(phase * Math.PI * 2 - 0.6)) * cellW * 0.05;
-          ex -= lunge;
+          // v0.430: mismo lenguaje que los orcos — se echa atrás
+          // y se agacha cargando el golpe (anticipación legible),
+          // embiste de golpe y se recupera. Anclado a su último
+          // impacto real (enemyFx/roomFx, cada ~1,2 s).
+          const lastEnemyHit = Math.max(
+            0,
+            ...(g.enemyFx ?? []).map((fx) => fx.at),
+            ...(g.roomFx ?? []).map((fx) => fx.at),
+          ) || null;
+          const phase = strikePhase(Date.now(), lastEnemyHit, 1200, 7);
+          const eWindup = smooth01((phase - 0.62) / 0.26);
+          const eStrike = smooth01((phase - 0.88) / 0.12);
+          const eRecover = phase < 0.28 ? 1 - smooth01(phase / 0.28) : 0;
+          ex += (eWindup * (1 - eStrike) * 0.030 -
+            (eStrike + eRecover) * 0.055) * cellW;
+          enemySquash = reducedMotion
+            ? 0
+            : eWindup * (1 - eStrike) * 0.10 - (eStrike + eRecover) * 0.05;
+          enemyLean = reducedMotion
+            ? 0
+            : eWindup * (1 - eStrike) * 0.08 - (eStrike + eRecover) * 0.10;
         }
         if (inView(feet - cellH)) {
           const frame = Math.floor(t / (arriving ? 62 : 190)) % 4; // v0.289: patas a la velocidad de la llegada
@@ -1760,15 +2054,25 @@ export const Shelter = memo(function Shelter({
           }
           const img = enemySpriteCanvas(enemy, frame, eLevel);
           if (recentHit && !arriving) ctx.filter = "brightness(1.9) saturate(0.4)";
-          if (enemyFlip) {
-            ctx.save();
-            ctx.translate(ex, 0);
-            ctx.scale(-1, 1);
-            ctx.drawImage(img, -ew / 2, feet - eh - hover, ew, eh);
-            ctx.restore();
-          } else {
-            ctx.drawImage(img, ex - ew / 2, feet - eh - hover, ew, eh);
-          }
+          // v0.430: retroceso al recibir golpes — empujón hacia
+          // atrás con squash que decae en ~0,28 s, además de la
+          // anticipación/embestida de su propio ataque.
+          const lastTakenAt = Math.max(
+            0, ...(g.combatFx ?? []).map((fx) => fx.at),
+          );
+          const takenAge = lastTakenAt ? Date.now() - lastTakenAt : Infinity;
+          const recoil = !arriving && !reducedMotion && takenAge < 280
+            ? (1 - takenAge / 280) ** 2
+            : 0;
+          ctx.save();
+          ctx.translate(ex + recoil * cellW * 0.030, feet - hover);
+          ctx.rotate(enemyLean + recoil * 0.10);
+          ctx.scale(
+            (enemyFlip ? -1 : 1) * (1 + (enemySquash + recoil * 0.07) * 0.45),
+            1 - enemySquash - recoil * 0.07,
+          );
+          ctx.drawImage(img, -ew / 2, -eh, ew, eh);
+          ctx.restore();
           ctx.filter = "none";
           // v0.420 (pixelfx): estallido de golpe por cada impacto
           // de los defensores (uno por golpe, paleta roja).
@@ -1877,10 +2181,13 @@ export const Shelter = memo(function Shelter({
             if (age < 0 || age > 1300) continue;
             const k = age / 1300;
             const off = ((fx.orcId * 37) % 5 - 2) * cellW * 0.055;
-            const fxX = ex + off;
+            const fxX = ex + off + Math.sin(k * Math.PI) * cellW * 0.02;
             const fxY = feet - eh - hover - 4 - k * cellH * 0.22;
-            ctx.globalAlpha = k < 0.15 ? k / 0.15 : 1 - Math.max(0, k - 0.6) / 0.4;
-            ctx.font = `${Math.max(10, Math.round(cellW * 0.075))}px "Press Start 2P", monospace`;
+            ctx.globalAlpha = k < 0.08 ? k / 0.08 : 1 - Math.max(0, k - 0.6) / 0.4;
+            // v0.430: el número salta grande al impactar y se
+            // asienta (pop), en vez de aparecer a tamaño fijo.
+            const pop = reducedMotion ? 1 : 1 + 0.55 * Math.exp(-age / 110);
+            ctx.font = `${Math.max(10, Math.round(cellW * 0.075 * pop))}px "Press Start 2P", monospace`;
             ctx.textAlign = "center";
             ctx.lineWidth = 4;
             ctx.strokeStyle = "#0b0820";

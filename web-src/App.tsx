@@ -838,14 +838,20 @@ function Bar({ value, max, color }: { value: number; max: number; color: string 
   );
 }
 
-function PxIcon({ name, size = 20, alt = "", className = "" }: { name: string; size?: number; alt?: string; className?: string }) {
+function PxIcon({ name, size = 20, alt = "", className = "", animated = false, glow }: {
+  name: string; size?: number; alt?: string; className?: string;
+  /** v0.430: ítem flotando con brillo de su rareza (tienda,
+   *  mochila, equipo puesto, caja de bienvenida). */
+  animated?: boolean; glow?: string;
+}) {
   return (
     <img
       src={iconSprite(name)}
       alt={alt}
       width={size}
       height={size}
-      className={`pixelated shrink-0 ${className}`}
+      className={`pixelated shrink-0 ${animated ? "item-anim" : ""} ${className}`}
+      style={glow ? { ["--item-glow" as string]: glow } : undefined}
       draggable={false}
     />
   );
@@ -4067,7 +4073,7 @@ export function App() {
                   className="mx-auto mt-3 flex max-w-[240px] flex-col items-center border-[3px] border-black bg-[#100c26] px-3 py-3"
                   style={{ boxShadow: `inset 0 0 0 2px ${rarityColor}` }}
                 >
-                  <PxIcon name={item.icon} size={72} alt={shopName(lang, item.id)} />
+                  <PxIcon name={item.icon} size={72} alt={shopName(lang, item.id)} animated glow={rarityColor} />
                   <p className="font-pixel mt-2 text-[10px] leading-5 text-white">
                     {pxText(shopName(lang, item.id).toUpperCase())}
                   </p>
@@ -5257,7 +5263,7 @@ function SocialSheet({
               <li key={l.id}
                 className="flex items-center gap-2 border-[3px] border-black bg-[#100c26] px-2 py-2"
                 style={{ boxShadow: item?.rarity ? `inset 0 0 0 2px ${RARITY_COLORS[item.rarity]}` : undefined }}>
-                {item && <PxIcon name={item.icon} size={30} />}
+                {item && <PxIcon name={item.icon} size={30} animated glow={item.rarity ? RARITY_COLORS[item.rarity] : undefined} />}
                 <span className="min-w-0 flex-1">
                   <span className="font-pixel block truncate text-[9px] leading-4 text-white">
                     {pxText(shopName(lang, l.itemId).toUpperCase())}
@@ -7801,7 +7807,7 @@ function OrcSheet({
               {item ? (
                 <>
                   <p className="flex items-center gap-1.5">
-                    <PxIcon name={item.icon} size={22} />
+                    <PxIcon name={item.icon} size={22} animated glow={item.rarity ? RARITY_COLORS[item.rarity] : undefined} />
                     <span className="font-pixel min-w-0 flex-1 text-[8px] leading-4 text-white">
                       {pxText(shopName(lang, item.id).toUpperCase())}
                     </span>
@@ -8149,7 +8155,7 @@ function OrcSheet({
           <ul className="space-y-2">
             {gearInBag.map((item) => (
               <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
-                <PxIcon name={item.icon} size={32} />
+                <PxIcon name={item.icon} size={32} animated glow={item.rarity ? RARITY_COLORS[item.rarity] : undefined} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
                     {pxText(shopName(lang, item.id).toUpperCase())} x{game.inventory[item.id]}
@@ -8184,7 +8190,7 @@ function OrcSheet({
           <ul className="space-y-2">
             {consumablesInBag.map((item) => (
               <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
-                <PxIcon name={item.icon} size={32} />
+                <PxIcon name={item.icon} size={32} animated glow={item.rarity ? RARITY_COLORS[item.rarity] : undefined} />
                 <div className="min-w-0 flex-1">
                   <p className="font-pixel text-[9px] leading-4 text-white">
                     {pxText(shopName(lang, item.id).toUpperCase())} x{game.inventory[item.id]}
@@ -10370,7 +10376,7 @@ function TiendaSheet({
             </h2>
             <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
               <p className="flex items-center justify-center gap-2 text-xl leading-6 text-[#cdbcf5]">
-                <PxIcon name={confirmItem.icon} size={26} />
+                <PxIcon name={confirmItem.icon} size={26} animated glow={confirmItem.rarity ? RARITY_COLORS[confirmItem.rarity] : undefined} />
                 {shopDesc(lang, confirmItem.id)}
               </p>
               <p className="mt-3 text-center text-lg leading-5 text-[#cdbcf5]">
@@ -10502,7 +10508,7 @@ function TiendaSheet({
           const usableHere = (item.kind === "consumible" && !item.targetOrc) && owned > 0;
           return (
             <li key={item.id} className="flex items-center gap-3 border-[3px] border-black bg-[#100c26] px-2 py-2">
-              <PxIcon name={item.icon} size={38} />
+              <PxIcon name={item.icon} size={38} animated glow={item.rarity ? RARITY_COLORS[item.rarity] : undefined} />
               <div className="min-w-0 flex-1">
                 <p className="font-pixel text-[9px] leading-4 text-white">
                   {pxText(shopName(lang, item.id).toUpperCase())}
@@ -10837,6 +10843,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "15:46",
+    title: { es: "v0.430 — Combate", en: "v0.430 — Combat" },
+    body: {
+      es: "Animaciones de ataque mejoradas.",
+      en: "Improved attack animations.",
+    },
+  },
   {
     date: "2026-12-23", time: "15:20",
     title: { es: "v0.420 — Efectos", en: "v0.420 — Effects" },
