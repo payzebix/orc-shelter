@@ -4,7 +4,7 @@ Tap the rock to dig a new room; tap a built room to assign orcs, upgrade or demo
 
 ## Kitchen
 
-![Kitchen](assets/rooms/cocina.webp)
+![Kitchen](assets/rooms/cocina.avif)
 
 Produces food · AGI.
 
@@ -12,7 +12,7 @@ Produces food · AGI.
 
 ## Distillery
 
-![Distillery](assets/rooms/destileria.webp)
+![Distillery](assets/rooms/destileria.avif)
 
 Produces water · INT.
 
@@ -20,7 +20,7 @@ Produces water · INT.
 
 ## Dormitory
 
-![Dormitory](assets/rooms/dormitorio.webp)
+![Dormitory](assets/rooms/dormitorio.avif)
 
 +4 capacity per level.
 
@@ -28,7 +28,7 @@ Produces water · INT.
 
 ## Generator
 
-![Generator](assets/rooms/generador.webp)
+![Generator](assets/rooms/generador.avif)
 
 Produces energy · STR.
 
@@ -36,7 +36,7 @@ Produces energy · STR.
 
 ## Workshop
 
-![Workshop](assets/rooms/taller.webp)
+![Workshop](assets/rooms/taller.avif)
 
 Earns iron · INT.
 
@@ -44,7 +44,7 @@ Earns iron · INT.
 
 ## Radio
 
-![Radio](assets/rooms/radio.webp)
+![Radio](assets/rooms/radio.avif)
 
 Attracts candidates · CHA.
 
@@ -52,7 +52,7 @@ Attracts candidates · CHA.
 
 ## Mushroom Farm
 
-![Mushroom Farm](assets/rooms/granja.webp)
+![Mushroom Farm](assets/rooms/granja.avif)
 
 Edible mushrooms · AGI.
 
@@ -60,7 +60,7 @@ Edible mushrooms · AGI.
 
 ## Mine
 
-![Mine](assets/rooms/mina.webp)
+![Mine](assets/rooms/mina.avif)
 
 Extracts minerals · STR.
 
@@ -68,7 +68,7 @@ Extracts minerals · STR.
 
 ## Training
 
-![Training](assets/rooms/entrenamiento.webp)
+![Training](assets/rooms/entrenamiento.avif)
 
 Raises STR, AGI or EFF. Send an orc for 30–60 min: it comes back with +1 Strength, Agility or Efficiency, at random.
 
@@ -76,7 +76,7 @@ Raises STR, AGI or EFF. Send an orc for 30–60 min: it comes back with +1 Stren
 
 ## Forge
 
-![Forge](assets/rooms/forja.webp)
+![Forge](assets/rooms/forja.avif)
 
 Earns iron · STR · needs a mine. Needs a Mine built first and uses minerals while it works.
 
@@ -84,7 +84,7 @@ Earns iron · STR · needs a mine. Needs a Mine built first and uses minerals wh
 
 ## Library
 
-![Library](assets/rooms/biblioteca.webp)
+![Library](assets/rooms/biblioteca.avif)
 
 Raises INT, CHA or LCK. Send an orc for 30–60 min: it comes back with +1 Intelligence, Charisma or Luck, at random.
 
@@ -92,7 +92,7 @@ Raises INT, CHA or LCK. Send an orc for 30–60 min: it comes back with +1 Intel
 
 ## Infirmary
 
-![Infirmary](assets/rooms/enfermeria.webp)
+![Infirmary](assets/rooms/enfermeria.avif)
 
 Heals orcs · CHA.
 
@@ -100,7 +100,7 @@ Heals orcs · CHA.
 
 ## Lounge
 
-![Lounge](assets/rooms/estar.webp)
+![Lounge](assets/rooms/estar.avif)
 
 Rest during breaks. Not a job: orcs on break come here to sit, chat and recover faster.
 
@@ -108,79 +108,103 @@ Rest during breaks. Not a job: orcs on break come here to sit, chat and recover 
 
 ## Watch Station
 
-![Watch Station](assets/rooms/torre.webp)
+![Watch Station](assets/rooms/torre.avif)
 
 Patrol and defend · CHA. Lookouts patrol; if a room has no defenders, they run there armed.
 
-![Iron](assets/icon-hierro.png) from 182 iron · Best with Charisma
+![Iron](assets/icon-hierro.png) from 182 iron + ![Gold](assets/icon-oro.png) 14 gold · Best with Charisma
 
 ## Armory
 
-![Armory](assets/rooms/armeria.webp)
+![Armory](assets/rooms/armeria.avif)
 
 Random timed gear. Crafts a random gear piece over time (common, uncommon or rare). At lv5 there is a very small chance of epic or legendary.
 
-![Iron](assets/icon-hierro.png) from 234 iron · Best with Strength
+![Iron](assets/icon-hierro.png) from 234 iron + ![Gold](assets/icon-oro.png) 18 gold · Best with Strength
 
 ## Greenhouse
 
-![Greenhouse](assets/rooms/invernadero.webp)
+![Greenhouse](assets/rooms/invernadero.avif)
 
 Food and herbs · AGI.
 
-![Iron](assets/icon-hierro.png) from 169 iron · Best with Agility
+![Iron](assets/icon-hierro.png) from 169 iron + ![Gold](assets/icon-oro.png) 13 gold · Best with Agility
 
 ## Laboratory
 
-![Laboratory](assets/rooms/laboratorio.webp)
+![Laboratory](assets/rooms/laboratorio.avif)
 
 Varied potions. Brews potions on its own: vigor, joy, production and guard.
 
-![Iron](assets/icon-hierro.png) from 260 iron · Best with Intelligence
+![Iron](assets/icon-hierro.png) from 260 iron + ![Gold](assets/icon-oro.png) 20 gold · Best with Intelligence
 
 ## Treasury
 
-![Treasury](assets/rooms/tesoreria.webp)
+![Treasury](assets/rooms/tesoreria.avif)
 
 Iron deposit and interest. Deposit iron from its panel: safe from theft, earns slow interest, withdraw anytime.
 
-![Iron](assets/icon-hierro.png) from 286 iron · Best with Charisma
+![Iron](assets/icon-hierro.png) from 286 iron + ![Gold](assets/icon-oro.png) 22 gold · Best with Charisma
 
 ## Nursery
 
-![Nursery](assets/rooms/guarderia.webp)
+![Nursery](assets/rooms/guarderia.avif)
 
 Baby orc in the crib. Orcs are mammals. Pregnancy is rare and cannot be forced; the mother rests until the baby is old enough.
 
-![Iron](assets/icon-hierro.png) from 208 iron · Best with Charisma
+![Iron](assets/icon-hierro.png) from 208 iron + ![Gold](assets/icon-oro.png) 16 gold · Best with Charisma
 
 ## Temple
 
-![Temple](assets/rooms/templo.webp)
+![Temple](assets/rooms/templo.avif)
 
 Mass, confession, blessing. Orcs confess, pray or attend mass and leave happier.
 
-![Iron](assets/icon-hierro.png) from 221 iron · Best with Charisma
+![Iron](assets/icon-hierro.png) from 221 iron + ![Gold](assets/icon-oro.png) 17 gold · Best with Charisma
 
 ## Prison
 
-![Prison](assets/rooms/prision.webp)
+![Prison](assets/rooms/prision.avif)
 
 Captures raiders. Defeated raiders are captured: recruit them or sell them for iron.
 
-![Iron](assets/icon-hierro.png) from 195 iron · Best with Strength
+![Iron](assets/icon-hierro.png) from 195 iron + ![Gold](assets/icon-oro.png) 15 gold · Best with Strength
 
 ## Brewery
 
-![Brewery](assets/rooms/cerveceria.webp)
+![Brewery](assets/rooms/cerveceria.avif)
 
 Happiness, shorter breaks.
 
-![Iron](assets/icon-hierro.png) from 182 iron · Best with Charisma
+![Iron](assets/icon-hierro.png) from 182 iron + ![Gold](assets/icon-oro.png) 14 gold · Best with Charisma
+
+## Clan Hall
+
+![Clan Hall](assets/rooms/clanes.avif)
+
+Clan management · CHA.
+
+![Iron](assets/icon-hierro.png) from 208 iron · Best with Charisma
+
+## Expedition Hall
+
+![Expedition Hall](assets/rooms/expedicion.avif)
+
+Loot expeditions · LCK.
+
+![Iron](assets/icon-hierro.png) from 195 iron · Best with Luck
+
+## Market
+
+![Market](assets/rooms/mercado.avif)
+
+Sell resources for iron · CHA.
+
+![Iron](assets/icon-hierro.png) from 169 iron · Best with Charisma
 
 ## Storage
 
-![Storage](assets/rooms/almacen.webp)
+![Storage](assets/rooms/almacen.avif)
 
 +50 storage per level.
 
@@ -188,7 +212,7 @@ Happiness, shorter breaks.
 
 ## Gold Smeltery
 
-![Gold Smeltery](assets/rooms/fundicion.webp)
+![Gold Smeltery](assets/rooms/fundicion.avif)
 
 Refines gold · one only · LV15+. One per shelter, player LV 15+. Orcs LV 10+ with at least 8 in 3 skills only. Slowly refines iron, minerals and water into gold.
 

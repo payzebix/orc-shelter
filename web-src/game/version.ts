@@ -799,7 +799,25 @@
 // subir versión para reabrir). La partida y el oro no se
 // tocan. Es normal: +0,001 => 0.372, anuncio 24 h exacto
 // «v0.372 — Mantenimiento» / «El juego está en mantenimiento.»
-export const GAME_VERSION = "0.372";
+// La ronda visual (2026-12-23, orden del usuario «hay una
+// neblina como amarilla quítala que se ve mal»): fuera el halo
+// de luz cálida por sala (ROOM_LIGHT en Shelter.tsx), cuyo
+// degradado radial se derramaba sobre las celdas vecinas y se
+// leía como neblina amarilla sobre todo el refugio. La
+// iluminación queda en el arte de cada sala; humo, chispas y
+// demás efectos siguen. Es normal: +0,001 => 0.373, anuncio
+// 24 h exacto «v0.373 — Visual» / «Sin neblina amarilla.»
+// La ronda de imágenes (2026-12-23, orden del usuario «todo
+// lo que esté en jpg ponlo en formato avif»): no había JPG
+// servidos en el juego ni en la web (los fondos de sala eran
+// WebP y el logo/sprites PNG); los 28 fondos de sala pasan a
+// AVIF (1.240 KB -> 620 KB, misma resolución), también en
+// /docs y en la documentación GitBook. El logo GGOLD sigue
+// en PNG (logoURI de la wallet) y los sprites pixel de docs
+// en PNG (transparencia nítida). Es normal: +0,001 => 0.374,
+// anuncio 24 h exacto «v0.374 — Imágenes» / «Imágenes en
+// AVIF, carga más rápido.»
+export const GAME_VERSION = "0.374";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -8,7 +8,7 @@
 //
 // Uso: bun ~/workspace/orc-shelter/build-web.ts
 // Salida: ~/workspace/orc-shelter/web/index.html + web/docs.html
-//         + web/rooms/*.webp (fondos de sala, carga perezosa)
+//         + web/rooms/*.avif (fondos de sala, carga perezosa)
 //         (cleanUrls sirve /docs) + web/version.json + funciones
 //         web/api/{referrals,gold}.js. Sin SDK de terceros
 //         (v0.146): la wallet es la extensión del navegador
@@ -133,7 +133,7 @@ async function main() {
   for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "social.ts", "MigrationPage.tsx"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
-  // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
+  // Fondos de sala (AVIF ~22 KB, carga perezosa por tipo presente).
   await mkdir(join(STAGE, "assets"), { recursive: true });
   await cp(join(SPACE_SRC, "assets", "rooms"), join(STAGE, "assets", "rooms"), { recursive: true });
   // Logo del token GGOLD (v0.370): App.tsx lo importa y el
@@ -781,7 +781,7 @@ createRoot(rootEl).render(
   let js = "";
   let css = "";
   // Fondos de sala: archivos sueltos en web/rooms/ (el JS los
-  // referencia como rooms/<nombre>-<hash>.webp y se descargan solo
+  // referencia como rooms/<nombre>-<hash>.avif y se descargan solo
   // los de las salas presentes; deploy-vercel.py los sube).
   await rm(join(OUT_DIR, "rooms"), { recursive: true, force: true });
   await mkdir(join(OUT_DIR, "rooms"), { recursive: true });
@@ -789,15 +789,15 @@ createRoot(rootEl).render(
   for (const output of result.outputs) {
     if (output.path.endsWith(".js")) js = await output.text();
     else if (output.path.endsWith(".css")) css = await output.text();
-    else if (output.path.endsWith(".webp") || output.path.endsWith(".png")) {
+    else if (output.path.endsWith(".avif") || output.path.endsWith(".png")) {
       const name = output.path.split("/").pop() ?? "";
       if (!name) throw new Error(`Asset sin nombre: ${output.path}`);
       await writeFile(join(OUT_DIR, "rooms", name), Buffer.from(await output.arrayBuffer()));
-      if (output.path.endsWith(".webp")) roomImages++;
+      if (output.path.endsWith(".avif")) roomImages++;
     } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
   if (roomImages !== 28) throw new Error(`Fondos de sala esperados 28 (27 salas + roca, v0.349), salieron ${roomImages}`);
-  console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala webp`);
+  console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala AVIF`);
   if (!js || !css) throw new Error("Bundle sin JS o sin CSS");
   js = js.replaceAll("</script", "<\\/script");
   css = css.replaceAll("</style", "<\\/style");
@@ -947,7 +947,7 @@ createRoot(rootEl).render(
 // Menú lateral por secciones, buscador y páginas cortas solo con
 // lo que el jugador necesita: nada de contratos, economía
 // interna, probabilidades ni tablas de balance. Imágenes reales
-// del juego: fondos de sala (web/rooms/*.webp, ya desplegados),
+// del juego: fondos de sala (web/rooms/*.avif, ya desplegados),
 // enemigos NV1/NV2/NV3, iconos de ítems y orcos (PNG en
 // docs-assets/, exportados de sprites.ts con
 // export-docs-sprites.ts y embebidos en base64).
@@ -984,7 +984,7 @@ const img = (name: string, alt: string, cls = "") =>
   `<img class="px ${cls}" src="${sprite(name)}" alt="${esc(alt)}" loading="lazy">`;
 const icon = (name: string, alt = "") => img(`icon-${name}`, alt, "ico");
 
-/** Fondo de sala ya desplegado en /rooms/<tipo>-<hash>.webp. */
+/** Fondo de sala ya desplegado en /rooms/<tipo>-<hash>.avif. */
 let roomFiles: string[] | null = null;
 function roomImg(type: RoomType, alt: string): string {
   roomFiles ??= readdirSync(join(OUT_DIR, "rooms"));

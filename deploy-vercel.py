@@ -92,7 +92,15 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # mantenimiento el juego»: pantalla de mantenimiento al
 # entrar, sin jugar, hasta nuevo aviso (MAINTENANCE_MODE
 # en App.tsx). Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.372', f'version.json no es 0.372: {version_json}'
+# v0.373 (visual): orden del usuario «hay una neblina como
+# amarilla quitala que se ve mal»: fuera el halo de luz
+# calida por sala (ROOM_LIGHT en Shelter.tsx) que se
+# derramaba sobre las celdas vecinas. Sin SQL nuevo.
+# v0.374 (imagenes): orden del usuario «todo lo que este en
+# jpg ponlo en formato avif»: no habia JPG servidos; los 28
+# fondos de sala pasan de WebP a AVIF (mitad de peso). Logo
+# GGOLD y sprites de docs siguen en PNG. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.374', f'version.json no es 0.374: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -101,7 +109,7 @@ for _fn in ('referrals', 'gold', 'social', 'save'):
     _web = open(os.path.expanduser(f'~/workspace/orc-shelter/web/api/{_fn}.js'), 'rb').read()
     assert hashlib.sha256(_src).digest() == hashlib.sha256(_web).digest(), \
         f'web/api/{_fn}.js difiere de api/{_fn}.js: regenera con bun build-web.ts'
-for _asset in sorted(set(_re.findall(r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[a-z]+\.webp)', html))):
+for _asset in sorted(set(_re.findall(r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[a-z]+\.avif)', html))):
     assert os.path.exists(os.path.expanduser(f'~/workspace/orc-shelter/web/{_asset}')), \
         f'asset referenciado ausente en web/: {_asset}'
 print('verificacion previa OK: api identicos, assets presentes')
@@ -158,10 +166,10 @@ save_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/save.js'), en
 # subir ni páginas de callback.
 import glob
 # cleanUrls: /docs sirve docs.html y / sirve index.html.
-# Fondos de sala (webp con hash en el nombre, generados por
+# Fondos de sala (AVIF con hash en el nombre, generados por
 # build-web.ts en web/rooms/): binarios en base64 con caché
 # inmutable; el juego los descarga solo para las salas presentes.
-room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.webp')))
+room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.avif')))
 # v0.370: el logo GGOLD sale del bundle como rooms/*.png con
 # hash (lo importa App.tsx) y ademas en /token/ estable.
 logo_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/ggold-logo-*.png')))
@@ -185,7 +193,7 @@ token_entries = [
     {'file': 'token/ggold.json', 'data': token_json},
 ]
 print('token GGOLD', len(token_logo), 'bytes logo')
-print('room backgrounds', len(room_entries), 'webp,',
+print('room backgrounds', len(room_entries), 'AVIF,',
       sum(len(e['data']) for e in room_entries) * 3 // 4, 'bytes')
 # JS/CSS del juego en archivos con hash (v0.134, peso de carga):
 # el index ya no los lleva embebidos; caché inmutable por nombre.

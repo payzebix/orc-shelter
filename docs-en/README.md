@@ -1,6 +1,6 @@
 # Welcome to Ghorzun
 
-![An orc kitchen](assets/rooms/cocina.webp)
+![An orc kitchen](assets/rooms/cocina.avif)
 
 ![Orc cook](assets/orc-cocina.png) ![Orc smith](assets/orc-forja.png) ![Orc miner](assets/orc-mina.png) ![Orc fighter](assets/orc-entrenamiento.png)
 

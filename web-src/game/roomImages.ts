@@ -1,7 +1,10 @@
 // Fondos completos de sala (2026-12-21): una imagen pixel art
 // neo-retro 16-bit por tipo de sala (14) + roca sin excavar,
-// generadas como láminas y recortadas a webp de ~512px (~38 KB
-// cada una, ver ~/workspace/orc-shelter/designs/room-sheets/).
+// generadas como láminas y recortadas a ~512px (ver
+// ~/workspace/orc-shelter/designs/room-sheets/). v0.374: de
+// WebP a AVIF (orden del usuario «todo lo que esté en jpg
+// ponlo en formato avif»; no había JPG servidos, los fondos
+// eran WebP): 1.240 KB -> 620 KB en total, misma resolución.
 // Sustituyen el collage de props sueltos que se veía borroso en
 // el teléfono: cada sala se reconoce de un vistazo y los orcos
 // animados se dibujan encima sobre el suelo libre del fondo.
@@ -12,34 +15,34 @@
 // sprites.ts como respaldo y se reconstruye al cargarla.
 
 import type { RoomType } from "./engine";
-import cocina from "../assets/rooms/cocina.webp";
-import destileria from "../assets/rooms/destileria.webp";
-import generador from "../assets/rooms/generador.webp";
-import dormitorio from "../assets/rooms/dormitorio.webp";
-import mina from "../assets/rooms/mina.webp";
-import forja from "../assets/rooms/forja.webp";
-import taller from "../assets/rooms/taller.webp";
-import radio from "../assets/rooms/radio.webp";
-import granja from "../assets/rooms/granja.webp";
-import entrenamiento from "../assets/rooms/entrenamiento.webp";
-import biblioteca from "../assets/rooms/biblioteca.webp";
-import enfermeria from "../assets/rooms/enfermeria.webp";
-import almacen from "../assets/rooms/almacen.webp";
-import fundicion from "../assets/rooms/fundicion.webp";
-import estar from "../assets/rooms/estar.webp";
-import torre from "../assets/rooms/torre.webp";
-import armeria from "../assets/rooms/armeria.webp";
-import invernadero from "../assets/rooms/invernadero.webp";
-import laboratorio from "../assets/rooms/laboratorio.webp";
-import tesoreria from "../assets/rooms/tesoreria.webp";
-import guarderia from "../assets/rooms/guarderia.webp";
-import templo from "../assets/rooms/templo.webp";
-import prision from "../assets/rooms/prision.webp";
-import cerveceria from "../assets/rooms/cerveceria.webp";
-import clanes from "../assets/rooms/clanes.webp";
-import expedicion from "../assets/rooms/expedicion.webp";
-import mercado from "../assets/rooms/mercado.webp";
-import roca from "../assets/rooms/roca.webp";
+import cocina from "../assets/rooms/cocina.avif";
+import destileria from "../assets/rooms/destileria.avif";
+import generador from "../assets/rooms/generador.avif";
+import dormitorio from "../assets/rooms/dormitorio.avif";
+import mina from "../assets/rooms/mina.avif";
+import forja from "../assets/rooms/forja.avif";
+import taller from "../assets/rooms/taller.avif";
+import radio from "../assets/rooms/radio.avif";
+import granja from "../assets/rooms/granja.avif";
+import entrenamiento from "../assets/rooms/entrenamiento.avif";
+import biblioteca from "../assets/rooms/biblioteca.avif";
+import enfermeria from "../assets/rooms/enfermeria.avif";
+import almacen from "../assets/rooms/almacen.avif";
+import fundicion from "../assets/rooms/fundicion.avif";
+import estar from "../assets/rooms/estar.avif";
+import torre from "../assets/rooms/torre.avif";
+import armeria from "../assets/rooms/armeria.avif";
+import invernadero from "../assets/rooms/invernadero.avif";
+import laboratorio from "../assets/rooms/laboratorio.avif";
+import tesoreria from "../assets/rooms/tesoreria.avif";
+import guarderia from "../assets/rooms/guarderia.avif";
+import templo from "../assets/rooms/templo.avif";
+import prision from "../assets/rooms/prision.avif";
+import cerveceria from "../assets/rooms/cerveceria.avif";
+import clanes from "../assets/rooms/clanes.avif";
+import expedicion from "../assets/rooms/expedicion.avif";
+import mercado from "../assets/rooms/mercado.avif";
+import roca from "../assets/rooms/roca.avif";
 
 export const ROOM_BG_URL: Record<RoomType, string> = {
   cocina, destileria, generador, dormitorio, mina, forja, taller,

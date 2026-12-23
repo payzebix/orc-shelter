@@ -4,7 +4,7 @@ Toca la roca para excavar una sala nueva; toca una sala construida para asignar 
 
 ## Cocina
 
-![Cocina](assets/rooms/cocina.webp)
+![Cocina](assets/rooms/cocina.avif)
 
 Produce comida · AGI.
 
@@ -12,7 +12,7 @@ Produce comida · AGI.
 
 ## Destilería
 
-![Destilería](assets/rooms/destileria.webp)
+![Destilería](assets/rooms/destileria.avif)
 
 Produce agua · INT.
 
@@ -20,7 +20,7 @@ Produce agua · INT.
 
 ## Dormitorio
 
-![Dormitorio](assets/rooms/dormitorio.webp)
+![Dormitorio](assets/rooms/dormitorio.avif)
 
 +4 cupo por nivel.
 
@@ -28,7 +28,7 @@ Produce agua · INT.
 
 ## Generador
 
-![Generador](assets/rooms/generador.webp)
+![Generador](assets/rooms/generador.avif)
 
 Produce energía · FUE.
 
@@ -36,7 +36,7 @@ Produce energía · FUE.
 
 ## Taller
 
-![Taller](assets/rooms/taller.webp)
+![Taller](assets/rooms/taller.avif)
 
 Gana hierro · INT.
 
@@ -44,7 +44,7 @@ Gana hierro · INT.
 
 ## Radio
 
-![Radio](assets/rooms/radio.webp)
+![Radio](assets/rooms/radio.avif)
 
 Atrae candidatos · CAR.
 
@@ -52,7 +52,7 @@ Atrae candidatos · CAR.
 
 ## Granja de hongos
 
-![Granja de hongos](assets/rooms/granja.webp)
+![Granja de hongos](assets/rooms/granja.avif)
 
 Hongos comestibles · AGI.
 
@@ -60,7 +60,7 @@ Hongos comestibles · AGI.
 
 ## Mina
 
-![Mina](assets/rooms/mina.webp)
+![Mina](assets/rooms/mina.avif)
 
 Extrae minerales · FUE.
 
@@ -68,7 +68,7 @@ Extrae minerales · FUE.
 
 ## Entrenamiento
 
-![Entrenamiento](assets/rooms/entrenamiento.webp)
+![Entrenamiento](assets/rooms/entrenamiento.avif)
 
 Sube FUE, AGI o EFI. Manda un orco 30–60 min: vuelve con +1 de Fuerza, Agilidad o Eficiencia, al azar.
 
@@ -76,7 +76,7 @@ Sube FUE, AGI o EFI. Manda un orco 30–60 min: vuelve con +1 de Fuerza, Agilida
 
 ## Forja
 
-![Forja](assets/rooms/forja.webp)
+![Forja](assets/rooms/forja.avif)
 
 Gana hierro · FUE · requiere mina. Necesita una Mina construida y consume minerales al trabajar.
 
@@ -84,7 +84,7 @@ Gana hierro · FUE · requiere mina. Necesita una Mina construida y consume mine
 
 ## Biblioteca
 
-![Biblioteca](assets/rooms/biblioteca.webp)
+![Biblioteca](assets/rooms/biblioteca.avif)
 
 Sube INT, CAR o SUE. Manda un orco 30–60 min: vuelve con +1 de Inteligencia, Carisma o Suerte, al azar.
 
@@ -92,7 +92,7 @@ Sube INT, CAR o SUE. Manda un orco 30–60 min: vuelve con +1 de Inteligencia, C
 
 ## Enfermería
 
-![Enfermería](assets/rooms/enfermeria.webp)
+![Enfermería](assets/rooms/enfermeria.avif)
 
 Cura orcos · CAR.
 
@@ -100,7 +100,7 @@ Cura orcos · CAR.
 
 ## Sala de estar
 
-![Sala de estar](assets/rooms/estar.webp)
+![Sala de estar](assets/rooms/estar.avif)
 
 Descanso en el break. No es un trabajo: los orcos de break vienen a sentarse, charlar y recuperarse más rápido.
 
@@ -108,79 +108,103 @@ Descanso en el break. No es un trabajo: los orcos de break vienen a sentarse, ch
 
 ## Estación de vigilancia
 
-![Estación de vigilancia](assets/rooms/torre.webp)
+![Estación de vigilancia](assets/rooms/torre.avif)
 
 Patrullan y defienden · CAR. Los vigías patrullan; si una sala no tiene defensores, corren allá con sus armas.
 
-![Hierro](assets/icon-hierro.png) desde 182 de hierro · Rinde con Carisma
+![Hierro](assets/icon-hierro.png) desde 182 de hierro + ![Oro](assets/icon-oro.png) 14 de oro · Rinde con Carisma
 
 ## Armería
 
-![Armería](assets/rooms/armeria.webp)
+![Armería](assets/rooms/armeria.avif)
 
 Equipo al azar con tiempo. Fabrica una pieza de equipo al azar con tiempo (común, no común o rara). En nv5 hay una probabilidad muy baja de épico o legendario.
 
-![Hierro](assets/icon-hierro.png) desde 234 de hierro · Rinde con Fuerza
+![Hierro](assets/icon-hierro.png) desde 234 de hierro + ![Oro](assets/icon-oro.png) 18 de oro · Rinde con Fuerza
 
 ## Invernadero
 
-![Invernadero](assets/rooms/invernadero.webp)
+![Invernadero](assets/rooms/invernadero.avif)
 
 Comida y hierbas · AGI.
 
-![Hierro](assets/icon-hierro.png) desde 169 de hierro · Rinde con Agilidad
+![Hierro](assets/icon-hierro.png) desde 169 de hierro + ![Oro](assets/icon-oro.png) 13 de oro · Rinde con Agilidad
 
 ## Laboratorio
 
-![Laboratorio](assets/rooms/laboratorio.webp)
+![Laboratorio](assets/rooms/laboratorio.avif)
 
 Pociones variadas. Produce pociones sola: vigor, alegría, producción y guardia.
 
-![Hierro](assets/icon-hierro.png) desde 260 de hierro · Rinde con Inteligencia
+![Hierro](assets/icon-hierro.png) desde 260 de hierro + ![Oro](assets/icon-oro.png) 20 de oro · Rinde con Inteligencia
 
 ## Tesorería
 
-![Tesorería](assets/rooms/tesoreria.webp)
+![Tesorería](assets/rooms/tesoreria.avif)
 
 Depósito de hierro e interés. Deposita hierro desde su panel: protegido del robo, interés lento, retira cuando quieras.
 
-![Hierro](assets/icon-hierro.png) desde 286 de hierro · Rinde con Carisma
+![Hierro](assets/icon-hierro.png) desde 286 de hierro + ![Oro](assets/icon-oro.png) 22 de oro · Rinde con Carisma
 
 ## Guardería
 
-![Guardería](assets/rooms/guarderia.webp)
+![Guardería](assets/rooms/guarderia.avif)
 
 Bebé orco en la cuna. Los orcos son mamíferos. El embarazo es raro y no se puede forzar; la madre descansa hasta que el bebé tenga edad adecuada.
 
-![Hierro](assets/icon-hierro.png) desde 208 de hierro · Rinde con Carisma
+![Hierro](assets/icon-hierro.png) desde 208 de hierro + ![Oro](assets/icon-oro.png) 16 de oro · Rinde con Carisma
 
 ## Templo
 
-![Templo](assets/rooms/templo.webp)
+![Templo](assets/rooms/templo.avif)
 
 Misa, confesión y bendición. Los orcos se confiesan, piden o asisten a misa y salen más felices.
 
-![Hierro](assets/icon-hierro.png) desde 221 de hierro · Rinde con Carisma
+![Hierro](assets/icon-hierro.png) desde 221 de hierro + ![Oro](assets/icon-oro.png) 17 de oro · Rinde con Carisma
 
 ## Prisión
 
-![Prisión](assets/rooms/prision.webp)
+![Prisión](assets/rooms/prision.avif)
 
 Captura saqueadores. Los saqueadores derrotados quedan capturados: únelos a tu tribu o véndelos por hierro.
 
-![Hierro](assets/icon-hierro.png) desde 195 de hierro · Rinde con Fuerza
+![Hierro](assets/icon-hierro.png) desde 195 de hierro + ![Oro](assets/icon-oro.png) 15 de oro · Rinde con Fuerza
 
 ## Cervecería
 
-![Cervecería](assets/rooms/cerveceria.webp)
+![Cervecería](assets/rooms/cerveceria.avif)
 
 Felicidad y breaks cortos.
 
-![Hierro](assets/icon-hierro.png) desde 182 de hierro · Rinde con Carisma
+![Hierro](assets/icon-hierro.png) desde 182 de hierro + ![Oro](assets/icon-oro.png) 14 de oro · Rinde con Carisma
+
+## Sala de clanes
+
+![Sala de clanes](assets/rooms/clanes.avif)
+
+Gestión de clanes · CAR.
+
+![Hierro](assets/icon-hierro.png) desde 208 de hierro · Rinde con Carisma
+
+## Sala de expedición
+
+![Sala de expedición](assets/rooms/expedicion.avif)
+
+Expediciones por botín · SUE.
+
+![Hierro](assets/icon-hierro.png) desde 195 de hierro · Rinde con Suerte
+
+## Mercado
+
+![Mercado](assets/rooms/mercado.avif)
+
+Vende recursos por hierro · CAR.
+
+![Hierro](assets/icon-hierro.png) desde 169 de hierro · Rinde con Carisma
 
 ## Almacén
 
-![Almacén](assets/rooms/almacen.webp)
+![Almacén](assets/rooms/almacen.avif)
 
 +50 almacenamiento por nivel.
 
@@ -188,7 +212,7 @@ Felicidad y breaks cortos.
 
 ## Fundición
 
-![Fundición](assets/rooms/fundicion.webp)
+![Fundición](assets/rooms/fundicion.avif)
 
 Refina oro · solo una · nv15+. Solo una por refugio, jugador nivel 15+. Solo orcos nivel 10+ con mínimo 8 en 3 habilidades. Refina hierro, minerales y agua en oro muy despacio.
 

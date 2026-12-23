@@ -10568,6 +10568,22 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "12:09",
+    title: { es: "v0.374 — Imágenes", en: "v0.374 — Images" },
+    body: {
+      es: "Imágenes en AVIF, carga más rápido.",
+      en: "Images in AVIF, faster loading.",
+    },
+  },
+  {
+    date: "2026-12-23", time: "12:06",
+    title: { es: "v0.373 — Visual", en: "v0.373 — Visual" },
+    body: {
+      es: "Sin neblina amarilla.",
+      en: "No yellow fog.",
+    },
+  },
+  {
     date: "2026-12-23", time: "11:53",
     title: { es: "v0.372 — Mantenimiento", en: "v0.372 — Maintenance" },
     body: {

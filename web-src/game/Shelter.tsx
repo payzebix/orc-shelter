@@ -78,15 +78,6 @@ interface Props {
 
 // Constantes de dibujo a nivel de módulo (v0.312): antes se
 // creaban objetos nuevos por sala/orco en cada fotograma.
-const ROOM_LIGHT: Record<string, [string, number]> = {
-  forja: ["255,130,40", 0.34], cocina: ["255,150,50", 0.30],
-  granja: ["217,70,239", 0.22], destileria: ["65,200,246", 0.20],
-  generador: ["255,205,59", 0.26], biblioteca: ["120,130,255", 0.18],
-  enfermeria: ["140,230,160", 0.16], radio: ["92,225,255", 0.20],
-  dormitorio: ["150,110,230", 0.14], entrenamiento: ["255,170,70", 0.20],
-  almacen: ["255,200,90", 0.18], taller: ["115,239,247", 0.18],
-  mina: ["92,225,255", 0.24], fundicion: ["255,180,60", 0.38],
-};
 const ROOM_SMOKE_AT: Record<string, [number, number]> = {
   cocina: [68, 44], forja: [28, 16], destileria: [70, 14],
   fundicion: [25, 12],
@@ -587,34 +578,11 @@ export const Shelter = memo(function Shelter({
         }
 
         if (lite) return;
-        // Luz dinámica 2D con identidad por sala: naranja de forja y
-        // cocina, morado bioluminiscente de granja, cian de destilería
-        // y radio, amarillo del generador, violeta tenue del dormitorio.
-        if (room) {
-          const [rgb, baseStrength] = ROOM_LIGHT[room.type] ?? ["255,170,60", 0.18];
-          const strength = baseStrength * 0.55 * (working ? 1.15 : 0.6);
-          const flicker = 0.85 + 0.15 * Math.sin(t * 0.01 + phase * 3);
-          const hx = sx(cell, room.type === "forja" || room.type === "fundicion" ? 32 : 64);
-          const hy = sy(cell, 52);
-          const gKey = `halo-${cell}-${room.type}-${working ? 1 : 0}`;
-          let halo = gradCache.get(gKey);
-          if (!halo) {
-            // Radio > 1 celda: la luz se derrama sobre la roca y las
-            // escaleras adyacentes, no se queda dentro de la sala.
-            halo = ctx.createRadialGradient(hx, hy, 2, hx, hy, cellW * 1.3);
-            halo.addColorStop(0, `rgba(${rgb},${strength})`);
-            halo.addColorStop(0.38, `rgba(${rgb},${strength * 0.5})`);
-            halo.addColorStop(0.68, `rgba(${rgb},${strength * 0.22})`);
-            halo.addColorStop(1, `rgba(${rgb},0)`);
-            gradCache.set(gKey, halo);
-          }
-          ctx.globalAlpha = flicker;
-          ctx.fillStyle = halo;
-          ctx.beginPath();
-          ctx.arc(hx, hy, cellW * 1.3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.globalAlpha = 1;
-        }
+        // Sin halo de luz por sala (v0.373, orden del usuario
+        // «hay una neblina como amarilla quítala que se ve mal»):
+        // el degradado radial cálido que se derramaba sobre las
+        // celdas vecinas se leía como neblina amarilla sobre todo
+        // el refugio. La iluminación queda en el arte de cada sala.
         if (!room) return;
 
         // Humo / vapor subiendo (cocina, forja, destilería).
