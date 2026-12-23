@@ -1465,7 +1465,7 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   prision: { name: "Prison", desc: "Captures raiders who come to steal (goblin or orc raider) when defeated: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
   cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water.", short: "BREWERY" },
   estar: { name: "Lounge", desc: "Not a job and orcs are not assigned here: orcs on break come on their own to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
-  fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 6+ with at least 5 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
+  fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 10+ with at least 8 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
 };
 
 const ROOM_SHORT_ES: Record<RoomType, string> = {

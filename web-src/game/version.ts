@@ -716,7 +716,15 @@
 // ganado (la XP parcial se escala ×3 una sola vez).
 // Es normal: +0,001 => 0.338, anuncio 24 h exacto
 // «v0.338 — Orcos» / «Los orcos piden más XP por nivel.»
-export const GAME_VERSION = "0.338";
+// La ronda de la Fundición exigente (2026-12-23, orden del
+// usuario «ahora fundición requiere orcos nivel 10 y 3
+// habilidades mínimo nivel 8»): trabajar en la Fundición pide
+// orco nivel 10+ y mínimo 8 en 3 habilidades base (antes nivel
+// 6+ y mínimo 5); quien ya no cumple queda sin sala al cargar.
+// Es normal: +0,001 => 0.339, anuncio 24 h exacto
+// «v0.339 — Fundición» / «Fundición pide orcos nivel 10 y 3
+// habilidades en 8.»
+export const GAME_VERSION = "0.339";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

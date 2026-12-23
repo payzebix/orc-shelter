@@ -1003,8 +1003,8 @@ const ROOM_NOTES: Partial<Record<RoomType, { en: string; es: string }>> = {
     es: "Los orcos vienen a confesarse, pedir o asistir a misa y salen más felices.",
   },
   fundicion: {
-    en: "One per shelter, player LV 15+. Only orcs LV 6+ with at least 5 in 3 skills can work here. It slowly refines iron, minerals and water into gold; claim it from 1 gold.",
-    es: "Solo una por refugio, jugador nivel 15+. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Refina hierro, minerales y agua en oro muy despacio; reclámalo desde 1 de oro.",
+    en: "One per shelter, player LV 15+. Only orcs LV 10+ with at least 8 in 3 skills can work here. It slowly refines iron, minerals and water into gold; claim it from 1 gold.",
+    es: "Solo una por refugio, jugador nivel 15+. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Refina hierro, minerales y agua en oro muy despacio; reclámalo desde 1 de oro.",
   },
 };
 

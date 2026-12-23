@@ -251,7 +251,7 @@
       "base": 0.0052,
       "cost_iron": 400,
       "energy_per_level_min": 2,
-      "desc": "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro."
+      "desc": "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro."
     }
   },
   "room_max_level": 5,
@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.338",
+  "version": "0.339",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -3906,9 +3906,9 @@
   },
   "fundicion": {
     "player_level": 15,
-    "orc_level": 6,
+    "orc_level": 10,
     "skills_needed": 3,
-    "skill_min": 5,
+    "skill_min": 8,
     "daily_cap_gold": {
       "1": 3,
       "2": 4.5,
@@ -4081,5 +4081,13 @@
       "cuerpo": "Los orcos piden más XP por nivel."
     },
     "orcos": "cada nivel de orco cuesta x3 XP que antes (40 x nivel^1,2 -> 120 x nivel^1,2; nivel 1->2 = 120, 10->11 = 1902, 20->21 = 4369; llegar al nivel 50 trabajando a 5 XP/min son unas 972 h). Nadie baja del nivel ya ganado: la XP parcial dentro del nivel se escala x3 una sola vez al cargar (orcXpCurve338), asi se conserva la proporcion de progreso y lo que faltaba cuesta x3"
+  },
+  "actualizacion_0_339": {
+    "version": "0.339",
+    "anuncio_24h": {
+      "titulo": "v0.339 — Fundición",
+      "cuerpo": "Fundición pide orcos nivel 10 y 3 habilidades en 8."
+    },
+    "fundicion": "trabajar en la Fundicion pide orco nivel 10+ y minimo 8 en 3 habilidades base, sin contar equipo (antes nivel 6+ y minimo 5 en 3). Quien ya no cumple queda sin sala al cargar, con aviso en el registro. Jugador nivel 15+ para comprarla, tope diario e insumos sin cambios"
   }
 }

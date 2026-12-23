@@ -88,7 +88,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos." },
   prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel." },
   cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua." },
-  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 6+ con mínimo 5 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
+  fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -549,11 +549,11 @@ export const GOLD_UPKEEP_LV5: Partial<Record<RoomType, number>> = {
  *  no 3,5 h como antes. Sin oro rinden a la mitad igual. */
 export const GOLD_UPKEEP_LV5_TOTAL_PER_HOUR =
   Object.values(GOLD_UPKEEP_LV5).reduce((a, b) => a + (b ?? 0), 0) * 60;
-/** Fundición (v0.157; requisito de habilidades bajado en v0.160
- *  por orden del usuario): requisitos y economía exacta. El
+/** Fundición (v0.157; requisito subido en v0.339 por orden del
+ *  usuario): requisitos y economía exacta. El
  *  jugador necesita nivel 15 para comprarla; cada orco necesita
- *  nivel 6+ y mínimo 5 en 3 habilidades (valores base, sin
- *  contar equipo; antes era mínimo 8).
+ *  nivel 10+ y mínimo 8 en 3 habilidades (valores base, sin
+ *  contar equipo; antes nivel 6+ y mínimo 5).
  *  Construir y cada subida cuestan hierro (fórmula normal de
  *  salas) Y oro (tabla fija). Consume hierro, minerales Y agua
  *  por oro producido (v0.161, orden del usuario: el agua enfría
@@ -564,8 +564,8 @@ export const FUNDICION_PLAYER_LEVEL = 15;
 /** Nivel mínimo de jugador para VENDER oro en el Banco
  *  (v0.315, orden del usuario). Comprar y gastar no cambian. */
 export const SELL_GOLD_MIN_PLAYER_LEVEL = 15;
-export const FUNDICION_ORC_LEVEL = 6;
-export const FUNDICION_SKILL_MIN = 5;
+export const FUNDICION_ORC_LEVEL = 10;
+export const FUNDICION_SKILL_MIN = 8;
 export const FUNDICION_SKILLS_NEEDED = 3;
 export const FUNDICION_GOLD_BUILD_COST = 30;
 /** Oro para subir DESDE cada nivel: nv1->2, 2->3, 3->4, 4->5. */
@@ -623,13 +623,13 @@ export function upgradeGoldCost(room: Room): number {
 export interface FundicionOrcCheck {
   ok: boolean;
   levelOk: boolean;
-  /** Habilidades base en el mínimo (5) o más. */
+  /** Habilidades base en el mínimo (8) o más. */
   skillsAtMin: Stat[];
   /** Cuántas habilidades más en el mínimo le faltan (0 si cumple). */
   missingSkills: number;
 }
-/** ¿Puede este orco trabajar en la Fundición? Nivel 6+ y mínimo
- *  5 en 3 habilidades base (el equipo no cuenta: la puerta es
+/** ¿Puede este orco trabajar en la Fundición? Nivel 10+ y mínimo
+ *  8 en 3 habilidades base (el equipo no cuenta: la puerta es
  *  del orco, no de su ropa). */
 export function fundicionOrcCheck(orc: Orc): FundicionOrcCheck {
   const skillsAtMin = STATS.filter(
@@ -2193,7 +2193,7 @@ export function ensureState(s: GameState): GameState {
     s.radioReadyWarned = false;
   }
   s.fundicionDay ??= { day: utcDayKey(Date.now()), produced: 0 };
-  // Fundición: solo orcos cualificados (nivel 6+ y mínimo 5 en
+  // Fundición: solo orcos cualificados (nivel 10+ y mínimo 8 en
   // 3 habilidades) pueden estar asignados; cualquier otro queda
   // sin sala (p. ej. partida editada o regla nueva).
   for (const orc of s.orcs) {

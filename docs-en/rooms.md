@@ -190,7 +190,7 @@ Happiness, shorter breaks.
 
 ![Gold Smeltery](assets/rooms/fundicion.webp)
 
-Refines gold · one only · LV15+. One per shelter, player LV 15+. Orcs LV 6+ with at least 5 in 3 skills only. Slowly refines iron, minerals and water into gold.
+Refines gold · one only · LV15+. One per shelter, player LV 15+. Orcs LV 10+ with at least 8 in 3 skills only. Slowly refines iron, minerals and water into gold.
 
 ![Iron](assets/icon-hierro.png) from 520 iron + ![Gold](assets/icon-oro.png) 30 gold · Best with Intelligence
 

@@ -4694,7 +4694,7 @@ function IronCost({ amount, game, lang }: { amount: number; game: GameState; lan
 }
 
 /** Qué le falta a un orco para la Fundición, en el idioma del
- *  juego (nivel 6+ y mínimo 5 en 3 habilidades). */
+ *  juego (nivel 10+ y mínimo 8 en 3 habilidades). */
 function fundicionMissingText(lang: Lang, orc: Orc): string {
   const check = fundicionOrcCheck(orc);
   const parts: string[] = [];
@@ -5831,8 +5831,8 @@ function RoomSheet({
   const cost = upgradeCost(room);
   const maxed = room.level >= 5;
   const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical && !orcMothering(o));
-  // Fundición (v0.160): lista de orcos que cumplen (nivel 6+ y
-  // mínimo 5 en 3 habilidades), estén donde estén, para poder
+  // Fundición: lista de orcos que cumplen (nivel 10+ y
+  // mínimo 8 en 3 habilidades), estén donde estén, para poder
   // reasignarlos aunque trabajen en otra sala. Los ya presentes
   // van al final; el resto por nivel e INT descendentes.
   const fundicionQualified = room.type === "fundicion"
@@ -9839,6 +9839,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "09:13",
+    title: { es: "v0.339 — Fundición", en: "v0.339 — Smeltery" },
+    body: {
+      es: "Fundición pide orcos nivel 10 y 3 habilidades en 8.",
+      en: "The Smeltery needs LV 10 orcs with 3 skills at 8.",
+    },
+  },
   {
     date: "2026-12-23", time: "09:11",
     title: { es: "v0.338 — Orcos", en: "v0.338 — Orcs" },

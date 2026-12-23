@@ -190,7 +190,7 @@ Felicidad y breaks cortos.
 
 ![Fundición](assets/rooms/fundicion.webp)
 
-Refina oro · solo una · nv15+. Solo una por refugio, jugador nivel 15+. Solo orcos nivel 6+ con mínimo 5 en 3 habilidades. Refina hierro, minerales y agua en oro muy despacio.
+Refina oro · solo una · nv15+. Solo una por refugio, jugador nivel 15+. Solo orcos nivel 10+ con mínimo 8 en 3 habilidades. Refina hierro, minerales y agua en oro muy despacio.
 
 ![Hierro](assets/icon-hierro.png) desde 520 de hierro + ![Oro](assets/icon-oro.png) 30 de oro · Rinde con Inteligencia
 
