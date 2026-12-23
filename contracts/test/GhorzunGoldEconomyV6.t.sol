@@ -77,6 +77,44 @@ contract GhorzunGoldEconomyV6Test {
         net = seller.balance - before;
     }
 
+
+    // v0.326 (run-6): registro con timelock + pausa total.
+    function _registerOn(GhorzunGoldEconomyV6 eco, address player, uint256 amount) internal {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        eco.setPaused(true);
+        eco.setSellPaused(true);
+        eco.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        eco.executeMigrationRegistration(players, amounts);
+        eco.setPaused(false);
+        eco.setSellPaused(false);
+    }
+
+    function _register(address player, uint256 amount) internal {
+        _registerOn(economy, player, amount);
+    }
+
+    function _registerExpect(address player, uint256 amount, bytes memory err)
+        internal
+    {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        economy.setPaused(true);
+        economy.setSellPaused(true);
+        economy.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(err);
+        economy.executeMigrationRegistration(players, amounts);
+        economy.cancelMigrationRegistration();
+        economy.setPaused(false);
+        economy.setSellPaused(false);
+    }
+
     // CRÍTICO 1 + orden 2026-12-22: comprar 240 y retirar al
     // instante da PÉRDIDA (antes +18,7% por ciclo en V5). La
     // comisión del 30% va a tesorería y el jugador recibe 70%.
@@ -104,8 +142,7 @@ contract GhorzunGoldEconomyV6Test {
         // Titular preexistente como en la activación real
         // (supply ~319 respaldado por la siembra).
         address holder = address(0x401D);
-        vm.prank(OPERATOR);
-        economy.registerMigration(holder, 319 ether);
+        _register(holder, 319 ether);
         vm.prank(holder);
         economy.claimMigration(319 ether);
         address[4] memory alts = [BUYER, ALT, address(0xA12), address(0xA13)];

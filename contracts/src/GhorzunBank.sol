@@ -84,6 +84,9 @@ contract GhorzunBank {
     uint256 public constant MIGRATION_CAP_PER_PLAYER = 10_000 ether;
     uint256 public constant MIGRATION_CAP_TOTAL = 1_000_000 ether;
     uint256 public constant MIGRATION_BATCH_MAX = 100;
+    uint256 public constant MIGRATION_REDUCE_MAX_PER_CALL = 25 ether;
+    uint256 public constant MIGRATION_REDUCE_MAX_DAILY = 50 ether;
+    uint256 public constant MIGRATION_REDUCE_MAX_DAILY_GLOBAL = 500 ether;
     /// Vender: comisión del 30% a tesorería; jugador 70%.
     uint256 public constant WITHDRAW_FEE_BPS = 3_000;
     uint256 public constant SELL_MAX_DAILY_PER_PLAYER = 240 ether;
@@ -139,6 +142,14 @@ contract GhorzunBank {
     uint256 public totalWithdrawFeesWei;
     bool public paused;
     bool public sellPaused;
+    /// v0.326 (run-6): suspensión instantánea del operator y
+    /// registro de migración con timelock, como en BankV2.
+    bool public operatorSuspended;
+    bytes32 public pendingMigrationHash;
+    uint256 public pendingMigrationEta;
+    mapping(bytes32 => bool) public usedReductionIds;
+    mapping(address => mapping(uint256 => uint256)) public migrationReducedOn;
+    mapping(uint256 => uint256) public migrationReducedGlobalOn;
     bool private _entered;
 
     struct Package {
@@ -282,6 +293,9 @@ contract GhorzunBank {
     event SellPausedChanged(bool sellPaused);
     event OwnershipTransferStarted(address indexed previous, address indexed pending);
     event OwnershipTransferred(address indexed previous, address indexed current);
+    event OperatorSuspendedChanged(bool suspended);
+    event MigrationRegistrationProposed(bytes32 batchHash, uint256 count, uint256 eta);
+    event MigrationCorrected(address indexed player, uint256 oldAmount, uint256 newAmount);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "not owner");
@@ -335,6 +349,11 @@ contract GhorzunBank {
         packages.push(Package({gold: 20 ether, discountBps: 0, active: true}));
         packages.push(Package({gold: 110 ether, discountBps: 909, active: true}));
         packages.push(Package({gold: 240 ether, discountBps: 1667, active: true}));
+        // v0.326 (run-6 #18): nace pausado del todo hasta que
+        // el owner siembre, registre el snapshot con timelock
+        // y abra explícitamente.
+        paused = true;
+        sellPaused = true;
         emit OwnershipTransferred(address(0), msg.sender);
         if (msg.value > 0) emit LiquiditySeeded(msg.sender, msg.value);
     }
@@ -397,9 +416,18 @@ contract GhorzunBank {
         return packages.length;
     }
 
-    /// Pasivo neto redimible teórico: supply x spot x 70%.
+    /// Migración registrada sin reclamar (v0.326, run-6
+    /// #19/#20): pasivo igual que el supply reclamado.
+    function unclaimedMigration() public view returns (uint256) {
+        return totalMigrationRegistered > totalMigrationClaimed
+            ? totalMigrationRegistered - totalMigrationClaimed
+            : 0;
+    }
+
+    /// Pasivo neto redimible: (supply + sin reclamar) x spot x 70%.
     function redeemableLiabilityWei() public view returns (uint256) {
-        uint256 gross = (totalGoldSupply * spotPriceWei()) / 1 ether;
+        uint256 gross = ((totalGoldSupply + unclaimedMigration())
+            * spotPriceWei()) / 1 ether;
         return (gross * (BPS - WITHDRAW_FEE_BPS)) / BPS;
     }
 
@@ -460,9 +488,10 @@ contract GhorzunBank {
         require(goldAmount > 0, "zero gold");
         uint256 curveGross = (pricingReserveEth * goldAmount)
             / (pricingReserveGold + goldAmount);
-        uint256 proRata = totalGoldSupply == 0
+        uint256 denominator = totalGoldSupply + unclaimedMigration();
+        uint256 proRata = denominator == 0
             ? 0
-            : (address(this).balance * goldAmount) / totalGoldSupply;
+            : (address(this).balance * goldAmount) / denominator;
         uint256 curveCap = curveGross / 2;
         grossWei = curveCap < proRata ? curveCap : proRata;
         feeWei = (grossWei * WITHDRAW_FEE_BPS) / BPS;
@@ -629,7 +658,8 @@ contract GhorzunBank {
         bytes32 creditId
     ) external nonReentrant {
         require(msg.sender == operator, "not operator");
-        require(!paused, "paused");
+        require(!operatorSuspended, "operator suspended");
+        require(!paused && !sellPaused, "paused");
         require(amount >= SMELTERY_CLAIM_MIN, "below claim min");
         require(dailyCap > 0 && dailyCap <= SMELTERY_MAX_DAILY, "bad cap");
         _useCreditId(creditId);
@@ -655,7 +685,8 @@ contract GhorzunBank {
         nonReentrant
     {
         require(msg.sender == operator, "not operator");
-        require(!paused, "paused");
+        require(!operatorSuspended, "operator suspended");
+        require(!paused && !sellPaused, "paused");
         require(amount > 0, "zero amount");
         _useCreditId(creditId);
         uint256 day = block.timestamp / 1 days;
@@ -690,6 +721,8 @@ contract GhorzunBank {
         bytes32 debitId
     ) external nonReentrant {
         require(msg.sender == operator, "not operator");
+        require(!operatorSuspended, "operator suspended");
+        require(!paused && !sellPaused, "paused");
         require(
             category == CONSUME_UPKEEP || category == CONSUME_STEAL,
             "bad consumption category"
@@ -721,16 +754,10 @@ contract GhorzunBank {
     /// Registro del snapshot de oro EN JUEGO: solo owner,
     /// dentro de la ventana y hasta el cap de snapshot del
     /// constructor, una sola vez por jugador.
-    function registerMigration(address player, uint256 amount)
-        external
-        onlyOwner
-    {
-        _registerMigration(player, amount);
-    }
-
-    /// Registro en lote del snapshot (activación): misma
-    /// validación por jugador, todo o nada.
-    function registerMigrationBatch(
+    /// Registro de migración con timelock (v0.326, run-6):
+    /// sin registro instantáneo; lote comprometido por hash,
+    /// 2 días de espera y ejecución solo en pausa total.
+    function proposeMigrationRegistration(
         address[] calldata players,
         uint256[] calldata amounts
     ) external onlyOwner {
@@ -739,9 +766,53 @@ contract GhorzunBank {
             players.length > 0 && players.length <= MIGRATION_BATCH_MAX,
             "bad batch"
         );
+        pendingMigrationHash = keccak256(abi.encode(players, amounts));
+        pendingMigrationEta = block.timestamp + CONFIG_TIMELOCK;
+        emit MigrationRegistrationProposed(
+            pendingMigrationHash, players.length, pendingMigrationEta
+        );
+    }
+
+    function executeMigrationRegistration(
+        address[] calldata players,
+        uint256[] calldata amounts
+    ) external onlyOwner {
+        require(pendingMigrationEta > 0, "no proposal");
+        require(block.timestamp >= pendingMigrationEta, "timelock");
+        require(block.timestamp <= pendingMigrationEta + 7 days, "proposal expired");
+        require(paused && sellPaused, "register only while paused");
+        require(
+            keccak256(abi.encode(players, amounts)) == pendingMigrationHash,
+            "batch mismatch"
+        );
+        pendingMigrationHash = bytes32(0);
+        pendingMigrationEta = 0;
         for (uint256 i = 0; i < players.length; i++) {
             _registerMigration(players[i], amounts[i]);
         }
+    }
+
+    function cancelMigrationRegistration() external onlyOwner {
+        pendingMigrationHash = bytes32(0);
+        pendingMigrationEta = 0;
+    }
+
+    /// Corrección pre-reclamo en pausa total (v0.326).
+    function correctMigration(address player, uint256 newAmount)
+        external
+        onlyOwner
+    {
+        require(paused && sellPaused, "correct only while paused");
+        require(block.timestamp <= migrationDeadline, "migration window closed");
+        require(migrationRegistered[player], "not registered");
+        require(migrationClaimed[player] == 0, "already claimed");
+        require(newAmount <= MIGRATION_CAP_PER_PLAYER, "migration cap");
+        uint256 oldAmount = migrationEntitlement[player];
+        uint256 newTotal = totalMigrationRegistered - oldAmount + newAmount;
+        require(newTotal <= migrationSnapshotCap, "migration snapshot cap");
+        totalMigrationRegistered = newTotal;
+        migrationEntitlement[player] = newAmount;
+        emit MigrationCorrected(player, oldAmount, newAmount);
     }
 
     function _registerMigration(address player, uint256 amount) internal {
@@ -764,18 +835,39 @@ contract GhorzunBank {
     /// Reduce el derecho sin reclamar (gasto previo a la
     /// activación neteado por el servidor): atómico en cadena
     /// y nunca por debajo de lo ya reclamado.
-    function reduceMigrationEntitlement(address player, uint256 amount)
-        external
-        returns (uint256 reduced)
-    {
+    function reduceMigrationEntitlement(
+        address player,
+        uint256 amount,
+        bytes32 reductionId
+    ) external returns (uint256 reduced) {
         require(
-            msg.sender == operator || msg.sender == owner,
+            msg.sender == owner
+                || (msg.sender == operator && !operatorSuspended),
             "not operator or owner"
         );
+        require(!paused && !sellPaused, "paused");
+        require(block.timestamp <= migrationDeadline, "migration window closed");
         require(amount > 0, "zero amount");
+        require(amount <= MIGRATION_REDUCE_MAX_PER_CALL, "reduce cap");
+        require(reductionId != bytes32(0), "zero reduction id");
+        require(!usedReductionIds[reductionId], "reduction already used");
+        usedReductionIds[reductionId] = true;
+        uint256 day = block.timestamp / 1 days;
+        require(
+            migrationReducedOn[player][day] + amount
+                <= MIGRATION_REDUCE_MAX_DAILY,
+            "daily reduce cap"
+        );
         uint256 unclaimed = migrationRemaining(player);
         reduced = amount < unclaimed ? amount : unclaimed;
         require(reduced > 0, "nothing to reduce");
+        require(
+            migrationReducedGlobalOn[day] + reduced
+                <= MIGRATION_REDUCE_MAX_DAILY_GLOBAL,
+            "global daily reduce cap"
+        );
+        migrationReducedGlobalOn[day] += reduced;
+        migrationReducedOn[player][day] += reduced;
         migrationEntitlement[player] -= reduced;
         totalMigrationRegistered -= reduced;
         emit MigrationEntitlementReduced(
@@ -913,6 +1005,8 @@ contract GhorzunBank {
         _requireDistinctRoles(
             owner, operator, pendingWallets.treasury, pendingWallets.founder
         );
+        require(goldBalance[pendingWallets.treasury] == 0, "role wallet has gold");
+        require(goldBalance[pendingWallets.founder] == 0, "role wallet has gold");
         treasuryWallet = pendingWallets.treasury;
         founderWallet = pendingWallets.founder;
         delete pendingWallets;
@@ -934,6 +1028,7 @@ contract GhorzunBank {
         _requireDistinctRoles(
             owner, pendingOperator.operator, treasuryWallet, founderWallet
         );
+        require(goldBalance[pendingOperator.operator] == 0, "role wallet has gold");
         emit OperatorUpdated(operator, pendingOperator.operator);
         operator = pendingOperator.operator;
         delete pendingOperator;
@@ -1033,8 +1128,16 @@ contract GhorzunBank {
     }
 
     // ------------------------------------------------------------ pausa/dueño
-    /// Pausa comprar, ganar y migrar. Gastar/consumir siguen
-    /// abiertos (queman saldo, reducen el pasivo).
+    /// Suspensión instantánea del operator (v0.326, run-6
+    /// #23): corta créditos, consumo y reducciones sin
+    /// esperar el timelock de rotación.
+    function setOperatorSuspended(bool suspended) external onlyOwner {
+        operatorSuspended = suspended;
+        emit OperatorSuspendedChanged(suspended);
+    }
+
+    /// Pausa comprar, ganar, consumir y migrar (v0.326: el
+    /// consumo del operator ya no sigue abierto en pausa).
     function setPaused(bool paused_) external onlyOwner {
         paused = paused_;
         emit PausedChanged(paused_);
@@ -1055,6 +1158,7 @@ contract GhorzunBank {
     function acceptOwnership() external {
         require(msg.sender == pendingOwner, "not pending owner");
         _requireDistinctRoles(pendingOwner, operator, treasuryWallet, founderWallet);
+        require(goldBalance[pendingOwner] == 0, "role wallet has gold");
         emit OwnershipTransferred(owner, pendingOwner);
         owner = pendingOwner;
         pendingOwner = address(0);

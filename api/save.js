@@ -269,12 +269,29 @@ function parseWalletToken(token, req) {
 // Caducidad y dominio se siguen comprobando al parsear y
 // revocación/challenge en cada petición, como siempre.
 const verifiedTokenCache = new Map();
+// v0.326 (run-6, medios 37/51/58): caché NEGATIVA de firmas
+// inválidas. Repetir el mismo token malo ya no fuerza una
+// recuperación ECDSA pura en JS por petición: el fallo se
+// recuerda 60 s por hash del token (tope LRU 1024).
+const failedTokenCache = new Map();
+function rememberFailedToken(cacheKey) {
+  while (failedTokenCache.size >= 1024) {
+    const oldest = failedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    failedTokenCache.delete(oldest);
+  }
+  failedTokenCache.delete(cacheKey);
+  failedTokenCache.set(cacheKey, Date.now() + 60_000);
+}
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
   const cacheKey = crypto.createHash("sha256")
     .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
     .digest("hex");
+  const failedUntil = failedTokenCache.get(cacheKey);
+  if (failedUntil && failedUntil > Date.now())
+    throw new Error("bad_signature");
   const cachedUntil = verifiedTokenCache.get(cacheKey);
   if (cachedUntil && cachedUntil > Date.now())
     return { userId: address, domain, nonce, issuedAt, expiresAt };
@@ -295,8 +312,10 @@ function verifyParsedWalletToken(session) {
   joined.set(msgBytes, prefix.length);
   const hash = keccak256(joined);
   const recovered = recoverAddress(hash, signature);
-  if (!recovered || recovered.toLowerCase() !== address)
+  if (!recovered || recovered.toLowerCase() !== address) {
+    rememberFailedToken(cacheKey);
     throw new Error("bad_signature");
+  }
   while (verifiedTokenCache.size >= 1024) {
     const oldest = verifiedTokenCache.keys().next().value;
     if (oldest === undefined) break;
@@ -342,6 +361,98 @@ function saveProgress(raw) {
   } catch {
     return null;
   }
+}
+/** Validación de plausibilidad del guardado (v0.326,
+ *  medios 52/57): esquema completo con valores finitos en
+ *  rango y, si hay guardado previo con progreso, deltas de
+ *  progresión/recursos acotados por el tiempo transcurrido.
+ *  El cliente ya no es autoritativo sin límites. */
+function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = Date.now()) {
+  let parsed;
+  try {
+    parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+  } catch { return { ok: false, error: "implausible_save: json" }; }
+  if (!parsed || typeof parsed !== "object" || parsed.version !== 1 ||
+      !Array.isArray(parsed.cells) ||
+      ![21, 24, 63, 210].includes(parsed.cells.length) ||
+      !Array.isArray(parsed.orcs) || parsed.orcs.length > 512)
+    return { ok: false, error: "implausible_save: esquema" };
+  const finiteIn = (v, min, max) =>
+    typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
+  const resources = parsed.resources && typeof parsed.resources === "object"
+    ? parsed.resources : {};
+  for (const [key, value] of Object.entries(resources)) {
+    const cap = key === "hierro" ? 10_000_000
+      : key === "oro" ? 100_000 : 1_000_000;
+    if (!finiteIn(value, 0, cap))
+      return { ok: false, error: `implausible_save: recurso ${key}` };
+  }
+  if (parsed.levelFloor !== undefined &&
+      !finiteIn(parsed.levelFloor, 1, 100))
+    return { ok: false, error: "implausible_save: nivel" };
+  for (const cell of parsed.cells) {
+    if (!cell) continue;
+    if (typeof cell !== "object" ||
+        (cell.level !== undefined && !finiteIn(cell.level, 1, 5)) ||
+        (cell.invested !== undefined &&
+          !finiteIn(cell.invested, 0, 10_000_000)) ||
+        (cell.hp !== undefined && !finiteIn(cell.hp, 0, 100_000)))
+      return { ok: false, error: "implausible_save: sala" };
+  }
+  for (const orc of parsed.orcs) {
+    if (!orc || typeof orc !== "object" ||
+        (orc.level !== undefined && !finiteIn(orc.level, 1, 100)) ||
+        (orc.health !== undefined && !finiteIn(orc.health, 0, 100_000)) ||
+        (orc.maxHealth !== undefined &&
+          !finiteIn(orc.maxHealth, 1, 100_000)) ||
+        (orc.xp !== undefined && !finiteIn(orc.xp, 0, 10_000_000)))
+      return { ok: false, error: "implausible_save: orco" };
+    if (orc.stats && typeof orc.stats === "object")
+      for (const v of Object.values(orc.stats))
+        if (!finiteIn(v, 0, 100))
+          return { ok: false, error: "implausible_save: stats" };
+  }
+  const counts = (obj, cap) => {
+    if (!obj || typeof obj !== "object") return true;
+    const leaf = (v) => {
+      if (typeof v === "number") return finiteIn(v, 0, cap);
+      if (typeof v === "string" || typeof v === "boolean" || v === null)
+        return true;
+      if (Array.isArray(v)) return v.length <= 1000 && v.every(leaf);
+      if (typeof v === "object") return Object.values(v).every(leaf);
+      return false;
+    };
+    return Object.values(obj).every(leaf);
+  };
+  if (!counts(parsed.inventory, 9999) ||
+      !counts(parsed.upgrades, 100) ||
+      !counts(parsed.counters, 1_000_000_000))
+    return { ok: false, error: "implausible_save: contadores" };
+  // Delta frente al guardado previo con progreso.
+  if (existingRaw) {
+    const prev = saveProgress(existingRaw);
+    const next = saveProgress(raw);
+    if (prev && next && !prev.fresh) {
+      const updatedMs = existingUpdatedAt
+        ? Date.parse(existingUpdatedAt) : NaN;
+      const elapsedHours = Number.isFinite(updatedMs)
+        ? Math.max(0, (nowMs - updatedMs) / 3600_000) : 24;
+      const elapsedDays = elapsedHours / 24;
+      if (next.level - prev.level > 2 + elapsedDays * 3)
+        return { ok: false, error: "implausible_save: salto de nivel" };
+      if (next.orcs - prev.orcs > 10 + elapsedDays * 20)
+        return { ok: false, error: "implausible_save: salto de orcos" };
+      if (next.rooms - prev.rooms > 10 + elapsedDays * 20)
+        return { ok: false, error: "implausible_save: salto de salas" };
+      let prevParsed = null;
+      try { prevParsed = JSON.parse(existingRaw); } catch { /* */ }
+      const ironGain = (resources.hierro || 0) -
+        (prevParsed?.resources?.hierro || 0);
+      if (ironGain > 20_000 + elapsedHours * 7000)
+        return { ok: false, error: "implausible_save: salto de hierro" };
+    }
+  }
+  return { ok: true };
 }
 function wouldOverwriteProgress(existing, incoming) {
   const prev = saveProgress(existing);
@@ -749,6 +860,14 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
         (progress.fresh || progress.score < metaScore - 20_000);
       if (overwriteRisk && wouldOverwriteProgress(row.state, state))
         return { blocked: true, state: row.state, version: currentVersion, backend: "supabase" };
+      if (row && row.state !== state) {
+        const plausible = validateSavePlausibility(
+          state, row.state, row.updated_at);
+        if (!plausible.ok)
+          return { implausible: true, error: plausible.error,
+            state: row.state, version: currentVersion,
+            backend: "supabase" };
+      }
       const duplicates = (rows || []).slice(1);
       const needsHeal = !!row &&
         (String(row.wallet || "") !== wallet || duplicates.length > 0);
@@ -774,6 +893,13 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
         version: currentVersion, backend: "blob" };
     if (entry && wouldOverwriteProgress(entry.state, state))
       return { blocked: true, state: entry.state, version: currentVersion, backend: "blob" };
+    if (entry && entry.state !== state) {
+      const plausible = validateSavePlausibility(
+        state, entry.state, entry.updatedAt);
+      if (!plausible.ok)
+        return { implausible: true, error: plausible.error,
+          state: entry.state, version: currentVersion, backend: "blob" };
+    }
     if (entry && entry.state === state)
       return { unchanged: true, version: currentVersion, backend: "blob" };
     for (const k of Object.keys(doc.saves)) {
@@ -837,14 +963,18 @@ module.exports = async (req, res) => {
   }
   const wallet = parsedSession.userId.toLowerCase();
   try {
-    if (!sessionGateOk(await readGoldDoc(), parsedSession))
-      return send(res, 401, { error: "bad_session_challenge" });
+    // v0.326 (medios 51/58): presupuesto por wallet reclamada
+    // y firma verificada ANTES de leer el documento gold.
+    if (rateLimited(`save-preverify-wallet:${wallet}`, 120))
+      return send(res, 429, { error: "rate_limited" });
     let session;
     try { session = verifyParsedWalletToken(parsedSession); }
     catch (error) {
       return send(res, 401, { error: String(error.message || "unauthorized") });
     }
     void session;
+    if (!sessionGateOk(await readGoldDoc(), parsedSession))
+      return send(res, 401, { error: "bad_session_challenge" });
     if (rateLimited(`save-wallet:${wallet}`, 120))
       return send(res, 429, { error: "rate_limited" });
     if (body.action === "load") {
@@ -865,6 +995,8 @@ module.exports = async (req, res) => {
       return send(res, 400, { error: "bad_state" });
     const progress = saveProgress(state);
     if (!progress) return send(res, 400, { error: "bad_state" });
+    const schemaOk = validateSavePlausibility(state, null, null);
+    if (!schemaOk.ok) return send(res, 400, { error: schemaOk.error });
     if (progress.owner !== wallet && !progress.fresh)
       return send(res, 400, { error: "owner_mismatch" });
     if (progress.owner && progress.owner !== wallet)
@@ -906,6 +1038,12 @@ module.exports = async (req, res) => {
         wallet, state: result.state, version: result.version,
         backend: result.backend,
       });
+    if (result.implausible)
+      return send(res, 400, {
+        ok: false, error: result.error || "implausible_save",
+        wallet, state: result.state, version: result.version,
+        backend: result.backend,
+      });
     return send(res, 200, { ok: true, wallet, ...result });
   } catch (error) {
     return send(res, 500, { error: String(error.message || "server_error") });
@@ -913,6 +1051,7 @@ module.exports = async (req, res) => {
 };
 module.exports._test = {
   saveProgress, wouldOverwriteProgress, verifyWalletToken, sessionGateOk,
+  validateSavePlausibility,
   isWipedSave, restoreStateNow, RESTORE_244_WALLET,
   supabaseSaveRow, supabaseSaveUpsert, loadSave, storeSave, blobSaveEntry,
 };

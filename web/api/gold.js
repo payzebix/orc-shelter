@@ -473,6 +473,19 @@ const EARN_ALLOWANCE_INITIAL = 0;
 // Subtope global diario para cuentas de menos de 24 h: las
 // Sybil frescas no agotan el global de ganado de los demás.
 const EARN_NEW_ACCOUNT_GLOBAL_DAILY_CAP = 50;
+// v0.326 (run-6, medio 39): cuentas envejecidas sin progreso
+// VERIFICABLE en servidor (compra, fundición minteada,
+// migración o quema real) comparten subtope global permanente
+// de ganado: envejecer Sybils ya no las saca del subtope.
+const EARN_UNVERIFIED_GLOBAL_DAILY_CAP = 50;
+function hasVerifiedProgress(ledger, eco) {
+  const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return n(ledger?.totalPurchased) > 0 ||
+    n(eco?.smelteryMintedOnChain) > 0 ||
+    n(eco?.migrationEntitlement) > 0 ||
+    n(eco?.bankMigrationEntitlement) > 0 ||
+    n(eco?.burnedOnChain) >= 20;
+}
 const EARN_GLOBAL_DAILY_CAP = 500;
 // Allowance de hierro del snapshot (v0.206): producción
 // tardía (~4564/h a nivel 26) + botín activo (~1773/h) caben
@@ -745,6 +758,17 @@ function statelessChallengeNonce(address, issuedAt, expiresAt) {
   return crypto.createHmac("sha256", secret)
     .update(`${lower(address)}|${issuedAt}|${expiresAt}`)
     .digest("hex").slice(0, 32);
+}
+/** Challenge stateless (v0.326, medio 42): con secreto de
+ *  servidor el nonce es HMAC y emitirlo NO toca el documento
+ *  gold (antes cada sessionChallenge sin autenticar clonaba y
+ *  stringificaba el documento entero vía mutateDb aunque el
+ *  challenge fuera stateless). null sin secreto: vía DB. */
+function issueSessionChallengeStateless(address, nowMs = Date.now()) {
+  const issuedAt = nowMs;
+  const expiresAt = issuedAt + SESSION_MAX_TTL_MS;
+  const nonce = statelessChallengeNonce(address, issuedAt, expiresAt);
+  return nonce ? { nonce, issuedAt, expiresAt } : null;
 }
 function issueSessionChallengeDb(db, address, nowMs = Date.now()) {
   const issuedAt = nowMs;
@@ -1049,12 +1073,29 @@ function parseWalletToken(token, req) {
 // Caducidad y dominio se siguen comprobando al parsear y
 // revocación/challenge en cada petición, como siempre.
 const verifiedTokenCache = new Map();
+// v0.326 (run-6, medios 37/51/58): caché NEGATIVA de firmas
+// inválidas. Repetir el mismo token malo ya no fuerza una
+// recuperación ECDSA pura en JS por petición: el fallo se
+// recuerda 60 s por hash del token (tope LRU 1024).
+const failedTokenCache = new Map();
+function rememberFailedToken(cacheKey) {
+  while (failedTokenCache.size >= 1024) {
+    const oldest = failedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    failedTokenCache.delete(oldest);
+  }
+  failedTokenCache.delete(cacheKey);
+  failedTokenCache.set(cacheKey, Date.now() + 60_000);
+}
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
   const cacheKey = crypto.createHash("sha256")
     .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
     .digest("hex");
+  const failedUntil = failedTokenCache.get(cacheKey);
+  if (failedUntil && failedUntil > Date.now())
+    throw new Error("bad_signature");
   const cachedUntil = verifiedTokenCache.get(cacheKey);
   if (cachedUntil && cachedUntil > Date.now())
     return { userId: address, domain, nonce, issuedAt, expiresAt };
@@ -1075,8 +1116,10 @@ function verifyParsedWalletToken(session) {
   joined.set(msgBytes, prefix.length);
   const hash = keccak256(joined);
   const recovered = recoverAddress(hash, signature);
-  if (!recovered || recovered.toLowerCase() !== address)
+  if (!recovered || recovered.toLowerCase() !== address) {
+    rememberFailedToken(cacheKey);
     throw new Error("bad_signature");
+  }
   while (verifiedTokenCache.size >= 1024) {
     const oldest = verifiedTokenCache.keys().next().value;
     if (oldest === undefined) break;
@@ -2357,8 +2400,10 @@ async function prepareSmelteryMint(
     throw new MintError(
       "mint_cap_reached: el tope diario de mint de la Fundición ya está cubierto hoy en cadena; el oro sigue reclamable mañana",
     );
-  const creditHex = String(creditId || "").replace(/-/g, "")
-    .padStart(64, "0").slice(-64);
+  // v0.326 (medio 8): nunca copiar el claimId crudo a
+  // calldata (un id no hex revertía el mint y el claim
+  // fallido se retenía); bytes32 derivado como el resto.
+  const creditHex = bankBytes32Word(creditId);
   const data = selectorOf("creditSmeltery(address,uint256,uint256,bytes32)") +
     lower(player).replace(/^0x/, "").padStart(64, "0") +
     wordHex(goldToWei(mintable)) +
@@ -2470,6 +2515,41 @@ function verifySmelteryMintReceipt(receipt, player, amount) {
 
 const SMELTERY_CLAIM_TTL_MS = 15 * 60_000;
 
+/** Poda de claims de fundición (v0.326, medio 8): fallidos
+ *  fuera a la hora, minteados a los 7 días, tope 50 por
+ *  wallet y 5000 global (los más viejos no-minteando). El
+ *  bucle refund ya no llena el documento sin límite. */
+function pruneSmelteryClaimsDb(db, nowMs = Date.now()) {
+  db.smelteryClaims = db.smelteryClaims &&
+    typeof db.smelteryClaims === "object" ? db.smelteryClaims : {};
+  const DAY = 86_400_000;
+  for (const [id, claim] of Object.entries(db.smelteryClaims)) {
+    if (!claim) { delete db.smelteryClaims[id]; continue; }
+    if (claim.status === "failed" &&
+        nowMs - (claim.failedAt || claim.createdAt || 0) > 3600_000)
+      delete db.smelteryClaims[id];
+    else if (claim.status === "minted" &&
+        nowMs - (claim.mintedAt || claim.createdAt || 0) > 7 * DAY)
+      delete db.smelteryClaims[id];
+    else if (claim.status !== "minting" &&
+        nowMs - (claim.createdAt || 0) > 7 * DAY)
+      delete db.smelteryClaims[id];
+  }
+  const byWallet = {};
+  for (const claim of Object.values(db.smelteryClaims)) {
+    if (claim && claim.status !== "minting")
+      (byWallet[claim.userId] = byWallet[claim.userId] || []).push(claim);
+  }
+  for (const list of Object.values(byWallet)) {
+    list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    while (list.length > 50) delete db.smelteryClaims[list.shift().id];
+  }
+  const all = Object.values(db.smelteryClaims)
+    .filter((c) => c && c.status !== "minting")
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  while (Object.keys(db.smelteryClaims).length > 5000 && all.length)
+    delete db.smelteryClaims[all.shift().id];
+}
 function publicSmelteryMint(claim) {
   if (!claim || claim.status !== "minted") return null;
   return {
@@ -2943,6 +3023,8 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     // ledgers sin fin inflaba el JSON que cada petición
     // reescribe. El tope es alto y solo frena abuso masivo.
     if (Object.keys(db.balances).length >= 20000)
+      pruneZeroProgressLedgers(db, nowMs, true);
+    if (Object.keys(db.balances).length >= 20000)
       throw new Error("account_cap: registro temporalmente cerrado");
     initial = true;
     let unapplied = 0;
@@ -3076,6 +3158,13 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     typeof db.globalCaps.earnedNewByDay === "object"
       ? db.globalCaps.earnedNewByDay : {};
   const earnedNewToday = db.globalCaps.earnedNewByDay[earnDayKey] || 0;
+  db.globalCaps.earnedUnverifiedByDay =
+    db.globalCaps.earnedUnverifiedByDay &&
+    typeof db.globalCaps.earnedUnverifiedByDay === "object"
+      ? db.globalCaps.earnedUnverifiedByDay : {};
+  const earnedUnverifiedToday =
+    db.globalCaps.earnedUnverifiedByDay[earnDayKey] || 0;
+  const unverifiedEarner = !hasVerifiedProgress(ledger, eco);
   if (eco.earnedDayKey !== earnDayKey) {
     eco.earnedDayKey = earnDayKey;
     eco.earnedCreditedToday = 0;
@@ -3094,6 +3183,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     isNewAccount
       ? Math.max(0, EARN_NEW_ACCOUNT_GLOBAL_DAILY_CAP - earnedNewToday)
       : Infinity,
+    unverifiedEarner
+      ? Math.max(0,
+          EARN_UNVERIFIED_GLOBAL_DAILY_CAP - earnedUnverifiedToday)
+      : Infinity,
   ));
   if (creditedEarned > 0) {
     db.globalCaps.earnedByDay[earnDayKey] = round2(
@@ -3103,11 +3196,18 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       db.globalCaps.earnedNewByDay[earnDayKey] = round2(
         earnedNewToday + creditedEarned,
       );
+    if (unverifiedEarner)
+      db.globalCaps.earnedUnverifiedByDay[earnDayKey] = round2(
+        earnedUnverifiedToday + creditedEarned,
+      );
     for (const k of Object.keys(db.globalCaps.earnedByDay)) {
       if (k < earnDayKey) delete db.globalCaps.earnedByDay[k];
     }
     for (const k of Object.keys(db.globalCaps.earnedNewByDay)) {
       if (k < earnDayKey) delete db.globalCaps.earnedNewByDay[k];
+    }
+    for (const k of Object.keys(db.globalCaps.earnedUnverifiedByDay)) {
+      if (k < earnDayKey) delete db.globalCaps.earnedUnverifiedByDay[k];
     }
   }
   eco.earnedCreditedToday = round2(
@@ -3165,6 +3265,11 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // de construir la sala, o cuenta anterior al corte con
   // historial de Fundición. Sin eso, el snapshot autodeclarado
   // tiene coste Sybil: tope 1/día y subtope global compartido.
+  // v0.326 (medios 40/46): la continuidad se mide en tiempo
+  // servidor desde el primer snapshot válido guardado, no
+  // con dos snapshots seguidos en la misma sesión.
+  if (fundValid && typeof eco.fundicionSnapshotFirstAt !== "number")
+    eco.fundicionSnapshotFirstAt = nowMs;
   if (!eco.smelteryVerified && fundValid) {
     // v0.255: snapshot autodeclarado ya no verifica. Hace
     // falta construcción pagada (quema en cadena o cobertura
@@ -3182,15 +3287,25 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       ? eco.fundicionSnapshot : null;
     const continuous = prevSnap &&
       Math.abs((prevSnap.level || fundLevel) - fundLevel) <= 1 &&
-      fundPlayerLevel >= (prevSnap.playerLevel || fundPlayerLevel) - 1;
-    if (burnProven && continuous) eco.smelteryVerified = true;
+      fundPlayerLevel >= (prevSnap.playerLevel || fundPlayerLevel) - 1 &&
+      nowMs - (eco.fundicionSnapshotFirstAt || nowMs) >= 24 * 3600_000;
+    if (burnProven && continuous) {
+      eco.smelteryVerified = true;
+      eco.smelteryVerifiedAt = nowMs;
+    }
   }
   const smelteryVerified = eco.smelteryVerified === true;
+  // Verificada reciente: tope graduado 3/día la primera
+  // semana (v0.326): pagar la construcción ya no desbloquea
+  // 12/día por Sybil al instante. Verificadas de antes sin
+  // fecha cuentan desde el alta de la cuenta.
+  const verifiedCap = smelteryVerified
+    ? (nowMs - (typeof eco.smelteryVerifiedAt === "number"
+        ? eco.smelteryVerifiedAt : (ledger.initialAt || 0)) <
+        7 * 24 * 3600_000 ? 3 : Infinity)
+    : SMELTERY_UNVERIFIED_DAILY_CAP;
   const dailyCap = fundValid
-    ? Math.min(
-        FUNDICION_DAILY_CAP[fundLevel] || 3,
-        smelteryVerified ? Infinity : SMELTERY_UNVERIFIED_DAILY_CAP,
-      )
+    ? Math.min(FUNDICION_DAILY_CAP[fundLevel] || 3, verifiedCap)
     : 0;
   // Allowance de tiempo de fundición: nace con 0,25 de buffer
   // (primera producción visible) y acumula a la tasa teórica
@@ -3494,10 +3609,53 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     // Cobertura ya consumida al reclamar intenciones
     // (v0.255): limpia la quema pendiente reportada sin
     // volver a netear el mismo derecho.
-    const consumedAvail = Math.max(0,
-      (eco.intentCoverageConsumed || 0) -
-        (eco.intentCoverageApplied || 0));
+    // v0.326 (medio 6): solo créditos vivos y con presupuesto
+    // (pendiente al reclamar + reportado después, asignado
+    // FIFO). El contador legado sin crédito atado caduca.
+    if (!Array.isArray(eco.intentCoverageCredits)) {
+      eco.intentCoverageCredits = [];
+      if ((eco.intentCoverageConsumed || 0) >
+          (eco.intentCoverageApplied || 0))
+        eco.intentCoverageApplied = eco.intentCoverageConsumed;
+    }
+    let reportedPool = round2(reportedBurnItem + reportedBurnUpgrade);
+    eco.intentCoverageCredits = eco.intentCoverageCredits.filter((c) => {
+      if (!c || typeof c.amount !== "number") return false;
+      if (nowMs > (c.expiresAt || 0)) {
+        eco.intentCoverageApplied = round2(
+          (eco.intentCoverageApplied || 0) +
+          Math.max(0, c.amount - (c.cleared || 0)));
+        return false;
+      }
+      return (c.cleared || 0) < c.amount - 0.001;
+    });
+    for (const c of eco.intentCoverageCredits) {
+      const room = Math.max(0,
+        c.amount - (c.pendingAtClaim || 0) - (c.reportedAfter || 0));
+      const alloc = Math.min(reportedPool, room);
+      c.reportedAfter = round2((c.reportedAfter || 0) + alloc);
+      reportedPool = round2(reportedPool - alloc);
+    }
+    const consumedAvail = round2(eco.intentCoverageCredits.reduce(
+      (sum, c) => sum + Math.max(0, Math.min(
+        c.amount - (c.cleared || 0),
+        (c.pendingAtClaim || 0) + (c.reportedAfter || 0) -
+          (c.cleared || 0),
+      )), 0));
     const clearedByIntent = round2(Math.min(burnLeft, consumedAvail));
+    if (clearedByIntent > 0) {
+      let mark = clearedByIntent;
+      for (const c of eco.intentCoverageCredits) {
+        if (mark <= 0) break;
+        const room = Math.max(0, Math.min(
+          c.amount - (c.cleared || 0),
+          (c.pendingAtClaim || 0) + (c.reportedAfter || 0) -
+            (c.cleared || 0)));
+        const take = Math.min(mark, room);
+        c.cleared = round2((c.cleared || 0) + take);
+        mark = round2(mark - take);
+      }
+    }
     if (clearedByIntent > 0) {
       eco.intentCoverageApplied = round2(
         (eco.intentCoverageApplied || 0) + clearedByIntent,
@@ -3972,10 +4130,58 @@ async function storeWrite(db, etag, backend) {
  *  terminales >30 días, días viejos de topes globales y
  *  rate-limits/revocaciones vencidos. Saldos y compras no
  *  se tocan. */
+/** ¿Ledger con progreso real? (v0.326, medios 5/38): sin
+ *  compras/ganado/gasto/derechos/inventario y con el crédito
+ *  inicial intacto es una cuenta vacía: podable. */
+function ledgerHasProgress(ledger) {
+  if (!ledger || typeof ledger !== "object") return false;
+  const eco = ledger.economy && typeof ledger.economy === "object"
+    ? ledger.economy : {};
+  const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const invCount = (m) => m && typeof m === "object"
+    ? Object.values(m).reduce((a, v) => a + Math.max(0, n(v)), 0) : 0;
+  return n(ledger.totalPurchased) > 0 || n(ledger.totalEarned) > 0 ||
+    n(ledger.totalSpent) > 0 || n(ledger.balance) > START_GOLD + 0.001 ||
+    n(eco.earnedEntitlement) > 0 || n(eco.pendingSmelteryMint) > 0 ||
+    n(eco.smelteryMintedOnChain) > 0 || n(eco.migrationEntitlement) > 0 ||
+    n(eco.bankMigrationEntitlement) > 0 || n(eco.burnedOnChain) > 0 ||
+    n(eco.tradeEarnedTotal) > 0 ||
+    invCount(eco.tradeInventory) > 0 || invCount(eco.tradeEquipped) > 0 ||
+    n(eco.startCredit) < START_GOLD - 0.001;
+}
+/** Poda cuentas vacías (v0.326, medios 5/38): Sybils ya no
+ *  llenan para siempre el cap de 20000 ledgers. Sin force
+ *  borra vacías inactivas >7 días; con force (cap alcanzado)
+ *  desaloja las vacías más antiguas hasta hacer hueco. Una
+ *  cuenta vacía desalojada se recrea sin perder nada. */
+function pruneZeroProgressLedgers(db, nowMs = Date.now(), force = false) {
+  const balances = db.balances && typeof db.balances === "object"
+    ? db.balances : {};
+  const DAY = 86_400_000;
+  let deleted = 0;
+  const candidates = Object.entries(balances)
+    .filter(([, ledger]) => !ledgerHasProgress(ledger))
+    .sort((a, b) =>
+      ((a[1].lastSyncAt || a[1].initialAt || 0) -
+       (b[1].lastSyncAt || b[1].initialAt || 0)));
+  for (const [userId, ledger] of candidates) {
+    const inactiveMs = nowMs - (ledger.lastSyncAt || ledger.initialAt || 0);
+    const atCap = Object.keys(balances).length >= 20000;
+    if (inactiveMs > 7 * DAY || (force && atCap && inactiveMs > 3600_000) ||
+        (force && atCap && deleted < 100 &&
+         candidates.length > 1000)) {
+      delete balances[userId];
+      deleted++;
+    }
+    if (force && Object.keys(balances).length < 20000) break;
+  }
+  return deleted;
+}
 function pruneGoldDb(db, nowMs = Date.now()) {
   if (db.prunedAt && nowMs - db.prunedAt < 3600_000) return false;
   db.prunedAt = nowMs;
   const DAY = 86_400_000;
+  pruneZeroProgressLedgers(db, nowMs, false);
   for (const [hash, tx] of Object.entries(db.economyTxs || {})) {
     if (!tx || nowMs - (tx.at || 0) > 90 * DAY)
       delete db.economyTxs[hash];
@@ -3999,11 +4205,7 @@ function pruneGoldDb(db, nowMs = Date.now()) {
         intent.status !== "claimed" && nowMs > expiresAt)
       delete db.burnIntents[id];
   }
-  for (const [id, claim] of Object.entries(db.smelteryClaims || {})) {
-    if (!claim || (claim.status !== "minting" &&
-        nowMs - (claim.createdAt || 0) > 7 * DAY))
-      delete db.smelteryClaims[id];
-  }
+  pruneSmelteryClaimsDb(db, nowMs);
   const minute = Math.floor(nowMs / 60_000);
   for (const key of Object.keys(db.rateLimits || {})) {
     const at = Number(key.slice(key.lastIndexOf(":") + 1));
@@ -4015,6 +4217,7 @@ function pruneGoldDb(db, nowMs = Date.now()) {
   }
   const today = utcDayKey(nowMs);
   for (const mapName of ["earnedByDay", "earnedNewByDay",
+      "earnedUnverifiedByDay",
       "smelteryByDay", "smelteryUnverifiedByDay"]) {
     const map = db.globalCaps && db.globalCaps[mapName];
     if (!map || typeof map !== "object") continue;
@@ -4123,6 +4326,9 @@ const BURN_INTENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // 15,47 en el Banco. La intención sigue viva para
 // recuperación; solo deja de reservar/bloquear.
 const BURN_INTENT_RESERVE_MS = 30 * 60 * 1000;
+// v0.326 (medio 41): intención sin pagar vive 24 h, no 7
+// días; las quemadas conservan su ventana de recuperación.
+const BURN_INTENT_ISSUED_TTL_MS = 24 * 60 * 60 * 1000;
 function burnIntentReserving(intent, nowMs) {
   return intent && (intent.status === "burned" ||
     intent.status === "no_burn_required" ||
@@ -4192,9 +4398,14 @@ function sanitizeBurnDescriptor(raw) {
       const name = String(raw.name || "").trim().slice(0, 24);
       return name ? { type: "renamePlayer", name } : null;
     }
-    case "accelerateDig":
+    case "accelerateDig": {
+      const remaining = Number(raw.remaining);
       return Number.isInteger(cell) && cell >= 0 && cell < 210
-        ? { type: "accelerateDig", cell } : null;
+        ? { type: "accelerateDig", cell,
+            ...(Number.isFinite(remaining) && remaining >= 0 &&
+                remaining <= 1 ? { remaining } : {}) }
+        : null;
+    }
     case "reviveGold":
       return Number.isInteger(orcId) && orcId >= 0
         ? { type: "reviveGold", orcId } : null;
@@ -4203,9 +4414,12 @@ function sanitizeBurnDescriptor(raw) {
         ? { type: "finishTrain", orcId } : null;
     case "buyItem": {
       const qty = Math.floor(Number(raw.qty));
+      const orcs = Math.floor(Number(raw.orcs));
       return /^[a-z0-9_]{3,40}$/.test(String(raw.itemId || "")) &&
         qty >= 1 && qty <= 5
-        ? { type: "buyItem", itemId: String(raw.itemId), qty }
+        ? { type: "buyItem", itemId: String(raw.itemId), qty,
+            ...(Number.isInteger(orcs) && orcs >= 1 && orcs <= 512
+              ? { orcs } : {}) }
         : null;
     }
     case "rerollMissions":
@@ -4285,6 +4499,27 @@ const SHOP_GOLD_RANGE = {
 
 /** Rango [min,max] de precio servidor para un descriptor, o
  *  null si el descriptor no tiene precio (no se emite). */
+/** Mejoras de precio creciente: [base, crecimiento, máx]
+ *  (v0.326, medio 48). El servidor cuenta las compras
+ *  reclamadas (eco.shopPurchases) y exige el precio exacto
+ *  de la siguiente unidad; antes cualquier precio del rango
+ *  valía y siempre se pagaba el mínimo. */
+const SHOP_GROWTH_ITEMS = {
+  decoracion_cueva: [40, 1.45, 8],
+  almacen_reforzado: [60, 1.7, 5],
+  sala_trofeos: [75, 1.8, 5],
+  corazon_montana: [180, 2.2, 3],
+};
+function shopGrowthExactTotal(itemId, owned, qty) {
+  const meta = SHOP_GROWTH_ITEMS[itemId];
+  if (!meta) return null;
+  const [base, growth, maxStacks] = meta;
+  if (owned + qty > maxStacks) return null;
+  let total = 0;
+  for (let i = 0; i < qty; i++)
+    total += Math.round(base * Math.pow(growth, owned + i));
+  return total;
+}
 function burnDescriptorPriceRange(descriptor) {
   switch (descriptor.type) {
     case "build":
@@ -4413,7 +4648,7 @@ function burnCoverageAvailable(db, userId, ledger, excludeId = null) {
  *  ya no entrega gratis ni deja la cobertura reutilizable.
  *  El importe consumido se recuerda para que la sync que
  *  reporta el gasto no netee el mismo derecho dos veces. */
-function consumeBurnIntentCoverageDb(db, userId, intent) {
+function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
   const remainder = round2(Math.max(
     0, (intent.amount || 0) - (intent.onChainAmount || 0),
   ));
@@ -4471,6 +4706,24 @@ function consumeBurnIntentCoverageDb(db, userId, intent) {
   eco.intentCoverageConsumed = round2(
     (eco.intentCoverageConsumed || 0) + remainder,
   );
+  // Crédito atado (v0.326, medio 6): intención, tipo, ventana
+  // de 24 h y presupuesto = quema pendiente que YA existía al
+  // reclamar + quema reportada después. Un crédito viejo ya
+  // no limpia una obligación posterior no relacionada.
+  eco.intentCoverageCredits = Array.isArray(eco.intentCoverageCredits)
+    ? eco.intentCoverageCredits : [];
+  eco.intentCoverageCredits.push({
+    intentId: intent.id,
+    descriptorType: intent.descriptor?.type || null,
+    amount: remainder,
+    cleared: 0,
+    pendingAtClaim: round2(
+      (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0)),
+    reportedAfter: 0,
+    at: nowMs,
+    expiresAt: nowMs + 24 * 3600_000,
+  });
+  eco.intentCoverageCredits = eco.intentCoverageCredits.slice(-50);
   intent.coverageConsumed = remainder;
   intent.coverageFromStart = round2(fromStart);
   intent.coverageBreakdown = {
@@ -4488,6 +4741,51 @@ function tradeInventoryOf(eco) {
     eco.tradeEquipped && typeof eco.tradeEquipped === "object"
       ? eco.tradeEquipped : {};
   return eco.tradeInventory;
+}
+
+/** Consumo servidor al equipar/usar (v0.289/v0.326 medios
+ *  7/9): equipar mueve a puesto; usar un consumible es
+ *  FINAL, sin reembolso posterior (el cliente consume antes
+ *  de aplicar el efecto local y aborta si esto falla). */
+function inventoryConsumeDb(db, userId, itemId, equip, nowMs = Date.now()) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { consumed: false, legacy: true };
+  const eco = ensureEconomy(ledger);
+  const inv = tradeInventoryOf(eco);
+  eco.tradeConsumeLog = Array.isArray(eco.tradeConsumeLog)
+    ? eco.tradeConsumeLog.slice(-100) : [];
+  if (!((inv[itemId] || 0) > 0)) {
+    // v0.311 (run-5, alto A1): un consumo SIN procedencia
+    // servidor ya no baja el offset no comerciable.
+    return { consumed: false, legacy: true };
+  }
+  inv[itemId] -= 1;
+  const consumeId = crypto.randomUUID();
+  eco.tradeConsumeLog.push({
+    id: consumeId, itemId, at: nowMs,
+    equip: equip === true, refunded: false, final: equip !== true,
+  });
+  if (equip === true)
+    eco.tradeEquipped[itemId] = (eco.tradeEquipped[itemId] || 0) + 1;
+  return { consumed: true, legacy: false, consumeId };
+}
+/** Release EXCLUSIVO (v0.326, medios 7/9): sin consumeId solo
+ *  desequipa (puesto -> mochila, una sola transición); con
+ *  consumeId nunca toca lo puesto ni reembolsa un consumible
+ *  ya usado localmente (reuso infinito y reventa). El orden
+ *  desequipar->refund ya no duplica el ítem. */
+function inventoryReleaseDb(db, userId, itemId, consumeId) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { released: false, legacy: true };
+  const eco = ensureEconomy(ledger);
+  const inv = tradeInventoryOf(eco);
+  if (consumeId) return { released: false, final: true };
+  if ((eco.tradeEquipped[itemId] || 0) > 0) {
+    eco.tradeEquipped[itemId] -= 1;
+    inv[itemId] = (inv[itemId] || 0) + 1;
+    return { released: true };
+  }
+  return { released: false, legacy: true };
 }
 
 // ------------------------------------------------------------
@@ -4580,10 +4878,10 @@ const TRADE_SYNC_DAILY_MAX_BY_CLASS = { epico: 1, legendario: 1, mitico: 0 };
 // para legendario/mítico y clase bloqueada para épico).
 const TRADE_MIGRATION_CUTOFF_MS = Date.parse("2026-12-22T22:00:00Z");
 const TRADE_SYNC_MIN_AGE_MS = 24 * 3600_000;
-const TRADE_SYNC_MIN_PROGRESS = 5;
-const TRADE_SYNC_PROGRESS_BYPASS_AGE = 20;
-const TRADE_SYNC_EPIC_MIN_PROGRESS = 25;
-const TRADE_SYNC_LEGENDARY_MIN_PROGRESS = 100;
+const TRADE_SYNC_MIN_PROGRESS = 10;
+const TRADE_SYNC_PROGRESS_BYPASS_AGE = 40;
+const TRADE_SYNC_EPIC_MIN_PROGRESS = 50;
+const TRADE_SYNC_LEGENDARY_MIN_PROGRESS = 200;
 
 /** Progreso verificable en servidor (v0.311): solo oro que
  *  este servidor ya registró por vías verificadas (compras,
@@ -4594,11 +4892,15 @@ const TRADE_SYNC_LEGENDARY_MIN_PROGRESS = 100;
 function tradeSyncProgress(ledger, eco) {
   const n = (v) => (typeof v === "number" && Number.isFinite(v)
     ? Math.max(0, v) : 0);
+  // v0.326 (medio 10): fuera burnedOnChain bruto y
+  // tradeEarnedTotal: quemas reembolsadas y wash-trade entre
+  // Sybils inflaban el progreso y multiplicaban el tope de
+  // por vida. Lo liberado de comercio ya entra en
+  // totalEarned al acreditarse con cupo.
   return round2(
     n(ledger.totalPurchased) + n(ledger.totalEarned) +
     n(eco.smelteryMintedOnChain) + n(eco.pendingSmelteryMint) +
-    n(eco.migrationEntitlement) + n(eco.bankMigrationEntitlement) +
-    n(eco.burnedOnChain) + n(eco.tradeEarnedTotal),
+    n(eco.migrationEntitlement) + n(eco.bankMigrationEntitlement),
   );
 }
 /** Tope de valor acreditado por sync en TODA la vida de la
@@ -4612,8 +4914,8 @@ function tradeSyncLifetimeValueCap(ledger, eco, nowMs) {
     (nowMs - (ledger.initialAt || nowMs)) / 86_400_000,
   ));
   return Math.floor(
-    110 + 4 * tradeSyncProgress(ledger, eco) +
-    15 * Math.min(ageDays, 30),
+    60 + 2 * tradeSyncProgress(ledger, eco) +
+    5 * Math.min(ageDays, 30),
   );
 }
 
@@ -4857,6 +5159,44 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     throw new Error("bad_burn_intent_price");
   const ledger = db.balances[userId];
   if (!ledger) throw new Error("sync_required");
+  // Precio exacto variable (v0.326, medio 48).
+  let shopOwnedSeed = null;
+  if (descriptor.type === "buyItem" &&
+      SHOP_GROWTH_ITEMS[descriptor.itemId]) {
+    const eco0 = ensureEconomy(ledger);
+    const known = eco0.shopPurchases &&
+      typeof eco0.shopPurchases[descriptor.itemId] === "number"
+      ? eco0.shopPurchases[descriptor.itemId] : null;
+    if (known !== null) {
+      const exact = shopGrowthExactTotal(
+        descriptor.itemId, known, descriptor.qty);
+      if (exact === null || Math.abs(amount - exact) > 0.001)
+        throw new Error("bad_burn_intent_price");
+    } else {
+      // Primera compra tras la actualización: se siembra el
+      // contador desde el importe si casa con un nivel exacto.
+      const maxStacks = SHOP_GROWTH_ITEMS[descriptor.itemId][2];
+      for (let owned = 0; owned + descriptor.qty <= maxStacks; owned++) {
+        if (shopGrowthExactTotal(descriptor.itemId, owned,
+            descriptor.qty) === amount) { shopOwnedSeed = owned; break; }
+      }
+      if (shopOwnedSeed === null)
+        throw new Error("bad_burn_intent_price");
+    }
+  }
+  if (descriptor.type === "buyItem" &&
+      descriptor.itemId === "festin_tribu" &&
+      typeof descriptor.orcs === "number") {
+    const exact = (4 + Math.ceil(descriptor.orcs / 8)) * descriptor.qty;
+    if (Math.abs(amount - exact) > 0.001)
+      throw new Error("bad_burn_intent_price");
+  }
+  if (descriptor.type === "accelerateDig" &&
+      typeof descriptor.remaining === "number") {
+    const exact = Math.max(1, Math.ceil(descriptor.remaining * 10));
+    if (Math.abs(amount - exact) > 0.001)
+      throw new Error("bad_burn_intent_price");
+  }
   db.burnIntents = db.burnIntents && typeof db.burnIntents === "object"
     ? db.burnIntents : {};
   // Poda con caducidad real (v0.220): expiradas issued/
@@ -4895,9 +5235,28 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       burnIntentReserving(i, nowMs)))
     throw new Error("burn_intent_duplicate: ya hay una aceleración pagada o en curso para esa celda");
   const active = mine.filter((i) => burnIntentReserving(i, nowMs));
-  if (active.length >= BURN_INTENT_MAX_ACTIVE_PER_WALLET ||
-      mine.length >= 100)
+  // Cuota justa (v0.326, medio 41): con el pool global casi
+  // lleno, cuentas sin progreso verificado reservan menos.
+  const globalCount = Object.keys(db.burnIntents).length;
+  const fairCap = globalCount > 15000 &&
+      !hasVerifiedProgress(ledger, ensureEconomy(ledger))
+    ? 5 : BURN_INTENT_MAX_ACTIVE_PER_WALLET;
+  if (active.length >= fairCap || mine.length >= 100)
     throw new Error("burn_intent_limit");
+  if (globalCount >= BURN_INTENT_MAX_TOTAL) {
+    // Desalojo de no pagadas viejas: Sybils ya no bloquean
+    // los gastos de todos durante días; quemadas nunca salen.
+    const evictable = Object.values(db.burnIntents)
+      .filter((i) => i && (i.status === "issued" ||
+        i.status === "no_burn_required") &&
+        nowMs - (i.createdAt || 0) > 3600_000)
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    for (const old of evictable) {
+      if (Object.keys(db.burnIntents).length < BURN_INTENT_MAX_TOTAL)
+        break;
+      delete db.burnIntents[old.id];
+    }
+  }
   if (Object.keys(db.burnIntents).length >= BURN_INTENT_MAX_TOTAL)
     throw new Error("burn_intent_limit");
   // Gasto directo del Banco (v0.257): el oro del jugador
@@ -4964,10 +5323,11 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     id, userId, kind, amount, onChainAmount, descriptor,
     status: onChainAmount > 0 ? "issued" : "no_burn_required",
     createdAt: nowMs,
-    expiresAt: nowMs + BURN_INTENT_TTL_MS,
+    expiresAt: nowMs + BURN_INTENT_ISSUED_TTL_MS,
     txHash: null, burnedAt: null, claimedAt: null,
     // Reserva de startCredit (v0.311): la sync no puede
     // gastar este oro inicial mientras la intención vive.
+    ...(shopOwnedSeed !== null ? { shopOwnedSeed } : {}),
     reservedFromStart: round2(Math.min(
       remainder,
       Math.max(0, (eco.startCredit || 0) -
@@ -5151,6 +5511,72 @@ function bankDebitConsumptionCalldata(player, amountGold, category, debitId) {
  *  firmada ANTES de emitir; un reintento reemite la misma
  *  rawTx. Solo al confirmar se finaliza el libro. Devuelve
  *  campos para fusionar en la respuesta de sync o null. */
+/** Finaliza el vuelo de ganado UNA vez (v0.326, medios
+ *  49/50): si verifyEconomyTx ya registró el hash, solo se
+ *  limpia el marcador; earnedMinted no se suma dos veces. */
+function finalizeEarnedFlightDb(db, userId, flight) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { finalized: false };
+  const eco = ensureEconomy(ledger);
+  if (!eco.earnedCreditInFlight ||
+      eco.earnedCreditInFlight.id !== flight.id)
+    return { finalized: false, already: true };
+  eco.earnedCreditInFlight = null;
+  db.economyTxs = db.economyTxs && typeof db.economyTxs === "object"
+    ? db.economyTxs : {};
+  const already = flight.txHash &&
+    db.economyTxs[lower(flight.txHash)];
+  if (!already) {
+    eco.earnedMinted = round2((eco.earnedMinted || 0) + flight.amount);
+    reduceGoldMovements(ledger, "earned", flight.amount);
+    if (flight.txHash)
+      db.economyTxs[lower(flight.txHash)] = {
+        userId, kind: "earnedMint", amount: flight.amount,
+        at: Date.now(),
+        events: [{ kind: "earnedMint", amount: flight.amount }],
+      };
+  }
+  return { finalized: true, already: Boolean(already) };
+}
+/** Finaliza el vuelo de consumo UNA vez (v0.326, medios
+ *  49/50): si el hash ya se registró, la quema pendiente no
+ *  se limpia dos veces. */
+function finalizeConsumptionFlightDb(db, userId, key, flight) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { finalized: false };
+  const eco = ensureEconomy(ledger);
+  if (!eco.consumptionInFlight || !eco.consumptionInFlight[key] ||
+      eco.consumptionInFlight[key].id !== flight.id)
+    return { finalized: false, already: true };
+  eco.consumptionInFlight[key] = null;
+  db.economyTxs = db.economyTxs && typeof db.economyTxs === "object"
+    ? db.economyTxs : {};
+  const already = flight.txHash &&
+    db.economyTxs[lower(flight.txHash)];
+  if (!already) {
+    eco.consumptionDebited = round2(
+      (eco.consumptionDebited || 0) + flight.amount);
+    let left = flight.amount;
+    const first = key === "upkeep"
+      ? "pendingBurnUpgrade" : "pendingBurnItem";
+    const second = key === "upkeep"
+      ? "pendingBurnItem" : "pendingBurnUpgrade";
+    const clearFirst = Math.min(left, eco[first] || 0);
+    eco[first] = round2((eco[first] || 0) - clearFirst);
+    left = round2(left - clearFirst);
+    eco[second] = round2(Math.max(0, (eco[second] || 0) - left));
+    if (typeof eco.lastBankBalance === "number")
+      eco.lastBankBalance = round2(Math.max(
+        0, eco.lastBankBalance - flight.amount));
+    if (flight.txHash)
+      db.economyTxs[lower(flight.txHash)] = {
+        userId, kind: "consumption", amount: flight.amount,
+        at: Date.now(),
+        events: [{ kind: "consumption", amount: flight.amount }],
+      };
+  }
+  return { finalized: true, already: Boolean(already) };
+}
 async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   if (!operatorPrivateKey(deps)) return null;
   const allocateNonce = allocateOperatorNonce;
@@ -5236,27 +5662,8 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             verifyBankEventReceipt(
               receipt, BANK_EVENT_TOPICS.earnedCredited, userId, flight.amount,
             ), deps);
-          await mutateDb((db) => {
-            const eco = ensureEconomy(db.balances[userId]);
-            if (eco.earnedCreditInFlight &&
-                eco.earnedCreditInFlight.id === flight.id) {
-              eco.earnedMinted = round2(
-                (eco.earnedMinted || 0) + flight.amount,
-              );
-              reduceGoldMovements(
-                db.balances[userId], "earned", flight.amount);
-              eco.earnedCreditInFlight = null;
-              db.economyTxs = db.economyTxs &&
-                typeof db.economyTxs === "object" ? db.economyTxs : {};
-              if (flight.txHash && !db.economyTxs[lower(flight.txHash)])
-                db.economyTxs[lower(flight.txHash)] = {
-                  userId, kind: "earnedMint", amount: flight.amount,
-                  at: Date.now(),
-                  events: [{ kind: "earnedMint", amount: flight.amount }],
-                };
-            }
-            return { finalized: true };
-          });
+          await mutateDb((db) =>
+            finalizeEarnedFlightDb(db, userId, flight));
           earnedCredit = { amount: flight.amount, txHash: done.txHash };
           if (bankBalance !== null)
             bankBalance = round2(bankBalance + flight.amount);
@@ -5385,39 +5792,8 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         verifyBankEventReceipt(
           receipt, BANK_EVENT_TOPICS.consumo, userId, flight.amount,
         ), deps);
-      await mutateDb((db) => {
-        const eco = ensureEconomy(db.balances[userId]);
-        if (eco.consumptionInFlight &&
-            eco.consumptionInFlight[key] &&
-            eco.consumptionInFlight[key].id === flight.id) {
-          eco.consumptionInFlight[key] = null;
-          eco.consumptionDebited = round2(
-            (eco.consumptionDebited || 0) + flight.amount,
-          );
-          let left = flight.amount;
-          const first = key === "upkeep"
-            ? "pendingBurnUpgrade" : "pendingBurnItem";
-          const second = key === "upkeep"
-            ? "pendingBurnItem" : "pendingBurnUpgrade";
-          const clearFirst = Math.min(left, eco[first] || 0);
-          eco[first] = round2((eco[first] || 0) - clearFirst);
-          left = round2(left - clearFirst);
-          eco[second] = round2(Math.max(0, (eco[second] || 0) - left));
-          if (typeof eco.lastBankBalance === "number")
-            eco.lastBankBalance = round2(Math.max(
-              0, eco.lastBankBalance - flight.amount,
-            ));
-          db.economyTxs = db.economyTxs &&
-            typeof db.economyTxs === "object" ? db.economyTxs : {};
-          if (flight.txHash && !db.economyTxs[lower(flight.txHash)])
-            db.economyTxs[lower(flight.txHash)] = {
-              userId, kind: "consumption", amount: flight.amount,
-              at: Date.now(),
-              events: [{ kind: "consumption", amount: flight.amount }],
-            };
-        }
-        return { finalized: true };
-      });
+      await mutateDb((db) =>
+        finalizeConsumptionFlightDb(db, userId, key, flight));
       consumptionSettledExtra = round2(
         consumptionSettledExtra + flight.amount,
       );
@@ -5622,7 +5998,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
               intent.expiresAt && now > intent.expiresAt)
             throw new Error("burn_intent_expired");
           // Consumir cobertura ANTES de entregar (v0.255).
-          consumeBurnIntentCoverageDb(db, userId, intent);
+          consumeBurnIntentCoverageDb(db, userId, intent, now);
           intent.status = "claimed";
           intent.claimedAt = now;
           const ledger = db.balances[userId];
@@ -5641,6 +6017,20 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             // Procedencia comerciable (v0.255): comprar en la
             // tienda con intención reclamada acredita el
             // inventario servidor que escrow el comercio.
+            if (intent.descriptor.type === "buyItem") {
+              // Contador servidor de compras (v0.326, medio
+              // 48): el precio creciente siguiente sale de aquí.
+              eco.shopPurchases = eco.shopPurchases &&
+                typeof eco.shopPurchases === "object"
+                ? eco.shopPurchases : {};
+              const qtyBought = Math.max(
+                1, Math.min(5, intent.descriptor.qty || 1));
+              const seeded = typeof intent.shopOwnedSeed === "number"
+                ? intent.shopOwnedSeed : 0;
+              eco.shopPurchases[intent.descriptor.itemId] = Math.max(
+                eco.shopPurchases[intent.descriptor.itemId] || 0,
+                seeded + qtyBought);
+            }
             if (intent.descriptor.type === "buyItem" &&
                 TRADEABLE_ITEMS.has(intent.descriptor.itemId)) {
               const qty = Math.max(
@@ -5701,58 +6091,9 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   if (action === "inventoryConsume" || action === "inventoryRelease") {
     const itemId = String(body.itemId || "");
     if (!TRADEABLE_ITEMS.has(itemId)) throw new Error("bad_item");
-    return mutateDb((db) => {
-      const ledger = db.balances[userId];
-      if (!ledger) return { consumed: false, legacy: true };
-      const eco = ensureEconomy(ledger);
-      const inv = tradeInventoryOf(eco);
-      eco.tradeConsumeLog = Array.isArray(eco.tradeConsumeLog)
-        ? eco.tradeConsumeLog.slice(-100) : [];
-      if (action === "inventoryConsume") {
-        if (!((inv[itemId] || 0) > 0)) {
-          // v0.311 (run-5, alto A1): un consumo SIN procedencia
-          // servidor ya no baja el offset no comerciable.
-          // Antes declarar «usé la poción comprada con
-          // startCredit» borraba el offset y la siguiente
-          // sync re-acreditaba el mismo ítem como vendible:
-          // el oro inicial se convertía en épico/legendario
-          // comerciable. El offset es monotónico: usar de
-          // verdad el ítem deja un descuento permanente de
-          // ese id en la sync (acotado a lo comprado con oro
-          // inicial); lo comprado con oro real o en comercio
-          // acredita procedencia verificada aparte.
-          return { consumed: false, legacy: true };
-        }
-        inv[itemId] -= 1;
-        const consumeId = crypto.randomUUID();
-        eco.tradeConsumeLog.push({
-          id: consumeId, itemId, at: Date.now(),
-          equip: body.equip === true, refunded: false,
-        });
-        if (body.equip === true)
-          eco.tradeEquipped[itemId] =
-            (eco.tradeEquipped[itemId] || 0) + 1;
-        return { consumed: true, legacy: false, consumeId };
-      }
-      // Release: desequipar (equipped -> inventory) o
-      // reembolso de un consumo reciente no aplicado.
-      if ((eco.tradeEquipped[itemId] || 0) > 0) {
-        eco.tradeEquipped[itemId] -= 1;
-        inv[itemId] = (inv[itemId] || 0) + 1;
-        return { released: true };
-      }
-      const rec = eco.tradeConsumeLog.find(
-        (r) => r && r.id === String(body.consumeId || "") &&
-          r.itemId === itemId && !r.refunded && !r.equip &&
-          Date.now() - (r.at || 0) < 10 * 60_000,
-      );
-      if (rec) {
-        rec.refunded = true;
-        inv[itemId] = (inv[itemId] || 0) + 1;
-        return { released: true };
-      }
-      return { released: false, legacy: true };
-    });
+    return mutateDb((db) => action === "inventoryConsume"
+      ? inventoryConsumeDb(db, userId, itemId, body.equip === true)
+      : inventoryReleaseDb(db, userId, itemId, body.consumeId));
   }
   if (action === "history") {
     const { db } = await blobRead({ cached: true });
@@ -5833,24 +6174,18 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       throw new Error(
         `mint_not_configured: falta la variable de entorno ${OPERATOR_KEY_ENV} en el servidor; el oro sigue acumulado sin acreditar`,
       );
-    const claimId = /^[a-zA-Z0-9-]{8,64}$/.test(
-      String(body.smelteryClaimId || ""),
-    )
-      ? String(body.smelteryClaimId)
-      : crypto.randomUUID();
+    const claimId =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        .test(String(body.smelteryClaimId || ""))
+        ? String(body.smelteryClaimId).toLowerCase()
+        : crypto.randomUUID();
     // Fase 1 (reserva): sync con topes en modo reserva. Un
     // claim ya minteado devuelve su mint sin mintear otra vez;
     // uno enviado sin confirmar se retoma; otro claim en
     // curso de la misma wallet bloquea (nunca dos mints a la
     // vez para el mismo jugador).
     const phase1 = await mutateDb((db) => {
-      db.smelteryClaims = db.smelteryClaims &&
-        typeof db.smelteryClaims === "object" ? db.smelteryClaims : {};
-      for (const [id, old] of Object.entries(db.smelteryClaims)) {
-        if (old && old.status !== "minting" &&
-            now - (old.createdAt || 0) > 7 * 24 * 60 * 60_000)
-          delete db.smelteryClaims[id];
-      }
+      pruneSmelteryClaimsDb(db, now);
       const existing = db.smelteryClaims[claimId];
       if (existing && existing.userId !== userId)
         throw new Error("bad_claim: ese claim es de otra wallet");
@@ -6273,6 +6608,23 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     if (!isHash(txHash)) throw new Error("bad_tx_hash");
     const intentId = body.intentId ? String(body.intentId) : null;
     const { db: before } = await blobRead();
+    // Vuelo del operator en curso con este hash (v0.326,
+    // medios 49/50): su finalización es la única que limpia
+    // la quema/derecho pendiente; verificarlo aquí en la
+    // ventana entre emitir y finalizar limpiaba dos veces.
+    const beforeEco = before.balances[userId]
+      ? ensureEconomy(before.balances[userId]) : null;
+    const flightHashes = [
+      beforeEco?.earnedCreditInFlight?.txHash,
+      beforeEco?.consumptionInFlight?.upkeep?.txHash,
+      beforeEco?.consumptionInFlight?.steal?.txHash,
+    ].filter(Boolean).map((h) => lower(h));
+    if (flightHashes.includes(txHash))
+      return {
+        economy: publicEconomy(before.balances[userId]),
+        intent: null, alreadyCredited: true,
+        ...clockFields(Date.now()),
+      };
     const priorTx = before.economyTxs[txHash];
     if (priorTx) {
       if (priorTx.userId !== userId)
@@ -6720,8 +7072,8 @@ module.exports = async (req, res) => {
         rateLimited(`challenge-addr:${address}`, 10))
       return send(res, 429, { error: "rate_limited: demasiados challenges, espera un minuto" });
     try {
-      const challenge = await mutateDb((db) =>
-        issueSessionChallengeDb(db, address));
+      const challenge = issueSessionChallengeStateless(address) ||
+        await mutateDb((db) => issueSessionChallengeDb(db, address));
       return send(res, 200, { ok: true, ...challenge });
     } catch (error) {
       const message = String(error.message || "server_error");
@@ -6761,6 +7113,11 @@ module.exports = async (req, res) => {
     const challengeState = peekSessionChallengeDb(gateDb, parsedSession);
     if (!challengeState)
       return send(res, 401, { error: "bad_session_challenge" });
+    // Presupuesto pre-verificación por wallet reclamada
+    // (v0.326, medio 37): firmas inválidas variando el nonce
+    // tampoco queman ECDSA sin límite contra una wallet.
+    if (rateLimited(`preverify-wallet:${userId}`, 120))
+      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let session;
     try {
       session = verifyParsedWalletToken(parsedSession);
@@ -6867,6 +7224,7 @@ module.exports._test = {
   handleActionInner,
   MIGRATION_CAP,
   issueSessionChallengeDb,
+  issueSessionChallengeStateless,
   checkSessionChallengeDb,
   fetchMigrationOnChain,
   prepareSmelteryMint,
@@ -6898,4 +7256,14 @@ module.exports._test = {
   publicGoldMovements,
   pruneGoldDb,
   consumeBurnIntentCoverageDb,
+  pruneZeroProgressLedgers,
+  ledgerHasProgress,
+  hasVerifiedProgress,
+  pruneSmelteryClaimsDb,
+  inventoryConsumeDb,
+  inventoryReleaseDb,
+  finalizeEarnedFlightDb,
+  finalizeConsumptionFlightDb,
+  shopGrowthExactTotal,
+  bankBytes32Word,
 };

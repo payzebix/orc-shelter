@@ -558,15 +558,26 @@ async function syncTradeInventoryFor(game: GameState): Promise<boolean> {
 /** Debita un ítem en el servidor al equipar/usar (v0.289):
  *  si el servidor aún no lo conoce (legacy o recién ganado),
  *  sincroniza primero y reintenta, para que no quede una
- *  copia vendible de un ítem ya usado/equipado. */
+ *  copia vendible de un ítem ya usado/equipado.
+ *  v0.326 (medio 56): devuelve si se puede aplicar en local.
+ *  Consumido o legacy sin copia servidor = sí; fallo de
+ *  servidor/red tras reintentar = NO, se aborta con aviso. */
 async function consumeTradeItem(
   game: GameState, itemId: string, equip: boolean,
-): Promise<void> {
+): Promise<boolean> {
   const first = await inventoryConsume(itemId, equip).catch(() => null);
-  if (first?.consumed) return;
-  if (await syncTradeInventoryFor(game))
-    await inventoryConsume(itemId, equip).catch(() => undefined);
+  if (first?.consumed || first?.legacy) return true;
+  if (await syncTradeInventoryFor(game)) {
+    const second = await inventoryConsume(itemId, equip)
+      .catch(() => null);
+    return Boolean(second?.consumed || second?.legacy);
+  }
+  return false;
 }
+const CONSUME_FAILED_MSG = {
+  es: "No se pudo confirmar el ítem con el servidor. Inténtalo de nuevo en unos segundos.",
+  en: "Could not confirm the item with the server. Try again in a few seconds.",
+};
 
 /** Error de clan/comercio en lenguaje claro (v0.289): nunca
  *  se muestra el código técnico al jugador. */
@@ -4007,7 +4018,7 @@ export function App() {
                 void spendWithBurn(
                   "item", price,
                   (s, paid) => accelerateDig(s, sheet.cell, Date.now(), paid, price),
-                  { sfx: "build", burstCell: sheet.cell, burstKind: "build", confirmTitle: lang === "en" ? "Speed up digging" : "Acelerar excavación", descriptor: { type: "accelerateDig", cell: sheet.cell } },
+                  { sfx: "build", burstCell: sheet.cell, burstKind: "build", confirmTitle: lang === "en" ? "Speed up digging" : "Acelerar excavación", descriptor: { type: "accelerateDig", cell: sheet.cell, remaining: job ? Math.max(0, 1 - job.progress / Math.max(1, job.total)) : 0 } },
                 ).then((ok) => { if (ok) setSheet(null); });
               }}
               onBuild={(type, orcIds) => {
@@ -4092,19 +4103,43 @@ export function App() {
                 const orc = game.orcs.find((o) => o.id === sheet.id);
                 const item = SHOP.find((i) => i.id === itemId);
                 const previous = orc && item?.stat ? orc.equip[item.stat] : null;
-                await consumeTradeItem(game, itemId, true);
+                if (!await consumeTradeItem(game, itemId, true)) {
+                  showToast(CONSUME_FAILED_MSG[lang]);
+                  return;
+                }
+                update((s) => {
+                  s.socialDeliveryConsumed ??= {};
+                  s.socialDeliveryConsumed[itemId] =
+                    (s.socialDeliveryConsumed[itemId] ?? 0) + 1;
+                  return equipItem(s, sheet.id, itemId);
+                }, { sfx: "equip" });
                 if (previous) void inventoryRelease(previous).catch(() => undefined);
-                update((s) => equipItem(s, sheet.id, itemId), { sfx: "equip" });
               })()}
               onPotion={() => void (async () => {
-                await consumeTradeItem(game, "pocion_salud", false);
-                update((s) => usePotion(s, sheet.id), { sfx: "potion" });
+                if (!await consumeTradeItem(game, "pocion_salud", false)) {
+                  showToast(CONSUME_FAILED_MSG[lang]);
+                  return;
+                }
+                update((s) => {
+                  s.socialDeliveryConsumed ??= {};
+                  s.socialDeliveryConsumed.pocion_salud =
+                    (s.socialDeliveryConsumed.pocion_salud ?? 0) + 1;
+                  return usePotion(s, sheet.id);
+                }, { sfx: "potion" });
               })()}
               onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "reviveGold", orcId: sheet.id } })}
               onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "finishTrain", orcId: sheet.id } })}
               onUseItem={(itemId) => void (async () => {
-                await consumeTradeItem(game, itemId, false);
-                update((s) => useItem(s, itemId, sheet.id, Date.now()), { sfx: "potion" });
+                if (!await consumeTradeItem(game, itemId, false)) {
+                  showToast(CONSUME_FAILED_MSG[lang]);
+                  return;
+                }
+                update((s) => {
+                  s.socialDeliveryConsumed ??= {};
+                  s.socialDeliveryConsumed[itemId] =
+                    (s.socialDeliveryConsumed[itemId] ?? 0) + 1;
+                  return useItem(s, itemId, sheet.id, Date.now());
+                }, { sfx: "potion" });
               })()}
               onBreak={() => update((s) => {
                 const target = s.orcs.find((o) => o.id === sheet.id);
@@ -4142,12 +4177,20 @@ export function App() {
                 return spendWithBurn(
                   "item", item ? shopPriceTotal(game, item, qty) : 0,
                   (s, paid) => buyItem(s, id, paid, qty),
-                  { sfx: "buy", skipConfirm: true, descriptor: { type: "buyItem", itemId: id, qty } },
+                  { sfx: "buy", skipConfirm: true, descriptor: { type: "buyItem", itemId: id, qty, orcs: game.orcs.length } },
                 );
               }}
               onUse={(id) => void (async () => {
-                await consumeTradeItem(game, id, false);
-                update((s) => useItem(s, id, undefined, Date.now()), { sfx: "potion" });
+                if (!await consumeTradeItem(game, id, false)) {
+                  showToast(CONSUME_FAILED_MSG[lang]);
+                  return;
+                }
+                update((s) => {
+                  s.socialDeliveryConsumed ??= {};
+                  s.socialDeliveryConsumed[id] =
+                    (s.socialDeliveryConsumed[id] ?? 0) + 1;
+                  return useItem(s, id, undefined, Date.now());
+                }, { sfx: "potion" });
               })()}
             />
           )}
@@ -4705,7 +4748,14 @@ function SocialSheet({
         if (applied.has(d.id)) continue;
         applied.add(d.id);
         if (d.kind === "item" && d.itemId) {
-          s.inventory[d.itemId] = (s.inventory[d.itemId] ?? 0) + 1;
+          // Ya gastada en servidor antes de aplicar la
+          // entrega (v0.326, medio 53): no duplica en mochila.
+          const consumed = s.socialDeliveryConsumed?.[d.itemId] ?? 0;
+          if (consumed > 0) {
+            s.socialDeliveryConsumed![d.itemId] = consumed - 1;
+          } else {
+            s.inventory[d.itemId] = (s.inventory[d.itemId] ?? 0) + 1;
+          }
         } else if (d.kind === "trade_gold") {
           // Oro de comercio ya acreditado en servidor como
           // derecho ganado (v0.255): no sumar local o duplica;
@@ -9772,6 +9822,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "08:16",
+    title: { es: "v0.326 — Auditoría corregida", en: "v0.326 — Audit fixed" },
+    body: {
+      es: "Altos y medios cerrados.",
+      en: "High and medium findings closed.",
+    },
+  },
   {
     date: "2026-12-22", time: "20:42",
     title: { es: "v0.316 — Aceleración", en: "v0.316 — Speed-up" },

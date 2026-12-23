@@ -118,9 +118,10 @@ const now = Date.now();
   const meAgain = actions.me(db, WALLET, {}, now);
   assert.equal(meAgain.claims.length, 0);
 }
-// C2/A4: repetir reportes en el mismo instante no acredita
-// más que el allowance inicial (2000 generado = 100 de saldo),
-// y el tope global por referidor corta entre referidos.
+// C2/A4 + v0.326 (medios 11/35): sin allowance inicial,
+// repetir reportes en el mismo instante no acredita nada;
+// tras 1 h de allowance acumulado acredita con tope, y el
+// tope global por referidor corta entre referidos.
 {
   const db = emptyDb();
   const ref = actions.me(db, REFERRER, {}, now);
@@ -130,6 +131,9 @@ const now = Date.now();
   for (let i = 1; i <= 50; i++) {
     actions.report(db, alt, { goldGeneratedTotal: i * 100000 }, now);
   }
+  assert.equal(db.users[REFERRER].pending, 0);
+  actions.report(db, alt, { goldGeneratedTotal: 10000000 },
+    now + 3600_000);
   assert.ok(db.users[REFERRER].pending <= 100);
   assert.equal(db.users[REFERRER].pending, 100);
   // Tope global: 6 referidos con allowance lleno no pasan de

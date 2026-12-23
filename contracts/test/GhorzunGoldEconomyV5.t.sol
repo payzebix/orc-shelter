@@ -29,6 +29,7 @@ contract GhorzunGoldEconomyV5Test {
         0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77;
     address internal constant FOUNDER =
         0xF7cEA54A46E59bDDBDEC4E915a0F2ED0082a2924;
+    address internal constant OPERATOR = address(0x09E7);
     address internal constant BUYER = address(0xB0B);
     address internal constant REFERRER = address(0xEEF);
     address internal constant STRANGER = address(0xBAD);
@@ -44,6 +45,10 @@ contract GhorzunGoldEconomyV5Test {
             address(gold), TREASURY, FOUNDER, 500 ether, 100_000 ether
         );
         gold.setMinter(address(economy));
+        // v0.326: operator distinto del owner, vía timelock.
+        economy.proposeOperator(OPERATOR);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
+        economy.executeOperator();
         vm.deal(BUYER, 100 ether);
         vm.deal(TREASURY, 0);
         vm.deal(FOUNDER, 0);
@@ -61,6 +66,44 @@ contract GhorzunGoldEconomyV5Test {
         (, cost,,,,) = economy.quotePackage(packageId);
         vm.prank(buyer);
         economy.buyPackage{value: cost}(packageId, cost, referrer);
+    }
+
+
+    // v0.326 (run-6): registro con timelock + pausa total.
+    function _registerOn(GhorzunGoldEconomyV5 eco, address player, uint256 amount) internal {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        eco.setPaused(true);
+        eco.setSellPaused(true);
+        eco.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        eco.executeMigrationRegistration(players, amounts);
+        eco.setPaused(false);
+        eco.setSellPaused(false);
+    }
+
+    function _register(address player, uint256 amount) internal {
+        _registerOn(economy, player, amount);
+    }
+
+    function _registerExpect(address player, uint256 amount, bytes memory err)
+        internal
+    {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        economy.setPaused(true);
+        economy.setSellPaused(true);
+        economy.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(err);
+        economy.executeMigrationRegistration(players, amounts);
+        economy.cancelMigrationRegistration();
+        economy.setPaused(false);
+        economy.setSellPaused(false);
     }
 
     // A2: descuento restaurado — por oro, 240 < 110 < 20.
@@ -139,13 +182,15 @@ contract GhorzunGoldEconomyV5Test {
             address(gold2), TREASURY, FOUNDER, 500 ether, 100_000 ether
         );
         gold2.setMinter(address(eco2));
-        eco2.registerMigration(BUYER, 240 ether);
+        _registerOn(eco2, BUYER, 240 ether);
         vm.prank(BUYER);
         eco2.claimMigration(240 ether);
         vm.prank(BUYER);
         gold2.approve(address(eco2), 240 ether);
         vm.prank(BUYER);
-        vm.expectRevert(bytes("insufficient real liquidity"));
+        // v0.326: sin liquidez real la cotización pro-rata
+        // es cero; no se inventa ETH de la curva.
+        vm.expectRevert(bytes("zero out"));
         eco2.sellGold(240 ether, 0);
     }
 
@@ -175,11 +220,9 @@ contract GhorzunGoldEconomyV5Test {
 
     // C4: migración acotada al derecho registrado, una vez.
     function testMigrationBoundedEntitlement() public {
-        economy.registerMigration(BUYER, 500 ether);
-        vm.expectRevert(bytes("already registered"));
-        economy.registerMigration(BUYER, 1 ether);
-        vm.expectRevert(bytes("migration cap"));
-        economy.registerMigration(STRANGER, 10_001 ether);
+        _register(BUYER, 500 ether);
+        _registerExpect(BUYER, 1 ether, bytes("already registered"));
+        _registerExpect(STRANGER, 10_001 ether, bytes("migration cap"));
         vm.prank(BUYER);
         economy.claimMigration(200 ether);
         _eq(gold.balanceOf(BUYER), 200 ether, "reclamo parcial");
@@ -192,27 +235,38 @@ contract GhorzunGoldEconomyV5Test {
         vm.prank(BUYER);
         vm.expectRevert(bytes("over entitlement"));
         economy.claimMigration(1);
-        // Solo el operador registra derechos.
-        vm.prank(STRANGER);
-        vm.expectRevert(bytes("not operator"));
-        economy.registerMigration(STRANGER, 1 ether);
+        // Solo el owner propone registros (con timelock).
+        address[] memory one = new address[](1);
+        uint256[] memory oneAmt = new uint256[](1);
+        one[0] = STRANGER;
+        oneAmt[0] = 1 ether;
+        vm.prank(OPERATOR);
+        vm.expectRevert(bytes("not owner"));
+        economy.proposeMigrationRegistration(one, oneAmt);
     }
 
     // C3/A4: mint de fundición y ganado con topes en cadena.
     function testSmelteryAndEarnedCaps() public {
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 12 ether, 12 ether);
         vm.expectRevert(bytes("daily cap"));
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 1, 12 ether);
         vm.expectRevert(bytes("bad cap"));
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 1 ether, 13 ether);
+        vm.prank(OPERATOR);
         economy.mintEarned(BUYER, 25 ether);
         vm.expectRevert(bytes("player daily cap"));
+        vm.prank(OPERATOR);
         economy.mintEarned(BUYER, 1);
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not operator"));
         economy.mintEarned(STRANGER, 1 ether);
         vm.warp(vm.getBlockTimestamp() + 1 days);
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 3 ether, 3 ether);
+        vm.prank(OPERATOR);
         economy.mintEarned(BUYER, 1 ether);
         _eq(gold.balanceOf(BUYER), 12 ether + 25 ether + 3 ether + 1 ether, "mints con tope");
     }
@@ -256,27 +310,36 @@ contract GhorzunGoldEconomyV5Test {
         require(economy.coverageBps() >= 5_000, "cobertura >=50% tras retirar");
     }
 
-    // Pausa: compras/mints paran; vender/quemar/reclamar siguen.
-    function testPauseKeepsExitOpen() public {
+    // Pausa (v0.326, run-6 #3): compras, mints, venta y
+    // reclamo se cierran; quemar lo propio sigue.
+    function testPauseClosesExit() public {
         _buy(BUYER, 0, address(0));
-        economy.registerMigration(BUYER, 10 ether);
+        _register(BUYER, 10 ether);
         economy.setPaused(true);
         (, uint256 cost,,,,) = economy.quotePackage(0);
         vm.prank(BUYER);
         vm.expectRevert(bytes("paused"));
         economy.buyPackage{value: cost}(0, cost, address(0));
+        vm.prank(OPERATOR);
         vm.expectRevert(bytes("paused"));
         economy.mintSmeltery(BUYER, 1 ether, 3 ether);
         vm.prank(BUYER);
+        vm.expectRevert(bytes("paused"));
         economy.claimMigration(10 ether);
         vm.prank(BUYER);
         gold.approve(address(economy), 30 ether);
         vm.prank(BUYER);
+        vm.expectRevert(bytes("paused"));
+        economy.sellGold(10 ether, 0);
+        vm.prank(BUYER);
         economy.burnForUpgrade(5 ether);
+        economy.setPaused(false);
+        vm.prank(BUYER);
+        economy.claimMigration(10 ether);
         uint256 out = economy.quoteSell(10 ether);
         vm.prank(BUYER);
         economy.sellGold(10 ether, out);
-        _eq(gold.balanceOf(BUYER), 15 ether, "salida abierta en pausa");
+        _eq(gold.balanceOf(BUYER), 15 ether, "salida al reabrir");
     }
 
     receive() external payable {}

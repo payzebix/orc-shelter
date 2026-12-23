@@ -49,6 +49,13 @@
 -- caer al Blob. Re-pegar este archivo (idempotente) actualiza
 -- la vía Supabase; la vía Blob ya lo aplica sin re-pegar.
 --
+-- v0.326 (2026-12-23, auditoría run-6, medios 11/34/35):
+-- RE-PEGAR ESTE ARCHIVO ENTERO ES OBLIGATORIO tras desplegar.
+-- Sin allowance inicial de hierro generado (el primer reporte
+-- fija la base y acumula desde ahí), lista de referidos
+-- acotada a 100 + total, claims acotados a 50, tope de
+-- referidos por referidor y de cuentas totales.
+--
 -- v0.220 (2026-12-22, auditoría Cloudflare): RE-PEGAR ESTE
 -- ARCHIVO ENTERO ES OBLIGATORIO. Topes welcome con advisory
 -- locks (concurrencia ya no salta 3/referidor ni 50/global) y
@@ -174,26 +181,34 @@ begin
       else null end,
     'welcomeClaimed', coalesce(w.claimed, false),
     'referrals', coalesce((
-      select jsonb_agg(jsonb_build_object(
-        'name', case when r.name <> '' then r.name
-          else case when r.user_id like '0x%'
-            then left(r.user_id, 6) || '…' || right(r.user_id, 4)
-            else 'orco·' || right(r.user_id, 6) end end,
-        'registeredAt', extract(epoch from r.created_at) * 1000,
-        'generated', round(r.generated_credited, 2),
-        'earned', round(r.earned_for_referrer, 2)
-      ) order by r.created_at)
-      from public.ghorzun_users r where r.referred_by = p_user_id
+      select jsonb_agg(x.obj order by x.created_at) from (
+        select jsonb_build_object(
+          'name', case when r.name <> '' then r.name
+            else case when r.user_id like '0x%'
+              then left(r.user_id, 6) || '…' || right(r.user_id, 4)
+              else 'orco·' || right(r.user_id, 6) end end,
+          'registeredAt', extract(epoch from r.created_at) * 1000,
+          'generated', round(r.generated_credited, 2),
+          'earned', round(r.earned_for_referrer, 2)
+        ) as obj, r.created_at
+        from public.ghorzun_users r where r.referred_by = p_user_id
+        order by r.created_at desc limit 100
+      ) x
     ), '[]'::jsonb),
+    'referralsTotal', (select count(*) from public.ghorzun_users r
+      where r.referred_by = p_user_id),
     'pending', round(u.pending, 2),
     'totalEarned', round(u.total_earned, 2),
     'totalClaimed', round(u.total_claimed, 2),
     'claims', coalesce((
-      select jsonb_agg(jsonb_build_object(
-        'id', cl.id, 'amount', round(cl.amount, 2)
-      ) order by cl.created_at)
-      from public.ghorzun_claims cl
-      where cl.user_id = p_user_id and not cl.applied
+      select jsonb_agg(x.obj order by x.created_at) from (
+        select jsonb_build_object(
+          'id', cl.id, 'amount', round(cl.amount, 2)
+        ) as obj, cl.created_at
+        from public.ghorzun_claims cl
+        where cl.user_id = p_user_id and not cl.applied
+        order by cl.created_at asc limit 50
+      ) x
     ), '[]'::jsonb),
     'lastClaim', case when c.id is not null
       then jsonb_build_object('id', c.id, 'amount', round(c.amount, 2))
@@ -279,6 +294,10 @@ begin
   select * into u from public.ghorzun_users
     where user_id = p_user_id for update;
   if not found then
+    -- Tope total de cuentas (v0.326, medio 34).
+    if (select count(*) from public.ghorzun_users) >= 500000 then
+      return jsonb_build_object('error', 'account_cap');
+    end if;
     loop
       new_code := '';
       for i in 1..6 loop
@@ -347,6 +366,10 @@ begin
         -- Wallet vieja: la caja es solo para wallets recién
         -- creadas que fijan el código al registrarse.
         ref_error := 'ref_existing_account';
+      elsif (select count(*) from public.ghorzun_users r
+             where r.referred_by = referrer_id) >= 1000 then
+        -- Tope de referidos por referidor (v0.326, medio 34).
+        ref_error := 'ref_cap';
       else
         update public.ghorzun_users set referred_by = referrer_id
           where user_id = p_user_id;
@@ -377,7 +400,7 @@ begin
     if u.gold_reported is null then
       update public.ghorzun_users
         set gold_reported = total, gold_reported_at = now(),
-            generated_allowance = 2000
+            generated_allowance = 0
         where user_id = p_user_id;
     else
       delta := total - u.gold_reported;
@@ -397,7 +420,7 @@ begin
         -- Allowance acumulativo sin suelo por llamada (v0.183)
         -- + tope global por referidor entre todos sus referidos.
         u.generated_allowance := least(14000,
-          coalesce(u.generated_allowance, 2000) + 7000 * hours);
+          coalesce(u.generated_allowance, 0) + 7000 * hours);
         select credited_global_day, credited_global_today
           into u.credited_global_day, u.credited_global_today
           from public.ghorzun_users
@@ -423,7 +446,7 @@ begin
         update public.ghorzun_users
           set credited_today = credited_today + credited,
               generated_allowance = greatest(0, least(14000,
-                coalesce(generated_allowance, 2000) + 7000 * hours) - credited)
+                coalesce(generated_allowance, 0) + 7000 * hours) - credited)
           where user_id = p_user_id;
         earn := credited * 0.05;
         update public.ghorzun_users set

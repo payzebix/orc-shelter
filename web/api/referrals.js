@@ -139,7 +139,11 @@ const MAX_CREDITED_GLOBAL_DAY = 50000; // v0.288: techo global del 5%
 // diarios por referido/referidor siguen mandando.
 const GENERATED_RATE_PER_HOUR = 7000;
 const GENERATED_ALLOWANCE_MAX = 14000;
-const GENERATED_ALLOWANCE_INITIAL = 2000;
+// v0.326 (medios 11/35): sin allowance inicial. El primer
+// reporte fija la base y el allowance se acumula desde ahí
+// (7000/h); Sybils ya no acreditan 2000 de hierro generado
+// autodeclarado al instante para farmear caja/referido.
+const GENERATED_ALLOWANCE_INITIAL = 0;
 
 // ------------------------------------------------------------------
 // Identidad por wallet (v0.146): la sesión es un mensaje firmado
@@ -386,12 +390,29 @@ function parseWalletToken(token, req) {
 // Caducidad y dominio se siguen comprobando al parsear y
 // revocación/challenge en cada petición, como siempre.
 const verifiedTokenCache = new Map();
+// v0.326 (run-6, medios 37/51/58): caché NEGATIVA de firmas
+// inválidas. Repetir el mismo token malo ya no fuerza una
+// recuperación ECDSA pura en JS por petición: el fallo se
+// recuerda 60 s por hash del token (tope LRU 1024).
+const failedTokenCache = new Map();
+function rememberFailedToken(cacheKey) {
+  while (failedTokenCache.size >= 1024) {
+    const oldest = failedTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    failedTokenCache.delete(oldest);
+  }
+  failedTokenCache.delete(cacheKey);
+  failedTokenCache.set(cacheKey, Date.now() + 60_000);
+}
 function verifyParsedWalletToken(session) {
   const { userId: address, domain, nonce, issuedAt, expiresAt, signature } =
     session;
   const cacheKey = crypto.createHash("sha256")
     .update(`${address}|${domain}|${nonce}|${issuedAt}|${expiresAt}|${signature}`)
     .digest("hex");
+  const failedUntil = failedTokenCache.get(cacheKey);
+  if (failedUntil && failedUntil > Date.now())
+    throw new Error("bad_signature");
   const cachedUntil = verifiedTokenCache.get(cacheKey);
   if (cachedUntil && cachedUntil > Date.now())
     return { userId: address, domain, nonce, issuedAt, expiresAt };
@@ -412,8 +433,10 @@ function verifyParsedWalletToken(session) {
   joined.set(msgBytes, prefix.length);
   const hash = keccak256(joined);
   const recovered = recoverAddress(hash, signature);
-  if (!recovered || recovered.toLowerCase() !== address)
+  if (!recovered || recovered.toLowerCase() !== address) {
+    rememberFailedToken(cacheKey);
     throw new Error("bad_signature");
+  }
   while (verifiedTokenCache.size >= 1024) {
     const oldest = verifiedTokenCache.keys().next().value;
     if (oldest === undefined) break;
@@ -1270,10 +1293,39 @@ function newCode(db) {
   throw new Error("code_exhausted");
 }
 
+/** Poda de cuentas vacías Blob (v0.326, medio 12): sin
+ *  referido/caja/saldo/progreso son desalojables; Sybils ya
+ *  no llenan para siempre el cap de 20000. */
+function pruneZeroProgressUsers(db, now, force = false) {
+  const DAY = 86_400_000;
+  let deleted = 0;
+  const candidates = Object.entries(db.users || {})
+    .filter(([, u]) => u && !u.referredBy && !u.welcome &&
+      !(u.pending > 0) && !(u.totalEarned > 0) &&
+      !(u.totalClaimed > 0) && !(u.generatedCredited > 0) &&
+      !(Array.isArray(u.claims) && u.claims.length))
+    .sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+  for (const [userId, u] of candidates) {
+    const atCap = Object.keys(db.users).length >= 20000;
+    if (now - (u.createdAt || 0) > 7 * DAY || (force && atCap)) {
+      if (u.code && db.codes && db.codes[u.code] === userId)
+        delete db.codes[u.code];
+      delete db.users[userId];
+      deleted++;
+    }
+    if (force && Object.keys(db.users).length < 20000) break;
+  }
+  return deleted;
+}
 function ensureUser(db, userId, profile, now) {
   let user = db.users[userId];
   if (!user) {
-    // Tope de cuentas del Blob único (v0.220, DoS).
+    // Tope de cuentas del Blob único (v0.220, DoS) con poda
+    // de vacías antes de cerrar el registro (v0.326).
+    if (Object.keys(db.users).length >= 19000)
+      pruneZeroProgressUsers(db, now, false);
+    if (Object.keys(db.users).length >= 20000)
+      pruneZeroProgressUsers(db, now, true);
     if (Object.keys(db.users).length >= 20000)
       throw new Error("account_cap: registro temporalmente cerrado");
     const code = newCode(db);
@@ -1388,7 +1440,7 @@ function welcomeAvailable(user, now) {
 
 function publicState(db, userId, now = Date.now(), delivered = null) {
   const user = db.users[userId];
-  const referrals = Object.entries(db.users)
+  const allReferrals = Object.entries(db.users)
     .filter(([, u]) => u.referredBy === userId)
     .map(([id, u]) => ({
       name: u.name || maskedId(id),
@@ -1397,6 +1449,8 @@ function publicState(db, userId, now = Date.now(), delivered = null) {
       earned: round2(u.earnedForReferrer || 0),
     }))
     .sort((a, b) => a.registeredAt - b.registeredAt);
+  // Lista acotada (v0.326, medio 34): últimos 100 + total.
+  const referrals = allReferrals.slice(-100);
   const referrer = user.referredBy ? db.users[user.referredBy] : null;
   return {
     code: user.code,
@@ -1413,6 +1467,7 @@ function publicState(db, userId, now = Date.now(), delivered = null) {
     welcome: delivered ? delivered.welcome : null,
     welcomeClaimed: !!(user.welcome && user.welcome.claimed),
     referrals,
+    referralsTotal: allReferrals.length,
     pending: round2(user.pending || 0),
     totalEarned: round2(user.totalEarned || 0),
     totalClaimed: round2(user.totalClaimed || 0),
@@ -1434,7 +1489,7 @@ function unappliedClaims(user) {
     seen.add(claim.id);
     out.push({ id: claim.id, amount: round2(claim.amount || 0) });
   }
-  return out;
+  return out.slice(0, 50);
 }
 
 function round2(n) {
@@ -1974,6 +2029,17 @@ module.exports = async (req, res) => {
       rateLimited("postauth-global", 5000)
     )
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+    // v0.326 (medios 37/43): presupuesto por wallet reclamada
+    // y firma verificada ANTES de leer el documento gold
+    // entero; sin autenticar ya no se fuerza esa lectura.
+    if (rateLimited(`preverify-wallet:${userId}`, 120))
+      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+    let session;
+    try {
+      session = verifyParsedWalletToken(parsedSession);
+    } catch (error) {
+      return send(res, 401, { error: String(error.message || "unauthorized") });
+    }
     let gateDb;
     try {
       ({ db: gateDb } = await blobRead({ cached: true }));
@@ -1985,12 +2051,6 @@ module.exports = async (req, res) => {
     const challengeState = await verifySessionChallenge(gateDb, parsedSession);
     if (!challengeState)
       return send(res, 401, { error: "bad_session_challenge" });
-    let session;
-    try {
-      session = verifyParsedWalletToken(parsedSession);
-    } catch (error) {
-      return send(res, 401, { error: String(error.message || "unauthorized") });
-    }
     if (rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET * 2))
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     if (isRevoke) {
@@ -2036,5 +2096,6 @@ module.exports._test = {
   deliverPending, rateLimited, clientIp, persistentRateLimited,
   sessionRevoked, revokeSessionDb, GENERATED_RATE_PER_HOUR,
   GENERATED_ALLOWANCE_MAX, verifySessionChallenge,
-  migrateLegacySupabase, supabaseRpcFn,
+  migrateLegacySupabase, supabaseRpcFn, pruneZeroProgressUsers,
+  GENERATED_ALLOWANCE_INITIAL,
 };

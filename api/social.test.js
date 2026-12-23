@@ -129,13 +129,13 @@ const socialDoc = () => docs["ghorzun/social.json"].db;
   assert.equal(goldDoc().balances[SELLER].economy.earnedEntitlement, 15);
 
   // Cancelar listing legacy sin escrow no devuelve ítem.
-  socialDoc().listings["lst_legacy00000000"] = {
-    id: "lst_legacy00000000", itemId: "hacha_hierro",
+  socialDoc().listings["lst_1e9ac70000000000"] = {
+    id: "lst_1e9ac70000000000", itemId: "hacha_hierro",
     priceGold: 10, seller: ALT, status: "open", createdAt: now,
   };
   docs["ghorzun/social.json"].version += 1;
   r = await handleTradeAction("cancelListing", ALT,
-    { listingId: "lst_legacy00000000" }, now);
+    { listingId: "lst_1e9ac70000000000" }, now);
   assert.ok(!r.error, JSON.stringify(r));
   assert.equal(
     goldDoc().balances[ALT].economy.tradeInventory.hacha_hierro ?? 0, 0);

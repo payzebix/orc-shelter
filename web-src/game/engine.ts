@@ -1640,6 +1640,9 @@ export interface GameState {
   treasuryPaidToday?: number;
   /** Entregas sociales ya aplicadas (comercio/clan, idempotencia). */
   socialAppliedIds?: string[];
+  /** Entregas de ítem ya gastadas en servidor antes de
+   *  aplicarlas a la mochila (v0.326, medio 53). */
+  socialDeliveryConsumed?: Record<string, number>;
   settings?: {
     lang: "en" | "es";
     music: number;
@@ -2089,6 +2092,9 @@ export function ensureState(s: GameState): GameState {
   s.counters.digsDone ??= 0;
   s.counters.expeditionsDone ??= 0;
   s.counters.floorBossesWon ??= 0;
+  if (!s.socialDeliveryConsumed ||
+      typeof s.socialDeliveryConsumed !== "object")
+    s.socialDeliveryConsumed = {};
   if (!Array.isArray(s.socialAppliedIds)) s.socialAppliedIds = [];
   else if (s.socialAppliedIds.length > 500 ||
       s.socialAppliedIds.some((id) => typeof id !== "string"))
@@ -7237,8 +7243,11 @@ export function equipItem(s: GameState, orcId: number, itemId: string): ActionRe
   s.inventory[itemId] = (s.inventory[itemId] ?? 0) - 1;
   orc.equip[item.stat] = itemId;
   if (item.maxHealthBonus) {
+    // v0.326 (medio 36): subir la vida máxima NO cura.
+    // Cambiar equipo de vida en bucle (incluso en combate)
+    // curaba al orco a tope repetidamente.
     orc.maxHealth += item.maxHealthBonus;
-    orc.health = Math.min(orc.maxHealth, orc.health + item.maxHealthBonus);
+    orc.health = Math.min(orc.health, orc.maxHealth);
   }
   s.counters.equipped++;
   // v0.206: la misión de equipar cuenta ítems ÚNICOS equipados

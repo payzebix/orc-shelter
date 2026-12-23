@@ -1287,8 +1287,15 @@ global.fetch = async (url, opts = {}) => {
   // NUNCA una escritura sin x-if-match.
   {
     const realFetch = global.fetch;
+    // Aislamiento en suite compartida (v0.326): sin Supabase,
+    // mutateDb va por Blob como prueba este bloque.
+    const savedSupabaseUrl = process.env.SUPABASE_URL;
+    const savedSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const savedBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
     let unconditionalWrites = 0;
-    global.fetch = async (url, opts = {}) => {
+    const blobConflictFetch = async (url, opts = {}) => {
       const u = String(url);
       if (u.includes("private.blob.vercel-storage.com")) {
         return new Response(JSON.stringify({ version: 2, balances: {}, purchases: {}, intents: {} }), {
@@ -1302,10 +1309,27 @@ global.fetch = async (url, opts = {}) => {
       }
       throw new Error("fetch no simulado: " + u);
     };
-    await assert.rejects(mutateDb((db) => { db.x = 1; return {}; }),
-      /blob_conflict/);
+    global.fetch = blobConflictFetch;
+    // Suite compartida: otros archivos reemplazan global.fetch
+    // durante los reintentos; reinstalar el mock de este bloque.
+    const reinstall = setInterval(() => {
+      global.fetch = blobConflictFetch;
+      delete process.env.SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      if (savedBlobToken)
+        process.env.BLOB_READ_WRITE_TOKEN = savedBlobToken;
+    }, 5);
+    try {
+      await assert.rejects(mutateDb((db) => { db.x = 1; return {}; }),
+        /blob_conflict/);
+    } finally {
+      clearInterval(reinstall);
+    }
     assert.equal(unconditionalWrites, 0);
     global.fetch = realFetch;
+    if (savedSupabaseUrl) process.env.SUPABASE_URL = savedSupabaseUrl;
+    if (savedSupabaseKey)
+      process.env.SUPABASE_SERVICE_ROLE_KEY = savedSupabaseKey;
   }
   // Rate-limit: la llamada 31 en un minuto se corta.
   {
@@ -1359,7 +1383,7 @@ global.fetch = async (url, opts = {}) => {
     db.balances[CLAIM_USER] = seedLedger(20, 2);
     db.balances[FAIL_USER] = seedLedger(10, 0);
     const realFetch2 = global.fetch;
-    global.fetch = async (url, opts = {}) => {
+    const blobConflictFetch = async (url, opts = {}) => {
       const u = String(url);
       if (u.includes("private.blob.vercel-storage.com")) {
         return new Response(JSON.stringify(db), {
@@ -1434,7 +1458,7 @@ global.fetch = async (url, opts = {}) => {
     lastMintWei = 7n * 10n ** 18n;
     const claimedMint = await handleAction(CLAIM_USER, {
       action: "syncBalance", smelteryClaim: true,
-      smelteryClaimId: "test-claim-0001",
+      smelteryClaimId: "00000000-0000-4000-8000-000000000001",
       pendingSmelteryMint: 5, snapshot: fundSnap2,
     }, null, deps);
     assert.equal(claimedMint.smelteryMint.amount, 7);
@@ -1450,7 +1474,7 @@ global.fetch = async (url, opts = {}) => {
     // Mismo claimId otra vez: devuelve el mint, no mintea.
     const repeatClaim = await handleAction(CLAIM_USER, {
       action: "syncBalance", smelteryClaim: true,
-      smelteryClaimId: "test-claim-0001",
+      smelteryClaimId: "00000000-0000-4000-8000-000000000001",
       pendingSmelteryMint: 5, snapshot: fundSnap2,
     }, null, deps);
     assert.equal(repeatClaim.smelteryMint.amount, 7);
@@ -1462,7 +1486,7 @@ global.fetch = async (url, opts = {}) => {
     failEstimate = true;
     const failedClaim = await handleAction(FAIL_USER, {
       action: "syncBalance", smelteryClaim: true,
-      smelteryClaimId: "test-claim-0002",
+      smelteryClaimId: "00000000-0000-4000-8000-000000000002",
       pendingSmelteryMint: 4, snapshot: fundSnap2,
     }, null, deps);
     assert.match(failedClaim.smelteryMintError, /mint_failed/);
@@ -1477,7 +1501,7 @@ global.fetch = async (url, opts = {}) => {
     lastMintWei = 4n * 10n ** 18n;
     const retriedClaim = await handleAction(FAIL_USER, {
       action: "syncBalance", smelteryClaim: true,
-      smelteryClaimId: "test-claim-0002",
+      smelteryClaimId: "00000000-0000-4000-8000-000000000002",
       pendingSmelteryMint: 4, snapshot: fundSnap2,
     }, null, deps);
     assert.equal(retriedClaim.smelteryMint.amount, 4);
@@ -1488,7 +1512,7 @@ global.fetch = async (url, opts = {}) => {
     await assert.rejects(
       handleAction(FAIL_USER, {
         action: "syncBalance", smelteryClaim: true,
-        smelteryClaimId: "test-claim-0003",
+        smelteryClaimId: "00000000-0000-4000-8000-000000000003",
         pendingSmelteryMint: 4, snapshot: fundSnap2,
       }),
       /mint_not_configured/,

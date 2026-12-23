@@ -43,6 +43,8 @@ contract GhorzunBankTest {
         walletGold.setMinter(address(this));
         walletGold.mint(PLAYER, 66.1 ether, 0);
         walletGold.mint(ALT, 500 ether, 0);
+        bank.setPaused(false);
+        bank.setSellPaused(false);
         vm.deal(PLAYER, 100 ether);
         vm.deal(ALT, 100 ether);
         vm.deal(TREASURY, 0);
@@ -58,6 +60,47 @@ contract GhorzunBankTest {
         (, cost,,,,) = bank.quotePackage(pkg);
         vm.prank(who);
         bank.buyPackage{value: cost}(pkg, cost, address(0));
+    }
+
+
+    // v0.326 (run-6): registro de migración con timelock y
+    // pausa total; el helper hace el flujo completo y reabre.
+    function _register(address player, uint256 amount) internal {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        _registerBatch(players, amounts);
+    }
+
+    function _registerBatch(address[] memory players, uint256[] memory amounts)
+        internal
+    {
+        bank.setPaused(true);
+        bank.setSellPaused(true);
+        bank.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        bank.executeMigrationRegistration(players, amounts);
+        bank.setPaused(false);
+        bank.setSellPaused(false);
+    }
+
+    function _registerExpect(address player, uint256 amount, bytes memory err)
+        internal
+    {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        bank.setPaused(true);
+        bank.setSellPaused(true);
+        bank.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(err);
+        bank.executeMigrationRegistration(players, amounts);
+        bank.cancelMigrationRegistration();
+        bank.setPaused(false);
+        bank.setSellPaused(false);
     }
 
     // Comprar acredita al saldo único y reparte 60/30/10 exacto.
@@ -295,12 +338,15 @@ contract GhorzunBankTest {
     // Migración oro en juego: registro una vez (owner, ventana,
     // cap snapshot), reclamo una vez, segundo reclamo revierte.
     function testMigrationInGameClaimOnce() public {
+        address[] memory one = new address[](1);
+        uint256[] memory oneAmt = new uint256[](1);
+        one[0] = PLAYER;
+        oneAmt[0] = 16 ether;
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("not owner"));
-        bank.registerMigration(PLAYER, 16 ether);
-        bank.registerMigration(PLAYER, 16 ether);
-        vm.expectRevert(bytes("already registered"));
-        bank.registerMigration(PLAYER, 16 ether);
+        bank.proposeMigrationRegistration(one, oneAmt);
+        _register(PLAYER, 16 ether);
+        _registerExpect(PLAYER, 16 ether, bytes("already registered"));
         vm.prank(PLAYER);
         uint256 claimed = bank.claimMigration();
         _eq(claimed, 16 ether, "reclama su oro en juego");
@@ -314,26 +360,33 @@ contract GhorzunBankTest {
     // Reducir el derecho antes de reclamar bloquea el resto;
     // cap de snapshot y ventana se respetan; lote atómico.
     function testMigrationReduceSnapshotWindowBatch() public {
-        bank.registerMigration(PLAYER, 300 ether);
+        _register(PLAYER, 300 ether);
+        // v0.326: reducción con topes por llamada/día e id.
         vm.prank(OPERATOR);
-        uint256 reduced =
-            bank.reduceMigrationEntitlement(PLAYER, 120 ether);
-        _eq(reduced, 120 ether, "reduce 120");
+        vm.expectRevert(bytes("reduce cap"));
+        bank.reduceMigrationEntitlement(
+            PLAYER, 120 ether, keccak256("reduce-big")
+        );
+        vm.prank(OPERATOR);
+        uint256 reduced = bank.reduceMigrationEntitlement(
+            PLAYER, 25 ether, keccak256("reduce-1")
+        );
+        _eq(reduced, 25 ether, "reduce 25");
         vm.prank(PLAYER);
-        _eq(bank.claimMigration(), 180 ether, "solo el resto");
-        vm.expectRevert(bytes("migration snapshot cap"));
-        bank.registerMigration(ALT, 900 ether);
+        _eq(bank.claimMigration(), 275 ether, "solo el resto");
+        _registerExpect(ALT, 900 ether, bytes("migration snapshot cap"));
         address[] memory players = new address[](2);
         uint256[] memory amounts = new uint256[](2);
         players[0] = ALT;
         players[1] = REFERRER;
         amounts[0] = 100 ether;
         amounts[1] = 50 ether;
-        bank.registerMigrationBatch(players, amounts);
+        _registerBatch(players, amounts);
         _eq(bank.migrationEntitlement(ALT), 100 ether, "lote registra");
         vm.warp(block.timestamp + 91 days);
-        vm.expectRevert(bytes("migration window closed"));
-        bank.registerMigration(address(0x1234), 1 ether);
+        _registerExpect(
+            address(0x1234), 1 ether, bytes("migration window closed")
+        );
     }
 
     // Migración GGOLD wallet: sin entregar no hay crédito; con
@@ -370,7 +423,7 @@ contract GhorzunBankTest {
     // GGOLD wallet suman una vez en el saldo único y vender
     // sale solo de ese saldo.
     function testMigrationCombinedSingleBalance() public {
-        bank.registerMigration(PLAYER, 16 ether);
+        _register(PLAYER, 16 ether);
         vm.prank(PLAYER);
         bank.claimMigration();
         vm.prank(PLAYER);
@@ -387,7 +440,7 @@ contract GhorzunBankTest {
     // Pausas: comprar/ganar/migrar paran; gastar sigue (quema).
     function testPauses() public {
         _buy(PLAYER, 0);
-        bank.registerMigration(ALT, 10 ether);
+        _register(ALT, 10 ether);
         bank.setPaused(true);
         (, uint256 cost,,,,) = bank.quotePackage(0);
         vm.prank(PLAYER);
@@ -440,6 +493,8 @@ contract GhorzunBankTest {
             address(walletGold), TREASURY, FOUNDER, OPERATOR,
             500 ether, 100_000 ether, 1_000 ether, 90 days
         );
+        bare.setPaused(false);
+        bare.setSellPaused(false);
         (, uint256 bareCost,,,,) = bare.quotePackage(2);
         vm.prank(PLAYER);
         bare.buyPackage{value: bareCost}(2, bareCost, address(0));

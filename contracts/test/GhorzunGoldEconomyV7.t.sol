@@ -56,11 +56,49 @@ contract GhorzunGoldEconomyV7Test {
         require(a == b, what);
     }
 
+
+    // v0.326 (run-6): registro con timelock + pausa total.
+    function _registerOn(GhorzunGoldEconomyV7 eco, address player, uint256 amount) internal {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        eco.setPaused(true);
+        eco.setSellPaused(true);
+        eco.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        eco.executeMigrationRegistration(players, amounts);
+        eco.setPaused(false);
+        eco.setSellPaused(false);
+    }
+
+    function _register(address player, uint256 amount) internal {
+        _registerOn(economy, player, amount);
+    }
+
+    function _registerExpect(address player, uint256 amount, bytes memory err)
+        internal
+    {
+        address[] memory players = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        players[0] = player;
+        amounts[0] = amount;
+        economy.setPaused(true);
+        economy.setSellPaused(true);
+        economy.proposeMigrationRegistration(players, amounts);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(err);
+        economy.executeMigrationRegistration(players, amounts);
+        economy.cancelMigrationRegistration();
+        economy.setPaused(false);
+        economy.setSellPaused(false);
+    }
+
     // A2/A5: reclamar sin entregar el legacy revierte y no
     // mintea; con allowance, el legacy queda bloqueado en la
     // economía para siempre y el nuevo se mintea 1:1.
     function testClaimMigrationLocksLegacy() public {
-        economy.registerMigration(PLAYER, 319.1 ether);
+        _register(PLAYER, 319.1 ether);
         vm.prank(PLAYER);
         vm.expectRevert(bytes("allowance"));
         economy.claimMigration(319.1 ether);
@@ -88,10 +126,33 @@ contract GhorzunGoldEconomyV7Test {
     // A3: gastar en juego reduce el derecho en cadena; el
     // claim directo posterior solo puede mintear el resto.
     function testReduceEntitlementBlocksLaterClaim() public {
-        economy.registerMigration(PLAYER, 300 ether);
+        _register(PLAYER, 300 ether);
+        // v0.326: topes por llamada (25) y día (50) con id.
         vm.prank(OPERATOR);
-        uint256 reduced = economy.reduceMigrationEntitlement(PLAYER, 120 ether);
-        _eq(reduced, 120 ether, "reduce 120");
+        vm.expectRevert(bytes("reduce cap"));
+        economy.reduceMigrationEntitlement(
+            PLAYER, 120 ether, keccak256("r-big")
+        );
+        uint256 reduced = 0;
+        for (uint256 i = 0; i < 2; i++) {
+            vm.prank(OPERATOR);
+            reduced += economy.reduceMigrationEntitlement(
+                PLAYER, 25 ether, keccak256(abi.encodePacked("r-a", i))
+            );
+        }
+        vm.warp(block.timestamp + 1 days);
+        for (uint256 i = 0; i < 2; i++) {
+            vm.prank(OPERATOR);
+            reduced += economy.reduceMigrationEntitlement(
+                PLAYER, 25 ether, keccak256(abi.encodePacked("r-b", i))
+            );
+        }
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(OPERATOR);
+        reduced += economy.reduceMigrationEntitlement(
+            PLAYER, 20 ether, keccak256("r-c")
+        );
+        _eq(reduced, 120 ether, "reduce 120 en tres dias");
         _eq(economy.migrationEntitlement(PLAYER), 180 ether, "queda 180");
         vm.prank(PLAYER);
         legacy.approve(address(economy), 300 ether);
@@ -104,30 +165,38 @@ contract GhorzunGoldEconomyV7Test {
         // Reducir por debajo de lo reclamado no toca lo reclamado.
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("nothing to reduce"));
-        economy.reduceMigrationEntitlement(PLAYER, 10 ether);
+        economy.reduceMigrationEntitlement(
+            PLAYER, 10 ether, keccak256("r-after")
+        );
         // Un tercero no puede reducir.
         vm.prank(ALT);
         vm.expectRevert(bytes("not operator or owner"));
-        economy.reduceMigrationEntitlement(PLAYER, 1 ether);
+        economy.reduceMigrationEntitlement(
+            PLAYER, 1 ether, keccak256("r-third")
+        );
     }
 
     // Registro: solo owner, ventana y cap de snapshot.
     function testRegisterOnlyOwnerWindowAndSnapshotCap() public {
+        address[] memory one = new address[](1);
+        uint256[] memory oneAmt = new uint256[](1);
+        one[0] = PLAYER;
+        oneAmt[0] = 100 ether;
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("not owner"));
-        economy.registerMigration(PLAYER, 100 ether);
-        economy.registerMigration(PLAYER, 900 ether);
-        vm.expectRevert(bytes("migration snapshot cap"));
-        economy.registerMigration(ALT, 200 ether);
-        economy.registerMigration(ALT, 100 ether);
+        economy.proposeMigrationRegistration(one, oneAmt);
+        _register(PLAYER, 900 ether);
+        _registerExpect(ALT, 200 ether, bytes("migration snapshot cap"));
+        _register(ALT, 100 ether);
         vm.warp(block.timestamp + 31 days);
-        vm.expectRevert(bytes("migration window closed"));
-        economy.registerMigration(address(0x1234), 1 ether);
+        _registerExpect(
+            address(0x1234), 1 ether, bytes("migration window closed")
+        );
     }
 
     // Claim respeta pausa.
     function testClaimMigrationPaused() public {
-        economy.registerMigration(PLAYER, 100 ether);
+        _register(PLAYER, 100 ether);
         vm.prank(PLAYER);
         legacy.approve(address(economy), 100 ether);
         economy.setPaused(true);

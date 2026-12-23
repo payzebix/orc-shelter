@@ -49,7 +49,13 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.316 (aceleracion): intenciones quemadas/abandonadas ya
 # no reservan el saldo del Banco ni bloquean acelerar con
 # saldo suficiente; ningun saldo negativo visible. Sin SQL.
-assert json.loads(version_json).get('version') == '0.316', f'version.json no es 0.316: {version_json}'
+# v0.326 (auditoria run-6, altos y medios): contratos
+# sucesores, servidor y cliente corregidos con tests por
+# exploit. OJO: supabase-referrals.sql cambia, RE-PEGAR EL
+# ARCHIVO ENTERO en Supabase tras desplegar. Lo on-chain que
+# exige firma queda en contracts/RUN6-ONCHAIN-PLAN.md sin
+# firmar (pausar legacy, minter V5, BankV2).
+assert json.loads(version_json).get('version') == '0.326', f'version.json no es 0.326: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

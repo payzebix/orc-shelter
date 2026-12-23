@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.316",
+  "version": "0.326",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -4040,5 +4040,18 @@
     },
     "acelerar": "con 15,47 en el Banco acelerar por 10 salia sin oro suficiente: las intenciones ya quemadas reservaban otra vez su importe ya debitado y las emitidas sin firmar reservaban 7 dias; ahora solo reserva lo emitido hace menos de 30 min sin firmar, una aceleracion abandonada no bloquea su celda y sin lectura fresca del servidor se respeta la del cliente (la entrega sigue exigiendo la quema verificada en cadena)",
     "saldos": "ningun saldo negativo visible: el desglose del Banco solo sale con oro positivo fuera y los importes de oro se muestran desde 0"
+  },
+  "actualizacion_0_326": {
+    "version": "0.326",
+    "anuncio_24h": {
+      "titulo": "v0.326 — Auditoría corregida",
+      "cuerpo": "Altos y medios cerrados."
+    },
+    "auditoria_run6": "147 hallazgos (0 criticos, 4 altos, 54 medios, 89 bajos fuera de alcance): altos y medios corregidos en contratos sucesores, servidor y cliente con tests de regresion por exploit (forge 123, api/audit-0.326.test.js, tests/engine-0.326.test.ts)",
+    "contratos": "migracion sin reclamar cuenta en pro-rata/pasivo; registro de migracion con propuesta+timelock 2d solo en pausa total y correccion pre-reclamo; operator suspendible al instante y distinto del owner; Banco/BankV2 nacen pausados; rol nuevo exige saldo cero; V5 sellPaused+tope global de venta y quoteSell acotado al respaldo real; paquetes solo con timelock y limites duros",
+    "servidor": "caps de cuentas/clanes/listings ya no se llenan con Sybils vacias (desalojo/poda); credito de cobertura atado a la quema reportada y caduco 24h; consumo de item final sin reembolso y release exclusivo; claims de fundicion podados con topes; fundicion verificada por 24h de snapshots con tope graduado 3/dia la primera semana; ganado sin progreso verificado con subtope global permanente; precio creciente exacto desde contador servidor; mision de clan semana actual con pool fijo 10; referidos sin allowance inicial; guardado con esquema y deltas plausibles; firma invalida con cache negativa y challenge sin tocar el documento",
+    "cliente": "equipar no cura; usar/equipar aborta si el servidor no confirma el consumo; entrega ya gastada no duplica en mochila; descriptores con orcs/remaining para precio exacto",
+    "onchain_pendiente_firma": "lo desplegado que exige firma (pausar ventas legacy, mover minter V5 a direccion muerta tras timelock, retirar liquidez legacy, desplegar BankV2) queda preparado en contracts/RUN6-ONCHAIN-PLAN.md SIN firmar; hasta que el dueno firme, los contratos desplegados conservan su comportamiento",
+    "sql": "supabase-referrals.sql cambia: RE-PEGAR EL ARCHIVO ENTERO en Supabase tras desplegar (obligatorio)"
   }
 }

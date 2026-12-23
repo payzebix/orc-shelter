@@ -680,7 +680,25 @@
 // Es normal: +0,001 => 0.316, anuncio 24 h exacto
 // «v0.316 — Aceleración» / «Acelerar excavación funciona con
 // tu saldo.»
-export const GAME_VERSION = "0.316";
+// La ronda de la auditoría completa run-6 (2026-12-23, orden
+// del usuario «Corrige altos y medios»: 147 hallazgos, 0
+// críticos, 4 altos, 54 medios, 89 bajos fuera de alcance):
+// contratos sucesores con migración sin reclamar en el
+// pro-rata, registro de migración con timelock y pausa,
+// operator suspendible y distinto del owner, ventas legacy
+// cerrables y acotadas al respaldo; servidor con topes que
+// ya no se llenan con Sybils vacías, crédito de cobertura
+// atado y caduco, consumo final sin reembolso, fundición
+// verificada por continuidad con tope graduado, precio
+// creciente exacto, clanes/misión/comercio sin farmeo,
+// referidos sin allowance inicial, guardado plausible y
+// firmas inválidas con caché negativa; cliente sin cura al
+// equipar y sin usar ítems sin confirmar en servidor. Lo
+// on-chain desplegado que exige firma queda preparado en
+// contracts/RUN6-ONCHAIN-PLAN.md, sin firmar.
+// Es grande: +0,01 => 0.326, anuncio 24 h exacto
+// «v0.326 — Auditoría corregida» / «Altos y medios cerrados.»
+export const GAME_VERSION = "0.326";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

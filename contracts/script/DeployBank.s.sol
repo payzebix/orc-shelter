@@ -30,7 +30,8 @@ interface VmBankDeploy {
 ///    (PRICING_RESERVE_ETH_WEI / PRICING_RESERVE_GOLD_WEI).
 /// 3. Pausar compra/venta en la economía V7.
 /// 4. Registrar el snapshot de oro en juego de cada jugador
-///    (registerMigrationBatch, ventana MIGRATION_WINDOW_DAYS,
+///    (proposeMigrationRegistration + timelock 2d +
+///    executeMigrationRegistration en pausa total, ventana MIGRATION_WINDOW_DAYS,
 ///    cap MIGRATION_SNAPSHOT_CAP_GOLD).
 /// 5. Pegar la dirección en cliente (gold-config.ts
 ///    bankAddress + bankActive), servidor (api/gold.js

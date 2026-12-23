@@ -1202,11 +1202,11 @@ export type BurnDescriptor =
   | { type: "rerollCandidates" }
   | { type: "reviveGold"; orcId: number }
   | { type: "finishTrain"; orcId: number }
-  | { type: "buyItem"; itemId: string; qty: number }
+  | { type: "buyItem"; itemId: string; qty: number; orcs?: number }
   | { type: "rerollMissions"; period: "daily" | "weekly" }
   | { type: "templeBlessing" }
   | { type: "renamePlayer"; name: string }
-  | { type: "accelerateDig"; cell: number }
+  | { type: "accelerateDig"; cell: number; remaining?: number }
   | { type: "trade"; listingId: string; seller: string;
       itemId: string; priceGold: number };
 
