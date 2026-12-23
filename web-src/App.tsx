@@ -1335,6 +1335,11 @@ export function App() {
         if (parsed.v === 2 && parsed.saves && typeof parsed.saves === "object") {
           for (const [k, v] of Object.entries(parsed.saves as Record<string, unknown>)) {
             if (typeof v !== "string") continue;
+            // v0.410 (save-systems): una entrada corrupta o de
+            // forma inválida se descarta al cargar en vez de
+            // ocupar la clave de la wallet y bloquear la
+            // recuperación desde otra clave/respaldo.
+            if (!saveProgress(v)) continue;
             // Clave por wallet exacta sin importar mayúsculas
             // (v0.243): 0x8981…5A0a y 0x8981…5a0a son la misma.
             const key = /^0x[0-9a-fA-F]{40}$/.test(k) ? k.toLowerCase() : k;
@@ -4892,6 +4897,19 @@ function SheetShell({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  // v0.410 (game-ui-ux): el panel es un diálogo modal de
+  // verdad: al abrir, el foco va al botón de cerrar (teclado
+  // y lector de pantalla entran en el panel, no quedan en la
+  // cueva de detrás) y al cerrar vuelve a donde estaba.
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (prev && document.contains(prev))
+        prev.focus({ preventScroll: true });
+    };
+  }, []);
   return (
     <div className="fixed inset-0 z-40">
       <button
@@ -4903,11 +4921,14 @@ function SheetShell({
       <section
         className="px-frame px-rise sheet-shell sheet-scroll absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl overflow-y-auto bg-[#1e1845] pb-safe"
         style={{ ["--frame" as string]: "#2b7fd4" }}
+        role="dialog"
+        aria-modal="true"
         aria-label={title}
       >
         <div className="modal-header sticky top-0 z-10 flex items-center justify-between border-b-[3px] border-black px-3 py-2.5">
           <h2 className="font-pixel px-1 text-[11px] text-white" style={{ textShadow: "2px 2px 0 #0b0820" }}>{pxText(title)}</h2>
           <button
+            ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label={t(lang, "close")}
@@ -10802,6 +10823,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "15:14",
+    title: { es: "v0.410 — Mejoras", en: "v0.410 — Improvements" },
+    body: {
+      es: "Rendimiento y jugabilidad mejorados.",
+      en: "Performance and gameplay improved.",
+    },
+  },
   {
     date: "2026-12-23", time: "14:40",
     title: { es: "v0.400 — Jefe", en: "v0.400 — Boss" },

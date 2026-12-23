@@ -201,6 +201,10 @@ export const Shelter = memo(function Shelter({
   // (v0.312): el filtro brightness se aplica una vez por tipo,
   // no por celda en cada reconstrucción de banda al deslizar.
   const backdropRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  // v0.410 (game-feel): trauma de sacudida (0..1) con
+  // decaimiento temporal; la amplitud va con trauma² para
+  // que los golpes pequeños apenas muevan la cueva.
+  const traumaRef = useRef<{ value: number; at: number }>({ value: 0, at: 0 });
   const burstSeenRef = useRef<Set<number>>(new Set());
   const burstFxRef = useRef<{ cell: number; kind: string; start: number; seed: number }[]>([]);
   const walkerStartRef = useRef<Map<number, number>>(new Map());
@@ -285,6 +289,16 @@ export const Shelter = memo(function Shelter({
     let frames = 0;
     let fpsWindowStart = performance.now();
     let slowFrames = 0;
+    // v0.410 (performance-optimization): coste de dibujo
+    // medido (EMA en ms) además de FPS, y recuperación de
+    // calidad con histéresis: antes la calidad solo bajaba
+    // y un tirón pasajero dejaba el juego en baja para
+    // siempre. Sube tras ~4 s con margen amplio y con
+    // enfriamiento entre cambios para no oscilar.
+    let drawEmaMs = 0;
+    let headroomWindows = 0;
+    let lastQualityChangeAt = 0;
+    const qualityCeiling = coarsePointer ? 1 : 2;
 
     const buildStatic = (bandTop: number, bandH: number): HTMLCanvasElement => {
       const cellW = W / cols;
@@ -452,6 +466,22 @@ export const Shelter = memo(function Shelter({
       ctx.beginPath();
       ctx.rect(0, visTop, W, visBot - visTop);
       ctx.clip();
+      // Sacudida por trauma (v0.410): desplazamiento con
+      // ruido senoidal decreciente, máx ~5px; fuera con
+      // movimiento reducido o en pausa.
+      if (!reducedMotion && !drawPaused && traumaRef.current.value > 0.01) {
+        const age = (t - traumaRef.current.at) / 1000;
+        const trauma = traumaRef.current.value * Math.exp(-age * 5);
+        if (trauma > 0.01) {
+          const amp = trauma * trauma * 5;
+          ctx.translate(
+            Math.sin(t * 0.09) * amp,
+            Math.cos(t * 0.11) * amp * 0.7,
+          );
+        } else {
+          traumaRef.current.value = 0;
+        }
+      }
       // v0.312: capa estática en bloques fijos de 4 filas. Al
       // deslizar se reutilizan los bloques ya construidos y
       // solo se construye uno nuevo cada 4 filas (antes la
@@ -1900,6 +1930,12 @@ export const Shelter = memo(function Shelter({
         if (!burstSeenRef.current.has(burst.id)) {
           burstSeenRef.current.add(burst.id);
           burstFxRef.current.push({ cell: burst.cell, kind: burst.kind, start: t, seed: burst.id });
+          // Demoler sacude más que construir/mejorar.
+          const kick = burst.kind === "demolish" ? 0.55 : 0.3;
+          traumaRef.current = {
+            value: Math.min(1, traumaRef.current.value + kick),
+            at: t,
+          };
         }
       }
       burstFxRef.current = burstFxRef.current.filter((fx) => t - fx.start < 1100);
@@ -2165,7 +2201,10 @@ export const Shelter = memo(function Shelter({
       lastTs = ts;
       lastDrawTs = ts;
       animTimeRef.current += dt;
+      const drawStart = performance.now();
       draw(animTimeRef.current);
+      const drawMs = performance.now() - drawStart;
+      drawEmaMs = drawEmaMs === 0 ? drawMs : drawEmaMs * 0.85 + drawMs * 0.15;
       frames++;
       if (dt > frameMs * 1.6) slowFrames++;
       // Informe de FPS ~2 veces por segundo + calidad adaptativa
@@ -2179,10 +2218,27 @@ export const Shelter = memo(function Shelter({
           dpr: Math.round(dpr * 100) / 100,
           quality: qualityRef.current === 2 ? "high" : qualityRef.current === 1 ? "medium" : "low",
         });
-        if ((fps < targetFps * 0.82 || slowFrames > frames * 0.35) &&
-            qualityRef.current > 0 && frames > 8) {
+        const overloaded = fps < targetFps * 0.82 ||
+          slowFrames > frames * 0.35 || drawEmaMs > frameMs * 0.8;
+        if (overloaded && qualityRef.current > 0 && frames > 8 &&
+            ts - lastQualityChangeAt > 1500) {
           qualityRef.current -= 1;
+          lastQualityChangeAt = ts;
+          headroomWindows = 0;
           setQuality(qualityRef.current);
+        } else if (!overloaded && fps >= targetFps * 0.97 &&
+            drawEmaMs < frameMs * 0.45 &&
+            qualityRef.current < qualityCeiling) {
+          headroomWindows++;
+          if (headroomWindows >= 8 &&
+              ts - lastQualityChangeAt > 4000) {
+            qualityRef.current += 1;
+            lastQualityChangeAt = ts;
+            headroomWindows = 0;
+            setQuality(qualityRef.current);
+          }
+        } else {
+          headroomWindows = 0;
         }
         frames = 0;
         slowFrames = 0;

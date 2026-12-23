@@ -10401,7 +10401,15 @@ export function updateGuardDefense(s: GameState, now: number) {
           .map((o) => ({ guard: o, torreCell: cell }))
       : []);
   if (guards.length === 0) return;
-  for (const { guard, torreCell } of guards) {
+  // v0.410 (game-ai): acuden los vigías MÁS CERCANOS (antes
+  // salían todos y la estación quedaba vacía ante el
+  // siguiente ataque): máximo 3 contra un enemigo normal y
+  // todos contra un JEFE (nivel 3). El resto sigue de
+  // patrulla y cubriendo la estación.
+  guards.sort((a, b) =>
+    travelMs(a.torreCell, inc.cell) - travelMs(b.torreCell, inc.cell));
+  const dispatched = (inc.level ?? 1) >= 3 ? guards : guards.slice(0, 3);
+  for (const { guard, torreCell } of dispatched) {
     clearPatrol(guard);
     guard.defending = true;
     guard.guardPost = torreCell;
@@ -10411,7 +10419,7 @@ export function updateGuardDefense(s: GameState, now: number) {
     guard.arrivesAt = now + Math.max(900, travelMs(torreCell, inc.cell) / 1.8);
     guard.room = inc.cell;
   }
-  const guardNames = guards.map(({ guard }) => guard.name);
+  const guardNames = dispatched.map(({ guard }) => guard.name);
   const room = s.cells[inc.cell];
   logEvent(s, `¡${guardNames.join(", ")} ${guardNames.length === 1 ? "sale corriendo" : "salen corriendo"} con sus armas a defender ${room ? ROOMS[room.type].name : "la sala atacada"}, que no tenía defensores!`);
 }

@@ -959,7 +959,23 @@
 // bloqueadas se liberan al cargar. Es normal: +0,001
 // => 0.400, anuncio 24 h exacto «v0.400 — Jefe» / «Jefe sin
 // tiempo libera la celda.»
-export const GAME_VERSION = "0.400";
+// La ronda de skills de gamedev (2026-12-23, orden del
+// usuario: aplicar performance-optimization, game-ui-ux,
+// save-systems, game-feel, game-ai, audio-design,
+// web-game-playtest y game-loop): calidad adaptativa que
+// mide el coste de dibujo y se recupera con histéresis,
+// foco gestionado en paneles (diálogo modal, foco al abrir
+// y devuelto al cerrar), libro de partidas que descarta
+// entradas corruptas al cargar, sacudida con trauma
+// decreciente al construir/mejorar/demoler (fuera con
+// movimiento reducido), vigías que acuden los más cercanos
+// (máx. 3, todos contra un jefe) dejando la estación
+// cubierta, música/ambiente atenuados en batalla y efectos
+// con variación y tope de repetición, y playtest de bucle
+// completo en tests/engine-0.410.test.ts. Es GRANDE:
+// +0,01 => 0.410, anuncio 24 h exacto «v0.410 — Mejoras» /
+// «Rendimiento y jugabilidad mejorados.»
+export const GAME_VERSION = "0.410";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

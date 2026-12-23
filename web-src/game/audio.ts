@@ -109,6 +109,10 @@ class GameAudio {
   setBattle(on: boolean) {
     if (this.battle === on) return;
     this.battle = on;
+    // v0.410 (audio-design): ducking — en batalla la música
+    // y el ambiente bajan para que golpes y alarmas se oigan
+    // sin subir el volumen general; al terminar vuelven.
+    this.applySettings();
     // Realinea el paso para que el cambio se note al instante.
     this.step = 0;
     if (this.ctx) this.nextStepTime = Math.min(this.nextStepTime, this.ctx.currentTime + 0.05);
@@ -261,9 +265,10 @@ class GameAudio {
     const now = this.ctx.currentTime;
     const vol = (v: number, max: number) => Math.pow(v / 100, 1.6) * max;
     this.master.gain.setTargetAtTime(this.settings.muted ? 0 : 0.9, now, 0.05);
-    this.musicGain.gain.setTargetAtTime(vol(this.settings.music, 0.42), now, 0.08);
+    const duck = this.battle ? 0.5 : 1;
+    this.musicGain.gain.setTargetAtTime(vol(this.settings.music, 0.42) * duck, now, 0.25);
     this.sfxGain.gain.setTargetAtTime(vol(this.settings.sfx, 0.9), now, 0.05);
-    this.ambGain.gain.setTargetAtTime(vol(this.settings.ambience, 0.8), now, 0.08);
+    this.ambGain.gain.setTargetAtTime(vol(this.settings.ambience, 0.8) * (this.battle ? 0.6 : 1), now, 0.25);
   }
 
   // ---------------------------------------------------------- música
@@ -697,10 +702,16 @@ class GameAudio {
     if (!this.ctx || !this.sfxGain || this.settings.muted || this.settings.sfx <= 0) return;
     if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => undefined);
     const now = this.ctx.currentTime;
+    // v0.410 (audio-design): tope de repetición por efecto
+    // (sin ametralladora de clics al tocar rápido) y
+    // variación de tono ±4% en los efectos cortos para que
+    // no suenen idénticos en bucle.
+    if (!this.hitReady(`sfx-${kind}`, now, kind === "click" ? 0.045 : 0.09)) return;
+    const vary = 0.96 + Math.random() * 0.08;
     const dest = this.sfxGain;
     switch (kind) {
       case "click":
-        this.tone(now, 880, 0.06, "square", 0.05, dest, 660);
+        this.tone(now, 880 * vary, 0.06, "square", 0.05, dest, 660 * vary);
         break;
       case "build":
         // Pico en roca + golpe sordo + arpegio de logro.
@@ -729,11 +740,11 @@ class GameAudio {
         this.tone(now + 0.16, 2093, 0.3, "square", 0.08, dest);
         break;
       case "assign":
-        this.tone(now, 196, 0.14, "square", 0.12, dest, 262);
-        this.tone(now + 0.1, 392, 0.16, "square", 0.09, dest);
+        this.tone(now, 196 * vary, 0.14, "square", 0.12, dest, 262 * vary);
+        this.tone(now + 0.1, 392 * vary, 0.16, "square", 0.09, dest);
         break;
       case "unassign":
-        this.tone(now, 330, 0.14, "square", 0.08, dest, 220);
+        this.tone(now, 330 * vary, 0.14, "square", 0.08, dest, 220 * vary);
         break;
       case "objective":
         [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5].forEach((f, i) =>

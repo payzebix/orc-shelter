@@ -133,7 +133,13 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # pagada construida, piso abierto, sin botin); antes volvia
 # en bucle cada 10 min bloqueando la celda. Partidas ya
 # bloqueadas se liberan al cargar. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.400', f'version.json no es 0.400: {version_json}'
+# v0.410 (skills gamedev, grande +0,01): calidad adaptativa
+# que mide el coste de dibujo y se recupera, foco en
+# paneles, libro que descarta entradas corruptas, sacudida
+# con trauma, vigias mas cercanos (max 3, todos vs jefe),
+# ducking de audio en batalla y efectos con variacion/tope,
+# playtest en tests/engine-0.410.test.ts. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.410', f'version.json no es 0.410: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
