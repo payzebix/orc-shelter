@@ -397,6 +397,10 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   if (parsed.levelCurve337 !== undefined &&
       typeof parsed.levelCurve337 !== "boolean")
     return { ok: false, error: "implausible_save: curva de nivel" };
+  // v0.338: marca de migracion de la curva de XP de orcos x3.
+  if (parsed.orcXpCurve338 !== undefined &&
+      typeof parsed.orcXpCurve338 !== "boolean")
+    return { ok: false, error: "implausible_save: curva de XP de orcos" };
   for (const cell of parsed.cells) {
     if (!cell) continue;
     if (typeof cell !== "object" ||

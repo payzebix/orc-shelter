@@ -61,7 +61,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.337 (niveles): cada nivel de refugio cuesta x5 XP
 # (2=60, 10=100, 15=125, 28=190), nadie baja de nivel
 # (credito de migracion). Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.337', f'version.json no es 0.337: {version_json}'
+# v0.338 (orcos): cada nivel de orco cuesta x3 XP
+# (120 x nivel^1,2; nivel 50 ~972 h trabajando), nadie baja
+# del nivel ya ganado. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.338', f'version.json no es 0.338: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

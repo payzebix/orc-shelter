@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.337",
+  "version": "0.338",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -4073,5 +4073,13 @@
       "cuerpo": "Subir de nivel cuesta más XP."
     },
     "niveles": "cada nivel de refugio cuesta x5 XP que antes (nivel 2 = 60, 10 = 100, 15 = 125, 28 = 190; tramo al nivel L = 50 + 5L sobre la base de 12). Nadie baja del nivel ya alcanzado: las partidas anteriores migran una vez con credito de puntos que conserva su nivel y su progreso dentro del nivel escalado x5, asi el siguiente nivel cuesta x5 lo que faltaba sin repagar los ya subidos. Partidas nuevas sin credito"
+  },
+  "actualizacion_0_338": {
+    "version": "0.338",
+    "anuncio_24h": {
+      "titulo": "v0.338 — Orcos",
+      "cuerpo": "Los orcos piden más XP por nivel."
+    },
+    "orcos": "cada nivel de orco cuesta x3 XP que antes (40 x nivel^1,2 -> 120 x nivel^1,2; nivel 1->2 = 120, 10->11 = 1902, 20->21 = 4369; llegar al nivel 50 trabajando a 5 XP/min son unas 972 h). Nadie baja del nivel ya ganado: la XP parcial dentro del nivel se escala x3 una sola vez al cargar (orcXpCurve338), asi se conserva la proporcion de progreso y lo que faltaba cuesta x3"
   }
 }

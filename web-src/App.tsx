@@ -9840,6 +9840,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "09:11",
+    title: { es: "v0.338 — Orcos", en: "v0.338 — Orcs" },
+    body: {
+      es: "Los orcos piden más XP por nivel.",
+      en: "Orcs need more XP per level.",
+    },
+  },
+  {
     date: "2026-12-23", time: "09:10",
     title: { es: "v0.337 — Niveles", en: "v0.337 — Levels" },
     body: {

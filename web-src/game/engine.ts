@@ -1475,6 +1475,11 @@ export interface GameState {
   /** La partida ya migró a la curva de nivel v0.337. Ausente en
    *  partidas anteriores: la migración corre una sola vez. */
   levelCurve337?: boolean;
+  /** La partida ya migró a la curva de XP de orcos v0.338 (×3
+   *  XP por nivel): la XP parcial de cada orco se escaló ×3 una
+   *  sola vez para conservar su progreso dentro del nivel.
+   *  Ausente en partidas anteriores. */
+  orcXpCurve338?: boolean;
   /** Id de la caja de bienvenida de referidos ya aplicada a esta
    *  partida (idempotencia: nunca se suma dos veces). */
   referralWelcomeId?: string;
@@ -1904,6 +1909,7 @@ export function newGame(now: number): GameState {
     levelFloor: 1,
     levelPointsCredit: 0,
     levelCurve337: true,
+    orcXpCurve338: true,
     log: ["La tribu excava su refugio. ¡A trabajar!"],
   };
 }
@@ -2042,6 +2048,20 @@ export function ensureState(s: GameState): GameState {
           : `El Ascensor ya no existe: ${removed} demoliciones automáticas, +${refundTotal} de hierro (75% de lo invertido).`,
       );
     }
+  }
+  if (!s.orcXpCurve338) {
+    // v0.338 (2026-12-23, orden del usuario «aumenta que pida
+    // más XP por nivel»): cada nivel de orco cuesta ×3 XP
+    // (120·nivel^1,2). Nadie baja del nivel ya ganado: el nivel
+    // se guarda aparte y no se toca; la XP parcial dentro del
+    // nivel se escala ×3 una sola vez para conservar la misma
+    // proporción de progreso, así lo que faltaba para el
+    // siguiente nivel cuesta ×3, ni más ni menos.
+    for (const orc of s.orcs ?? []) {
+      orc.xp = typeof orc.xp === "number" && Number.isFinite(orc.xp)
+        ? Math.max(0, orc.xp) * ORC_XP_MULT : 0;
+    }
+    s.orcXpCurve338 = true;
   }
   if (s.levelFloor === undefined) {
     // Partida anterior a la curva nueva (2026-12-20): se conserva
@@ -2743,18 +2763,19 @@ export function orcOnBreak(orc: Orc): boolean {
   return orc.onBreak === true && !orc.down && !orc.medical;
 }
 
-/** XP para subir del nivel `level` al siguiente (v0.183, A9):
- *  40·nivel^1,2. Trabajando se ganan 5 XP/min (300/h) y
+/** XP para subir del nivel `level` al siguiente: v0.338
+ *  (2026-12-23, orden del usuario «aumenta que pida más XP por
+ *  nivel») cuesta ×3 que en v0.183: 120·nivel^1,2 (antes
+ *  40·nivel^1,2). Trabajando se ganan 5 XP/min (300/h) y
  *  entrenando/estudiando 0,5/min. Horas acumuladas trabajando
- *  (ver tests/engine-0.183.test.ts): nivel 6 ≈ 2,6 h, nivel 10
- *  ≈ 8,6 h, nivel 20 ≈ 41,7 h, nivel 50 ≈ 324 h. Antes
- *  (60·nivel^1,6): nivel 20 ≈ 174 h y nivel 50 ≈ 1.959 h,
- *  decorativo; la habilidad 20 exige orco nivel 20 y ahora es
- *  alcanzable en semanas de juego. Los niveles ya ganados no
- *  bajan; la XP parcial guardada puede subir de nivel al
- *  entrar con la curva nueva. */
+ *  (ver tests/engine-0.338.test.ts): nivel 6 ≈ 7,7 h, nivel 10
+ *  ≈ 25,7 h, nivel 20 ≈ 125 h, nivel 50 ≈ 972 h. Los niveles
+ *  ya ganados no bajan: ensureState escala la XP parcial
+ *  guardada ×3 una sola vez (orcXpCurve338) para conservar la
+ *  proporción de progreso dentro del nivel. */
+export const ORC_XP_MULT = 3;
 export function xpForLevel(level: number): number {
-  return Math.round(40 * Math.pow(level, 1.2));
+  return Math.round(40 * ORC_XP_MULT * Math.pow(level, 1.2));
 }
 
 export interface Derived {

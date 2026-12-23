@@ -709,7 +709,14 @@
 // nivel y progreso dentro del nivel escalado ×5).
 // Es normal: +0,001 => 0.337, anuncio 24 h exacto
 // «v0.337 — Niveles» / «Subir de nivel cuesta más XP.»
-export const GAME_VERSION = "0.337";
+// La ronda de XP de orcos (2026-12-23, orden del usuario
+// «aumenta que pida más XP por nivel»): cada nivel de orco
+// cuesta ×3 XP (40·nivel^1,2 -> 120·nivel^1,2; nivel 50
+// ≈ 972 h trabajando a 5 XP/min) y nadie baja del nivel ya
+// ganado (la XP parcial se escala ×3 una sola vez).
+// Es normal: +0,001 => 0.338, anuncio 24 h exacto
+// «v0.338 — Orcos» / «Los orcos piden más XP por nivel.»
+export const GAME_VERSION = "0.338";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
