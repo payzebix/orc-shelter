@@ -68,7 +68,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # con rotura a pico, salas de clanes/expedicion/mercado,
 # enemigo destruye sala si caen los orcos, vigias vuelven a
 # su puesto. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.349', f'version.json no es 0.349: {version_json}'
+# v0.350 (historial): diario de oro con concepto al momento,
+# neteo gasto/ganado sin acreditar, precio premium aceptado,
+# sesion caducada y guardado corregidos. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.350', f'version.json no es 0.350: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -140,7 +143,7 @@ import glob
 room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.webp')))
 # v0.258: sin Ascensor, 25 fondos (24 salas + roca); web
 # regenerada con version.json 0.258.
-assert len(room_files) == 25, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+assert len(room_files) == 28, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
 room_entries = [{
     'file': 'rooms/' + os.path.basename(f),
     'data': base64.b64encode(open(f, 'rb').read()).decode(),

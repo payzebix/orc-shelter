@@ -3829,6 +3829,73 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     netted = round2(netted + nettedNow);
     eco.nettedBurn = round2((eco.nettedBurn || 0) + nettedNow);
   }
+  // Neteo contra ganado aún sin acreditar (v0.350): el gasto
+  // ya se hizo contra oro ganado que el allowance todavía no
+  // acreditó (p. ej. +24 ganado y -12,36 de gasto quedaban
+  // como dos pendientes eternos). Se netea sin crear oro
+  // vendible: no entra al Banco ni como derecho, solo cancela
+  // gasto contra ganado, contando para el tope diario de
+  // ganado (15) y los topes globales. El cliente resta
+  // nettedPendingEarned de su pendiente ganado.
+  let nettedPendingEarned = 0;
+  {
+    const burnLeftNow =
+      (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0);
+    const flightLeft = ["upkeep", "steal"].reduce(
+      (sum, k) => sum + (eco.consumptionInFlight &&
+        eco.consumptionInFlight[k] &&
+        typeof eco.consumptionInFlight[k].amount === "number"
+        ? eco.consumptionInFlight[k].amount : 0), 0,
+    );
+    const uncredited = Math.max(0, pendingEarned - creditedEarned);
+    const dailyLeft = Math.max(0, 15 - (eco.earnedCreditedToday || 0) -
+      (eco.tradeEarnedDay === earnDayKey
+        ? (eco.tradeEarnedToday || 0) : 0));
+    const globalLeft = Math.max(0, EARN_GLOBAL_DAILY_CAP -
+      (db.globalCaps.earnedByDay[earnDayKey] || 0));
+    const newLeft = isNewAccount
+      ? Math.max(0, EARN_NEW_ACCOUNT_GLOBAL_DAILY_CAP -
+          (db.globalCaps.earnedNewByDay[earnDayKey] || 0))
+      : Infinity;
+    const unverifiedLeft = unverifiedEarner
+      ? Math.max(0, EARN_UNVERIFIED_GLOBAL_DAILY_CAP -
+          (db.globalCaps.earnedUnverifiedByDay[earnDayKey] || 0))
+      : Infinity;
+    nettedPendingEarned = round2(Math.min(
+      Math.max(0, burnLeftNow - flightLeft),
+      uncredited, dailyLeft, globalLeft, newLeft, unverifiedLeft,
+    ));
+    if (nettedPendingEarned > 0) {
+      let clear = nettedPendingEarned;
+      const ci = Math.min(clear, eco.pendingBurnItem || 0);
+      eco.pendingBurnItem = round2((eco.pendingBurnItem || 0) - ci);
+      clear = round2(clear - ci);
+      eco.pendingBurnUpgrade = round2(
+        Math.max(0, (eco.pendingBurnUpgrade || 0) - clear),
+      );
+      // Ese gasto nunca estuvo en el saldo del servidor (lo
+      // pagó el ganado sin acreditar): se devuelve lo que
+      // appliedSpent había restado por esta parte.
+      ledger.balance = round2(ledger.balance + nettedPendingEarned);
+      ledger.totalEarned = round2(
+        (ledger.totalEarned || 0) + nettedPendingEarned);
+      eco.earnedCreditedToday = round2(
+        (eco.earnedCreditedToday || 0) + nettedPendingEarned);
+      db.globalCaps.earnedByDay[earnDayKey] = round2(
+        (db.globalCaps.earnedByDay[earnDayKey] || 0) +
+          nettedPendingEarned);
+      if (isNewAccount)
+        db.globalCaps.earnedNewByDay[earnDayKey] = round2(
+          (db.globalCaps.earnedNewByDay[earnDayKey] || 0) +
+            nettedPendingEarned);
+      if (unverifiedEarner)
+        db.globalCaps.earnedUnverifiedByDay[earnDayKey] = round2(
+          (db.globalCaps.earnedUnverifiedByDay[earnDayKey] || 0) +
+            nettedPendingEarned);
+      netted = round2(netted + nettedPendingEarned);
+      eco.nettedBurn = round2((eco.nettedBurn || 0) + nettedPendingEarned);
+    }
+  }
   // Invariante de fuente única (C3): con GGOLD leído, el saldo
   // nunca supera el reclamo. Mover GGOLD fuera lo recorta.
   let claimBalance = null;
@@ -4008,6 +4075,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     smelteryVerified,
     smelteryDayKey: dayKey,
     nettedBurn: round2(netted),
+    nettedPendingEarned,
     claimBalance,
     ggoldBalance,
     economy: publicEconomy(ledger),
@@ -4484,7 +4552,7 @@ const ROOM_TYPES = new Set([
   "dormitorio", "entrenamiento", "biblioteca", "enfermeria", "radio",
   "almacen", "mina", "estar", "torre", "armeria", "invernadero",
   "laboratorio", "tesoreria", "guarderia", "templo", "prision",
-  "cerveceria", "fundicion",
+  "cerveceria", "fundicion", "clanes", "expedicion", "mercado",
 ]);
 const TRADEABLE_ITEMS = new Set([
   "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
@@ -4601,6 +4669,16 @@ const ROOM_LEVEL5_GOLD = {
   mina: 25, estar: 11, torre: 14, armeria: 18, invernadero: 13,
   laboratorio: 20, tesoreria: 22, guarderia: 16, templo: 17,
   prision: 15, cerveceria: 14, fundicion: 40,
+  clanes: 16, expedicion: 15, mercado: 13,
+};
+// Salas premium (v0.349): construir y mejorar cuesta hierro
+// y oro = ceil(coste/10), igual en cada nivel. Sin esta tabla
+// el servidor rechazaba la intención (bad_burn_intent_price)
+// y el gasto premium no se registraba (v0.350).
+const PREMIUM_ROOM_GOLD = {
+  torre: 14, armeria: 18, invernadero: 13, laboratorio: 20,
+  tesoreria: 22, guarderia: 16, templo: 17, prision: 15,
+  cerveceria: 14,
 };
 const FUNDICION_UPGRADE_GOLD = { 1: 10, 2: 15, 3: 25, 4: 40 };
 // [precio base, precio máximo posible] por ítem (crecientes
@@ -4653,12 +4731,22 @@ function shopGrowthExactTotal(itemId, owned, qty) {
 }
 function burnDescriptorPriceRange(descriptor) {
   switch (descriptor.type) {
-    case "build":
-      return descriptor.roomType === "fundicion" ? [30, 30] : null;
+    case "build": {
+      if (descriptor.roomType === "fundicion") return [30, 30];
+      const p = Object.prototype.hasOwnProperty.call(
+        PREMIUM_ROOM_GOLD, descriptor.roomType,
+      ) ? PREMIUM_ROOM_GOLD[descriptor.roomType] : null;
+      return typeof p === "number" && p > 0 ? [p, p] : null;
+    }
     case "upgrade": {
       if (descriptor.roomType === "fundicion") {
         const p = FUNDICION_UPGRADE_GOLD[descriptor.level];
         return p ? [p, p] : null;
+      }
+      if (Object.prototype.hasOwnProperty.call(
+        PREMIUM_ROOM_GOLD, descriptor.roomType)) {
+        const p = PREMIUM_ROOM_GOLD[descriptor.roomType];
+        return [p, p];
       }
       if (descriptor.level === 4) {
         const p = Object.prototype.hasOwnProperty.call(

@@ -99,8 +99,8 @@
 // reclama con claimMigration, nunca por encima del derecho.
 
 import {
-  confirmLegacyMigration, getWalletToken, legacyClaim,
-  sendWalletTransaction, walletErrorDetail,
+  confirmLegacyMigration, expireWalletSession, getWalletToken,
+  legacyClaim, sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
   BANK_SELECTORS, BANK_SPEND_CATEGORY, GGOLD_SELECTORS,
@@ -1124,10 +1124,14 @@ async function callGoldApiOnce(
   } catch {
     data = null;
   }
-  if (!res.ok || !data || data.ok !== true)
+  if (!res.ok || !data || data.ok !== true) {
+    // Sesión caducada/revocada (v0.350): cerrar la local para
+    // que la UI pida reconectar en vez de fallar en silencio.
+    if (res.status === 401) expireWalletSession();
     throw new Error(
       typeof data?.error === "string" ? data.error : `http_${res.status}`,
     );
+  }
   if (data.legacyMigrated === true) confirmLegacyMigration("gold");
   return data;
 }
@@ -1519,6 +1523,8 @@ export interface GoldSyncResult {
   /** Primera sincronización: saldo registrado como inicial. */
   initial: boolean;
   creditedEarned: number;
+  /** Gasto neteado contra ganado aún sin acreditar (v0.350). */
+  nettedPendingEarned: number;
   appliedSpent: number;
   /** Mint de Fundición aceptado por el servidor en esta sync
    *  (tope diario); el resto sigue pendiente en la partida. */
@@ -1592,6 +1598,7 @@ export async function syncGoldBalance(args: {
     balance: Number(data.balance) || 0,
     initial: data.initial === true,
     creditedEarned: Number(data.creditedEarned) || 0,
+    nettedPendingEarned: Number(data.nettedPendingEarned) || 0,
     appliedSpent: Number(data.appliedSpent) || 0,
     acceptedSmelteryMint: Number(data.acceptedSmelteryMint) || 0,
     smelteryMint: (() => {

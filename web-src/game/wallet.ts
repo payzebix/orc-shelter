@@ -194,9 +194,65 @@ function saveSession(session: WalletSession | null) {
   }
 }
 
+let sessionExpiryTimer: number | undefined = undefined;
+let sessionExpiryEmitQueued = false;
+/** Sesión caducada en memoria (v0.350): antes getWalletToken
+ *  devolvía el token muerto si la página quedaba abierta más
+ *  de 24 h; /api/save y /api/gold respondían 401 para siempre
+ *  («No se pudo guardar») y los pendientes no se liquidaban.
+ *  Ahora caduca de verdad: se limpia y la UI pide reconectar. */
+function expireSessionIfNeeded(notify = true): boolean {
+  if (!currentSession || currentSession.expiresAt > Date.now())
+    return false;
+  currentSession = null;
+  saveSession(null);
+  if (sessionExpiryTimer !== undefined) {
+    window.clearTimeout(sessionExpiryTimer);
+    sessionExpiryTimer = undefined;
+  }
+  if (notify && !sessionExpiryEmitQueued) {
+    sessionExpiryEmitQueued = true;
+    queueMicrotask(() => {
+      sessionExpiryEmitQueued = false;
+      emit();
+    });
+  }
+  return true;
+}
+/** Cierra la sesión local ya (p. ej. el servidor respondió
+ *  401): la UI vuelve a la puerta a firmar de nuevo. */
+export function expireWalletSession() {
+  if (!currentSession) {
+    saveSession(null);
+    return;
+  }
+  currentSession = null;
+  saveSession(null);
+  if (sessionExpiryTimer !== undefined) {
+    window.clearTimeout(sessionExpiryTimer);
+    sessionExpiryTimer = undefined;
+  }
+  emit();
+}
+function armSessionExpiry() {
+  if (sessionExpiryTimer !== undefined)
+    window.clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = undefined;
+  if (!currentSession) return;
+  const delay = Math.min(
+    Math.max(0, currentSession.expiresAt - Date.now()),
+    2_147_483_647,
+  );
+  sessionExpiryTimer = window.setTimeout(() => {
+    sessionExpiryTimer = undefined;
+    expireSessionIfNeeded();
+  }, delay);
+}
+
 /** Dirección de la sesión actual, para ligar el reclamo
  *  legacy a esta wallet y no a otra del mismo navegador. */
 export function currentWalletAddress(): string {
+  expireSessionIfNeeded();
   // v0.245: la wallet es SIEMPRE minúsculas en todo el cliente
   // (clave local, BD, gold, referrals, social).
   return (currentSession?.address ??
@@ -205,6 +261,7 @@ export function currentWalletAddress(): string {
 
 /** Token de sesión para los backends propios, o null. */
 export function getWalletToken(): string | null {
+  expireSessionIfNeeded();
   return currentSession?.token ?? storedWalletSession()?.token ?? null;
 }
 
@@ -406,6 +463,7 @@ type Listener = (state: WalletState) => void;
 const listeners = new Set<Listener>();
 
 function snapshot(): WalletState {
+  expireSessionIfNeeded(false);
   return {
     hasProvider: options.length > 0,
     options: [...options],
@@ -578,6 +636,7 @@ export async function startWallet(): Promise<void> {
         providerId: option.id,
         providerName: option.name,
       };
+      armSessionExpiry();
     }
   }
   checking = false;
@@ -716,6 +775,7 @@ export async function connectWallet(optionId?: string): Promise<WalletSession> {
   };
   currentSession = { ...base, token: sessionToken(base) };
   saveSession(currentSession);
+  armSessionExpiry();
   checking = false;
   emit();
   return currentSession;

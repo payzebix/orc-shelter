@@ -1411,6 +1411,16 @@ export interface Expedition {
   startedAt: number;
   endsAt: number;
 }
+/** Entrada del diario de oro (v0.350): cada gasto/ganancia se
+ *  registra al momento con su concepto, sin esperar a que el
+ *  servidor lo acredite o lo liquide. Importe con signo. */
+export interface GoldJournalEntry {
+  id: number;
+  at: number;
+  amount: number;
+  concept: string;
+  detail?: string;
+}
 export interface GameState {
   version: 1;
   resources: Record<Resource, number>;
@@ -1618,6 +1628,12 @@ export interface GameState {
   /** Upkeep nv5 acumulado sin registrar en el log (v0.313):
    *  se anota en el registro de la tribu al juntar 0,10. */
   goldUpkeepLogAcc?: number;
+  /** Diario de oro con concepto (v0.350), últimas 240
+   *  entradas; el upkeep se agrega por día UTC. */
+  goldJournal?: GoldJournalEntry[];
+  goldJournalSeq?: number;
+  /** Los pendientes anteriores a v0.350 ya entraron al diario. */
+  goldJournal350?: boolean;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -1733,6 +1749,44 @@ function logEvent(s: GameState, msg: string) {
   s.log = [msg, ...s.log].slice(0, 30);
 }
 
+export const GOLD_JOURNAL_MAX = 240;
+/** Registra un movimiento de oro al momento (v0.350) con su
+ *  concepto. El upkeep fraccionario se agrega por día UTC
+ *  para no crear una entrada por tick. */
+export function recordGoldJournal(
+  s: GameState,
+  amount: number,
+  concept: string,
+  detail?: string,
+  at: number = Date.now(),
+) {
+  if (!Number.isFinite(amount) || Math.abs(amount) < 0.0005) return;
+  if (!Array.isArray(s.goldJournal)) s.goldJournal = [];
+  const when = Number.isFinite(at) && at > 0 ? at : Date.now();
+  if (concept === "upkeep") {
+    const day = new Date(when).toISOString().slice(0, 10);
+    const existing = s.goldJournal.find(
+      (e) => e.concept === "upkeep" &&
+        new Date(e.at).toISOString().slice(0, 10) === day,
+    );
+    if (existing) {
+      existing.amount = Math.round((existing.amount + amount) * 10000) / 10000;
+      existing.at = Math.max(existing.at, when);
+      return;
+    }
+  }
+  s.goldJournalSeq = (s.goldJournalSeq ?? 0) + 1;
+  s.goldJournal.push({
+    id: s.goldJournalSeq,
+    at: when,
+    amount: Math.round(amount * 10000) / 10000,
+    concept: String(concept || "earned").slice(0, 40),
+    ...(detail ? { detail: String(detail).slice(0, 64) } : {}),
+  });
+  if (s.goldJournal.length > GOLD_JOURNAL_MAX)
+    s.goldJournal = s.goldJournal.slice(-GOLD_JOURNAL_MAX);
+}
+
 /** Suma oro ganado jugando y lo anota para el libro mayor del
  *  servidor (v0.134). Todo el oro que entra por jugar pasa por
  *  aquí; el comprado lo acredita el servidor directamente.
@@ -1743,8 +1797,12 @@ export function addGold(
   s: GameState,
   amount: number,
   source: "earned" | "smeltery" = "earned",
+  concept = "earned",
+  detail?: string,
+  at: number = Date.now(),
 ) {
   if (!(amount > 0)) return;
+  recordGoldJournal(s, amount, concept, detail, at);
   // Saldo único de verdad (v0.288): se parte del saldo visible
   // y ambos campos quedan idénticos; una divergencia heredada
   // no se arrastra para siempre.
@@ -1800,8 +1858,16 @@ export function burnGold(
   reason: "item" | "upgrade" = "item",
   paidOnChain = 0,
   consumption?: "upkeep" | "steal",
+  concept?: string,
+  detail?: string,
+  at: number = Date.now(),
 ) {
   if (!(amount > 0)) return;
+  recordGoldJournal(
+    s, -amount,
+    concept ?? consumption ?? (reason === "upgrade" ? "upgrade" : "item"),
+    detail, at,
+  );
   spendGold(s, amount);
   s.goldBurnedTotal = (s.goldBurnedTotal ?? 0) + amount;
   const paid = Math.min(amount, Math.max(0, paidOnChain));
@@ -1832,8 +1898,15 @@ export function burnGold(
  *  la quema pendiente y el gasto sin sincronizar; el resto
  *  cuenta como ganado para el libro mayor (v0.183: antes la
  *  cola de quema quedaba viva tras el reembolso). */
-export function refundGold(s: GameState, amount: number) {
+export function refundGold(
+  s: GameState,
+  amount: number,
+  concept = "refund",
+  detail?: string,
+  at: number = Date.now(),
+) {
   if (!(amount > 0)) return;
+  recordGoldJournal(s, amount, concept, detail, at);
   const next = displayGold(s) + amount;
   s.resources.oro = next;
   if (typeof s.ggoldBalance === "number") s.ggoldBalance = next;
@@ -1973,6 +2046,11 @@ export function newGame(now: number): GameState {
     levelPointsCredit: 0,
     levelCurve337: true,
     orcXpCurve338: true,
+    goldJournal: [{
+      id: 1, at: now, amount: START.oro, concept: "start",
+    }],
+    goldJournalSeq: 1,
+    goldJournal350: true,
     log: ["La tribu excava su refugio. ¡A trabajar!"],
   };
 }
@@ -2451,6 +2529,44 @@ export function ensureState(s: GameState): GameState {
       s.appliedBurnIntentIds.some((id) => typeof id !== "string"))
     s.appliedBurnIntentIds = s.appliedBurnIntentIds
       .filter((id) => typeof id === "string").slice(-500);
+  // Diario de oro (v0.350): sanear entradas y registrar una
+  // sola vez los pendientes anteriores (ganado sin acreditar
+  // y gasto sin liquidar) para que dejen de verse como
+  // pendientes eternos sin concepto.
+  {
+    const raw = Array.isArray(s.goldJournal) ? s.goldJournal : [];
+    s.goldJournal = raw
+      .filter((e) => e && typeof e === "object" &&
+        Number.isFinite(e.at) && e.at > 0 &&
+        Number.isFinite(e.amount) && e.amount !== 0 &&
+        Math.abs(e.amount) <= 100_000 &&
+        typeof e.concept === "string" && e.concept.length <= 40)
+      .map((e, i) => ({
+        id: Number.isFinite(e.id) ? Math.floor(e.id) : i + 1,
+        at: e.at,
+        amount: Math.round(e.amount * 10000) / 10000,
+        concept: e.concept,
+        ...(typeof e.detail === "string" && e.detail
+          ? { detail: e.detail.slice(0, 64) } : {}),
+      }))
+      .slice(-GOLD_JOURNAL_MAX);
+    s.goldJournalSeq = Math.max(
+      Number.isFinite(s.goldJournalSeq) ? Math.floor(s.goldJournalSeq!) : 0,
+      ...s.goldJournal.map((e) => e.id),
+      0,
+    );
+    if (!s.goldJournal350) {
+      const nowMs = Date.now();
+      const pendingEarned = Math.max(0, s.goldPendingEarned ?? 0);
+      const pendingSpend = Math.max(0,
+        (s.goldPendingBurnItem ?? 0) + (s.goldPendingBurnUpgrade ?? 0));
+      if (pendingEarned > 0.001)
+        recordGoldJournal(s, pendingEarned, "earnedBefore", undefined, nowMs);
+      if (pendingSpend > 0.001)
+        recordGoldJournal(s, -pendingSpend, "spendBefore", undefined, nowMs);
+      s.goldJournal350 = true;
+    }
+  }
   // v0.288: cola de jefes de piso y estados derivados coherentes.
   {
     const queue = Array.isArray(s.pendingFloorRooms) ? s.pendingFloorRooms : [];
@@ -4242,7 +4358,7 @@ export function tick(s: GameState, dt: number, now: number) {
       const whole = Math.min(1, Math.floor(s.treasuryAcc ?? 0), Math.floor(treasuryRemaining));
       s.treasuryAcc = (s.treasuryAcc ?? 0) - whole;
       s.treasuryPaidToday = (s.treasuryPaidToday ?? 0) + whole;
-      addGold(s, whole);
+      addGold(s, whole, "earned", "treasury", undefined, now);
       logEvent(s, `La tesorería genera ${whole} de oro de interés.`);
     }
   }
@@ -4323,7 +4439,7 @@ export function tick(s: GameState, dt: number, now: number) {
     // Nunca se consume más oro del que hay (v0.313) y queda
     // registrado en el log de la tribu y en el historial.
     const upkeep = Math.min(goldBefore, d.goldUpkeep * min);
-    burnGold(s, upkeep, "upgrade", 0, "upkeep"); // upkeep: consumo del Banco (v0.232)
+    burnGold(s, upkeep, "upgrade", 0, "upkeep", "upkeep", undefined, now); // upkeep: consumo del Banco (v0.232)
     noteGoldUpkeep(s, upkeep);
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
@@ -5018,7 +5134,7 @@ export function tick(s: GameState, dt: number, now: number) {
               Math.max(1, Math.round(1 + (inc.attack ?? ENEMIES[enemy].attack) * 0.25)),
             );
             if (stolen > 0) {
-              burnGold(s, stolen, "item", 0, "steal"); // robo: consumo del Banco (v0.232)
+              burnGold(s, stolen, "item", 0, "steal", "steal", enemy, now); // robo: consumo del Banco (v0.232)
               inc.stolenGold = (inc.stolenGold ?? 0) + stolen;
               logEvent(s, `El saqueador roba ${stolen} de oro. Recupéralo derrotándolo.`);
             }
@@ -5164,7 +5280,7 @@ export function tick(s: GameState, dt: number, now: number) {
           Math.random() * 20,
       );
       // Oro robado por el goblin NV2: vuelve entero al vencerlo.
-      if ((inc.stolenGold ?? 0) > 0) addGold(s, inc.stolenGold ?? 0);
+      if ((inc.stolenGold ?? 0) > 0) addGold(s, inc.stolenGold ?? 0, "earned", "recovered", enemy, now);
       s.resources.hierro += reward;
       addGeneratedIron(s, reward);
       addEarnedIron(s, reward);
@@ -5178,7 +5294,7 @@ export function tick(s: GameState, dt: number, now: number) {
         goldDrop = ENEMY_GOLD_DROP.min2 +
           Math.floor(Math.random() * (ENEMY_GOLD_DROP.max2 - ENEMY_GOLD_DROP.min2 + 1));
       }
-      if (goldDrop > 0) addGold(s, goldDrop);
+      if (goldDrop > 0) addGold(s, goldDrop, "earned", "loot", enemy, now);
       s.counters.incidentsWon++;
       // Prisión (v0.256): solo captura saqueadores que entran
       // a robar (goblin u orco saqueador), no incendios,
@@ -5513,7 +5629,7 @@ function resolveOfflineAttack(
           Math.max(1, Math.round(1 + spec.attack * 0.25)),
         );
         if (stolen > 0) {
-          burnGold(s, stolen, "item", 0, "steal");
+          burnGold(s, stolen, "item", 0, "steal", "steal", spec.type, simNow);
           stolenGoldThis += stolen;
         }
       }
@@ -5538,7 +5654,7 @@ function resolveOfflineAttack(
 
   if (enemyHp <= 0) {
     acc.won++;
-    if (stolenGoldThis > 0) addGold(s, stolenGoldThis);
+    if (stolenGoldThis > 0) addGold(s, stolenGoldThis, "earned", "recovered", spec.type, simNow);
     const luck = attackers.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
     const loot = Math.round(
       (spec.reward + luckLootBonus(luck) + rand() * 20) * OFFLINE_RATE,
@@ -5558,7 +5674,7 @@ function resolveOfflineAttack(
         Math.floor(rand() * (ENEMY_GOLD_DROP.max2 - ENEMY_GOLD_DROP.min2 + 1));
     }
     if (goldDrop > 0) {
-      addGold(s, goldDrop);
+      addGold(s, goldDrop, "earned", "loot", spec.type, simNow);
       acc.goldDrop += goldDrop;
     }
     s.counters.incidentsWon++;
@@ -5758,7 +5874,7 @@ export function applyOffline(
       const upkeep = Math.min(
         goldBeforeStep, d.goldUpkeep * step * OFFLINE_RATE,
       );
-      burnGold(s, upkeep, "upgrade", 0, "upkeep");
+      burnGold(s, upkeep, "upgrade", 0, "upkeep", "upkeep", undefined, simStart);
       noteGoldUpkeep(s, upkeep);
     }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
@@ -6121,7 +6237,7 @@ export function buildRoom(
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para ${ROOMS[type].name} (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
-  if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain); // construir la Fundición quema oro de una vez (v0.186)
+  if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "build", type); // construir la Fundición quema oro de una vez (v0.186)
   s.cells[cell] = {
     type, level: 1, invested: cost, hp: roomMaxHp(1),
     ...(goldCost > 0 ? { investedGold: goldCost } : {}),
@@ -6239,7 +6355,7 @@ export function startDig(
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para ${ROOMS[type].name} (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
-  if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain);
+  if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "build", type, now);
   const job: DigJob = {
     cell, type, progress: 0, total: digTotalWork(s, cell, type),
     orcIds: diggers.map((o) => o.id), ironCost: cost, goldCost, startedAt: now,
@@ -6359,7 +6475,7 @@ export function cancelDig(s: GameState, cell: number): ActionResult {
   }
   const refund = Math.floor(job.ironCost / 2);
   s.resources.hierro += refund;
-  if (job.goldCost > 0) refundGold(s, Math.floor(job.goldCost / 2));
+  if (job.goldCost > 0) refundGold(s, Math.floor(job.goldCost / 2), "cancelDig", job.type);
   logEvent(s, job.goldCost > 0
     ? `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro y +${Math.floor(job.goldCost / 2)} de oro (mitad de lo pagado).`
     : `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro (mitad de lo pagado).`);
@@ -6510,7 +6626,7 @@ export function accelerateDig(
   if (!alreadyPaid && displayGold(s) < gold) {
     return { ok: false, msg: `Faltan ${gold - Math.floor(displayGold(s))} de oro para acelerar (cuesta ${gold} de oro, que se quema en el Banco).` };
   }
-  burnGold(s, alreadyPaid ? paidTotal : gold, "item", paidOnChain);
+  burnGold(s, alreadyPaid ? paidTotal : gold, "item", paidOnChain, undefined, "accelerateDig", job.type);
   logEvent(
     s,
     `Excavación de ${ROOMS[job.type].name} acelerada (-${alreadyPaid ? paidTotal : gold} de oro).`,
@@ -6686,7 +6802,7 @@ export function upgradeRoom(
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) {
-    burnGold(s, goldCost, "upgrade", paidOnChain); // mejorar quema el oro de una vez (v0.186; nivel 5 de cualquier sala desde v0.209)
+    burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "upgrade", `${room.type}:${room.level + 1}`); // mejorar quema el oro de una vez (v0.186; nivel 5 de cualquier sala desde v0.209)
     room.investedGold = roomInvestedGold(room) + goldCost;
   }
   room.invested = roomInvested(room) + cost;
@@ -6806,7 +6922,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   }
   s.cells[cell] = null;
   s.resources.hierro += refund;
-  if (refundGoldAmount > 0) refundGold(s, refundGoldAmount);
+  if (refundGoldAmount > 0) refundGold(s, refundGoldAmount, "demolish", room.type, now);
   // Sin radio no hay señal: si era la última radio construida,
   // los candidatos en espera se marchan también (orden del
   // usuario 2026-12-21). Si queda otra radio (aunque esté
@@ -7419,7 +7535,7 @@ export function buyItem(
       return { ok: false, msg: `Almacén de ${RESOURCE_NAMES[r].toLowerCase()} lleno.` };
     }
   }
-  burnGold(s, price, "item", paidOnChain);
+  burnGold(s, price, "item", paidOnChain, undefined, "item", `${item.id}:${n}`);
   const msgs: string[] = [];
   for (let i = 0; i < n; i++) msgs.push(applyBoughtItem(s, item));
   if (n === 1) return { ok: true, msg: msgs[0]! };
@@ -7666,7 +7782,7 @@ export function reviveWithGold(
   if (s.resources.oro < REVIVE_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REVIVE_GOLD_COST - Math.floor(displayGold(s))} de oro para revivir a ${orc.name}.` };
   }
-  burnGold(s, REVIVE_GOLD_COST, "item", paidOnChain);
+  burnGold(s, REVIVE_GOLD_COST, "item", paidOnChain, undefined, "revive", orc.name, now);
   orc.down = false;
   orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_GOLD_FRAC));
   s.counters.healed = (s.counters.healed ?? 0) + orc.health;
@@ -7700,7 +7816,7 @@ export function finishTrainingWithGold(
   }
   const room = orc.room !== null ? s.cells[orc.room] : null;
   const roomType = room && isTrainingRoom(room.type) ? room.type : "entrenamiento";
-  burnGold(s, FINISH_TRAIN_GOLD_COST, "item", paidOnChain);
+  burnGold(s, FINISH_TRAIN_GOLD_COST, "item", paidOnChain, undefined, "finishTrain", orc.name, now);
   const result = resolveTrainingHour(
     s, orc, roomType, orc.trainLevel ?? room?.level ?? 1,
     orc.trainPaid ?? 0, now,
@@ -7711,7 +7827,7 @@ export function finishTrainingWithGold(
   if (!result.ok) {
     // Sin habilidad elegible: se devuelve el hierro de la sesión
     // (resolveTrainingHour) y también el oro premium.
-    addGold(s, FINISH_TRAIN_GOLD_COST);
+    addGold(s, FINISH_TRAIN_GOLD_COST, "earned", "refund", orc.name, now);
     return { ok: false, msg: `${orc.name} no podía subir ninguna habilidad: se devuelve el oro y el hierro.` };
   }
   logEvent(s, `${orc.name} termina su sesión al instante (-${FINISH_TRAIN_GOLD_COST} de oro).`);
@@ -7734,7 +7850,7 @@ export function rerollCandidates(
   if (s.resources.oro < REROLL_CANDIDATES_GOLD_COST) {
     return { ok: false, msg: `Faltan ${REROLL_CANDIDATES_GOLD_COST - Math.floor(displayGold(s))} de oro para re-tirar candidatos.` };
   }
-  burnGold(s, REROLL_CANDIDATES_GOLD_COST, "item", paidOnChain);
+  burnGold(s, REROLL_CANDIDATES_GOLD_COST, "item", paidOnChain, undefined, "rerollCandidates", undefined, now);
   const used = new Set(s.orcs.map((o) => o.name));
   const fresh: Candidate[] = [];
   for (let i = 0; i < count; i++) {
@@ -7766,7 +7882,7 @@ export function rerollMissions(
   if (s.resources.oro < cost) {
     return { ok: false, msg: `Faltan ${cost - Math.floor(displayGold(s))} de oro para re-tirar las misiones.` };
   }
-  burnGold(s, cost, "item", paidOnChain);
+  burnGold(s, cost, "item", paidOnChain, undefined, "rerollMissions", period, now);
   const claimedTypes = new Set(
     m[period].filter((e) => e.claimed)
       .map(entryType).filter((t): t is MissionType => t !== null),
@@ -7855,7 +7971,7 @@ export function claimObjective(s: GameState, id: string): ActionResult {
   s.objectivesClaimed.push(id);
   const gold = objectiveGoldReward(obj);
   s.resources.hierro += obj.reward;
-  addGold(s, gold);
+  addGold(s, gold, "earned", "objective", id);
   addGeneratedIron(s, obj.reward);
   logEvent(s, `Objetivo cumplido: ${obj.text} (+${obj.reward} hierro y +${gold} de oro).`);
   return { ok: true, msg: `+${obj.reward} de hierro y +${gold} de oro por el objetivo.` };
@@ -8467,7 +8583,7 @@ export function claimMission(
   entry.claimed = true;
   const gold = entry.goldReward ?? 0;
   s.resources.hierro += reward;
-  if (gold > 0) addGold(s, gold);
+  if (gold > 0) addGold(s, gold, "earned", "mission", `${period}:${type}`, now);
   addGeneratedIron(s, reward);
   logEvent(
     s,
@@ -8861,7 +8977,7 @@ export function templeBlessing(s: GameState, paidOnChain = 0, now: number = Date
   }
   const cost = 5;
   if (displayGold(s) < cost) return { ok: false, msg: `La bendición cuesta ${cost} de oro.` };
-  burnGold(s, cost, "item", paidOnChain);
+  burnGold(s, cost, "item", paidOnChain, undefined, "templeBlessing", undefined, now);
   s.templeBlessingUntil = now + TEMPLE_BLESSING_COOLDOWN_MS;
   for (const o of s.orcs) if (!o.down) o.happiness = clamp(o.happiness + 20, 0, 100);
   logEvent(s, `Bendición del templo: +20 de felicidad para toda la tribu (-${cost} de oro).`);
@@ -9237,7 +9353,7 @@ export function renamePlayer(
     if (displayGold(s) < state.cost) {
       return { ok: false, msg: `Cambiar tu nombre cuesta ${state.cost} de oro.` };
     }
-    burnGold(s, state.cost, "item", paidOnChain);
+    burnGold(s, state.cost, "item", paidOnChain, undefined, "rename", clean, now);
   }
   s.playerName = clean;
   s.playerNameChangedAt = now;

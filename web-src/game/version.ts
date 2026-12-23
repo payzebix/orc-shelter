@@ -737,7 +737,20 @@
 // Es grande: +0,01 => 0.349, anuncio 24 h exacto
 // «v0.349 — Salas nuevas» / «Clanes, expedición y mercado en
 // salas.»
-export const GAME_VERSION = "0.349";
+// La ronda del historial (2026-12-23, capturas del usuario:
+// «GANADO, PENDIENTE DE ACREDITAR +24», «GASTO PENDIENTE DE
+// LIQUIDAR -12,36» y «No se pudo guardar»): cada gasto/ganancia
+// entra al momento en un diario con concepto y el Historial lo
+// muestra sin pendientes agregados ni duplicados; el servidor
+// netea el gasto contra ganado aún sin acreditar (topes
+// diarios/globales, sin oro vendible nuevo) y acepta el precio
+// premium al construir/mejorar (v0.349 lo rechazaba); la sesión
+// caducada en memoria ya no deja guardado y sync fallando con
+// 401 para siempre, el reintento fuerza el guardado y los
+// deltas de plausibilidad dejan de bloquear partidas legítimas.
+// Es normal: +0,001 => 0.350, anuncio 24 h exacto
+// «v0.350 — Historial» / «Cada gasto de oro queda registrado.»
+export const GAME_VERSION = "0.350";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

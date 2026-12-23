@@ -1660,6 +1660,73 @@ export function objectiveText(lang: Lang, id: string): string {
   return OBJECTIVES.find((o) => o.id === id)?.text ?? id;
 }
 
+/** Concepto del diario de oro (v0.350) en el idioma de la UI. */
+export function goldConceptLabel(
+  lang: Lang,
+  concept: string,
+  detail?: string,
+): string {
+  const es = lang === "es";
+  const room = (type?: string) =>
+    type && type in ROOMS ? roomName(lang, type as RoomType) : (type ?? "");
+  switch (concept) {
+    case "start": return es ? "Oro inicial" : "Starting gold";
+    case "earnedBefore": return es ? "Oro ganado" : "Earned gold";
+    case "spendBefore": return es ? "Gasto de oro" : "Gold spend";
+    case "treasury": return es ? "Interés de tesorería" : "Treasury interest";
+    case "upkeep": return es ? "Mantenimiento nv5" : "Lv5 upkeep";
+    case "steal": return es ? "Oro robado" : "Stolen gold";
+    case "recovered": return es ? "Oro recuperado" : "Recovered gold";
+    case "loot": return es ? "Botín" : "Loot";
+    case "build": return `${es ? "Construir" : "Build"}: ${room(detail)}`;
+    case "upgrade": {
+      const [type, level] = (detail ?? "").split(":");
+      return `${es ? "Mejorar" : "Upgrade"}: ${room(type)}${level ? ` nv${level}` : ""}`;
+    }
+    case "cancelDig":
+      return `${es ? "Excavación cancelada" : "Dig cancelled"}: ${room(detail)}`;
+    case "accelerateDig":
+      return `${es ? "Acelerar excavación" : "Speed up dig"}: ${room(detail)}`;
+    case "demolish":
+      return `${es ? "Demoler" : "Demolish"}: ${room(detail)}`;
+    case "item": {
+      const [id, qty] = (detail ?? "").split(":");
+      const name = id ? shopName(lang, id) : "";
+      return `${name}${qty && qty !== "1" ? ` x${qty}` : ""}`;
+    }
+    case "tradeItem":
+      return `${es ? "Comercio" : "Trade"}: ${detail ? shopName(lang, detail) : ""}`;
+    case "revive":
+      return `${es ? "Revivir" : "Revive"}${detail ? `: ${detail}` : ""}`;
+    case "finishTrain":
+      return `${es ? "Terminar entrenamiento" : "Finish training"}${detail ? `: ${detail}` : ""}`;
+    case "rerollCandidates":
+      return es ? "Re-tirar candidatos" : "Re-roll candidates";
+    case "rerollMissions":
+      return detail === "weekly"
+        ? (es ? "Re-tirar misiones semanales" : "Re-roll weekly missions")
+        : (es ? "Re-tirar misiones diarias" : "Re-roll daily missions");
+    case "objective":
+      return `${es ? "Objetivo" : "Objective"}${detail ? `: ${objectiveText(lang, detail)}` : ""}`;
+    case "mission":
+      return detail?.startsWith("weekly")
+        ? (es ? "Misión semanal" : "Weekly mission")
+        : (es ? "Misión diaria" : "Daily mission");
+    case "templeBlessing":
+      return es ? "Bendición del templo" : "Temple blessing";
+    case "rename":
+      return es ? "Cambiar nombre" : "Name change";
+    case "refund":
+      return `${es ? "Reembolso" : "Refund"}${detail ? `: ${detail}` : ""}`;
+    case "socialGold":
+      return es ? "Oro recibido" : "Gold received";
+    case "smeltery":
+      return es ? "Fundición" : "Smeltery";
+    default:
+      return es ? "Oro ganado" : "Earned gold";
+  }
+}
+
 const INCIDENT_I18N: Record<IncidentType, Record<Lang, string>> = {
   incendio: { en: "FIRE!", es: "¡INCENDIO!" },
   aranas: { en: "CAVE SPIDERS!", es: "¡ARANAS DE CUEVA!" },

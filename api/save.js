@@ -401,6 +401,26 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   if (parsed.orcXpCurve338 !== undefined &&
       typeof parsed.orcXpCurve338 !== "boolean")
     return { ok: false, error: "implausible_save: curva de XP de orcos" };
+  // Diario de oro con concepto (v0.350): forma y tamaño
+  // acotados; una entrada corrupta no bloquea la partida
+  // entera, solo se rechaza si el diario es abusivo.
+  if (parsed.goldJournal !== undefined) {
+    if (!Array.isArray(parsed.goldJournal) ||
+        parsed.goldJournal.length > 240)
+      return { ok: false, error: "implausible_save: diario de oro" };
+    for (const e of parsed.goldJournal) {
+      if (!e || typeof e !== "object" ||
+          !finiteIn(e.at, 0, 4102444800000) ||
+          !finiteIn(e.amount, -100000, 100000) || e.amount === 0 ||
+          typeof e.concept !== "string" || e.concept.length > 40 ||
+          (e.detail !== undefined &&
+            (typeof e.detail !== "string" || e.detail.length > 64)))
+        return { ok: false, error: "implausible_save: diario de oro" };
+    }
+  }
+  if (parsed.goldJournal350 !== undefined &&
+      typeof parsed.goldJournal350 !== "boolean")
+    return { ok: false, error: "implausible_save: diario de oro" };
   for (const cell of parsed.cells) {
     if (!cell) continue;
     if (typeof cell !== "object" ||
@@ -449,17 +469,22 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
       const elapsedHours = Number.isFinite(updatedMs)
         ? Math.max(0, (nowMs - updatedMs) / 3600_000) : 24;
       const elapsedDays = elapsedHours / 24;
-      if (next.level - prev.level > 2 + elapsedDays * 3)
+      // Deltas generosos (v0.350): con la puerta anterior una
+      // partida legítima que jugó con el guardado caído (o que
+      // construyó/reclutó mucho en un día) quedaba rechazada
+      // para siempre y el delta solo crecía. El oro autoritativo
+      // vive en el ledger/Banco, no en este save.
+      if (next.level - prev.level > 5 + elapsedDays * 5)
         return { ok: false, error: "implausible_save: salto de nivel" };
-      if (next.orcs - prev.orcs > 10 + elapsedDays * 20)
+      if (next.orcs - prev.orcs > 30 + elapsedDays * 30)
         return { ok: false, error: "implausible_save: salto de orcos" };
-      if (next.rooms - prev.rooms > 10 + elapsedDays * 20)
+      if (next.rooms - prev.rooms > 40 + elapsedDays * 40)
         return { ok: false, error: "implausible_save: salto de salas" };
       let prevParsed = null;
       try { prevParsed = JSON.parse(existingRaw); } catch { /* */ }
       const ironGain = (resources.hierro || 0) -
         (prevParsed?.resources?.hierro || 0);
-      if (ironGain > 20_000 + elapsedHours * 7000)
+      if (ironGain > 100_000 + elapsedHours * 20_000)
         return { ok: false, error: "implausible_save: salto de hierro" };
     }
   }
@@ -751,7 +776,7 @@ async function readGoldDoc() {
   // v0.314: caché de instancia 15 s (la revocación tarda
   // como mucho eso en verse aquí; antes se leía el documento
   // de oro entero en cada guardado pese a existir la caché).
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 2_000)
+  if (goldDocCache.db && Date.now() - goldDocCache.at < 15_000)
     return goldDocCache.db;
   const cfg = supabaseConfig();
   if (cfg) {
@@ -760,14 +785,19 @@ async function readGoldDoc() {
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
         { headers: supabaseHeaders(cfg) },
       );
-      if (!res.ok) return null;
-      const rows = await res.json().catch(() => []);
-      if (Array.isArray(rows) && rows.length && rows[0].doc) {
-        goldDocCache = { db: rows[0].doc, at: Date.now() };
-        return goldDocCache.db;
+      if (res.ok) {
+        const rows = await res.json().catch(() => []);
+        if (Array.isArray(rows) && rows.length && rows[0].doc) {
+          goldDocCache = { db: rows[0].doc, at: Date.now() };
+          return goldDocCache.db;
+        }
       }
-      return null;
-    } catch { return null; }
+    } catch { /* cae al respaldo de abajo */ }
+    // v0.350: un fallo transitorio de Supabase ya no devuelve
+    // null (401 y guardado caído): caché reciente si la hay y,
+    // si no, el respaldo Blob del documento gold.
+    if (goldDocCache.db && Date.now() - goldDocCache.at < 5 * 60_000)
+      return goldDocCache.db;
   }
   try {
     const { db } = await blobDocRead("ghorzun/gold-purchases.json");

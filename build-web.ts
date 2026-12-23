@@ -275,6 +275,7 @@ let lastServerSaveAt = 0;
 // de la partida local fresca podía ganar la carrera, crear su
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
+let serverSaveGateFailed = false;
 const serverSaveVersionByWallet: Record<string, number> = {};
 // v0.311 (run-5 UI): guardar con reintento y aviso. Un fallo
 // ya no pierde el pendiente ni calla: restaura, avisa a la UI
@@ -306,11 +307,11 @@ async function flushServerSave(urgent = false) {
   if (saveInFlight) { saveFlushAgain = true; return; }
   const pending = pendingServerSave;
   if (!pending) return;
+  const token = getWalletToken();
+  if (!token) { saveFailed(pending); return; }
   // v0.288: nunca enviar la partida de A con el token de B.
   if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
   pendingServerSave = null;
-  const token = getWalletToken();
-  if (!token) { saveFailed(pending); return; }
   saveInFlight = true;
   let failed = false;
   try {
@@ -392,6 +393,10 @@ async function flushServerSave(urgent = false) {
       return;
     }
     // No-OK (no 409): pendiente restaurado + aviso + reintento.
+    // 401 = sesión caducada/revocada (v0.350): cerrar la local
+    // para que la UI pida reconectar; el pendiente se conserva
+    // y sube tras reconectar, sin reintentar con token muerto.
+    if (res.status === 401) expireWalletSession();
     failed = true;
     saveFailed(pending);
   } catch {
@@ -416,7 +421,15 @@ function scheduleServerSave(bookJson: string) {
     const wallet = currentWalletAddress().toLowerCase();
     const own = wallet ? parsed.saves?.[wallet] : undefined;
     if (!wallet || !own) return;
-    if (serverSaveGateWallet !== wallet) return;
+    if (serverSaveGateWallet !== wallet) {
+      // Puerta de carga aún cerrada (v0.350): el pendiente se
+      // guarda en vez de perderse y, si la carga ya falló, el
+      // aviso sale en vez de fallar en silencio.
+      pendingServerSave = { wallet, state: own };
+      if (serverSaveGateFailed)
+        window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
+      return;
+    }
     if (saveHash(own) === lastSentSaveHash) return;
     pendingServerSave = { wallet, state: own };
     window.clearTimeout(saveSyncTimer);
@@ -455,6 +468,11 @@ async function loadServerSave(
       },
       body: JSON.stringify({ action: "load" }),
     });
+    if (res.status === 401) {
+      // Sesión muerta: reconectar, no reintentar la carga.
+      expireWalletSession();
+      return null;
+    }
     if (!res.ok) throw new Error("save_load_http");
     const data = (await res.json().catch(() => null)) as
       { state?: unknown; version?: unknown; wallet?: unknown } | null;
@@ -464,8 +482,25 @@ async function loadServerSave(
     if (typeof data.version === "number")
       serverSaveVersionByWallet[wallet] = data.version;
     serverSaveGateWallet = wallet;
-    if (typeof data.state !== "string") return null;
+    serverSaveGateFailed = false;
+    if (typeof data.state !== "string") {
+      // Sin fila en servidor: lo pendiente local sube ya.
+      if (pendingServerSave?.wallet === wallet)
+        window.setTimeout(() => void flushServerSave(), 2500);
+      return null;
+    }
     lastSentSaveHash = saveHash(data.state);
+    // Pendiente local con progreso igual o mayor que el de la
+    // BD: sube tras la fusión; si era menor, se descarta y
+    // manda la BD (el autoguardado subirá lo fusionado).
+    if (pendingServerSave?.wallet === wallet) {
+      const ownP = saveProgressOf(pendingServerSave.state);
+      const serverP = saveProgressOf(data.state);
+      if (ownP && (!serverP || ownP.score >= serverP.score) &&
+          saveHash(pendingServerSave.state) !== lastSentSaveHash)
+        window.setTimeout(() => void flushServerSave(), 2500);
+      else pendingServerSave = null;
+    }
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
     // v0.311: reintentar la carga (3 veces rápidas y luego
@@ -476,7 +511,10 @@ async function loadServerSave(
       await new Promise((r) => setTimeout(r, 2_000 * (attempt + 1)));
       return loadServerSave(rawWallet, attempt + 1);
     }
+    serverSaveGateFailed = true;
     window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
+    if (pendingServerSave?.wallet === wallet)
+      window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
     window.clearTimeout(loadRetryTimer);
     // v0.314: backoff 30 s -> 5 min; sin red o con el servidor
     // caído no se golpea /api/save cada 30 s para siempre.

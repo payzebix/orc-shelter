@@ -125,6 +125,7 @@ let lastServerSaveAt = 0;
 // de la partida local fresca podía ganar la carrera, crear su
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
+let serverSaveGateFailed = false;
 const serverSaveVersionByWallet: Record<string, number> = {};
 // v0.311 (run-5 UI): guardar con reintento y aviso. Un fallo
 // ya no pierde el pendiente ni calla: restaura, avisa a la UI
@@ -156,11 +157,11 @@ async function flushServerSave(urgent = false) {
   if (saveInFlight) { saveFlushAgain = true; return; }
   const pending = pendingServerSave;
   if (!pending) return;
+  const token = getWalletToken();
+  if (!token) { saveFailed(pending); return; }
   // v0.288: nunca enviar la partida de A con el token de B.
   if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
   pendingServerSave = null;
-  const token = getWalletToken();
-  if (!token) { saveFailed(pending); return; }
   saveInFlight = true;
   let failed = false;
   try {
@@ -242,6 +243,10 @@ async function flushServerSave(urgent = false) {
       return;
     }
     // No-OK (no 409): pendiente restaurado + aviso + reintento.
+    // 401 = sesión caducada/revocada (v0.350): cerrar la local
+    // para que la UI pida reconectar; el pendiente se conserva
+    // y sube tras reconectar, sin reintentar con token muerto.
+    if (res.status === 401) expireWalletSession();
     failed = true;
     saveFailed(pending);
   } catch {
@@ -266,7 +271,15 @@ function scheduleServerSave(bookJson: string) {
     const wallet = currentWalletAddress().toLowerCase();
     const own = wallet ? parsed.saves?.[wallet] : undefined;
     if (!wallet || !own) return;
-    if (serverSaveGateWallet !== wallet) return;
+    if (serverSaveGateWallet !== wallet) {
+      // Puerta de carga aún cerrada (v0.350): el pendiente se
+      // guarda en vez de perderse y, si la carga ya falló, el
+      // aviso sale en vez de fallar en silencio.
+      pendingServerSave = { wallet, state: own };
+      if (serverSaveGateFailed)
+        window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
+      return;
+    }
     if (saveHash(own) === lastSentSaveHash) return;
     pendingServerSave = { wallet, state: own };
     window.clearTimeout(saveSyncTimer);
@@ -305,6 +318,11 @@ async function loadServerSave(
       },
       body: JSON.stringify({ action: "load" }),
     });
+    if (res.status === 401) {
+      // Sesión muerta: reconectar, no reintentar la carga.
+      expireWalletSession();
+      return null;
+    }
     if (!res.ok) throw new Error("save_load_http");
     const data = (await res.json().catch(() => null)) as
       { state?: unknown; version?: unknown; wallet?: unknown } | null;
@@ -314,8 +332,25 @@ async function loadServerSave(
     if (typeof data.version === "number")
       serverSaveVersionByWallet[wallet] = data.version;
     serverSaveGateWallet = wallet;
-    if (typeof data.state !== "string") return null;
+    serverSaveGateFailed = false;
+    if (typeof data.state !== "string") {
+      // Sin fila en servidor: lo pendiente local sube ya.
+      if (pendingServerSave?.wallet === wallet)
+        window.setTimeout(() => void flushServerSave(), 2500);
+      return null;
+    }
     lastSentSaveHash = saveHash(data.state);
+    // Pendiente local con progreso igual o mayor que el de la
+    // BD: sube tras la fusión; si era menor, se descarta y
+    // manda la BD (el autoguardado subirá lo fusionado).
+    if (pendingServerSave?.wallet === wallet) {
+      const ownP = saveProgressOf(pendingServerSave.state);
+      const serverP = saveProgressOf(data.state);
+      if (ownP && (!serverP || ownP.score >= serverP.score) &&
+          saveHash(pendingServerSave.state) !== lastSentSaveHash)
+        window.setTimeout(() => void flushServerSave(), 2500);
+      else pendingServerSave = null;
+    }
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
     // v0.311: reintentar la carga (3 veces rápidas y luego
@@ -326,7 +361,10 @@ async function loadServerSave(
       await new Promise((r) => setTimeout(r, 2_000 * (attempt + 1)));
       return loadServerSave(rawWallet, attempt + 1);
     }
+    serverSaveGateFailed = true;
     window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
+    if (pendingServerSave?.wallet === wallet)
+      window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
     window.clearTimeout(loadRetryTimer);
     // v0.314: backoff 30 s -> 5 min; sin red o con el servidor
     // caído no se golpea /api/save cada 30 s para siempre.
@@ -409,7 +447,7 @@ import {
   claimEmergencySalvage, emergencySalvageAvailable,
   EXPEDITION_TIERS, EXPEDITION_GATES, PRISON_SELL_DAILY_CAP, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
   digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
-  startDig, startExpedition, startFloorBreak, cancelFloorBreak, floorBreakEtaMin,
+  startDig, startExpedition, startFloorBreak, cancelFloorBreak, floorBreakEtaMin, recordGoldJournal,
   floorRequiredLevel, isFloorBroken, isPremiumRoom,
   templeBlessing, prisonerConvert, prisonerSell,
   ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
@@ -430,7 +468,7 @@ import {
   Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
 import {
-  enemyAttackName, engineText, incidentName, loadSettings, missionText, objectiveText, resourceName,
+  enemyAttackName, engineText, goldConceptLabel, incidentName, loadSettings, missionText, objectiveText, resourceName,
   roomDesc, roomName, roomShortDesc, saveSettings, shopDesc, shopName, statCode, statName, t,
   rarityName, RARITY_COLORS,
   type Lang, type Settings,
@@ -440,7 +478,7 @@ import { GAME_VERSION, isNewerVersion } from "./game/version";
 import { MigrationPage } from "./game/MigrationPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
-  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
+  currentWalletAddress, disconnectWallet, ensureWalletChain, expireWalletSession, getWalletToken,
   isMobileBrowser, legacyClaim, shortAddress, startWallet,
   subscribeWallet, walletErrorDetail, type WalletState,
 } from "./game/wallet";
@@ -1837,12 +1875,19 @@ export function App() {
           result.balance + earnedDuring - spentDuring,
         );
         // Lo ganado no acreditado por el allowance queda
-        // pendiente (no gastable) para la siguiente sync.
+        // pendiente para la siguiente sync; lo neteado contra
+        // gasto (v0.350) ya se consumió y sale del pendiente.
         state.goldPendingEarned = Math.max(
           0,
-          (state.goldPendingEarned ?? 0) - result.creditedEarned,
+          (state.goldPendingEarned ?? 0) - result.creditedEarned -
+            result.nettedPendingEarned,
         );
-        state.goldPendingSpent = Math.max(0, spentDuring);
+        // Gasto que el servidor no aplicó (tope/saldo) no se
+        // descarta: queda pendiente para la siguiente sync.
+        state.goldPendingSpent = Math.max(
+          0,
+          sentSpent - result.appliedSpent + spentDuring,
+        );
         // Quema pendiente autoritativa del servidor (tras
         // netear contra derecho sin mintear) + lo acumulado
         // durante la petición. Del mint de Fundición solo sale
@@ -1996,6 +2041,10 @@ export function App() {
       const result = await syncGoldLedger(true, true, claimId);
       if (result.mint) {
         clearClaimId();
+        const mintAmount = result.mint.amount;
+        update((s) => {
+          recordGoldJournal(s, mintAmount, "smeltery");
+        });
         showToast(t(lang, "fundicionClaimDone", {
           n: result.mint.amount.toFixed(2),
         }));
@@ -2020,7 +2069,7 @@ export function App() {
     } finally {
       setClaimSmelteryBusy(false);
     }
-  }, [claimSmelteryBusy, showToast, syncGoldLedger]);
+  }, [claimSmelteryBusy, showToast, syncGoldLedger, update]);
 
   // Comprar gasta el oro DE UNA VEZ (v0.232 Banco activo):
   // al confirmar se firma spendGold por la parte del precio
@@ -3553,7 +3602,13 @@ export function App() {
           <button
             type="button"
             className="px-btn font-pixel shrink-0 bg-[#e04a5a] px-2 py-1.5 text-[8px] text-white"
-            onClick={() => flushSaveRef.current()}
+            onClick={() => {
+              // Forzar de verdad (v0.350): en la web el guardado
+              // local ya salió y dirty puede estar en falso
+              // aunque el servidor haya fallado.
+              dirtyRef.current = true;
+              flushSaveRef.current();
+            }}
           >
             {t(lang, "retry")}
           </button>
@@ -4765,7 +4820,7 @@ function SocialSheet({
           // derecho ganado (v0.255): no sumar local o duplica;
           // la sync del libro mayor trae el saldo.
         } else if (d.kind === "gold" && d.gold > 0) {
-          addGold(s, d.gold);
+          addGold(s, d.gold, "earned", "socialGold", d.kind);
         } else if (d.kind === "iron" && d.iron > 0) {
           s.resources.hierro += d.iron;
         }
@@ -5051,7 +5106,7 @@ function SocialSheet({
                       }
                       const next = await buyTradeListing(l.id, intent.id);
                       onGame((s) => {
-                        burnGold(s, listing.priceGold, "item", listing.priceGold);
+                        burnGold(s, listing.priceGold, "item", listing.priceGold, undefined, "tradeItem", listing.itemId);
                         s.log = [
                           `Compra en el mercado: ${listing.itemId} (-${listing.priceGold} de oro).`,
                           ...s.log,
@@ -8688,60 +8743,151 @@ function BankHistory({
       blockNumber: 0,
       logIndex: 0,
     }));
-  // Movimientos fuera de cadena (v0.313): oro inicial, ganado
-  // acreditado aún sin entrar al Banco y gasto/consumo
-  // liquidado sin evento en cadena. Sin hash: no son tx.
+  // Diario de oro (v0.350): cada gasto/ganancia ya quedó
+  // registrado al momento con su concepto. Las filas de
+  // cadena y los movimientos del servidor que ese diario ya
+  // cubre no se repiten; si una tx en cadena coincide con
+  // una entrada, su hash se adjunta a esa fila.
   type HistoryRow = BankTransaction & {
     labelKey?: string;
+    label?: string;
     signed?: number;
+    journalId?: number;
   };
-  const movementRows: HistoryRow[] = movements.map((m) => ({
-    kind: m.kind === "earned" || m.kind === "start"
+  const journal = [...(game.goldJournal ?? [])]
+    .sort((a, b) => b.at - a.at);
+  const journalRows: HistoryRow[] = journal.map((e) => ({
+    kind: e.amount > 0
       ? "ganancia" as const
-      : m.kind === "upkeep" || m.kind === "steal"
+      : e.concept === "upkeep" || e.concept === "steal"
         ? "consumo" as const
-        : m.kind === "spend_item"
-          ? "gasto_item" as const
-          : m.kind === "spend_upgrade"
-            ? "gasto_mejora" as const
+        : e.concept === "build" || e.concept === "upgrade"
+          ? "gasto_mejora" as const
+          : e.concept === "item" || e.concept === "tradeItem"
+            ? "gasto_item" as const
             : "gasto_otro" as const,
-    gold: Math.abs(m.amount),
-    signed: m.amount,
+    gold: Math.abs(e.amount),
+    signed: e.amount,
     eth: null,
     txHash: "",
-    at: m.at,
+    at: e.at,
     blockNumber: 0,
     logIndex: 0,
-    labelKey: m.kind === "start"
-      ? "bankTxStart"
-      : m.kind === "earned"
-        ? "bankTxEarnedPending"
-        : m.kind === "upkeep"
-          ? "bankTxUpkeep"
-          : m.kind === "steal"
-            ? "bankTxSteal"
-            : undefined,
+    label: goldConceptLabel(lang, e.concept, e.detail),
+    journalId: e.id,
   }));
-  // Pendientes vivos de la partida (v0.313): lo ganado aún
-  // sin acreditar y el gasto/consumo aún sin liquidar también
-  // se ven, para que ningún oro desaparezca sin registro.
-  const pendingRows: HistoryRow[] = [];
-  const pendingEarned = game.goldPendingEarned ?? 0;
-  if (pendingEarned > 0.001) pendingRows.push({
-    kind: "ganancia", gold: pendingEarned, signed: pendingEarned,
-    eth: null, txHash: "", at: Date.now(), blockNumber: 0,
-    logIndex: 0, labelKey: "bankTxPendingEarned",
-  });
-  const pendingSpend =
-    (game.goldPendingBurnItem ?? 0) +
-    (game.goldPendingBurnUpgrade ?? 0);
-  if (pendingSpend > 0.001) pendingRows.push({
-    kind: "gasto_otro", gold: pendingSpend, signed: -pendingSpend,
-    eth: null, txHash: "", at: Date.now(), blockNumber: 0,
-    logIndex: 0, labelKey: "bankTxPendingSpend",
-  });
+  const coverage = journal.map((e) => ({
+    entry: e,
+    left: Math.abs(e.amount),
+    row: journalRows.find((r) => r.journalId === e.id),
+  }));
+  const EARNED_CONCEPTS = new Set([
+    "earned", "earnedBefore", "treasury", "loot", "recovered",
+    "objective", "mission", "socialGold",
+  ]);
+  const compatible = (
+    concept: string,
+    amount: number,
+    externalKind: string,
+  ): boolean => {
+    if (externalKind === "earned" || externalKind === "ganancia")
+      return amount > 0 && EARNED_CONCEPTS.has(concept);
+    if (externalKind === "start")
+      return amount > 0 && concept === "start";
+    if (externalKind === "fundicion")
+      return amount > 0 && concept === "smeltery";
+    if (amount >= 0) return false;
+    if (externalKind === "upkeep" || externalKind === "consumo")
+      return concept === "upkeep" || concept === "steal" ||
+        concept === "spendBefore";
+    if (externalKind === "steal")
+      return concept === "steal" || concept === "spendBefore";
+    if (externalKind === "spend_upgrade" || externalKind === "gasto_mejora")
+      return concept === "build" || concept === "upgrade" ||
+        concept === "spendBefore" || concept === "upkeep";
+    if (externalKind === "spend_item" || externalKind === "gasto_item" ||
+        externalKind === "gasto_premium" || externalKind === "gasto_otro" ||
+        externalKind === "spend_other")
+      return !["build", "upgrade", "upkeep"].includes(concept);
+    return false;
+  };
+  const coverExternal = (
+    externalKind: string,
+    amount: number,
+    at: number,
+    txHash: string,
+  ): number => {
+    let need = Math.abs(amount);
+    if (!(need > 0)) return 0;
+    for (const c of coverage) {
+      if (need <= 0.001) break;
+      if (c.left <= 0.001) continue;
+      if (!compatible(c.entry.concept, c.entry.amount, externalKind))
+        continue;
+      // La entrada del diario nace al gastar/ganar; la
+      // liquidación (cadena o servidor) puede llegar días
+      // después, y la quema en cadena minutos antes.
+      if (c.entry.at > at + 2 * 86_400_000) continue;
+      if (c.entry.at < at - 14 * 86_400_000) continue;
+      const take = Math.min(need, c.left);
+      c.left = Math.round((c.left - take) * 10000) / 10000;
+      need = Math.round((need - take) * 10000) / 10000;
+      if (txHash && c.row && !c.row.txHash &&
+          Math.abs(Math.abs(c.entry.amount) - Math.abs(amount)) <= 0.011)
+        c.row.txHash = txHash;
+    }
+    return Math.max(0, need);
+  };
+  // Movimientos fuera de cadena (v0.313) no cubiertos por el
+  // diario: oro inicial y liquidaciones anteriores a v0.350.
+  const movementRows: HistoryRow[] = [];
+  for (const m of [...movements].sort((a, b) => b.at - a.at)) {
+    const left = coverExternal(m.kind, m.amount, m.at, "");
+    if (left <= 0.001) continue;
+    const signed = m.amount < 0 ? -left : left;
+    movementRows.push({
+      kind: m.kind === "earned" || m.kind === "start"
+        ? "ganancia" as const
+        : m.kind === "upkeep" || m.kind === "steal"
+          ? "consumo" as const
+          : m.kind === "spend_item"
+            ? "gasto_item" as const
+            : m.kind === "spend_upgrade"
+              ? "gasto_mejora" as const
+              : "gasto_otro" as const,
+      gold: left,
+      signed,
+      eth: null,
+      txHash: "",
+      at: m.at,
+      blockNumber: 0,
+      logIndex: 0,
+      labelKey: m.kind === "start"
+        ? "bankTxStart"
+        : m.kind === "earned"
+          ? "bankTxGanancia"
+          : m.kind === "upkeep"
+            ? "bankTxUpkeep"
+            : m.kind === "steal"
+              ? "bankTxSteal"
+              : undefined,
+    });
+  }
+  const chainRows: HistoryRow[] = [];
+  for (const tx of [...(chainTxs ?? [])].sort((a, b) => b.at - a.at)) {
+    const signedAmount = tx.kind === "compra" || tx.kind === "migracion" ||
+        tx.kind === "fundicion" || tx.kind === "ganancia"
+      ? tx.gold : -tx.gold;
+    const left = coverExternal(tx.kind, signedAmount, tx.at, tx.txHash);
+    if (left <= 0.001) continue;
+    chainRows.push({
+      ...tx,
+      gold: left,
+      signed: signedAmount < 0 ? -left : left,
+    });
+  }
   const all: HistoryRow[] = [
-    ...pendingRows, ...(chainTxs ?? []), ...legacy, ...movementRows,
+    ...journalRows, ...chainRows, ...legacy, ...movementRows,
   ].sort(
     (a, b) => b.at - a.at || b.blockNumber - a.blockNumber,
   );
@@ -8796,14 +8942,14 @@ function BankHistory({
           <ul className="mt-1.5 space-y-1.5">
             {rows.map((tx) => (
               <li
-                key={`${tx.txHash}-${tx.kind}-${tx.logIndex}-${tx.at}-${tx.labelKey ?? ""}`}
+                key={`${tx.journalId ?? ""}-${tx.txHash}-${tx.kind}-${tx.logIndex}-${tx.at}-${tx.labelKey ?? tx.label ?? ""}`}
                 className="border-2 border-black bg-[#100c26] px-2.5 py-1.5 text-lg leading-5 text-[#e6defc]"
               >
                 <div className="flex items-center gap-2">
                   <span className="font-pixel shrink-0 text-[8px] leading-4" style={{ color: kindColor(tx.kind) }}>
-                    {pxText((tx.labelKey
+                    {pxText((tx.label ?? (tx.labelKey
                       ? t(lang, tx.labelKey as Parameters<typeof t>[1])
-                      : kindLabel(tx.kind)).toUpperCase())}
+                      : kindLabel(tx.kind))).toUpperCase())}
                   </span>
                   {tx.at > 0 && (
                     <span className="shrink-0 text-[#cdbcf5]">
@@ -10067,6 +10213,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "10:34",
+    title: { es: "v0.350 — Historial", en: "v0.350 — History" },
+    body: {
+      es: "Cada gasto de oro queda registrado.",
+      en: "Every gold spend is recorded.",
+    },
+  },
   {
     date: "2026-12-23", time: "09:39",
     title: { es: "v0.349 — Salas nuevas", en: "v0.349 — New rooms" },
