@@ -3105,7 +3105,7 @@ export const Shelter = memo(function Shelter({
               key={orc.id}
               type="button"
               onClick={() => onOrcTap(orc)}
-              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") }) + (orc.down ? `, ${t(lang, "downBadge")}` : orc.medical ? `, ${t(lang, "patientBadge")}` : orcOnBreak(orc) ? `, ${t(lang, "onBreakBadge")}` : "")}
+              aria-label={t(lang, "orcAria", { name: orc.name, level: orc.level, room: game.cells[cell] ? roomName(lang, game.cells[cell]!.type) : t(lang, "aRoomLower") }) + (orc.down ? `, ${t(lang, "downBadge")}` : orc.medical ? `, ${t(lang, game.cells[cell]?.type === "hospital" ? "hospitalPatientBadge" : "patientBadge")}` : orcOnBreak(orc) ? `, ${t(lang, "onBreakBadge")}` : "")}
               className="absolute z-20"
               style={{
                 left: `${((col + post.x - 0.1025 * post.scale) / cols) * 100}%`,

@@ -1051,7 +1051,20 @@
 // estas direcciones; el Banco de v0.396 queda legacy. Es
 // normal: +0,001 => 0.442, anuncio 24 h exacto
 // «v0.442 — Paquetes» / «Cinco paquetes activos.»
-export const GAME_VERSION = "0.442";
+// v0.443 (capturas del usuario, 2026-12-23): etiquetas
+// corregidas — la confirmación de compra ya no repite «Oro
+// en el juego después» para el saldo USDC (ahora «USDC en tu
+// wallet después», y la línea de aprobación dice
+// «Aprobación»); el distintivo de paciente en el hospital
+// dice HOSPITAL, no ENFERMERIA; el hospital ya no pasa de
+// 3 pacientes (los heridos de camino y los rescates
+// asignados cuentan para el tope, y el personal herido de
+// un hospital lleno va a la enfermería); el Banco muestra
+// «Precio actual» releído de cadena al comprar/cambiar de
+// pestaña y cada 20 s (antes quedaba el 0,005 de al abrir).
+// Es normal: +0,001 => 0.443, anuncio 24 h exacto
+// «v0.443 — Banco» / «Etiquetas corregidas.»
+export const GAME_VERSION = "0.443";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

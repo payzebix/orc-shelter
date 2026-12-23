@@ -6439,7 +6439,7 @@ function OrcRow({
             )}
             {orc.medical && (
               <span className="font-pixel ml-1.5 bg-[#1e8a7d] px-1 py-px text-[7px] text-white">
-                {t(lang, "patientBadge")}
+                {t(lang, room?.type === "hospital" ? "hospitalPatientBadge" : "patientBadge")}
               </span>
             )}
             {!orc.down && !orc.medical && orc.room !== null && !orcArrived(orc) && (
@@ -7417,7 +7417,7 @@ function RoomSheet({
                 </span>
               ) : orc.medical ? (
                 <span className="font-pixel shrink-0 bg-[#1e8a7d] px-2 py-2 text-[7px] leading-3 text-white">
-                  {t(lang, "patientBadge")}
+                  {t(lang, room.type === "hospital" ? "hospitalPatientBadge" : "patientBadge")}
                 </span>
               ) : !orcArrived(orc) ? (
                 <span className="font-pixel shrink-0 bg-[#8a6d1e] px-2 py-2 text-[7px] leading-3 text-white">
@@ -7567,7 +7567,7 @@ function RoomSheet({
                                   )}
                                   {orc.medical && (
                                     <span className="font-pixel ml-1.5 bg-[#1e8a7d] px-1 py-px text-[7px] text-white">
-                                      {t(lang, "patientBadge")}
+                                      {t(lang, currentRoom?.type === "hospital" ? "hospitalPatientBadge" : "patientBadge")}
                                     </span>
                                   )}
                                   {orcLocked(orc, Date.now()) && (
@@ -9714,9 +9714,13 @@ function BankHistory({
  *  activo se muestra como próximo, sin cobrar nada; activo,
  *  lee spot/pools de cadena y permite añadir GGOLD (con su
  *  logo) a la wallet. */
-function GgoldTokenCard({ lang, walletAddress }: {
+function GgoldTokenCard({ lang, walletAddress, refreshKey = "" }: {
   lang: Lang;
   walletAddress: string;
+  /** Cambia tras comprar/vender o cambiar de pestaña: el
+   *  precio actual se relee de cadena (v0.443: antes quedaba
+   *  el de al abrir el Banco, «0,005 fijo»). */
+  refreshKey?: string;
 }) {
   const cfg = GOLD_PURCHASE_CONFIG;
   const active = bankV5Active();
@@ -9725,11 +9729,15 @@ function GgoldTokenCard({ lang, walletAddress }: {
   useEffect(() => {
     if (!active) return;
     let alive = true;
-    fetchEconomyChainState(walletAddress)
-      .then((state) => { if (alive) setChain(state); })
-      .catch(() => { /* sin cifras inventadas */ });
-    return () => { alive = false; };
-  }, [active, walletAddress]);
+    const load = () => {
+      fetchEconomyChainState(walletAddress)
+        .then((state) => { if (alive) setChain(state); })
+        .catch(() => { /* sin cifras inventadas */ });
+    };
+    load();
+    const timer = window.setInterval(load, 20_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [active, walletAddress, refreshKey]);
   const onAdd = async () => {
     const ok = await addTokenToWallet({
       address: cfg.ggoldTokenAddress,
@@ -10132,13 +10140,13 @@ function GoldShopSheet({
           ? [
               ...(usdcAfter !== null && usdcAfter >= 0n
                 ? [{
-                    label: t(lang, "txBalanceAfter"),
+                    label: t(lang, "txUsdcAfter"),
                     value: `${fmtUsdcAmount(
                       Number(usdcAfter) / 1e6, lang)} USDC`,
                   }]
                 : []),
               {
-                label: t(lang, "txWhatSign"),
+                label: t(lang, "txApproveLabel"),
                 value: t(lang, "buyGoldUsdcApproveLine"),
               },
             ]
@@ -10217,7 +10225,7 @@ function GoldShopSheet({
           </>
         )}
       </div>
-      <GgoldTokenCard lang={lang} walletAddress={walletAddress} />
+      <GgoldTokenCard lang={lang} walletAddress={walletAddress} refreshKey={`${bankTab}-${purchases?.length ?? 0}-${movements.length}-${creditedGold}`} />
       {walletAddress ? (
         <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
@@ -11088,6 +11096,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "16:46",
+    title: { es: "v0.443 — Banco", en: "v0.443 — Bank" },
+    body: {
+      es: "Etiquetas corregidas.",
+      en: "Labels fixed.",
+    },
+  },
   {
     date: "2026-12-23", time: "16:36",
     title: { es: "v0.442 — Paquetes", en: "v0.442 — Packages" },

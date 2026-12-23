@@ -170,7 +170,11 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # 75681565), spot 5000, pool 10.000 USDC y despausado;
 # cliente (gold-config.ts) y servidor (api/gold.js)
 # apuntan a estas direcciones. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.442', f'version.json no es 0.442: {version_json}'
+# v0.443 (normal +0,001): etiquetas corregidas (saldo USDC
+# tras comprar, distintivo HOSPITAL, precio actual releido
+# de cadena) y tope de 3 pacientes por hospital (de camino
+# y rescates asignados cuentan). Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.443', f'version.json no es 0.443: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

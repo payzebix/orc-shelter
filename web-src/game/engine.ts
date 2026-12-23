@@ -3421,12 +3421,19 @@ export function hospitalHealBase(level: number): number {
 }
 /** Máximo de caídos/pacientes por hospital (v0.384). */
 export const HOSPITAL_MAX_PATIENTS = 3;
-/** Pacientes de un hospital: en camilla, caídos en él y
- *  caídos que vienen en camilla de camino. */
+/** Pacientes de un hospital (v0.443): en camilla, caídos en
+ *  él, heridos DE CAMINO a él y caídos con rescate ya
+ *  asignado. Antes los de camino y los rescates asignados no
+ *  contaban: varios heridos salían a la vez hacia un hospital
+ *  con sitio para 3 y acababan 5/3 pacientes. */
 export function hospitalPatientCount(s: GameState, cell: number): number {
   return s.orcs.filter((o) =>
-    (o.room === cell && (o.medical === "recovering" || o.down)) ||
-    (o.rescuedById != null && o.room === cell)).length;
+    (o.room === cell &&
+      (o.medical === "recovering" || o.medical === "toInfirmary" ||
+        o.down)) ||
+    (o.rescuedById != null && o.room === cell) ||
+    s.orcs.some((r) => r.rescueTargetId === o.id &&
+      r.rescueHospitalCell === cell)).length;
 }
 /** Vida/min que recupera un paciente en este hospital:
  *  base por nivel + personal presente. Sin comida, agua o
@@ -4624,6 +4631,29 @@ export function sendToInfirmary(
   if (orc.down || orc.medical) return false;
   // Ya está en enfermería u hospital (personal herido): paciente.
   const current = fromCell !== null ? s.cells[fromCell] : null;
+  // Personal herido en un hospital LLENO (v0.443): no se suma
+  // como paciente por encima del tope; va a la enfermería si
+  // hay una con sitio, y si no, sigue en su puesto (caerá y
+  // entrará por rescate cuando haya camilla libre).
+  if (current?.type === "hospital" && !current.ruined &&
+      fromCell !== null &&
+      hospitalPatientCount(s, fromCell) - (orc.down ? 1 : 0) >=
+        HOSPITAL_MAX_PATIENTS) {
+    const inf = findInfirmary(s, fromCell, now);
+    if (inf === null) return false;
+    orc.returnRoom = fromCell;
+    orc.room = inf;
+    orc.medical = "toInfirmary";
+    orc.arrivesAt = now + Math.round(travelMs(fromCell, inf) / FLEE_SPEED_MULT);
+    orc.dotDps = 0;
+    orc.dotUntil = 0;
+    orc.stunUntil = 0;
+    orc.train = 0;
+    orc.onBreak = false;
+    orc.breakUntil = null;
+    logEvent(s, `${orc.name}, muy herido, corre a la enfermería a curarse: el hospital está lleno.`);
+    return true;
+  }
   if ((current?.type === "enfermeria" || current?.type === "hospital") &&
       !current.ruined) {
     orc.returnRoom = fromCell;
