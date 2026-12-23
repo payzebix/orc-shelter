@@ -58,7 +58,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # firmar (pausar legacy, minter V5, BankV2).
 # v0.336 (bajos run-6 + /migration + BankV3 sin desplegar):
 # RE-PEGAR supabase-referrals.sql entero tras desplegar.
-assert json.loads(version_json).get('version') == '0.336', f'version.json no es 0.336: {version_json}'
+# v0.337 (niveles): cada nivel de refugio cuesta x5 XP
+# (2=60, 10=100, 15=125, 28=190), nadie baja de nivel
+# (credito de migracion). Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.337', f'version.json no es 0.337: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

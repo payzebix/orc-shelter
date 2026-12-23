@@ -1467,6 +1467,14 @@ export interface GameState {
    *  ensureState lo fija con la fórmula vieja para conservar el
    *  nivel que ya tenía el jugador. */
   levelFloor?: number;
+  /** Crédito de puntos de la migración a la curva v0.337 (×5 XP
+   *  por nivel): compensa lo ya subido con la curva anterior para
+   *  que nadie baje de nivel ni pierda su progreso dentro del
+   *  nivel (escalado ×5). 0 en partidas creadas desde v0.337. */
+  levelPointsCredit?: number;
+  /** La partida ya migró a la curva de nivel v0.337. Ausente en
+   *  partidas anteriores: la migración corre una sola vez. */
+  levelCurve337?: boolean;
   /** Id de la caja de bienvenida de referidos ya aplicada a esta
    *  partida (idempotencia: nunca se suma dos veces). */
   referralWelcomeId?: string;
@@ -1894,6 +1902,8 @@ export function newGame(now: number): GameState {
     startedAt: now,
     goldGeneratedTotal: 0,
     levelFloor: 1,
+    levelPointsCredit: 0,
+    levelCurve337: true,
     log: ["La tribu excava su refugio. ¡A trabajar!"],
   };
 }
@@ -2431,33 +2441,80 @@ function legacyPlayerLevel(s: GameState): number {
   return 1 + Math.floor(Math.max(0, playerPoints(s) - 12) / 10);
 }
 
-/** Curva de nivel (v0.183, C5 auditoría 2026-12-21): llegar
- *  al nivel L cuesta 12 + (L−2) puntos sobre el anterior
- *  (L2: +12, L5: +15, L10: +20, L15: +25, L20: +30).
- *  Acumulados: L5 = 66, L10 = 156, L15 = 271, L20 = 411,
- *  L26 = 612. La curva anterior pedía L15 = 390, pero el
- *  máximo finito sin incidentes es 317 (21 salas nv5 = 147,
- *  58 reclutas = 116, 18 objetivos = 54): un jugador nuevo con
- *  el refugio completo se quedaba en ~L13 y la Fundición
- *  (nivel 15) era inalcanzable. Ahora el refugio completo
- *  supera L15 sin farmear incidentes. levelFloor conserva el
- *  nivel ya alcanzado (el 26 del dueño no baja).
- *  Prueba con motor real (v0.206, tests/engine-0.206.test.ts:
- *  bot jugando con tick de 1 s, 4 semillas): nivel 15 en
- *  20,4 / 18,2 / 19,9 / 12,0 h activas (media 17,6 h). La
- *  antigua estimación por fórmula de 8,6 h quedó retirada: no
- *  reproducía combate, hambre, energía ni defensa reales. */
+/** Curva de nivel v0.337 (2026-12-23, orden del usuario «no se
+ *  sube de nivel tan rápido»): cada tramo cuesta ×5 que en la
+ *  curva v0.183. Llegar al nivel L cuesta 5 × (12 + (L−2)) =
+ *  50 + 5L puntos sobre el anterior (L2: +60, L10: +100,
+ *  L15: +125, L28: +190). Acumulados desde la base de 12:
+ *  L2 = 72, L10 = 732, L15 = 1307, L28 = 3387.
+ *  Nadie baja de nivel: las partidas anteriores migran una vez
+ *  con un crédito de puntos (levelPointsCredit) que las deja
+ *  en su nivel ya alcanzado y con su progreso dentro del nivel
+ *  escalado ×5, así el siguiente nivel cuesta ×5 lo que
+ *  faltaba y no hay que repagar los niveles ya subidos. */
 export const LEVEL_POINTS_BASE = 12;
+export const LEVEL_XP_MULT = 5;
+
+/** Puntos (XP) del tramo para llegar al nivel `level` (≥2). */
+export function levelStepRequired(level: number): number {
+  if (level <= 1) return 0;
+  return LEVEL_XP_MULT * (12 + (level - 2));
+}
+
 export function levelPointsRequired(level: number): number {
+  if (level <= 1) return LEVEL_POINTS_BASE;
+  let total = LEVEL_POINTS_BASE;
+  for (let l = 2; l <= level; l++) total += levelStepRequired(l);
+  return total;
+}
+
+/** Curva anterior a v0.337, solo para migrar partidas guardadas. */
+function levelPointsRequiredPre337(level: number): number {
   if (level <= 1) return LEVEL_POINTS_BASE;
   let total = LEVEL_POINTS_BASE;
   for (let l = 2; l <= level; l++) total += 12 + (l - 2);
   return total;
 }
 
+/** Puntos efectivos de nivel: los ganados jugando más el
+ *  crédito de migración v0.337 (0 en partidas nuevas). */
+export function effectivePlayerPoints(s: GameState): number {
+  const credit = typeof s.levelPointsCredit === "number" &&
+    Number.isFinite(s.levelPointsCredit)
+    ? Math.max(0, s.levelPointsCredit) : 0;
+  return playerPoints(s) + credit;
+}
+
+/** Migración única a la curva v0.337: conserva el nivel ya
+ *  alcanzado (levelFloor o el que daban los puntos con la curva
+ *  anterior) y el progreso dentro de ese nivel escalado ×5. */
+function migrateLevelCurve337(s: GameState): void {
+  if (s.levelCurve337) {
+    if (typeof s.levelPointsCredit !== "number" ||
+        !Number.isFinite(s.levelPointsCredit) ||
+        s.levelPointsCredit < 0)
+      s.levelPointsCredit = 0;
+    return;
+  }
+  const points = playerPoints(s);
+  let level = 1;
+  while (points >= levelPointsRequiredPre337(level + 1)) level++;
+  if (s.levelFloor === undefined)
+    level = Math.max(level, legacyPlayerLevel(s));
+  level = Math.max(level, Math.floor(s.levelFloor ?? 1), 1);
+  const oldStep = 12 + (level + 1 - 2);
+  const progressOld = Math.max(0, Math.min(oldStep,
+    points - levelPointsRequiredPre337(level)));
+  const target = levelPointsRequired(level) +
+    LEVEL_XP_MULT * progressOld;
+  s.levelPointsCredit = Math.max(0, target - points);
+  s.levelFloor = level;
+  s.levelCurve337 = true;
+}
+
 /** Nivel que dan los puntos actuales, sin suelo. */
 function pointsLevel(s: GameState): number {
-  const points = playerPoints(s);
+  const points = effectivePlayerPoints(s);
   let level = 1;
   while (points >= levelPointsRequired(level + 1)) level++;
   return level;
@@ -2467,6 +2524,7 @@ function pointsLevel(s: GameState): number {
  *  puntos ya no baja el nivel del jugador (auditoría 2026-12-21;
  *  antes levelFloor solo se fijaba al migrar la curva). */
 export function refreshLevelFloor(s: GameState): number {
+  migrateLevelCurve337(s);
   const level = Math.max(pointsLevel(s), s.levelFloor ?? 1);
   s.levelFloor = level;
   return level;
@@ -2489,7 +2547,7 @@ export function playerLevelProgress(s: GameState): {
   needed: number; missing: number; pct: number;
 } {
   const level = playerLevel(s);
-  const points = playerPoints(s);
+  const points = effectivePlayerPoints(s);
   const floor = levelPointsRequired(level);
   const next = levelPointsRequired(level + 1);
   const needed = Math.max(1, next - floor);

@@ -9840,6 +9840,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "09:10",
+    title: { es: "v0.337 — Niveles", en: "v0.337 — Levels" },
+    body: {
+      es: "Subir de nivel cuesta más XP.",
+      en: "Leveling up costs more XP.",
+    },
+  },
+  {
     date: "2026-12-23", time: "08:30",
     title: { es: "v0.336 — Auditoría completa", en: "v0.336 — Full audit" },
     body: {

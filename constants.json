@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.336",
+  "version": "0.337",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -4065,5 +4065,13 @@
     "migracion": "pagina /migration: oro que puede migrar, tiempo restante con cuenta atras, ya migrado, total registrado y progreso, lecturas on-chain del Banco",
     "onchain_pendiente_firma": "desplegar BankV3 y cerrar legacy exige firma del dueno: preparado en contracts/RUN6-ONCHAIN-PLAN.md SIN firmar ni desplegar",
     "sql": "supabase-referrals.sql cambia: RE-PEGAR EL ARCHIVO ENTERO en Supabase tras desplegar (obligatorio)"
+  },
+  "actualizacion_0_337": {
+    "version": "0.337",
+    "anuncio_24h": {
+      "titulo": "v0.337 — Niveles",
+      "cuerpo": "Subir de nivel cuesta más XP."
+    },
+    "niveles": "cada nivel de refugio cuesta x5 XP que antes (nivel 2 = 60, 10 = 100, 15 = 125, 28 = 190; tramo al nivel L = 50 + 5L sobre la base de 12). Nadie baja del nivel ya alcanzado: las partidas anteriores migran una vez con credito de puntos que conserva su nivel y su progreso dentro del nivel escalado x5, asi el siguiente nivel cuesta x5 lo que faltaba sin repagar los ya subidos. Partidas nuevas sin credito"
   }
 }

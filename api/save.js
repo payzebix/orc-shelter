@@ -390,6 +390,13 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   if (parsed.levelFloor !== undefined &&
       !finiteIn(parsed.levelFloor, 1, 100))
     return { ok: false, error: "implausible_save: nivel" };
+  // v0.337: credito de migracion de la curva de nivel x5.
+  if (parsed.levelPointsCredit !== undefined &&
+      !finiteIn(parsed.levelPointsCredit, 0, 200_000))
+    return { ok: false, error: "implausible_save: credito de nivel" };
+  if (parsed.levelCurve337 !== undefined &&
+      typeof parsed.levelCurve337 !== "boolean")
+    return { ok: false, error: "implausible_save: curva de nivel" };
   for (const cell of parsed.cells) {
     if (!cell) continue;
     if (typeof cell !== "object" ||
