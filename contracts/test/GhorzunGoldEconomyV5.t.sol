@@ -64,8 +64,13 @@ contract GhorzunGoldEconomyV5Test {
         returns (uint256 cost)
     {
         (, cost,,,,) = economy.quotePackage(packageId);
+        if (referrer != address(0)
+            && economy.registeredReferrer(buyer) == address(0)) {
+            vm.prank(OPERATOR);
+            economy.registerReferral(buyer, referrer);
+        }
         vm.prank(buyer);
-        economy.buyPackage{value: cost}(packageId, cost, referrer);
+        economy.buyPackage{value: cost}(packageId, cost, referrer, 0);
     }
 
 
@@ -160,22 +165,21 @@ contract GhorzunGoldEconomyV5Test {
         _eq(economy.pricingReserveGold(), reserveGoldBefore, "quema no baja reserva oro");
         _eq(economy.pricingReserveEth(), reserveEthBefore, "quema no baja reserva eth");
         _eq(gold.balanceOf(BUYER), 227 ether, "saldo tras quemar");
-        // Vender 100: quema, paga ETH real con comisión 1%.
-        uint256 expected = economy.quoteSell(100 ether);
+        // Vender 60 (cap jugador v0.336): quema y paga ETH.
+        uint256 expected = economy.quoteSell(60 ether);
         uint256 ethBefore = BUYER.balance;
         vm.prank(BUYER);
-        economy.sellGold(100 ether, expected);
+        economy.sellGold(60 ether, expected);
         _eq(BUYER.balance - ethBefore, expected, "venta paga ETH real");
-        _eq(gold.balanceOf(BUYER), 127 ether, "venta quema GGOLD");
+        _eq(gold.balanceOf(BUYER), 167 ether, "venta quema GGOLD");
         _eq(
             economy.pricingReserveGold(),
-            reserveGoldBefore + 100 ether,
+            reserveGoldBefore + 60 ether,
             "venta devuelve oro a la reserva de precio"
         );
-        // Tope diario de venta: 240/día/jugador.
         vm.prank(BUYER);
         vm.expectRevert(bytes("daily sell cap"));
-        economy.sellGold(141 ether, 0);
+        economy.sellGold(1 ether, 0);
         // Sin liquidez real suficiente revierte (no inventa ETH).
         GhorzunGoldV5 gold2 = new GhorzunGoldV5();
         GhorzunGoldEconomyV5 eco2 = new GhorzunGoldEconomyV5(
@@ -191,7 +195,7 @@ contract GhorzunGoldEconomyV5Test {
         // v0.326: sin liquidez real la cotización pro-rata
         // es cero; no se inventa ETH de la curva.
         vm.expectRevert(bytes("zero out"));
-        eco2.sellGold(240 ether, 0);
+        eco2.sellGold(60 ether, 0);
     }
 
     // C4: cap de supply y minter fijo con timelock.
@@ -319,7 +323,7 @@ contract GhorzunGoldEconomyV5Test {
         (, uint256 cost,,,,) = economy.quotePackage(0);
         vm.prank(BUYER);
         vm.expectRevert(bytes("paused"));
-        economy.buyPackage{value: cost}(0, cost, address(0));
+        economy.buyPackage{value: cost}(0, cost, address(0), 0);
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("paused"));
         economy.mintSmeltery(BUYER, 1 ether, 3 ether);

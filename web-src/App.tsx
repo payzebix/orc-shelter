@@ -436,6 +436,7 @@ import {
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
+import { MigrationPage } from "./game/MigrationPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
   currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
@@ -475,7 +476,7 @@ import { migrateWalletGoldOnChain } from "./game/gold";
 import {
   buyTradeListing, cancelTradeListing, claimClanMission, confirmSocialDeliveries,
   reserveTradeListing,
-  createClan, fetchSocialState, joinClan, leaveClan, listTradeItem,
+  createClan, fetchSocialState, joinClan, kickClanMember, leaveClan, listTradeItem,
   reportClanKills, type SocialState,
 } from "./game/social";
 
@@ -847,6 +848,9 @@ function UpdateBanner({
 }
 
 export function App() {
+  if (typeof window !== "undefined" &&
+      /\/migration\/?$/.test(window.location.pathname))
+    return <MigrationPage />;
 
   const [game, setGame] = useState<GameState | null>(null);
   // v0.312 (rendimiento): el tick muta la partida en sitio (sin
@@ -4001,7 +4005,8 @@ export function App() {
                 // Pago ya quemado sin entregar (v0.256): se
                 // completa la aceleración, no se cobra otra vez.
                 const pendingPaid = loadPendingBurnDeliveries().some(
-                  (p) => p.descriptor.type === "accelerateDig" &&
+                  (p) => p.wallet === currentWalletAddress() &&
+                    p.descriptor.type === "accelerateDig" &&
                     p.descriptor.cell === sheet.cell,
                 );
                 if (pendingPaid) {
@@ -5154,6 +5159,14 @@ function SocialSheet({
                         {m.name || m.wallet}{m.me ? (es ? " (tú)" : " (you)") : ""}
                       </span>
                       <span className="shrink-0">{m.weekKills} {es ? "esta semana" : "this week"}</span>
+                      {state.clan?.isFounder && !m.me && m.memberWallet && (
+                        <button type="button" disabled={busy}
+                          aria-label={es ? `Expulsar a ${m.name || m.wallet}` : `Kick ${m.name || m.wallet}`}
+                          onClick={() => void run(() => kickClanMember(m.memberWallet ?? ""))}
+                          className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1 text-[8px] text-white">
+                          {es ? "EXPULSAR" : "KICK"}
+                        </button>
+                      )}
                     </li>
                   ))}
               </ul>
@@ -5321,7 +5334,8 @@ function BuildSheet({
     const eta = digEtaMin(game, job);
     const gold = digAccelerateGoldCost(job);
     const alreadyPaid = loadPendingBurnDeliveries().some(
-      (p) => p.descriptor.type === "accelerateDig" &&
+      (p) => p.wallet === currentWalletAddress() &&
+        p.descriptor.type === "accelerateDig" &&
         p.descriptor.cell === cell,
     );
     return (
@@ -8189,10 +8203,13 @@ function BankActionsPanel({
   // oro pendiente de reclamar; en Retirar, la cantidad, lo
   // que recibes y la quema pendiente antigua si existe.
   if (mode === "deposit") {
-    if (migrationClaimable <= 0.000001 &&
-        walletGgoldMigratable <= 0.000001 && !burnMsg) return null;
+    // /migration siempre visible en Depositar (v0.336).
     return (
       <div className="mt-3">
+        <a href="/migration"
+          className="px-btn font-pixel mt-3 block bg-[#2b7fd4] px-3 py-2.5 text-center text-[9px] text-white">
+          {pxText(lang === "en" ? "MIGRATION STATUS" : "ESTADO DE MIGRACIÓN")}
+        </a>
         {(migrationClaimable > 0.000001 ||
           walletGgoldMigratable > 0.000001) && (
           <div className="flex flex-wrap gap-2">
@@ -9822,6 +9839,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "08:30",
+    title: { es: "v0.336 — Auditoría completa", en: "v0.336 — Full audit" },
+    body: {
+      es: "También los bajos corregidos.",
+      en: "Low findings fixed too.",
+    },
+  },
   {
     date: "2026-12-23", time: "08:16",
     title: { es: "v0.326 — Auditoría corregida", en: "v0.326 — Audit fixed" },

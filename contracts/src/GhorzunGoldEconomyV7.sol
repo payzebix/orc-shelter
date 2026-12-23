@@ -48,7 +48,7 @@ contract GhorzunGoldEconomyV7 {
     uint256 public constant MIGRATION_CAP_TOTAL = 1_000_000 ether;
     /// Retiro: comisión del 30% a tesorería; jugador 70%.
     uint256 public constant WITHDRAW_FEE_BPS = 3_000;
-    uint256 public constant SELL_MAX_DAILY_PER_PLAYER = 240 ether;
+    uint256 public constant SELL_MAX_DAILY_PER_PLAYER = 60 ether;
     /// Retiro: tope global diario entre todas las wallets.
     /// v0.220: igual que el tope por wallet; las alts ya no
     /// multiplican la salida agregada diaria.
@@ -110,6 +110,10 @@ contract GhorzunGoldEconomyV7 {
 
     Package[] public packages;
     mapping(address => mapping(uint256 => uint256)) public smelteryMintedOn;
+    /// v0.336: referido solo registrado por operator.
+    mapping(address => address) public registeredReferrer;
+    mapping(address => uint256) public pendingEth;
+    uint256 public totalPendingEth;
     mapping(uint256 => uint256) public smelteryMintedGlobalOn;
     mapping(address => mapping(uint256 => uint256)) public earnedMintedOn;
     mapping(uint256 => uint256) public earnedMintedGlobalOn;
@@ -417,7 +421,27 @@ contract GhorzunGoldEconomyV7 {
     /// uno mismo ni un rol del sistema), 5% del coste sale de
     /// tesorería. `maxCostWei` es el tope visto en la vista
     /// previa; el exceso se devuelve.
-    function buyPackage(uint8 packageId, uint256 maxCostWei, address referrer)
+    function registerReferral(address buyer, address referrer) external {
+        require(msg.sender == operator, "not operator");
+        require(buyer != address(0) && referrer != address(0), "zero");
+        require(buyer != referrer, "self referral");
+        require(referrer != owner && referrer != operator
+            && referrer != treasuryWallet && referrer != founderWallet,
+            "role referrer");
+        require(registeredReferrer[buyer] == address(0), "already registered");
+        registeredReferrer[buyer] = referrer;
+    }
+
+    function claimPendingEth() external nonReentrant {
+        uint256 amount = pendingEth[msg.sender];
+        require(amount > 0, "nothing pending");
+        pendingEth[msg.sender] = 0;
+        totalPendingEth -= amount;
+        (bool ok,) = payable(msg.sender).call{value: amount}("");
+        require(ok, "send failed");
+    }
+
+    function buyPackage(uint8 packageId, uint256 maxCostWei, address referrer, uint256 minGoldOut)
         external
         payable
         nonReentrant
@@ -429,11 +453,14 @@ contract GhorzunGoldEconomyV7 {
         require(costWei <= maxCostWei, "price moved");
         require(msg.value >= costWei, "underpaid");
         uint256 goldAmount = packages[packageId].gold;
+        require(goldAmount >= minGoldOut, "gold out below min");
 
         uint256 referralWei = 0;
         address validReferrer = address(0);
         if (
-            referrer != address(0) && referrer != msg.sender
+            registeredReferrer[msg.sender] != address(0)
+                && referrer == registeredReferrer[msg.sender]
+                && referrer != msg.sender
                 && referrer != owner && referrer != operator
                 && referrer != treasuryWallet && referrer != founderWallet
         ) {
@@ -982,7 +1009,10 @@ contract GhorzunGoldEconomyV7 {
 
     function _send(address to, uint256 amountWei) internal {
         (bool ok,) = payable(to).call{value: amountWei}("");
-        require(ok, "send failed");
+        if (!ok) {
+            pendingEth[to] += amountWei;
+            totalPendingEth += amountWei;
+        }
     }
 
     receive() external payable {}

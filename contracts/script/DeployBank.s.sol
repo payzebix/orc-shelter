@@ -68,12 +68,15 @@ contract DeployBank {
         // (502,718 ETH virtuales / 98.691 oro, spot 0,00509):
         // refrescarlas de la cadena en la vista previa.
         uint256 pricingReserveEth =
-            vm.envOr("PRICING_RESERVE_ETH_WEI", uint256(502.718 ether));
+            vm.envOr("PRICING_RESERVE_ETH_WEI", uint256(0));
         uint256 pricingReserveGold =
-            vm.envOr("PRICING_RESERVE_GOLD_WEI", uint256(98_691 ether));
+            vm.envOr("PRICING_RESERVE_GOLD_WEI", uint256(0));
         uint256 snapshotCapGold =
             vm.envOr("MIGRATION_SNAPSHOT_CAP_GOLD", uint256(10_000 ether));
         uint256 windowDays = vm.envOr("MIGRATION_WINDOW_DAYS", uint256(90));
+        require(pricingReserveEth > 0 && pricingReserveGold > 0,
+            "pricing reserves required from env (read live from V1)");
+        require(block.chainid == 84532, "only Base Sepolia 84532");
         vm.startBroadcast();
         bank = new GhorzunBank{value: seedWei}(
             walletGoldToken,

@@ -153,12 +153,16 @@ function publicState(db, userId, now) {
       createdAt: l.createdAt,
     }));
   const myClanId = db.members[userId]?.clanId || null;
+  // v0.336 (bajo 77): conteo en una pasada, no cuadrático.
+  const memberCounts = {};
+  for (const m of Object.values(db.members))
+    if (m && m.clanId)
+      memberCounts[m.clanId] = (memberCounts[m.clanId] || 0) + 1;
   const clans = Object.values(db.clans)
-    .filter((c) => Object.values(db.members)
-      .some((m) => m.clanId === c.id))
+    .filter((c) => memberCounts[c.id] > 0)
     .map((c) => ({
       id: c.id, name: c.name, tag: c.tag,
-      members: Object.values(db.members).filter((m) => m.clanId === c.id).length,
+      members: memberCounts[c.id] || 0,
       mine: c.id === myClanId,
     }))
     .sort((a, b) => b.members - a.members)
@@ -169,15 +173,27 @@ function publicState(db, userId, now) {
     const members = Object.entries(db.members)
       .filter(([, m]) => m.clanId === myClanId)
       .map(([id, m]) => ({
-        wallet: maskedId(id), name: m.name || "", me: id === userId,
+        wallet: maskedId(id),
+        memberWallet: c.founder === userId ? id : undefined,
+        name: m.name || "", me: id === userId,
         joinedAt: m.joinedAt, weekKills: m.weekKey === weekKey(now) ? (m.weekKills || 0) : 0,
       }))
       .sort((a, b) => b.weekKills - a.weekKills);
-    const missionKills = members.reduce((a, m) => a + m.weekKills, 0);
+    const missionKills = Math.max(
+      members.reduce((a, m) => a + m.weekKills, 0),
+      c.missionWeek === weekKey(now) ? (c.missionKillsSnapshot || 0) : 0);
     clan = {
       id: c.id, name: c.name, tag: c.tag, members,
+      isFounder: c.founder === userId,
+      // v0.336 (bajos 85/147): defensa solo de miembros
+      // activos de verdad (reporte/actividad ≤7 días y
+      // ≥24 h en el clan); Sybils envejecidas no cuentan.
       defensePct: Math.min(10, Math.max(0,
-        members.filter((m) => now - (m.joinedAt || now) >= 24 * 3600_000).length - 1)),
+        Object.entries(db.members)
+          .filter(([, m]) => m.clanId === myClanId &&
+            now - (m.joinedAt || now) >= 24 * 3600_000 &&
+            now - (m.lastActiveAt || 0) <= 7 * 24 * 3600_000)
+          .length - 1)),
       mission: {
         week: weekKey(now), kills: missionKills,
         target: CLAN_MISSION_TARGET, iron: CLAN_MISSION_IRON,
@@ -211,14 +227,25 @@ const actions = {
       typeof db.clanCooldowns === "object" ? db.clanCooldowns : {};
     if (now - (db.clanCooldowns[userId] || 0) < 3600_000)
       return { error: "clan_create_cooldown" };
+    const counts = {};
+    const lastActive = {};
+    for (const m of Object.values(db.members)) {
+      if (!m || !m.clanId) continue;
+      counts[m.clanId] = (counts[m.clanId] || 0) + 1;
+      lastActive[m.clanId] = Math.max(
+        lastActive[m.clanId] || 0, m.lastActiveAt || m.joinedAt || 0);
+    }
     for (const [id, clan] of Object.entries(db.clans)) {
-      const members = Object.values(db.members)
-        .filter((m) => m.clanId === id).length;
+      const members = counts[id] || 0;
       if (members === 0) delete db.clans[id];
-      else if (members === 1 &&
-          now - (clan.createdAt || 0) > 30 * 24 * 3600_000 &&
-          Object.keys(db.clans).length >= 5000) {
-        // Solo abandonado >30 días con el cap lleno.
+      else if (Object.keys(db.clans).length >= 5000 &&
+          ((members === 1 &&
+            now - (clan.createdAt || 0) > 30 * 24 * 3600_000) ||
+           now - (lastActive[id] || clan.createdAt || 0) >
+             90 * 24 * 3600_000)) {
+        // v0.336 (bajo 145): con el cap lleno, clanes
+        // inactivos >90 días se archivan aunque quede
+        // fundador; Sybils no bloquean para siempre.
         for (const [mid, m] of Object.entries(db.members))
           if (m.clanId === id) delete db.members[mid];
         delete db.clans[id];
@@ -238,10 +265,34 @@ const actions = {
     if (db.members[userId]?.clanId) return { error: "already_in_clan" };
     const clan = db.clans[String(body.clanId || "")];
     if (!clan) return { error: "clan_gone" };
-    const count = Object.values(db.members).filter((m) => m.clanId === clan.id).length;
+    let count = Object.values(db.members).filter((m) => m.clanId === clan.id).length;
+    if (count >= MAX_CLAN_MEMBERS) {
+      // v0.336 (bajo 84): hueco podando inactivos sin
+      // contribución >30 días antes de declarar lleno.
+      for (const [mid, m] of Object.entries(db.members)) {
+        if (count < MAX_CLAN_MEMBERS) break;
+        if (m.clanId === clan.id && mid !== clan.founder &&
+            now - (m.lastActiveAt || m.joinedAt || 0) >
+              30 * 24 * 3600_000 && !(m.weekKills > 0)) {
+          delete db.members[mid]; count--;
+        }
+      }
+    }
     if (count >= MAX_CLAN_MEMBERS) return { error: "clan_full" };
     db.members[userId] = { clanId: clan.id, name: cleanName(body.playerName, 24),
       joinedAt: now, weekKey: weekKey(now), weekKills: 0, killsBase: null };
+    return publicState(db, userId, now);
+  },
+  kickMember(db, userId, body, now) {
+    // v0.336 (bajo 84): el fundador puede expulsar.
+    const clanId = db.members[userId]?.clanId;
+    const clan = clanId && db.clans[clanId];
+    if (!clan || clan.founder !== userId) return { error: "not_yours" };
+    const target = String(body.memberWallet || "").toLowerCase();
+    if (!target || target === userId ||
+        db.members[target]?.clanId !== clanId)
+      return { error: "clan_gone" };
+    delete db.members[target];
     return publicState(db, userId, now);
   },
   leaveClan(db, userId, body, now) {
@@ -287,6 +338,7 @@ const actions = {
       m.killAllowance = Math.max(0, m.killAllowance - add);
     }
     m.lastKillReportAt = now;
+    m.lastActiveAt = now;
     if (cleanName(body.playerName, 24)) m.name = cleanName(body.playerName, 24);
     const clan = db.clans[m.clanId];
     if (clan) {
@@ -297,6 +349,13 @@ const actions = {
           clan.missionWeek !== wk) {
         clan.missionWeek = wk;
         clan.missionCompletedAt = now;
+        // v0.336 (bajo 82): foto de elegibles/total; salir
+        // después no des-completa ni barra a quien cumplió.
+        clan.missionKillsSnapshot = kills;
+        clan.missionEligible = Object.entries(db.members)
+          .filter(([, x]) => x.clanId === m.clanId &&
+            x.weekKey === wk && (x.weekKills || 0) >= 5)
+          .map(([id]) => id);
       }
     }
     return publicState(db, userId, now);
@@ -311,9 +370,14 @@ const actions = {
     // >=12 h en el clan y contribuyó >=5 kills esta semana.
     // v0.326 (medio 16): la contribución debe ser de ESTA
     // semana (weekKey), no de la pasada.
-    if (!member || member.weekKey !== weekKey(now) ||
-        (member.weekKills || 0) < 5)
+    const snapshotEligible = clanRec?.missionWeek === weekKey(now) &&
+      Array.isArray(clanRec.missionEligible) &&
+      clanRec.missionEligible.includes(userId);
+    if (!member || (!snapshotEligible &&
+        (member.weekKey !== weekKey(now) ||
+         (member.weekKills || 0) < 5)))
       return { error: "mission_contribution_required" };
+    member.lastActiveAt = now;
     // Pool fijo (v0.326, medios 14/44): máx. 10 reclamantes
     // por clan y semana; Sybils no multiplican el hierro.
     const clanClaimants = Object.values(db.claims).filter((c) =>
@@ -700,6 +764,7 @@ async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
     "x-cache-control-max-age": "0",
   };
   if (etag) headers["x-if-match"] = etag;
+  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
   const res = await fetch(url, {
     method: "PUT",
     headers,
@@ -901,9 +966,11 @@ function pruneSocialDb(db, now) {
       l.status = "open"; delete l.reservedBy; delete l.reservedUntil;
     }
   }
+  const counts = {};
+  for (const m of Object.values(db.members || {}))
+    if (m && m.clanId) counts[m.clanId] = (counts[m.clanId] || 0) + 1;
   for (const [id, clan] of Object.entries(db.clans || {})) {
-    const members = Object.values(db.members || {}).filter((m) => m.clanId === id).length;
-    if (members === 0) delete db.clans[id];
+    if (!counts[id]) delete db.clans[id];
     void clan;
   }
   for (const [wallet, at] of Object.entries(db.clanCooldowns || {})) {
@@ -917,6 +984,9 @@ function pruneSocialDb(db, now) {
   }
   for (const [id, c] of Object.entries(db.claims || {})) {
     if (!c) { delete db.claims[id]; continue; }
+    // v0.336 (bajo 83): backfill createdAt desde la semana.
+    if (!c.createdAt && c.week)
+      c.createdAt = Date.parse(`${c.week}T00:00:00Z`) || now;
     if (c.applied && (!c.appliedAt || now - c.appliedAt > 7 * DAY))
       delete db.claims[id];
     // Sin aplicar >30 días (v0.326, medio 17): el ítem/oro ya
@@ -1227,8 +1297,7 @@ async function goldTradeState(listing) {
   const snap = await goldTradeSnapshot();
   const intents = snap.intentsByListing[listing.id] || [];
   const burned = intents.find((intent) =>
-      !intent.tradeSettledAt && !intent.tradeRefundedAt) ||
-    intents[0] || null;
+      !intent.tradeSettledAt && !intent.tradeRefundedAt) || null;
   return {
     escrow: snap.escrowsByListing[listing.id] || null,
     burnedIntent: burned,
@@ -1389,8 +1458,23 @@ async function reconcileTradeStates(now = Date.now()) {
       // o sin paymentIntentId (v0.311).
       for (const intent of unsettled) {
         const buyer = intent.userId;
-        const settled = await settleTradePayment(
-          listing, buyer, intent.id);
+        // v0.336 (bajos 80/81): no liquidar contra reserva
+        // ajena viva ni listing cancelando/cancelado; el
+        // pago falso se reembolsa sin tocar la reserva de
+        // otro comprador.
+        const reservedByOther = listing.status === "reserved" &&
+          listing.reservedBy && listing.reservedBy !== buyer &&
+          (listing.reservedUntil || 0) > now &&
+          listing.paymentIntentId !== intent.id;
+        if (reservedByOther) continue;
+        // Pagado ANTES de cancelar sí liquida; intención
+        // creada tras la cancelación se reembolsa.
+        const cancellish = (listing.status === "cancelling" ||
+          listing.status === "cancelled") &&
+          (!listing.cancelledAt ||
+            (intent.createdAt || 0) >= listing.cancelledAt);
+        const settled = cancellish ? { ok: false }
+          : await settleTradePayment(listing, buyer, intent.id);
         if (settled.ok) {
           await finalizeSoldListing(listing, buyer,
             settled.sellerGold, settled.fee, now, intent.id);
@@ -1414,7 +1498,10 @@ async function reconcileTradeStates(now = Date.now()) {
             if (!l) return { ok: true };
             if (l.paymentIntentId === intent.id)
               delete l.paymentIntentId;
-            if (l.status === "settling" || l.status === "reserved") {
+            const ownReservation = l.paymentIntentId === intent.id ||
+              l.reservedBy === buyer || l.buyer === buyer;
+            if ((l.status === "settling" || l.status === "reserved") &&
+                ownReservation) {
               if (escrowGone) {
                 l.status = "cancelled"; l.cancelledAt = now;
               } else {
@@ -1617,6 +1704,18 @@ async function handleTradeAction(action, userId, body, now) {
           reservedUntil: l.reservedUntil },
           ...publicState(db, userId, now) };
       }
+      // v0.336 (bajo 122): intentos por listing/wallet con
+      // cooldown tras caducar; re-reservar en bucle no
+      // bloquea el listing para siempre.
+      l.reserveHistory = l.reserveHistory &&
+        typeof l.reserveHistory === "object" ? l.reserveHistory : {};
+      const hist = l.reserveHistory[userId] || { count: 0, until: 0 };
+      if (hist.count >= 3 && now - (hist.until || 0) < 24 * 3600_000)
+        return { error: "listing_reserved" };
+      if (hist.until && hist.until <= now &&
+          now - hist.until < 10 * 60_000 && hist.count >= 1 &&
+          l.reservedBy !== userId)
+        return { error: "listing_reserved" };
       const activeReserves = Object.values(db.listings).filter((x) =>
         x.status === "reserved" && x.reservedBy === userId &&
         (x.reservedUntil || 0) > now && x.id !== l.id).length;
@@ -1624,6 +1723,9 @@ async function handleTradeAction(action, userId, body, now) {
       l.status = "reserved";
       l.reservedBy = userId;
       l.reservedUntil = now + 5 * 60_000;
+      l.reserveHistory[userId] = {
+        count: (hist.count || 0) + 1, until: l.reservedUntil,
+      };
       // v0.301: paymentIntentId no se acepta al reservar sin
       // validar en gold; un id ajeno/inventado bloqueaba la
       // cancelación y el prune para siempre.
@@ -1648,8 +1750,8 @@ async function handleTradeAction(action, userId, body, now) {
       if (!l || !["open", "reserved"].includes(l.status))
         return { error: "listing_gone" };
       if (l.seller !== userId) return { error: "not_yours" };
-      if (l.status === "reserved" && (l.reservedUntil || 0) > now)
-        return { error: "listing_reserved" };
+      // v0.336 (bajo 122): el vendedor puede cancelar una
+      // reserva sin pagar (burnedIntent ya se comprobó).
       if (l.paymentIntentId) return { error: "listing_settling" };
       l.status = "cancelling";
       l.cancellingAt = now;
@@ -1770,10 +1872,17 @@ function rateLimited(key, max, nowMs = Date.now()) {
   // las claves más antiguas en vez de denegar para siempre a
   // clientes nuevos cuando 5000 claves se acumulan.
   if (!existing) {
+    // v0.336 (bajo 130): expulsar solo buckets vencidos;
+    // expulsar uno activo reseteaba su límite. Sin hueco
+    // vencido, la clave nueva se limita (fail-closed).
     while (rateBuckets.size >= 5000) {
-      const oldest = rateBuckets.keys().next().value;
-      if (oldest === undefined) break;
-      rateBuckets.delete(oldest);
+      let evicted = false;
+      for (const [k, v] of rateBuckets) {
+        if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS) {
+          rateBuckets.delete(k); evicted = true; break;
+        }
+      }
+      if (!evicted) return true;
     }
   }
   bucket.push(nowMs);
@@ -1789,9 +1898,9 @@ function clientIp(req) {
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
   ).split(",")[0].trim();
   if (platform) return platform;
-  const forwarded = String(headers["x-forwarded-for"] || "")
-    .split(",").map((x) => x.trim()).filter(Boolean);
-  if (forwarded.length) return forwarded[forwarded.length - 1];
+  // v0.336 (bajos 134/144): x-forwarded-for lo puede
+  // falsificar el cliente; solo cabeceras de plataforma
+  // (x-vercel-forwarded-for/x-real-ip) o el socket.
   return String((req && req.socket && req.socket.remoteAddress) || "unknown");
 }
 
@@ -1836,16 +1945,29 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
   db.sessionRevocations =
     db.sessionRevocations && typeof db.sessionRevocations === "object"
       ? db.sessionRevocations : {};
-  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
-    session.expiresAt;
-  for (const [k, exp] of Object.entries(db.sessionRevocations)) {
-    if (Number(exp) <= nowMs) delete db.sessionRevocations[k];
-  }
-  if (all) {
-    db.sessionEpochs =
-      db.sessionEpochs && typeof db.sessionEpochs === "object"
-        ? db.sessionEpochs : {};
+  db.sessionEpochs =
+    db.sessionEpochs && typeof db.sessionEpochs === "object"
+      ? db.sessionEpochs : {};
+  // v0.336 (bajo 86): tope por wallet; al superarlo se
+  // colapsa a época (mata sesiones viejas) y se borran sus
+  // revocaciones individuales: el ciclo challenge/sign/
+  // revoke ya no infla los documentos sin límite.
+  const mine = Object.entries(db.sessionRevocations)
+    .filter(([, v]) => v && typeof v === "object" &&
+      v.wallet === session.userId);
+  if (all || mine.length >= 20) {
     db.sessionEpochs[session.userId] = nowMs;
+    for (const [k] of mine) delete db.sessionRevocations[k];
+  }
+  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
+    { exp: session.expiresAt, wallet: session.userId };
+  for (const [k, v] of Object.entries(db.sessionRevocations)) {
+    const exp = typeof v === "number" ? v : Number(v && v.exp) || 0;
+    if (exp <= nowMs) delete db.sessionRevocations[k];
+  }
+  for (const [k, at] of Object.entries(db.sessionEpochs)) {
+    if (Number(at) + SESSION_MAX_TTL_MS <= nowMs)
+      delete db.sessionEpochs[k];
   }
   return { revoked: true, all: all === true };
 }
@@ -1863,7 +1985,7 @@ async function readGoldDoc() {
   // v0.326 (medio 45): caché breve de instancia (5 s) para
   // el gate; la revocación tarda como mucho eso en verse
   // aquí y el documento entero no se relee por petición.
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 5_000)
+  if (goldDocCache.db && Date.now() - goldDocCache.at < 2_000)
     return goldDocCache.db;
   // Fail-closed (v0.255): con Supabase configurado un fallo
   // no cae al Blob viejo.
@@ -1986,6 +2108,15 @@ module.exports = async (req, res) => {
       }
       body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     } catch { return send(res, 400, { error: "bad_json" }); }
+  }
+  // v0.336 (bajos 124/131/141/143/146): el cuerpo que la
+  // plataforma pre-parsea también respeta el tope.
+  if (body && typeof body === "object") {
+    let serialized = "";
+    try { serialized = JSON.stringify(body); } catch { serialized = ""; }
+    if (!serialized || serialized.length > 65_536 ||
+        Object.keys(body).length > 64)
+      return send(res, 413, { error: "body_too_large" });
   }
   const SOCIAL_ACTIONS = new Set([...Object.keys(actions), "revokeSession"]);
   if (typeof body.action !== "string" || !SOCIAL_ACTIONS.has(body.action))

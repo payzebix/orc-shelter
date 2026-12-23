@@ -464,9 +464,15 @@ function verifyWalletToken(token, req) {
 
 const LEGACY_APP_ID = "cmxwk1kdb00ih0ikzjmz2ie5f";
 let legacyJwksCache = { keys: null, at: 0 };
+// v0.336 (bajos 59/69/70/117): kids desconocidos en caché
+// negativa y refresco forzado como mucho cada 60 s; la
+// caché JWKS vive 60 s (clave rotada/revocada sale pronto).
+const legacyUnknownKids = new Map();
+let legacyJwksLastFetchAt = 0;
 
 async function verifyLegacyProof(legacyUserId, proof) {
-  if (!legacyUserId || !proof || typeof proof !== "string") return false;
+  if (!legacyUserId || !proof || typeof proof !== "string" ||
+      proof.length > 8192) return false;
   try {
     const parts = proof.split(".");
     if (parts.length === 3) {
@@ -488,7 +494,14 @@ async function verifyLegacyProof(legacyUserId, proof) {
       // no está (clave rotada/revocada deja de verificar en
       // cuanto sale del JWKS) y NUNCA fallback a keys[0] ni
       // caché de conjuntos vacíos/malformados.
-      const fetchJwks = async () => {
+      const fetchJwks = async (force = false) => {
+        if (!force && legacyJwksCache.keys &&
+            Date.now() - legacyJwksCache.at <= 60_000)
+          return legacyJwksCache.keys;
+        if (Date.now() - legacyJwksLastFetchAt < 60_000 &&
+            legacyJwksCache.keys)
+          return legacyJwksCache.keys;
+        legacyJwksLastFetchAt = Date.now();
         const res = await fetch(
           `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
           { signal: AbortSignal.timeout(8000) },
@@ -502,17 +515,23 @@ async function verifyLegacyProof(legacyUserId, proof) {
         legacyJwksCache = { keys, at: Date.now() };
         return keys;
       };
+      if ((legacyUnknownKids.get(header.kid) || 0) > Date.now())
+        return false;
       let keys = legacyJwksCache.keys;
-      if (!keys || Date.now() - legacyJwksCache.at > 10 * 60_000)
+      if (!keys || Date.now() - legacyJwksCache.at > 60_000)
         keys = await fetchJwks();
       if (!keys) return false;
       let jwk = keys.find((k) => k.kid === header.kid);
       if (!jwk) {
-        keys = await fetchJwks();
+        keys = await fetchJwks(true);
         if (!keys) return false;
         jwk = keys.find((k) => k.kid === header.kid);
       }
-      if (!jwk) return false;
+      if (!jwk) {
+        if (legacyUnknownKids.size >= 256) legacyUnknownKids.clear();
+        legacyUnknownKids.set(header.kid, Date.now() + 60_000);
+        return false;
+      }
       const key = require("node:crypto").createPublicKey({
         key: jwk,
         format: "jwk",
@@ -532,6 +551,7 @@ async function verifyLegacyProof(legacyUserId, proof) {
         "privy-app-id": LEGACY_APP_ID,
       },
       body: JSON.stringify({ refresh_token: proof }),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return false;
     const data = await res.json().catch(() => null);
@@ -601,6 +621,7 @@ async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
     "x-cache-control-max-age": "0",
   };
   if (etag) headers["x-if-match"] = etag;
+  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
   const res = await fetch(url, {
     method: "PUT",
     headers,
@@ -960,9 +981,37 @@ async function migrateLegacy(userId, body) {
     return false;
   // Ligadura gold/referrals (v0.255): misma wallet destino.
   const goldDb = await readGoldDoc();
-  if (supabaseConfig() && !goldDb) return false;
+  // v0.336 (bajos 63/71): sin leer el documento gold no se
+  // migra, también en Blob (antes fallaba abierto).
+  if (!goldDb) return false;
   const bound = goldDb?.migrated?.[legacyUserId];
   if (bound && bound !== userId) return false;
+  // Reclamo atómico compartido gold/referrals (bajo 63).
+  if (supabaseConfig()) {
+    try {
+      const claimed = await supabaseRpcFn(
+        supabaseConfig(), "ghorzun_claim_legacy_binding",
+        { p_user_id: userId, p_legacy_id: legacyUserId });
+      if (!(claimed === true || (claimed && claimed.claimed === true)))
+        return false;
+    } catch { return false; }
+  } else if (!bound) {
+    // Blob: reclamar en el documento gold (CAS) antes de
+    // migrar referidos; si otro ganó, no se migra.
+    try {
+      const won = await mutateGoldDoc((db) => {
+        db.migrated = db.migrated && typeof db.migrated === "object"
+          ? db.migrated : {};
+        if (db.migrated[legacyUserId])
+          return db.migrated[legacyUserId] === userId;
+        // Sin registro legacy en gold ni en referidos no se
+        // deja tombstone (bajo 67): se comprueba fuera.
+        db.migrated[legacyUserId] = userId;
+        return true;
+      });
+      if (!won) return false;
+    } catch { return false; }
+  }
   if (supabaseConfig()) {
     return (await migrateLegacySupabase(userId, legacyUserId)) === true;
   }
@@ -992,11 +1041,31 @@ async function supabaseAction(userId, action, body) {
   // cuenta anterior (ya migrado en esta capa). El nombre
   // visible sí puede venir del cliente porque es el nombre de
   // usuario de la propia wallet autenticada.
-  const cleanBody = { ...body };
-  delete cleanBody.email;
-  delete cleanBody.legacyUserId;
-  delete cleanBody.legacyWallet;
-  delete cleanBody.legacyProof;
+  // v0.336 (bajos 131/143): allow-list por acción antes del
+  // RPC; nada de campos internos (ip, etc.) inyectados.
+  const ALLOWED = {
+    me: ["action", "name", "refCode"],
+    welcomeClaimed: ["action", "name", "welcomeAppliedTotal", "welcomeId"],
+    report: ["action", "name", "goldGeneratedTotal"],
+    claim: ["action", "name", "appliedClaimIds"],
+    claimApplied: ["action", "name", "claimId"],
+    import: ["code", "name", "createdAt", "referredBy", "welcome",
+      "welcomeDeferred", "pending", "totalEarned", "totalClaimed",
+      "claims", "lastClaim", "goldReported", "goldReportedAt",
+      "generatedAllowance", "generatedCredited", "earnedForReferrer",
+      "creditedDayKey", "creditedToday", "creditedGlobalDayKey",
+      "creditedGlobalToday"],
+  };
+  const allowed = new Set(ALLOWED[action] || ["action", "name"]);
+  const cleanBody = {};
+  for (const k of Object.keys(body)) if (allowed.has(k)) cleanBody[k] = body[k];
+  if (Array.isArray(cleanBody.appliedClaimIds))
+    cleanBody.appliedClaimIds = cleanBody.appliedClaimIds
+      .filter((x) => typeof x === "string" && x.length <= 64).slice(0, 50);
+  if (typeof cleanBody.name === "string")
+    cleanBody.name = cleanBody.name.slice(0, 64);
+  if (typeof cleanBody.refCode === "string")
+    cleanBody.refCode = cleanBody.refCode.slice(0, 16);
   body = cleanBody;
   let refErrorOverride = null;
   try {
@@ -1243,6 +1312,9 @@ function migrateLegacyDb(db, userId, legacyUserId) {
   if (db.migrated[legacyUserId])
     return db.migrated[legacyUserId] === userId;
   const legacy = db.users[legacyUserId];
+  // v0.336 (bajo 67): sin registro legacy no se confirma ni
+  // se deja tombstone.
+  if (!legacy) return false;
   if (legacy) {
     const user = db.users[userId];
     if (!user) {
@@ -1257,8 +1329,31 @@ function migrateLegacyDb(db, userId, legacyUserId) {
         (user.totalClaimed || 0) + (legacy.totalClaimed || 0),
       );
       if (!user.welcome && legacy.welcome) user.welcome = legacy.welcome;
-      if (!user.referredBy && legacy.referredBy && legacy.referredBy !== userId)
+      // v0.336 (bajos 105/106/109): fusionar progreso sin
+      // crear auto-referido.
+      user.welcomeDeferred = Boolean(
+        user.welcomeDeferred || legacy.welcomeDeferred) && !user.welcome;
+      user.generatedCredited = Math.max(
+        user.generatedCredited || 0, legacy.generatedCredited || 0);
+      user.earnedForReferrer = Math.max(
+        user.earnedForReferrer || 0, legacy.earnedForReferrer || 0);
+      user.generatedAllowance = Math.max(
+        user.generatedAllowance || 0, legacy.generatedAllowance || 0);
+      if ((legacy.goldReported || 0) > (user.goldReported || 0)) {
+        user.goldReported = legacy.goldReported;
+        user.goldReportedAt = legacy.goldReportedAt;
+      }
+      user.creditedToday = Math.max(
+        user.creditedToday || 0, legacy.creditedToday || 0);
+      user.creditedGlobalToday = Math.max(
+        user.creditedGlobalToday || 0, legacy.creditedGlobalToday || 0);
+      if (!user.referredBy && legacy.referredBy &&
+          legacy.referredBy !== userId &&
+          legacy.referredBy !== legacyUserId)
         user.referredBy = legacy.referredBy;
+      if (user.referredBy === userId ||
+          user.referredBy === legacyUserId)
+        user.referredBy = null;
       const claims = Array.isArray(user.claims) ? [...user.claims] : [];
       const seen = new Set(claims.map((c) => c && c.id));
       for (const claim of [
@@ -1272,10 +1367,15 @@ function migrateLegacyDb(db, userId, legacyUserId) {
         delete db.codes[legacy.code];
     }
     delete db.users[legacyUserId];
-    for (const other of Object.values(db.users)) {
+    for (const [otherId, other] of Object.entries(db.users)) {
       if (other && other.referredBy === legacyUserId)
-        other.referredBy = userId;
+        // v0.336 (bajos 105/106): nunca auto-referido.
+        other.referredBy = otherId === userId ? null : userId;
     }
+    const moved = db.users[userId];
+    if (moved && (moved.referredBy === userId ||
+        moved.referredBy === legacyUserId))
+      moved.referredBy = null;
   }
   db.migrated[legacyUserId] = userId;
   return true;
@@ -1628,7 +1728,10 @@ const actions = {
         : GENERATED_ALLOWANCE_INITIAL) +
         GENERATED_RATE_PER_HOUR * hours,
     );
-    if (delta > 0 && user.referredBy) {
+    // v0.336 (bajo 107): referidor colgante no consume
+    // allowance/caps ni paga a nadie.
+    if (delta > 0 && user.referredBy && db.users[user.referredBy] &&
+        user.referredBy !== userId) {
       const today = utcDayKey(now);
       if (user.creditedDayKey !== today) {
         user.creditedDayKey = today;
@@ -1689,8 +1792,13 @@ const actions = {
   claim(db, userId, body, now) {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     markClaimsApplied(user, body.appliedClaimIds);
+    pruneClaims(user);
     const amount = round2(user.pending || 0);
-    if (amount > 0) {
+    // v0.336 (bajo 72): mínimo/cooldown anti-spam de claims.
+    const unapplied = (user.claims || []).length;
+    if (amount > 0 && (amount >= 1 || unapplied === 0) &&
+        now - (user.lastClaimAt || 0) >= 60_000) {
+      user.lastClaimAt = now;
       user.pending = 0;
       user.totalClaimed = round2((user.totalClaimed || 0) + amount);
       const claim = { id: crypto.randomUUID(), amount, applied: false };
@@ -1717,12 +1825,34 @@ const actions = {
 
 function markClaimsApplied(user, ids) {
   if (!Array.isArray(ids)) return;
-  const wanted = new Set(ids.filter((x) => typeof x === "string"));
+  const wanted = new Set(
+    ids.filter((x) => typeof x === "string").slice(0, 50));
   if (!wanted.size) return;
   for (const claim of Array.isArray(user.claims) ? user.claims : [])
     if (wanted.has(claim.id)) claim.applied = true;
   if (user.lastClaim && wanted.has(user.lastClaim.id))
     user.lastClaim.applied = true;
+  pruneClaims(user);
+}
+/** v0.336 (bajo 72): claims aplicados se podan; sin aplicar
+ *  tope 50 (los más viejos se fusionan en el primero). */
+function pruneClaims(user) {
+  const list = Array.isArray(user.claims) ? user.claims : [];
+  let kept = list.filter((c) => c && c.id && !c.applied);
+  if (kept.length > 50) {
+    const extra = kept.slice(0, kept.length - 49);
+    const merged = {
+      id: extra[0].id,
+      amount: round2(extra.reduce((a, c) => a + (c.amount || 0), 0)),
+      applied: false,
+    };
+    kept = [merged, ...kept.slice(kept.length - 49)];
+  }
+  user.claims = kept;
+  if (user.lastClaim && user.lastClaim.applied) user.lastClaim = null;
+  else if (kept.length && (!user.lastClaim ||
+      !kept.some((c) => c.id === user.lastClaim.id)))
+    user.lastClaim = kept[kept.length - 1];
 }
 
 // Rate-limit por wallet e IP (C2, v0.183), ventana deslizante
@@ -1747,10 +1877,17 @@ function rateLimited(key, max, nowMs = Date.now()) {
   // las claves más antiguas en vez de denegar para siempre a
   // clientes nuevos cuando 5000 claves se acumulan.
   if (!existing) {
+    // v0.336 (bajo 130): expulsar solo buckets vencidos;
+    // expulsar uno activo reseteaba su límite. Sin hueco
+    // vencido, la clave nueva se limita (fail-closed).
     while (rateBuckets.size >= 5000) {
-      const oldest = rateBuckets.keys().next().value;
-      if (oldest === undefined) break;
-      rateBuckets.delete(oldest);
+      let evicted = false;
+      for (const [k, v] of rateBuckets) {
+        if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS) {
+          rateBuckets.delete(k); evicted = true; break;
+        }
+      }
+      if (!evicted) return true;
     }
   }
   bucket.push(nowMs);
@@ -1766,9 +1903,9 @@ function clientIp(req) {
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
   ).split(",")[0].trim();
   if (platform) return platform;
-  const forwarded = String(headers["x-forwarded-for"] || "")
-    .split(",").map((x) => x.trim()).filter(Boolean);
-  if (forwarded.length) return forwarded[forwarded.length - 1];
+  // v0.336 (bajos 134/144): x-forwarded-for lo puede
+  // falsificar el cliente; solo cabeceras de plataforma
+  // (x-vercel-forwarded-for/x-real-ip) o el socket.
   return String((req && req.socket && req.socket.remoteAddress) || "unknown");
 }
 
@@ -1813,16 +1950,29 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
   db.sessionRevocations =
     db.sessionRevocations && typeof db.sessionRevocations === "object"
       ? db.sessionRevocations : {};
-  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
-    session.expiresAt;
-  for (const [k, exp] of Object.entries(db.sessionRevocations)) {
-    if (Number(exp) <= nowMs) delete db.sessionRevocations[k];
-  }
-  if (all) {
-    db.sessionEpochs =
-      db.sessionEpochs && typeof db.sessionEpochs === "object"
-        ? db.sessionEpochs : {};
+  db.sessionEpochs =
+    db.sessionEpochs && typeof db.sessionEpochs === "object"
+      ? db.sessionEpochs : {};
+  // v0.336 (bajo 86): tope por wallet; al superarlo se
+  // colapsa a época (mata sesiones viejas) y se borran sus
+  // revocaciones individuales: el ciclo challenge/sign/
+  // revoke ya no infla los documentos sin límite.
+  const mine = Object.entries(db.sessionRevocations)
+    .filter(([, v]) => v && typeof v === "object" &&
+      v.wallet === session.userId);
+  if (all || mine.length >= 20) {
     db.sessionEpochs[session.userId] = nowMs;
+    for (const [k] of mine) delete db.sessionRevocations[k];
+  }
+  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
+    { exp: session.expiresAt, wallet: session.userId };
+  for (const [k, v] of Object.entries(db.sessionRevocations)) {
+    const exp = typeof v === "number" ? v : Number(v && v.exp) || 0;
+    if (exp <= nowMs) delete db.sessionRevocations[k];
+  }
+  for (const [k, at] of Object.entries(db.sessionEpochs)) {
+    if (Number(at) + SESSION_MAX_TTL_MS <= nowMs)
+      delete db.sessionEpochs[k];
   }
   return { revoked: true, all: all === true };
 }
@@ -1999,6 +2149,15 @@ module.exports = async (req, res) => {
       return send(res, 400, { error: "bad_json" });
     }
   }
+  // v0.336 (bajos 124/131/141/143/146): el cuerpo que la
+  // plataforma pre-parsea también respeta el tope.
+  if (body && typeof body === "object") {
+    let serialized = "";
+    try { serialized = JSON.stringify(body); } catch { serialized = ""; }
+    if (!serialized || serialized.length > 65_536 ||
+        Object.keys(body).length > 64)
+      return send(res, 413, { error: "body_too_large" });
+  }
   const isRevoke = body.action === "revokeSession";
   // Dispatch con Set explícito (v0.220, alto A6):
   // action:"constructor" ya no resuelve al prototipo ni
@@ -2067,6 +2226,21 @@ module.exports = async (req, res) => {
       }
     }
     const now = Date.now();
+    // v0.336 (bajos 130/142): límite compartido en Supabase
+    // (todas las instancias) además del de memoria.
+    if (supabaseConfig()) {
+      try {
+        const ipHash = crypto.createHash("sha256")
+          .update(clientIp(req)).digest("hex").slice(0, 32);
+        const ok = await supabaseRpcFn(
+          supabaseConfig(), "ghorzun_rate_limit",
+          { p_key: `ref:${userId}:${ipHash}`, p_max: 60, p_window_secs: 60 });
+        if (ok === false)
+          return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
+      } catch (e) {
+        if (!e || !e.missing) { /* memoria sigue mandando */ }
+      }
+    }
     const legacyMigrated = await migrateLegacy(userId, body);
     const viaSupabase = await supabaseAction(userId, body.action, body);
     const result =
@@ -2097,5 +2271,5 @@ module.exports._test = {
   sessionRevoked, revokeSessionDb, GENERATED_RATE_PER_HOUR,
   GENERATED_ALLOWANCE_MAX, verifySessionChallenge,
   migrateLegacySupabase, supabaseRpcFn, pruneZeroProgressUsers,
-  GENERATED_ALLOWANCE_INITIAL,
+  GENERATED_ALLOWANCE_INITIAL, pruneClaims,
 };

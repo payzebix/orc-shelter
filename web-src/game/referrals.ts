@@ -8,7 +8,7 @@
 // terceros. Se llama por URL absoluta para que funcione igual
 // en orc-shelter.vercel.app y en el Space.
 
-import { confirmLegacyMigration, getWalletToken, legacyClaim } from "./wallet";
+import { confirmLegacyMigration, currentWalletAddress, getWalletToken, legacyClaim } from "./wallet";
 
 export const REFERRALS_API_URL =
   "https://orc-shelter.vercel.app/api/referrals";
@@ -64,13 +64,30 @@ const CODE_RE = /^[A-Za-z0-9]{6}$/;
  *  que el jugador inicia sesión (se aplica una sola vez). */
 export function capturePendingRef(): string | null {
   try {
+    // v0.336 (bajo 113): se conserva el PRIMER código, caduca
+    // a los 7 días y un enlace posterior no lo sobrescribe.
+    const raw = window.localStorage.getItem(PENDING_REF_KEY);
+    let kept: { code: string; at: number } | null = null;
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { code?: string; at?: number };
+        if (parsed.code && CODE_RE.test(parsed.code) &&
+            Date.now() - (parsed.at || 0) < 7 * 24 * 3600_000)
+          kept = { code: parsed.code.toUpperCase(), at: parsed.at || Date.now() };
+      } catch {
+        if (CODE_RE.test(raw)) kept = { code: raw.toUpperCase(), at: Date.now() };
+      }
+      if (!kept) window.localStorage.removeItem(PENDING_REF_KEY);
+    }
+    if (kept) return kept.code;
     const ref = new URLSearchParams(window.location.search).get("ref");
     if (ref && CODE_RE.test(ref.trim())) {
       const code = ref.trim().toUpperCase();
-      window.localStorage.setItem(PENDING_REF_KEY, code);
+      window.localStorage.setItem(
+        PENDING_REF_KEY, JSON.stringify({ code, at: Date.now() }));
       return code;
     }
-    return window.localStorage.getItem(PENDING_REF_KEY);
+    return null;
   } catch {
     return null;
   }
@@ -90,6 +107,7 @@ async function callReferrals(
 ): Promise<ReferralState> {
   const token = getWalletToken();
   if (!token) throw new Error("no_session");
+  const walletAtCall = currentWalletAddress();
   const legacy = legacyClaim();
   if (legacy)
     extra = { ...extra, legacyUserId: legacy.userId, legacyWallet: legacy.wallet, legacyProof: legacy.proof };
@@ -129,6 +147,9 @@ async function callReferrals(
   if (!res.ok || !data || data.ok !== true) {
     throw new Error(data?.error || `http_${res.status}`);
   }
+  // v0.336 (bajo 137): respuesta ligada a la wallet que pidió.
+  if (currentWalletAddress() !== walletAtCall)
+    throw new Error("stale_session");
   if ((data as { legacyMigrated?: boolean }).legacyMigrated === true)
     confirmLegacyMigration("referrals");
   return data;
@@ -151,7 +172,7 @@ export function fetchReferralState(
   profile: ReferralProfile,
   refCode?: string | null,
 ): Promise<ReferralState> {
-  const key = `${profile.name ?? ""}|${refCode ?? ""}`;
+  const key = `${currentWalletAddress()}|${profile.name ?? ""}|${refCode ?? ""}`;
   if (referralMeInFlight?.key === key) return referralMeInFlight.promise;
   const promise = callReferrals("me", {
     name: profile.name ?? "",

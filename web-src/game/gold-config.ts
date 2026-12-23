@@ -683,6 +683,7 @@ export const BANK_SELECTORS = {
   migrationEntitlement: "0x7a1ff9e7", // migrationEntitlement(address)
   migrationClaimed: "0x809c06ce", // migrationClaimed(address)
   migrationRemaining: "0xd59d3d75", // migrationRemaining(address)
+  migrationDeadline: "0x83924de0", // migrationDeadline()
   walletGoldLocked: "0x05f15f06", // walletGoldLocked(address)
   packageCount: "0xee0ebe0c", // packageCount()
   packages: "0xc216212a", // packages(uint256)

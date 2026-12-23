@@ -23,6 +23,7 @@ pid = proj['id']
 
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
 docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
+migration = open(os.path.expanduser('~/workspace/orc-shelter/web/migration.html'), encoding='utf-8').read()
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
@@ -55,7 +56,9 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # ARCHIVO ENTERO en Supabase tras desplegar. Lo on-chain que
 # exige firma queda en contracts/RUN6-ONCHAIN-PLAN.md sin
 # firmar (pausar legacy, minter V5, BankV2).
-assert json.loads(version_json).get('version') == '0.326', f'version.json no es 0.326: {version_json}'
+# v0.336 (bajos run-6 + /migration + BankV3 sin desplegar):
+# RE-PEGAR supabase-referrals.sql entero tras desplegar.
+assert json.loads(version_json).get('version') == '0.336', f'version.json no es 0.336: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -165,6 +168,10 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
     ]}, {
+    'source': '/migration',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-cache'},
+    ]}, {
     'source': '/docs.js',
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
@@ -181,6 +188,7 @@ s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
+              {'file': 'migration.html', 'data': migration},
               {'file': 'docs.js', 'data': docs_js},
               {'file': 'version.json', 'data': version_json},
               {'file': 'api/referrals.js', 'data': referrals_fn},

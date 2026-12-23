@@ -1446,6 +1446,7 @@ global.fetch = async (url, opts = {}) => {
       }
       throw new Error("RPC no simulado: " + method);
     };
+    global.fetch = blobConflictFetch;
     let lastMintPlayer = CLAIM_USER;
     const fundSnap2 = { fundicion: { level: 5, playerLevel: 26, qualifiedOrcs: 4, workers: 4, population: 40, roomsBuilt: 19 } };
     const deps = {
@@ -1682,11 +1683,11 @@ global.fetch = async (url, opts = {}) => {
       kind: "burnItem", amount: 10, onChainAmount: 0,
       descriptor: { type: "buyItem", itemId: "kit_reparacion", qty: 1 },
     }, tS, { bankBalance: 5 }), /no tienes oro suficiente en el Banco/);
-    // Rate buckets LRU (v0.255): con el mapa lleno se
-    // expulsan claves viejas; un cliente nuevo no queda
-    // denegado para siempre ni el mapa crece sin fin.
+    // Rate buckets (v0.336 bajo 130): un bucket activo nunca
+    // se expulsa por LRU (resetearía el límite de la víctima);
+    // con el mapa lleno de activos, la clave nueva se limita.
     for (let i = 0; i < 6000; i++) rateLimited("flood:" + i, 1000, tS);
-    assert.equal(rateLimited("flood:nuevo", 1000, tS), false);
+    assert.equal(rateLimited("flood:nuevo", 1000, tS), true);
   }
 
   // ---- v0.232 contrato Banco GhorzunBank ACTIVO

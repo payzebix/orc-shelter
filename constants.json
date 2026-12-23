@@ -3807,7 +3807,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.326",
+  "version": "0.336",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 24,
   "enemy_count": 10,
@@ -4052,6 +4052,18 @@
     "servidor": "caps de cuentas/clanes/listings ya no se llenan con Sybils vacias (desalojo/poda); credito de cobertura atado a la quema reportada y caduco 24h; consumo de item final sin reembolso y release exclusivo; claims de fundicion podados con topes; fundicion verificada por 24h de snapshots con tope graduado 3/dia la primera semana; ganado sin progreso verificado con subtope global permanente; precio creciente exacto desde contador servidor; mision de clan semana actual con pool fijo 10; referidos sin allowance inicial; guardado con esquema y deltas plausibles; firma invalida con cache negativa y challenge sin tocar el documento",
     "cliente": "equipar no cura; usar/equipar aborta si el servidor no confirma el consumo; entrega ya gastada no duplica en mochila; descriptores con orcs/remaining para precio exacto",
     "onchain_pendiente_firma": "lo desplegado que exige firma (pausar ventas legacy, mover minter V5 a direccion muerta tras timelock, retirar liquidez legacy, desplegar BankV2) queda preparado en contracts/RUN6-ONCHAIN-PLAN.md SIN firmar; hasta que el dueno firme, los contratos desplegados conservan su comportamiento",
+    "sql": "supabase-referrals.sql cambia: RE-PEGAR EL ARCHIVO ENTERO en Supabase tras desplegar (obligatorio)"
+  },
+  "actualizacion_0_336": {
+    "version": "0.336",
+    "anuncio_24h": {
+      "titulo": "v0.336 — Auditoría completa",
+      "cuerpo": "También los bajos corregidos."
+    },
+    "auditoria_run6": "89 bajos corregidos en servidor/cliente/SQL/fuentes de contratos con tests (api/audit-0.336.test.js, tests/engine-0.336.test.ts, contracts/test/AuditRun6Lows.t.sol); tabla de los 147 en contracts/RUN6-RESOLUTION.md",
+    "contratos": "nuevo GhorzunBankV3 sin desplegar: venta 60/dia jugador, referido solo registrado por operator, oro ganado bloqueado para vender hasta desbloqueo nivel 15, pausa no consume ventana de migracion, rol exige saldo y migracion cero, minGoldOut; V4 escrow+fundicion global/idempotente+config con timelock; V5/V6/V7/ShopV3 registro de referido y escrow; scripts con chainId 84532 y reservas solo por entorno",
+    "migracion": "pagina /migration: oro que puede migrar, tiempo restante con cuenta atras, ya migrado, total registrado y progreso, lecturas on-chain del Banco",
+    "onchain_pendiente_firma": "desplegar BankV3 y cerrar legacy exige firma del dueno: preparado en contracts/RUN6-ONCHAIN-PLAN.md SIN firmar ni desplegar",
     "sql": "supabase-referrals.sql cambia: RE-PEGAR EL ARCHIVO ENTERO en Supabase tras desplegar (obligatorio)"
   }
 }

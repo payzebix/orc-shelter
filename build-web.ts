@@ -52,6 +52,28 @@ function patch(source: string, from: string | RegExp, to: string, label: string)
   return next;
 }
 
+async function readCapped(res: Response, cap: number): Promise<Buffer> {
+  // v0.336 (bajo 88): cap DURANTE la lectura, no tras bufferizar.
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > cap) throw new Error("Respuesta demasiado grande");
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > cap) throw new Error("Respuesta demasiado grande");
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) { await reader.cancel(); throw new Error("Respuesta demasiado grande"); }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
 async function embeddedFonts(): Promise<string> {
   // v0.220 (auditoría): el CSS remoto ya no se incrusta tal
   // cual. Timeout, topes de tamaño, solo fonts.gstatic.com,
@@ -60,6 +82,7 @@ async function embeddedFonts(): Promise<string> {
   const cssUrl =
     "https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap";
   const cssRes = await fetch(cssUrl, {
+    redirect: "error", // v0.336 bajo 87
     signal: AbortSignal.timeout(10_000),
     headers: {
       "User-Agent":
@@ -67,8 +90,7 @@ async function embeddedFonts(): Promise<string> {
     },
   });
   if (!cssRes.ok) throw new Error(`Fuentes HTTP ${cssRes.status}`);
-  const css = await cssRes.text();
-  if (css.length > 100_000) throw new Error("CSS de fuentes demasiado grande");
+  const css = (await readCapped(cssRes, 100_000)).toString("utf8");
   const blocks = css.match(/\/\* latin \*\/\s*@font-face \{[^}]+\}/g) ?? [];
   if (blocks.length !== 2) throw new Error(`Fuentes inesperadas: ${blocks.length} bloques`);
   const allowedFamilies = new Set(["'Press Start 2P'", "'VT323'"]);
@@ -82,12 +104,14 @@ async function embeddedFonts(): Promise<string> {
       throw new Error("Bloque de fuente no permitido");
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" ||
-        parsed.hostname !== "fonts.gstatic.com")
+        parsed.hostname !== "fonts.gstatic.com" ||
+        parsed.username || parsed.password ||
+        (parsed.port && parsed.port !== "443"))
       throw new Error(`Host de fuente no permitido: ${parsed.hostname}`);
-    const fontRes = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    const fontRes = await fetch(url, {
+      redirect: "error", signal: AbortSignal.timeout(10_000) });
     if (!fontRes.ok) throw new Error(`Fuente HTTP ${fontRes.status}`);
-    const bytes = Buffer.from(await fontRes.arrayBuffer());
-    if (bytes.length > 200_000) throw new Error("Fuente demasiado grande");
+    const bytes = await readCapped(fontRes, 200_000);
     if (bytes.subarray(0, 4).toString("ascii") !== "wOF2")
       throw new Error("La fuente no es woff2");
     out += `@font-face { font-family: ${family}; font-style: ${style}; ` +
@@ -106,7 +130,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "social.ts"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "social.ts", "MigrationPage.tsx"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
@@ -582,12 +606,15 @@ function persistGame(state: string): boolean {
   }, [authenticated, currentUserId, initSaveBook]);`,
     "carga del libro de partidas",
   );
-  app = patch(
-    app,
-    "  disconnectWallet, ensureWalletChain, getWalletToken,",
-    "  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,",
-    "import currentWalletAddress para /api/save",
-  );
+  // v0.336: App ya importa currentWalletAddress (#110).
+  if (!app.includes("currentWalletAddress, disconnectWallet")) {
+    app = patch(
+      app,
+      "  disconnectWallet, ensureWalletChain, getWalletToken,",
+      "  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,",
+      "import currentWalletAddress para /api/save",
+    );
+  }
   app = patch(
     app,
     "      if (token) await api.revokeSession({ token }).catch(() => undefined);",
@@ -784,6 +811,11 @@ createRoot(rootEl).render(
 
   // 7. /docs: documentación estilo GitBook (EN/ES) con imágenes
   //    del juego; el JS va externo en /docs.js (CSP script-src self).
+  // /migration (v0.336): misma app, ruta /migration.
+  const migrationPath = join(OUT_DIR, "migration.html");
+  await writeFile(migrationPath,
+    html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Migration</title>"));
+  console.log(`OK ${migrationPath}: página /migration`);
   const docs = buildDocsHtml(fontsCss, favicon);
   const docsPath = join(OUT_DIR, "docs.html");
   await writeFile(docsPath, docs.html);

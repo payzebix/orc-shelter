@@ -667,7 +667,9 @@ export function recordFundicionGold(s: GameState, amount: number, now: number) {
   s.goldSmelteryMintedTotal = (s.goldSmelteryMintedTotal ?? 0) + amount;
   s.goldPendingSmelteryMint = (s.goldPendingSmelteryMint ?? 0) + amount;
   const day = utcDayKey(now);
-  if (s.fundicionDay?.day === day) {
+  if (s.fundicionDay && day < s.fundicionDay.day) {
+    s.fundicionDay.produced += amount; // reloj atrás: mismo día
+  } else if (s.fundicionDay?.day === day) {
     s.fundicionDay.produced += amount;
   } else {
     s.fundicionDay = { day, produced: amount };
@@ -3209,14 +3211,18 @@ export const EMERGENCY_SALVAGE = {
 export function emergencySalvageAvailable(
   s: GameState, now: number = Date.now(),
 ): boolean {
+  // v0.336 (bajo 111): ruina genuina, no vaciar comida/agua
+  // y oro: todo bajo y sin inventario vendible apreciable.
+  const inventoryCount = Object.values(s.inventory ?? {})
+    .reduce((a, n) => a + (Number(n) || 0), 0);
   const stuck =
-    (s.resources.hierro < 50 &&
-      s.resources.energia < 10 &&
-      s.resources.comida < 20 &&
-      s.resources.agua < 20) ||
-    (s.resources.comida < 10 &&
-      s.resources.agua < 10 &&
-      s.resources.oro < 5);
+    s.resources.hierro < 50 &&
+    s.resources.energia < 10 &&
+    s.resources.comida < 20 &&
+    s.resources.agua < 20 &&
+    s.resources.minerales < 20 &&
+    s.resources.oro < 5 &&
+    inventoryCount <= 2;
   if (!stuck) return false;
   return now - (s.emergencySalvageAt ?? 0) >= EMERGENCY_SALVAGE.cooldownMs;
 }
@@ -5020,7 +5026,7 @@ export function tick(s: GameState, dt: number, now: number) {
 
   if (!s.incident && (s.pendingFloorRooms?.length ?? 0) > 0 &&
       now >= (s.floorBossCooldownUntil ?? 0)) spawnFloorBoss(s, now);
-  s.lastSeen = now;
+  s.lastSeen = Math.max(s.lastSeen || 0, now); // v0.336 bajo 138: nunca retrocede
   // v0.312: coherencia completa una vez por tick (defensores,
   // prisioneros, excavaciones, caídos…); el render posterior
   // ya no repite ensureState vía derived().
@@ -5387,9 +5393,9 @@ function resolveOfflineAttack(
 export function applyOffline(
   s: GameState, now: number, rand: () => number = Math.random,
 ): OfflineSummary | null {
-  const awayMin = (now - s.lastSeen) / 60_000;
+  const awayMin = Math.max(0, (now - s.lastSeen) / 60_000);
   if (awayMin < 2) {
-    s.lastSeen = now;
+    s.lastSeen = Math.max(s.lastSeen || 0, now);
     return null;
   }
   ensureState(s);
@@ -5796,7 +5802,7 @@ export function applyOffline(
       : "Pasaron más de 3 horas: los orcos se fueron a dormir y dejaron de producir.");
   }
   refreshLevelFloor(s);
-  s.lastSeen = now;
+  s.lastSeen = Math.max(s.lastSeen || 0, now);
   ensureMissions(s, now);
   s.combatFx = [];
   s.enemyFx = [];
@@ -8018,11 +8024,11 @@ export function ensureMissions(s: GameState, now: number): MissionsState {
     };
     return s.missions;
   }
-  if (s.missions.dayKey !== dayKey) {
+  if (dayKey > s.missions.dayKey) {
     s.missions.dayKey = dayKey;
     s.missions.daily = freshEntries(s, "daily", dayKey, MISSION_DAILY_COUNT);
   }
-  if (s.missions.weekKey !== weekKey) {
+  if (weekKey > s.missions.weekKey) {
     s.missions.weekKey = weekKey;
     s.missions.weekly = freshEntries(s, "weekly", weekKey, MISSION_WEEKLY_COUNT);
   }
@@ -8301,7 +8307,8 @@ export function surpriseGearPool(bonus: 2 | 3): ShopItem[] {
 }
 function dailyCounter(s: GameState, dayField: "patrolDay"|"armoryDay"|"labDay", countField: "patrolLootToday"|"armoryCraftsToday"|"labPotionsToday", now: number): number {
   const day = new Date(now).toISOString().slice(0, 10);
-  if (s[dayField] !== day) { s[dayField] = day; s[countField] = 0; }
+  // v0.336 (bajo 138): el día nunca retrocede.
+  if (!s[dayField] || day > s[dayField]) { s[dayField] = day; s[countField] = 0; }
   return s[countField] ?? 0;
 }
 

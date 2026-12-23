@@ -44,6 +44,7 @@ contract DeployV5 {
         address treasury = vm.envOr("TREASURY", DEFAULT_TREASURY);
         address founder = vm.envOr("FOUNDER", DEFAULT_FOUNDER);
         uint256 seedWei = vm.envOr("SEED_WEI", uint256(0));
+        require(block.chainid == 84532, "only Base Sepolia 84532");
         vm.startBroadcast();
         gold = new GhorzunGoldV5();
         economy = new GhorzunGoldEconomyV5{value: seedWei}(

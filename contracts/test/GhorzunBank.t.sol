@@ -123,6 +123,8 @@ contract GhorzunBankTest {
 
     // Referidor: 5% desde tesorería, nunca uno mismo ni roles.
     function testBuyReferralFromTreasury() public {
+        vm.prank(OPERATOR);
+        bank.registerReferral(PLAYER, REFERRER);
         (, uint256 cost,, uint256 tre,,) = bank.quotePackage(0);
         vm.prank(PLAYER);
         bank.buyPackage{value: cost}(0, cost, REFERRER);
@@ -152,22 +154,22 @@ contract GhorzunBankTest {
     function testSellDebitsBalanceFeeAndCaps() public {
         _buy(PLAYER, 2);
         (uint256 gross, uint256 fee, uint256 net) =
-            bank.quoteSellDetailed(240 ether);
+            bank.quoteSellDetailed(60 ether);
         require(gross > 0 && net > 0, "cotiza positivo");
         _eq(fee, (gross * 3_000) / 10_000, "comision 30%");
         _eq(net, gross - fee, "neto 70%");
-        uint256 curve = (bank.pricingReserveEth() * 240 ether)
-            / (bank.pricingReserveGold() + 240 ether);
+        uint256 curve = (bank.pricingReserveEth() * 60 ether)
+            / (bank.pricingReserveGold() + 60 ether);
         require(gross <= curve / 2 + 1, "bruto <= 50% curva");
         uint256 proRata =
-            (address(bank).balance * 240 ether) / bank.totalGoldSupply();
+            (address(bank).balance * 60 ether) / bank.totalGoldSupply();
         require(gross <= proRata, "bruto <= parte proporcional");
         uint256 before = PLAYER.balance;
         uint256 treasuryBefore = TREASURY.balance;
         vm.prank(PLAYER);
-        bank.sellGold(240 ether, net);
-        _eq(bank.goldBalanceOf(PLAYER), 0, "saldo debitado");
-        _eq(bank.totalGoldSupply(), 0, "supply quemado");
+        bank.sellGold(60 ether, net);
+        _eq(bank.goldBalanceOf(PLAYER), 180 ether, "saldo debitado 60");
+        _eq(bank.totalGoldSupply(), 180 ether, "supply quemado 60");
         _eq(PLAYER.balance, before + net, "recibe el neto");
         _eq(TREASURY.balance, treasuryBefore + fee, "tesoreria cobra 30%");
     }
@@ -179,7 +181,7 @@ contract GhorzunBankTest {
         vm.prank(PLAYER);
         bank.sellGold(20 ether, 0);
         vm.prank(PLAYER);
-        vm.expectRevert(bytes("insufficient gold"));
+        vm.expectRevert(bytes("earned gold locked"));
         bank.sellGold(1 ether, 0);
     }
 
@@ -193,26 +195,32 @@ contract GhorzunBankTest {
         uint256 before = PLAYER.balance;
         _buy(PLAYER, 2);
         vm.prank(PLAYER);
-        bank.sellGold(240 ether, 0);
+        bank.sellGold(60 ether, 0);
         require(PLAYER.balance < before, "wash pierde, no drena");
     }
 
     // Venta global 240/día entre alts; por jugador también.
     function testSellCapsPlayerAndGlobal() public {
-        _buy(PLAYER, 2);
-        _buy(ALT, 2);
-        vm.prank(PLAYER);
-        bank.sellGold(240 ether, 0);
-        vm.prank(ALT);
+        address[4] memory sellers =
+            [PLAYER, ALT, address(0xA12), address(0xA13)];
+        for (uint256 i = 0; i < 4; i++) {
+            vm.deal(sellers[i], 100 ether);
+            _buy(sellers[i], 2);
+            vm.prank(sellers[i]);
+            bank.sellGold(60 ether, 0);
+            vm.prank(sellers[i]);
+            vm.expectRevert(bytes("daily sell cap"));
+            bank.sellGold(1 ether, 0);
+        }
+        address fifth = address(0xA14);
+        vm.deal(fifth, 100 ether);
+        _buy(fifth, 2);
+        vm.prank(fifth);
         vm.expectRevert(bytes("global sell cap"));
         bank.sellGold(1 ether, 0);
         vm.warp(block.timestamp + 1 days);
-        vm.prank(ALT);
-        bank.sellGold(240 ether, 0);
-        _buy(ALT, 2);
-        vm.prank(ALT);
-        vm.expectRevert(bytes("daily sell cap"));
-        bank.sellGold(1 ether, 0);
+        vm.prank(fifth);
+        bank.sellGold(60 ether, 0);
     }
 
     // Gastar: tienda hasta 5 ítems/firma, mejora y premium
@@ -289,7 +297,9 @@ contract GhorzunBankTest {
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("credit already used"));
         bank.creditEarned(ALT, 1 ether, bytes32(uint256(21)));
-        // El oro ganado es vendible desde el mismo saldo.
+        // El oro ganado se vende tras desbloqueo (nivel 15).
+        vm.prank(OPERATOR);
+        bank.setEarnedSellUnlocked(PLAYER, true);
         bank.seedLiquidity{value: 5 ether}();
         uint256 before = PLAYER.balance;
         vm.prank(PLAYER);

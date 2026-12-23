@@ -26,6 +26,7 @@ contract Deploy {
 
     function run() external returns (GhorzunGoldShop shop) {
         address treasury = vm.envOr("TREASURY", DEFAULT_TREASURY);
+        require(block.chainid == 84532, "only Base Sepolia 84532");
         vm.startBroadcast();
         shop = new GhorzunGoldShop(treasury);
         vm.stopBroadcast();

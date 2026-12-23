@@ -98,6 +98,14 @@ contract GhorzunGoldEconomyV4 {
     Package[] public packages;
     /// Oro de Fundición minteado por jugador y día UTC.
     mapping(address => mapping(uint256 => uint256)) public smelteryMintedOn;
+    mapping(uint256 => uint256) public smelteryMintedGlobalOn;
+    mapping(bytes32 => bool) public usedSmelteryCreditIds;
+    mapping(address => uint256) public pendingEth;
+    uint256 public totalPendingEth;
+    uint256 public constant SMELTERY_MAX_DAILY_GLOBAL = 240 ether;
+    uint256 public constant CONFIG_TIMELOCK = 2 days;
+    struct PendingConfig { bytes32 hash; uint256 eta; }
+    PendingConfig public pendingConfig;
 
     event PackagePurchased(
         address indexed buyer,
@@ -287,7 +295,7 @@ contract GhorzunGoldEconomyV4 {
     /// La Fundición mintea el oro producido, con el tope diario
     /// del nivel de la sala enforced en cadena (día UTC, máximo
     /// duro 12). Solo el operador del juego.
-    function mintSmeltery(address player, uint256 amount, uint256 dailyCap)
+    function mintSmeltery(address player, uint256 amount, uint256 dailyCap, bytes32 creditId)
         external
         nonReentrant
     {
@@ -297,9 +305,15 @@ contract GhorzunGoldEconomyV4 {
         require(amount > 0, "zero amount");
         require(dailyCap > 0 && dailyCap <= SMELTERY_MAX_DAILY, "bad cap");
         uint256 day = block.timestamp / 1 days;
+        require(creditId != bytes32(0), "zero credit id");
+        require(!usedSmelteryCreditIds[creditId], "credit already used");
+        usedSmelteryCreditIds[creditId] = true;
         uint256 mintedToday = smelteryMintedOn[player][day] + amount;
         require(mintedToday <= dailyCap, "daily cap");
+        uint256 mintedGlobal = smelteryMintedGlobalOn[day] + amount;
+        require(mintedGlobal <= SMELTERY_MAX_DAILY_GLOBAL, "global cap");
         smelteryMintedOn[player][day] = mintedToday;
+        smelteryMintedGlobalOn[day] = mintedGlobal;
         totalSmelteryGoldMinted += amount;
         reserveGold += amount;
         gold.mint(player, amount, 1);
@@ -326,37 +340,68 @@ contract GhorzunGoldEconomyV4 {
     }
 
     /// Reparto configurable; debe sumar 100% (10000 bps).
-    function setSplit(uint256 liquidityBps_, uint256 treasuryBps_, uint256 founderBps_)
-        external
-        onlyOwner
-    {
-        require(
-            liquidityBps_ + treasuryBps_ + founderBps_ == BPS_DENOMINATOR,
-            "split must sum 100%"
-        );
-        liquidityBps = liquidityBps_;
-        treasuryBps = treasuryBps_;
-        founderBps = founderBps_;
-        emit SplitUpdated(liquidityBps_, treasuryBps_, founderBps_);
+    function _proposeConfig(bytes32 hash) internal {
+        pendingConfig = PendingConfig({
+            hash: hash, eta: block.timestamp + CONFIG_TIMELOCK});
+    }
+    function _consumeConfig(bytes32 hash) internal {
+        require(pendingConfig.hash == hash, "no such proposal");
+        require(block.timestamp >= pendingConfig.eta, "timelock");
+        require(block.timestamp <= pendingConfig.eta + 7 days, "expired");
+        delete pendingConfig;
+    }
+    function proposeSplit(uint256 l, uint256 tr, uint256 f) external onlyOwner {
+        require(l + tr + f == BPS_DENOMINATOR, "split must sum 100%");
+        require(l >= 5_000 && tr <= 4_000 && f <= 2_000, "split bounds");
+        _proposeConfig(keccak256(abi.encode("split", l, tr, f)));
+    }
+    function executeSplit(uint256 l, uint256 tr, uint256 f) external onlyOwner {
+        _consumeConfig(keccak256(abi.encode("split", l, tr, f)));
+        liquidityBps = l; treasuryBps = tr; founderBps = f;
+        emit SplitUpdated(l, tr, f);
     }
 
-    function setWallets(address liquidity_, address treasury_, address founder_)
-        external
-        onlyOwner
+    function proposeWallets(address liquidity_, address treasury_, address founder_)
+        external onlyOwner
     {
         require(liquidity_ != address(0), "zero liquidity");
         require(treasury_ != address(0), "zero treasury");
         require(founder_ != address(0), "zero founder");
+        require(treasury_ != founder_ && treasury_ != owner
+            && founder_ != owner && treasury_ != operator
+            && founder_ != operator, "roles not distinct");
+        _proposeConfig(keccak256(abi.encode(
+            "wallets", liquidity_, treasury_, founder_)));
+    }
+    function executeWallets(address liquidity_, address treasury_, address founder_)
+        external onlyOwner
+    {
+        _consumeConfig(keccak256(abi.encode(
+            "wallets", liquidity_, treasury_, founder_)));
         liquidityWallet = liquidity_;
         treasuryWallet = treasury_;
         founderWallet = founder_;
         emit WalletsUpdated(liquidity_, treasury_, founder_);
     }
 
-    function setOperator(address operator_) external onlyOwner {
+    function proposeOperator(address operator_) external onlyOwner {
         require(operator_ != address(0), "zero operator");
+        require(operator_ != owner && operator_ != treasuryWallet
+            && operator_ != founderWallet, "roles not distinct");
+        _proposeConfig(keccak256(abi.encode("operator", operator_)));
+    }
+    function executeOperator(address operator_) external onlyOwner {
+        _consumeConfig(keccak256(abi.encode("operator", operator_)));
         emit OperatorUpdated(operator, operator_);
         operator = operator_;
+    }
+    function claimPendingEth() external nonReentrant {
+        uint256 amount = pendingEth[msg.sender];
+        require(amount > 0, "nothing pending");
+        pendingEth[msg.sender] = 0;
+        totalPendingEth -= amount;
+        (bool ok,) = payable(msg.sender).call{value: amount}("");
+        require(ok, "send failed");
     }
 
     /// Re-sembrar las reservas virtuales solo antes de la primera
@@ -401,7 +446,10 @@ contract GhorzunGoldEconomyV4 {
 
     function _send(address to, uint256 amountWei) internal {
         (bool ok,) = payable(to).call{value: amountWei}("");
-        require(ok, "send failed");
+        if (!ok) {
+            pendingEth[to] += amountWei;
+            totalPendingEth += amountWei;
+        }
     }
 
     receive() external payable {}

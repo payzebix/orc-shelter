@@ -475,12 +475,13 @@ async function readAccounts(provider: Eip1193Provider): Promise<string[]> {
 
 function pickProvider(preferredId?: string): WalletOption | null {
   refreshOptions();
-  return (
-    options.find((o) => o.id === preferredId) ??
-    options.find((o) => o.id === currentSession?.providerId) ??
-    options[0] ??
-    null
-  );
+  // v0.336 (bajo 115): con proveedor de sesión/seleccionado,
+  // si no está se falla; nunca se cae a otra wallet.
+  if (preferredId)
+    return options.find((o) => o.id === preferredId) ?? null;
+  if (currentSession?.providerId)
+    return options.find((o) => o.id === currentSession?.providerId) ?? null;
+  return options[0] ?? null;
 }
 
 const boundProviders = new WeakSet<Eip1193Provider>();
@@ -536,14 +537,22 @@ export async function startWallet(): Promise<void> {
       ).detail;
       if (!detail?.provider || typeof detail.provider.request !== "function")
         return;
-      const id = detail.info?.rdns || detail.info?.uuid || "eip6963";
+      // v0.336 (bajo 140): validar anuncio EIP-6963.
+      const rdns = String(detail.info?.rdns || "");
+      const uuid = String(detail.info?.uuid || "");
+      const id = /^[a-z0-9]+(\.[a-z0-9-]+)+$/i.test(rdns) ? rdns
+        : /^[0-9a-f-]{36}$/i.test(uuid) ? uuid : "";
+      if (!id || options.length >= 10) return;
+      const rawIcon = String(detail.info?.icon || "");
+      const icon = /^data:image\/(png|jpeg|webp|svg\+xml);base64,[a-z0-9+/=]+$/i
+        .test(rawIcon) && rawIcon.length <= 100_000 ? rawIcon : "";
       if (!options.some((o) => o.id === id)) {
         options = [
           ...options.filter((o) => o.id !== "injected" && !o.id.startsWith("injected-")),
           {
             id,
-            name: detail.info?.name || "Wallet",
-            icon: detail.info?.icon || "",
+            name: String(detail.info?.name || "Wallet").slice(0, 64),
+            icon,
             provider: detail.provider,
           },
         ];

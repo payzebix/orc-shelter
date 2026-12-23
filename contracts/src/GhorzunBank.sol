@@ -89,7 +89,7 @@ contract GhorzunBank {
     uint256 public constant MIGRATION_REDUCE_MAX_DAILY_GLOBAL = 500 ether;
     /// Vender: comisión del 30% a tesorería; jugador 70%.
     uint256 public constant WITHDRAW_FEE_BPS = 3_000;
-    uint256 public constant SELL_MAX_DAILY_PER_PLAYER = 240 ether;
+    uint256 public constant SELL_MAX_DAILY_PER_PLAYER = 60 ether;
     uint256 public constant SELL_MAX_DAILY_GLOBAL = 240 ether;
     uint256 public constant REFERRAL_BPS = 500;
     uint256 public constant CONFIG_TIMELOCK = 2 days;
@@ -122,6 +122,20 @@ contract GhorzunBank {
 
     /// EL saldo único de oro de cada jugador, en cadena.
     mapping(address => uint256) public goldBalance;
+    /// v0.336 (bajos 93/94): oro ganado bloqueado para vender
+    /// hasta desbloqueo nivel 15 atestado por operator; el
+    /// comprado/migrado se vende a cualquier nivel. Gastar sí
+    /// puede usar el bloqueado (se consume primero).
+    mapping(address => uint256) public earnedLockedBalance;
+    mapping(address => bool) public earnedSellUnlocked;
+    /// v0.336 (bajos 90/99/100/102): referido solo si el par
+    /// comprador/referidor lo registró el operator; un alt
+    /// pasado en buyPackage no cobra.
+    mapping(address => address) public registeredReferrer;
+    /// v0.336 (bajos 92/95): la pausa no consume la ventana
+    /// de migración; el deadline efectivo se extiende.
+    uint256 public pausedSince;
+    uint256 public totalPausedDuration;
     /// Suma de todos los saldos (supply del Banco).
     uint256 public totalGoldSupply;
 
@@ -301,6 +315,11 @@ contract GhorzunBank {
         require(msg.sender == owner, "not owner");
         _;
     }
+    modifier onlyOperatorActive() {
+        require(msg.sender == operator, "not operator");
+        require(!operatorSuspended, "operator suspended");
+        _;
+    }
 
     modifier nonReentrant() {
         require(!_entered, "reentrant");
@@ -354,6 +373,7 @@ contract GhorzunBank {
         // y abra explícitamente.
         paused = true;
         sellPaused = true;
+        pausedSince = block.timestamp;
         emit OwnershipTransferred(address(0), msg.sender);
         if (msg.value > 0) emit LiquiditySeeded(msg.sender, msg.value);
     }
@@ -391,6 +411,53 @@ contract GhorzunBank {
         return goldBalance[player];
     }
 
+    function sellableGoldOf(address player) public view returns (uint256) {
+        uint256 locked = earnedLockedBalance[player];
+        uint256 bal = goldBalance[player];
+        return bal > locked ? bal - locked : 0;
+    }
+
+    function effectiveMigrationDeadline() public view returns (uint256) {
+        uint256 extra = totalPausedDuration;
+        if (paused && pausedSince > 0 && block.timestamp > pausedSince)
+            extra += block.timestamp - pausedSince;
+        return migrationDeadline + extra;
+    }
+
+    /// Operator atesta nivel >=15 (verificado en servidor):
+    /// desbloquea la venta del oro ganado presente y futuro.
+    function setEarnedSellUnlocked(address player, bool unlocked)
+        external onlyOperatorActive
+    {
+        earnedSellUnlocked[player] = unlocked;
+        if (unlocked) earnedLockedBalance[player] = 0;
+    }
+
+    /// Registra el par referido una sola vez (operator, tras
+    /// validar el código en servidor). No se puede cambiar.
+    function registerReferral(address buyer, address referrer)
+        external onlyOperatorActive
+    {
+        require(buyer != address(0) && referrer != address(0), "zero");
+        require(buyer != referrer, "self referral");
+        _requireNotRoleWallet(buyer);
+        _requireNotRoleWallet(referrer);
+        require(registeredReferrer[buyer] == address(0), "already registered");
+        registeredReferrer[buyer] = referrer;
+    }
+
+    function _creditEarned(address player, uint256 amount) internal {
+        _credit(player, amount);
+        if (!earnedSellUnlocked[player])
+            earnedLockedBalance[player] += amount;
+    }
+
+    function _debitSellable(address player, uint256 amount) internal {
+        require(sellableGoldOf(player) >= amount, "earned gold locked");
+        goldBalance[player] -= amount;
+        totalGoldSupply -= amount;
+    }
+
     function _credit(address player, uint256 amount) internal {
         require(player != address(0), "zero player");
         _requireNotRoleWallet(player);
@@ -403,6 +470,9 @@ contract GhorzunBank {
     function _debit(address player, uint256 amount) internal {
         require(amount > 0, "zero amount");
         require(goldBalance[player] >= amount, "insufficient gold");
+        uint256 locked = earnedLockedBalance[player];
+        earnedLockedBalance[player] =
+            locked > amount ? locked - amount : 0;
         goldBalance[player] -= amount;
         totalGoldSupply -= amount;
     }
@@ -546,11 +616,17 @@ contract GhorzunBank {
 
         uint256 referralWei = 0;
         address validReferrer = address(0);
+        // Solo el referidor registrado por operator cobra;
+        // el parámetro solo confirma, nunca elige un alt.
+        address registered = registeredReferrer[msg.sender];
         if (
-            referrer != address(0) && referrer != msg.sender
-                && referrer != owner && referrer != operator
-                && referrer != treasuryWallet && referrer != founderWallet
+            registered != address(0) && referrer == registered
+                && registered != msg.sender
+                && registered != owner && registered != operator
+                && registered != treasuryWallet
+                && registered != founderWallet
         ) {
+            referrer = registered;
             referralWei = (costWei * REFERRAL_BPS) / BPS;
             if (referralWei > treasuryWei) referralWei = treasuryWei;
             treasuryWei -= referralWei;
@@ -588,7 +664,7 @@ contract GhorzunBank {
         require(!sellPaused, "sell paused");
         _requireNotRoleWallet(msg.sender);
         require(goldAmount > 0, "zero gold");
-        require(goldBalance[msg.sender] >= goldAmount, "insufficient gold");
+        require(sellableGoldOf(msg.sender) >= goldAmount, "earned gold locked");
         uint256 day = block.timestamp / 1 days;
         uint256 soldToday = soldOn[msg.sender][day] + goldAmount;
         require(soldToday <= SELL_MAX_DAILY_PER_PLAYER, "daily sell cap");
@@ -606,7 +682,7 @@ contract GhorzunBank {
         pricingReserveEth -= grossWei;
         totalGoldSold += goldAmount;
         totalWithdrawFeesWei += feeWei;
-        _debit(msg.sender, goldAmount);
+        _debitSellable(msg.sender, goldAmount);
         if (feeWei > 0) _send(treasuryWallet, feeWei);
         _send(msg.sender, netWei);
         emit GoldSold(msg.sender, goldAmount, grossWei, feeWei, netWei, spotPriceWei());
@@ -671,7 +747,7 @@ contract GhorzunBank {
         smelteryCreditedOn[player][day] = creditedToday;
         smelteryCreditedGlobalOn[day] = globalToday;
         totalSmelteryCredited += amount;
-        _credit(player, amount);
+        _creditEarned(player, amount);
         emit SmelteryGoldCredited(
             player, amount, creditedToday, dailyCap, creditId
         );
@@ -699,7 +775,7 @@ contract GhorzunBank {
         earnedCreditedOn[player][day] = creditedToday;
         earnedCreditedGlobalOn[day] = globalToday;
         totalEarnedCredited += amount;
-        _credit(player, amount);
+        _creditEarned(player, amount);
         emit EarnedGoldCredited(player, amount, creditedToday, creditId);
     }
 
@@ -803,7 +879,7 @@ contract GhorzunBank {
         onlyOwner
     {
         require(paused && sellPaused, "correct only while paused");
-        require(block.timestamp <= migrationDeadline, "migration window closed");
+        require(block.timestamp <= effectiveMigrationDeadline(), "migration window closed");
         require(migrationRegistered[player], "not registered");
         require(migrationClaimed[player] == 0, "already claimed");
         require(newAmount <= MIGRATION_CAP_PER_PLAYER, "migration cap");
@@ -816,7 +892,7 @@ contract GhorzunBank {
     }
 
     function _registerMigration(address player, uint256 amount) internal {
-        require(block.timestamp <= migrationDeadline, "migration window closed");
+        require(block.timestamp <= effectiveMigrationDeadline(), "migration window closed");
         require(player != address(0), "zero player");
         _requireNotRoleWallet(player);
         require(amount > 0, "zero amount");
@@ -846,7 +922,7 @@ contract GhorzunBank {
             "not operator or owner"
         );
         require(!paused && !sellPaused, "paused");
-        require(block.timestamp <= migrationDeadline, "migration window closed");
+        require(block.timestamp <= effectiveMigrationDeadline(), "migration window closed");
         require(amount > 0, "zero amount");
         require(amount <= MIGRATION_REDUCE_MAX_PER_CALL, "reduce cap");
         require(reductionId != bytes32(0), "zero reduction id");
@@ -899,7 +975,7 @@ contract GhorzunBank {
     /// doble gasto imposible. Solo dentro de la ventana.
     function migrateWalletGold(uint256 amount) external nonReentrant {
         require(!paused && !sellPaused, "paused");
-        require(block.timestamp <= migrationDeadline, "migration window closed");
+        require(block.timestamp <= effectiveMigrationDeadline(), "migration window closed");
         _requireNotRoleWallet(msg.sender);
         require(amount > 0, "zero amount");
         walletGoldLocked[msg.sender] += amount;
@@ -1005,8 +1081,8 @@ contract GhorzunBank {
         _requireDistinctRoles(
             owner, operator, pendingWallets.treasury, pendingWallets.founder
         );
-        require(goldBalance[pendingWallets.treasury] == 0, "role wallet has gold");
-        require(goldBalance[pendingWallets.founder] == 0, "role wallet has gold");
+        require(goldBalance[pendingWallets.treasury] == 0 && migrationRemaining(pendingWallets.treasury) == 0, "role wallet has gold");
+        require(goldBalance[pendingWallets.founder] == 0 && migrationRemaining(pendingWallets.founder) == 0, "role wallet has gold");
         treasuryWallet = pendingWallets.treasury;
         founderWallet = pendingWallets.founder;
         delete pendingWallets;
@@ -1028,7 +1104,7 @@ contract GhorzunBank {
         _requireDistinctRoles(
             owner, pendingOperator.operator, treasuryWallet, founderWallet
         );
-        require(goldBalance[pendingOperator.operator] == 0, "role wallet has gold");
+        require(goldBalance[pendingOperator.operator] == 0 && migrationRemaining(pendingOperator.operator) == 0, "role wallet has gold");
         emit OperatorUpdated(operator, pendingOperator.operator);
         operator = pendingOperator.operator;
         delete pendingOperator;
@@ -1139,6 +1215,11 @@ contract GhorzunBank {
     /// Pausa comprar, ganar, consumir y migrar (v0.326: el
     /// consumo del operator ya no sigue abierto en pausa).
     function setPaused(bool paused_) external onlyOwner {
+        if (paused_ && !paused) pausedSince = block.timestamp;
+        if (!paused_ && paused && pausedSince > 0) {
+            totalPausedDuration += block.timestamp - pausedSince;
+            pausedSince = 0;
+        }
         paused = paused_;
         emit PausedChanged(paused_);
     }
@@ -1158,7 +1239,7 @@ contract GhorzunBank {
     function acceptOwnership() external {
         require(msg.sender == pendingOwner, "not pending owner");
         _requireDistinctRoles(pendingOwner, operator, treasuryWallet, founderWallet);
-        require(goldBalance[pendingOwner] == 0, "role wallet has gold");
+        require(goldBalance[pendingOwner] == 0 && migrationRemaining(pendingOwner) == 0, "role wallet has gold");
         emit OwnershipTransferred(owner, pendingOwner);
         owner = pendingOwner;
         pendingOwner = address(0);

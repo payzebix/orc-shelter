@@ -70,6 +70,8 @@ contract GhorzunGoldShopV3 {
 
     /// Referidor registrado de cada wallet (una sola vez).
     mapping(address => address) public referrerOf;
+    mapping(address => uint256) public pendingEth;
+    uint256 public totalPendingEth;
 
     /// Oro total comprado por cada wallet (solo informativo).
     mapping(address => uint256) public totalGoldPurchased;
@@ -201,8 +203,19 @@ contract GhorzunGoldShopV3 {
     /// Registra quién te refirió, una sola vez y nunca a ti
     /// mismo. También puede fijarse en la primera compra
     /// pasando el referidor a buyGold.
-    function setReferrer(address referrer) external {
-        _setReferrer(msg.sender, referrer);
+    /// v0.336: solo el owner/operator registra el par; el
+    /// comprador no puede fijar su propio alt.
+    function setReferrer(address user, address referrer) external onlyOwner {
+        if (referrer == treasury || referrer == owner) revert BadReferrer();
+        _setReferrer(user, referrer);
+    }
+    function claimPendingEth() external nonReentrant {
+        uint256 amount = pendingEth[msg.sender];
+        require(amount > 0, "nothing pending");
+        pendingEth[msg.sender] = 0;
+        totalPendingEth -= amount;
+        (bool ok,) = payable(msg.sender).call{value: amount}("");
+        require(ok, "send failed");
     }
 
     function _setReferrer(address user, address referrer) internal {
@@ -232,8 +245,10 @@ contract GhorzunGoldShopV3 {
         uint256 price = pkg.priceWei;
         if (msg.value != price) revert WrongAmount(price, msg.value);
 
-        if (referrer != address(0) && referrerOf[msg.sender] == address(0)) {
-            _setReferrer(msg.sender, referrer);
+        // El parámetro no registra: solo confirma el ya
+        // registrado por el owner; un alt no cobra.
+        if (referrer != address(0) && referrer != referrerOf[msg.sender]) {
+            // se ignora, cobra solo el registrado
         }
 
         totalGoldPurchased[msg.sender] += gold;
@@ -260,7 +275,10 @@ contract GhorzunGoldShopV3 {
 
     function _send(address to, uint256 amountWei) internal {
         (bool ok, ) = payable(to).call{value: amountWei}("");
-        if (!ok) revert TransferFailed(to, amountWei);
+        if (!ok) {
+            pendingEth[to] += amountWei;
+            totalPendingEth += amountWei;
+        }
     }
 
     // ------------------------------------------------------ dueño

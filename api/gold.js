@@ -241,6 +241,8 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { AsyncLocalStorage } = require("node:async_hooks");
+const sessionContext = new AsyncLocalStorage();
 
 
 const BLOB_PATHNAME = "ghorzun/gold-purchases.json";
@@ -641,10 +643,17 @@ function rateLimited(key, max, nowMs = Date.now()) {
   // las claves más antiguas en vez de denegar para siempre a
   // clientes nuevos cuando 5000 claves se acumulan.
   if (!existing) {
+    // v0.336 (bajo 130): expulsar solo buckets vencidos;
+    // expulsar uno activo reseteaba su límite. Sin hueco
+    // vencido, la clave nueva se limita (fail-closed).
     while (rateBuckets.size >= 5000) {
-      const oldest = rateBuckets.keys().next().value;
-      if (oldest === undefined) break;
-      rateBuckets.delete(oldest);
+      let evicted = false;
+      for (const [k, v] of rateBuckets) {
+        if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS) {
+          rateBuckets.delete(k); evicted = true; break;
+        }
+      }
+      if (!evicted) return true;
     }
   }
   bucket.push(nowMs);
@@ -663,9 +672,9 @@ function clientIp(req) {
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
   ).split(",")[0].trim();
   if (platform) return platform;
-  const forwarded = String(headers["x-forwarded-for"] || "")
-    .split(",").map((x) => x.trim()).filter(Boolean);
-  if (forwarded.length) return forwarded[forwarded.length - 1];
+  // v0.336 (bajos 134/144): x-forwarded-for lo puede
+  // falsificar el cliente; solo cabeceras de plataforma
+  // (x-vercel-forwarded-for/x-real-ip) o el socket.
   return String((req && req.socket && req.socket.remoteAddress) || "unknown");
 }
 
@@ -721,16 +730,29 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
   db.sessionRevocations =
     db.sessionRevocations && typeof db.sessionRevocations === "object"
       ? db.sessionRevocations : {};
-  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
-    session.expiresAt;
-  for (const [k, exp] of Object.entries(db.sessionRevocations)) {
-    if (Number(exp) <= nowMs) delete db.sessionRevocations[k];
-  }
-  if (all) {
-    db.sessionEpochs =
-      db.sessionEpochs && typeof db.sessionEpochs === "object"
-        ? db.sessionEpochs : {};
+  db.sessionEpochs =
+    db.sessionEpochs && typeof db.sessionEpochs === "object"
+      ? db.sessionEpochs : {};
+  // v0.336 (bajo 86): tope por wallet; al superarlo se
+  // colapsa a época (mata sesiones viejas) y se borran sus
+  // revocaciones individuales: el ciclo challenge/sign/
+  // revoke ya no infla los documentos sin límite.
+  const mine = Object.entries(db.sessionRevocations)
+    .filter(([, v]) => v && typeof v === "object" &&
+      v.wallet === session.userId);
+  if (all || mine.length >= 20) {
     db.sessionEpochs[session.userId] = nowMs;
+    for (const [k] of mine) delete db.sessionRevocations[k];
+  }
+  db.sessionRevocations[sessionNonceHash(session.nonce, session.userId)] =
+    { exp: session.expiresAt, wallet: session.userId };
+  for (const [k, v] of Object.entries(db.sessionRevocations)) {
+    const exp = typeof v === "number" ? v : Number(v && v.exp) || 0;
+    if (exp <= nowMs) delete db.sessionRevocations[k];
+  }
+  for (const [k, at] of Object.entries(db.sessionEpochs)) {
+    if (Number(at) + SESSION_MAX_TTL_MS <= nowMs)
+      delete db.sessionEpochs[k];
   }
   return { revoked: true, all: all === true };
 }
@@ -1147,9 +1169,15 @@ function verifyWalletToken(token, req) {
 
 const LEGACY_APP_ID = "cmxwk1kdb00ih0ikzjmz2ie5f";
 let legacyJwksCache = { keys: null, at: 0 };
+// v0.336 (bajos 59/69/70/117): kids desconocidos en caché
+// negativa y refresco forzado como mucho cada 60 s; la
+// caché JWKS vive 60 s (clave rotada/revocada sale pronto).
+const legacyUnknownKids = new Map();
+let legacyJwksLastFetchAt = 0;
 
 async function verifyLegacyProof(legacyUserId, proof) {
-  if (!legacyUserId || !proof || typeof proof !== "string") return false;
+  if (!legacyUserId || !proof || typeof proof !== "string" ||
+      proof.length > 8192) return false;
   try {
     const parts = proof.split(".");
     if (parts.length === 3) {
@@ -1171,7 +1199,14 @@ async function verifyLegacyProof(legacyUserId, proof) {
       // no está (clave rotada/revocada deja de verificar en
       // cuanto sale del JWKS) y NUNCA fallback a keys[0] ni
       // caché de conjuntos vacíos/malformados.
-      const fetchJwks = async () => {
+      const fetchJwks = async (force = false) => {
+        if (!force && legacyJwksCache.keys &&
+            Date.now() - legacyJwksCache.at <= 60_000)
+          return legacyJwksCache.keys;
+        if (Date.now() - legacyJwksLastFetchAt < 60_000 &&
+            legacyJwksCache.keys)
+          return legacyJwksCache.keys;
+        legacyJwksLastFetchAt = Date.now();
         const res = await fetch(
           `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
           { signal: AbortSignal.timeout(8000) },
@@ -1185,17 +1220,23 @@ async function verifyLegacyProof(legacyUserId, proof) {
         legacyJwksCache = { keys, at: Date.now() };
         return keys;
       };
+      if ((legacyUnknownKids.get(header.kid) || 0) > Date.now())
+        return false;
       let keys = legacyJwksCache.keys;
-      if (!keys || Date.now() - legacyJwksCache.at > 10 * 60_000)
+      if (!keys || Date.now() - legacyJwksCache.at > 60_000)
         keys = await fetchJwks();
       if (!keys) return false;
       let jwk = keys.find((k) => k.kid === header.kid);
       if (!jwk) {
-        keys = await fetchJwks();
+        keys = await fetchJwks(true);
         if (!keys) return false;
         jwk = keys.find((k) => k.kid === header.kid);
       }
-      if (!jwk) return false;
+      if (!jwk) {
+        if (legacyUnknownKids.size >= 256) legacyUnknownKids.clear();
+        legacyUnknownKids.set(header.kid, Date.now() + 60_000);
+        return false;
+      }
       const key = require("node:crypto").createPublicKey({
         key: jwk,
         format: "jwk",
@@ -1215,6 +1256,7 @@ async function verifyLegacyProof(legacyUserId, proof) {
         "privy-app-id": LEGACY_APP_ID,
       },
       body: JSON.stringify({ refresh_token: proof }),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return false;
     const data = await res.json().catch(() => null);
@@ -2200,18 +2242,48 @@ async function economyUint(data, deps) {
  *  (auditoría run-4: nonce quemado en rutas de fallo). */
 function allocateOperatorNonce(chainNonce) {
   return mutateDb((db) => {
+    const chain = Number(chainNonce);
     db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
       ? db.operatorAbandonedNonces.filter(
-          (n) => Number(n) >= Number(chainNonce)) : [];
+          (n) => Number(n) >= chain) : [];
+    db.operatorNonceAllocations =
+      db.operatorNonceAllocations &&
+      typeof db.operatorNonceAllocations === "object"
+        ? db.operatorNonceAllocations : {};
+    for (const k of Object.keys(db.operatorNonceAllocations))
+      if (Number(k) < chain) delete db.operatorNonceAllocations[k];
+    const now = Date.now();
+    const claim = (nonce) => {
+      db.operatorNonceAllocations[nonce] = now;
+      return nonce;
+    };
     if (db.operatorAbandonedNonces.length) {
       db.operatorAbandonedNonces.sort((a, b) => a - b);
-      return db.operatorAbandonedNonces.shift();
+      return claim(db.operatorAbandonedNonces.shift());
     }
-    const next = Math.max(
-      Number(db.operatorNextNonce) || 0, Number(chainNonce),
-    );
+    // v0.336 (bajo 125): hueco por crash entre asignar y
+    // persistir el vuelo: nonce asignado hace >15 min, sin
+    // vuelo persistido que lo use, se reutiliza el menor.
+    const inFlight = new Set();
+    for (const c of Object.values(db.smelteryClaims || {}))
+      if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
+    for (const ledger of Object.values(db.balances || {})) {
+      const eco = ledger && ledger.economy;
+      if (!eco) continue;
+      if (typeof eco.earnedCreditInFlight?.nonce === "number")
+        inFlight.add(eco.earnedCreditInFlight.nonce);
+      for (const f of Object.values(eco.consumptionInFlight || {}))
+        if (f && typeof f.nonce === "number") inFlight.add(f.nonce);
+    }
+    const nextKnown = Number(db.operatorNextNonce) || 0;
+    for (let n = chain; n < nextKnown; n++) {
+      if (inFlight.has(n)) continue;
+      const at = Number(db.operatorNonceAllocations[n]) || 0;
+      if (!at || now - at > 15 * 60_000) return claim(n);
+    }
+    const next = Math.max(nextKnown, chain);
     db.operatorNextNonce = next + 1;
-    return next;
+    return claim(next);
   });
 }
 async function abandonOperatorNonce(nonce) {
@@ -2587,6 +2659,16 @@ function refundSmelteryClaimDb(db, claim) {
         db.globalCaps.smelteryByDay[claim.dayKey] = round2(Math.max(
           0, db.globalCaps.smelteryByDay[claim.dayKey] - claim.newAmount,
         ));
+      // v0.336 (bajo 61): el subtope no verificado también
+      // se devuelve; fallos inducidos no lo agotan.
+      if (claim.unverified && db.globalCaps &&
+          db.globalCaps.smelteryUnverifiedByDay &&
+          typeof db.globalCaps.smelteryUnverifiedByDay[claim.dayKey] ===
+            "number")
+        db.globalCaps.smelteryUnverifiedByDay[claim.dayKey] =
+          round2(Math.max(0,
+            db.globalCaps.smelteryUnverifiedByDay[claim.dayKey] -
+              claim.newAmount));
     }
   }
   claim.status = "failed";
@@ -2690,6 +2772,17 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
   )
     return false;
   const legacyLedger = db.balances[legacyUserId];
+  const hasLegacyRecord = Boolean(legacyLedger) ||
+    legacyPurchases.length > 0 ||
+    Object.values(db.burnIntents || {}).some(
+      (i) => i && i.userId === legacyUserId) ||
+    Object.values(db.economyTxs || {}).some(
+      (x) => x && x.userId === legacyUserId) ||
+    Object.keys(db.intents || {}).some(
+      (k) => k.startsWith(legacyUserId + ":"));
+  // v0.336 (bajo 67): sin registro legacy no se confirma
+  // ni se deja tombstone que bloquee la migración real.
+  if (!hasLegacyRecord) return false;
   if (legacyLedger) {
     const ledger = db.balances[userId];
     if (ledger) {
@@ -3429,8 +3522,15 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const claimCapBeforeSpent = ggoldBalance !== null || bankBalance !== null
     ? Math.max(0, (bankBalance || 0) + (ggoldBalance || 0) +
         Math.max(0, unmintedForCap.earned - earnedFlightAmt) +
-        unmintedForCap.smeltery + unmintedForCap.bankMigration +
-        migrationForCap -
+        unmintedForCap.smeltery +
+        // v0.336 (bajo 127): migración sin reclamar NO es
+        // gastable; primero se reclama al Banco y luego se
+        // gasta/vende, sin doble gasto contra el derecho.
+        Math.max(0, migrationForCap -
+          (migrationOnChain
+            ? Math.max(0, migrationOnChain.entitlement -
+                migrationOnChain.claimed)
+            : unmintedForCap.migration)) -
         reservedBurnCoverage(db, userId) +
         Math.max(0, eco.startCredit || 0) +
         Math.min(
@@ -3905,6 +4005,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     // Tope diario del nivel validado y día UTC (v0.210): el
     // mint en cadena pasa ese tope a mintSmeltery.
     smelteryDailyCap: dailyCap,
+    smelteryVerified,
     smelteryDayKey: dayKey,
     nettedBurn: round2(netted),
     claimBalance,
@@ -3957,6 +4058,7 @@ async function blobWrite(db, etag) {
     "x-cache-control-max-age": "0",
   };
   if (etag) headers["x-if-match"] = etag;
+  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
   const res = await fetch(url, {
     method: "PUT",
     headers,
@@ -3983,7 +4085,7 @@ async function blobWrite(db, etag) {
 // peticiones rate-limited (esas ni llegan aquí).
 // ------------------------------------------------------------------
 const DOC_KEY = "gold";
-const DOC_CACHE_TTL_MS = 5_000;
+const DOC_CACHE_TTL_MS = 1_000; // v0.336 bajo 64: revocación visible en ≤1 s
 let docCache = { db: null, etag: null, backend: null, at: 0 };
 let docProbe = { ready: null, at: 0 };
 
@@ -4187,13 +4289,18 @@ function pruneGoldDb(db, nowMs = Date.now()) {
       delete db.economyTxs[hash];
   }
   for (const [key, intent] of Object.entries(db.intents || {})) {
-    if (!intent || nowMs - (intent.at || 0) > 7 * DAY)
+    if (!intent || nowMs - (intent.at || 0) > DAY)
       delete db.intents[key];
   }
   for (const [id, intent] of Object.entries(db.burnIntents || {})) {
     if (!intent) { delete db.burnIntents[id]; continue; }
     const expiresAt = intent.expiresAt ||
       (intent.createdAt || 0) + BURN_INTENT_TTL_MS;
+    // v0.336 (bajos 68/126): intención de comercio pagada
+    // sin liquidar/reembolsar nunca se poda: es la prueba.
+    if (intent.descriptor && intent.descriptor.type === "trade" &&
+        intent.txHash && !intent.tradeSettledAt &&
+        !intent.tradeRefundedAt) continue;
     if (intent.status === "cancelled") delete db.burnIntents[id];
     else if (intent.status === "claimed" &&
         nowMs > (intent.claimedAt || intent.createdAt || 0) + DAY)
@@ -4212,8 +4319,14 @@ function pruneGoldDb(db, nowMs = Date.now()) {
     if (!Number.isFinite(at) || minute - at > 2)
       delete db.rateLimits[key];
   }
-  for (const [key, exp] of Object.entries(db.sessionRevocations || {})) {
-    if (Number(exp) <= nowMs) delete db.sessionRevocations[key];
+  for (const [key, v] of Object.entries(db.sessionRevocations || {})) {
+    const exp = typeof v === "number" ? v : Number(v && v.exp) || 0;
+    if (exp <= nowMs) delete db.sessionRevocations[key];
+  }
+  // v0.336 (bajo 66): épocas viejas fuera (sesión máx. 24 h).
+  for (const [key, at] of Object.entries(db.sessionEpochs || {})) {
+    if (Number(at) + SESSION_MAX_TTL_MS <= nowMs)
+      delete db.sessionEpochs[key];
   }
   const today = utcDayKey(nowMs);
   for (const mapName of ["earnedByDay", "earnedNewByDay",
@@ -4248,7 +4361,20 @@ function pruneGoldDb(db, nowMs = Date.now()) {
   return true;
 }
 
+let mutateQueue = Promise.resolve();
+let mutatePending = 0;
 async function mutateDb(mutator) {
+  // v0.336 (bajo 123): cola por instancia con tope; las
+  // mutaciones no se pisan en CAS ni clonan el documento
+  // entero en paralelo sin límite.
+  if (mutatePending >= 500)
+    throw new Error("rate_limited: demasiadas mutaciones en curso");
+  mutatePending++;
+  const run = mutateQueue.then(() => mutateDbInner(mutator));
+  mutateQueue = run.catch(() => undefined);
+  try { return await run; } finally { mutatePending--; }
+}
+async function mutateDbInner(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
     // v0.314: base cacheada si es reciente (CAS protege) y
     // copia nativa; antes cada mutación releía el documento
@@ -4262,6 +4388,11 @@ async function mutateDb(mutator) {
     // Copia propia: mutar no contamina la caché de lecturas.
     const db = structuredClone(read.db);
     pruneGoldDb(db);
+    // v0.336 (bajo 65): revocación re-comprobada sobre el
+    // documento fresco antes de finalizar la mutación.
+    const activeSession = sessionContext.getStore();
+    if (activeSession && sessionRevoked(db, activeSession))
+      throw new Error("session_revoked");
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
     // Solo se escribe si cambió de verdad (v0.243).
@@ -5206,7 +5337,11 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     if (!intent) { delete db.burnIntents[id]; continue; }
     const expiresAt = intent.expiresAt ||
       (intent.createdAt || 0) + BURN_INTENT_TTL_MS;
-    if (intent.status === "cancelled") {
+    if (intent.descriptor && intent.descriptor.type === "trade" &&
+        intent.txHash && !intent.tradeSettledAt &&
+        !intent.tradeRefundedAt) {
+      continue;
+    } else if (intent.status === "cancelled") {
       delete db.burnIntents[id];
     } else if (intent.status === "claimed") {
       // Reclamada: 24 h de gracia y fuera (v0.255, el bucle
@@ -5618,7 +5753,14 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           const claimUntil = Date.now() + 120_000;
           if (eco.earnedCreditInFlight) {
             const existing = eco.earnedCreditInFlight;
-            if (existing.rawTx) return { ...existing };
+            // v0.336 (bajo 116): vuelo con lease vivo no se
+            // espera en duplicado; devuelve pendiente.
+            if (existing.rawTx &&
+                (existing.claimUntil || 0) > Date.now()) return null;
+            if (existing.rawTx) {
+              existing.claimUntil = Date.now() + 120_000;
+              return { ...existing };
+            }
             if ((existing.claimUntil || 0) > Date.now()) return null;
             existing.claimToken = claimToken;
             existing.claimUntil = claimUntil;
@@ -5651,7 +5793,8 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
               if (eco.earnedCreditInFlight &&
                   eco.earnedCreditInFlight.id === flight.id &&
                   eco.earnedCreditInFlight.claimToken === flight.claimToken) {
-                eco.earnedCreditInFlight = flight;
+                eco.earnedCreditInFlight =
+                  { ...flight, claimUntil: Date.now() + 120_000 };
                 return true;
               }
               return false;
@@ -5738,7 +5881,12 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         const claimToken = crypto.randomUUID();
         const claimUntil = Date.now() + 120_000;
         if (existing) {
-          if (existing.rawTx) return { ...existing };
+          if (existing.rawTx &&
+              (existing.claimUntil || 0) > Date.now()) return null;
+          if (existing.rawTx) {
+            existing.claimUntil = Date.now() + 120_000;
+            return { ...existing };
+          }
           if ((existing.claimUntil || 0) > Date.now()) return null;
           existing.claimToken = claimToken;
           existing.claimUntil = claimUntil;
@@ -5781,7 +5929,8 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
               eco.consumptionInFlight[key] &&
               eco.consumptionInFlight[key].id === flight.id &&
               eco.consumptionInFlight[key].claimToken === flight.claimToken) {
-            eco.consumptionInFlight[key] = flight;
+            eco.consumptionInFlight[key] =
+              { ...flight, claimUntil: Date.now() + 120_000 };
             return true;
           }
           return false;
@@ -5867,32 +6016,67 @@ async function legacyMigrationBoundElsewhere(legacyUserId, userId) {
     const bound = doc?.migrated?.[legacyUserId];
     return Boolean(bound && bound !== userId);
   } catch {
-    return Boolean(cfg);
+    return true; // v0.336 bajo 62: fail-closed también en Blob
   }
 }
+async function claimLegacyBinding(legacyUserId, userId) {
+  // v0.336 (bajos 62/63): reclamo atómico en la tabla
+  // compartida ghorzun_migrated_legacy (misma que usa
+  // referrals): gold y referrals no pueden ligar el legacy
+  // a wallets distintas ni en carrera. Sin Supabase, el
+  // CAS del documento gold en migrateLegacyDb manda y
+  // referrals reclama en ese mismo documento.
+  const cfg = supabaseConfig();
+  if (!cfg) return true;
+  try {
+    const res = await fetch(
+      `${cfg.url}/rest/v1/rpc/ghorzun_claim_legacy_binding`, {
+        method: "POST",
+        headers: supabaseDocHeaders(cfg),
+        body: JSON.stringify({
+          p_user_id: userId, p_legacy_id: legacyUserId,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return data === true || (data && data.claimed === true);
+  } catch { return false; }
+}
 async function handleAction(userId, body, session = null, deps = {}) {
-  // Migración de la cuenta anterior reclamada (v0.146): se
-  // aplica antes de cualquier acción para que historial,
-  // límites y saldo ya sean los de la wallet.
+  return sessionContext.run(session, () =>
+    handleActionWithSession(userId, body, session, deps));
+}
+async function handleActionWithSession(userId, body, session, deps) {
   let legacyMigrated = false;
   const legacyUserId = String(body.legacyUserId || "");
-  if (
-    legacyUserId &&
-    legacyUserId !== userId &&
-    (await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))) &&
-    !(await legacyMigrationBoundElsewhere(legacyUserId, userId))
-  ) {
-    legacyMigrated = await mutateDb((db) => {
-      const done = migrateLegacyDb(
-        db,
-        userId,
-        legacyUserId,
-        String(body.legacyWallet || ""),
-      );
-      return done
-        ? { legacyMigrated: true }
-        : { __noWrite: true, value: { legacyMigrated: false } };
-    }).then((result) => Boolean(result && result.legacyMigrated));
+  if (legacyUserId && legacyUserId !== userId) {
+    // v0.336 (bajo 59): ya ligado a esta wallet -> no se
+    // verifica la prueba otra vez en cada acción; intentos
+    // con límite propio.
+    let alreadyBound = false;
+    let boundElsewhere = false;
+    try {
+      const { db } = await blobRead({ cached: true });
+      alreadyBound = db.migrated?.[legacyUserId] === userId;
+      boundElsewhere = Boolean(db.migrated?.[legacyUserId]) &&
+        !alreadyBound;
+    } catch { alreadyBound = false; }
+    if (!alreadyBound && !boundElsewhere &&
+        !rateLimited(`legacy-proof:${userId}:${legacyUserId}`, 10) &&
+        (await verifyLegacyProof(
+          legacyUserId, String(body.legacyProof || ""))) &&
+        !(await legacyMigrationBoundElsewhere(legacyUserId, userId)) &&
+        (await claimLegacyBinding(legacyUserId, userId))) {
+      legacyMigrated = await mutateDb((db) => {
+        const done = migrateLegacyDb(
+          db, userId, legacyUserId,
+          String(body.legacyWallet || ""));
+        return done
+          ? { legacyMigrated: true }
+          : { __noWrite: true, value: { legacyMigrated: false } };
+      }).then((result) => Boolean(result && result.legacyMigrated));
+    }
   }
   const result = await handleActionInner(userId, body, session, deps);
   if (legacyMigrated && result && typeof result === "object")
@@ -5992,6 +6176,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       const intent = ownBurnIntent(db, userId, body.intentId);
       if (!intent) throw new Error("bad_burn_intent");
       if (action === "claimBurnIntent") {
+        // v0.336 (bajo 126): comercio se liquida por social,
+        // reclamar aquí no inicia la poda de su prueba.
+        if (intent.descriptor && intent.descriptor.type === "trade")
+          throw new Error("burn_intent_trade_settlement");
         if (intent.status === "burned" ||
             intent.status === "no_burn_required") {
           if (intent.status === "no_burn_required" &&
@@ -6133,6 +6321,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const packageId = `bank:${bankIndex}`;
     const now = Date.now();
     return mutateDb((db) => {
+      // v0.336 (bajo 128): sin ledger no hay intención y el
+      // mapa global tiene tope con desalojo de viejas.
+      const keys = Object.keys(db.intents || {});
+      if (keys.length >= 60000) {
+        keys.sort((a, b) =>
+          (db.intents[a]?.at || 0) - (db.intents[b]?.at || 0));
+        for (const k of keys.slice(0, keys.length - 59999))
+          delete db.intents[k];
+      }
       db.intents[`${userId}:${packageId}`] = { at: now, dayUtc: utcDayKey(now), packageId };
       return { intent: true, ...clockFields(now) };
     });
@@ -6242,6 +6439,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         dailyCap: result.smelteryDailyCap ||
           (result.acceptedSmelteryMint > 0 ? 0 : 12),
         dayKey: result.smelteryDayKey,
+        unverified: result.smelteryVerified !== true,
         status: "minting", txHash: null,
         createdAt: now,
       };
@@ -6258,6 +6456,18 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // finaliza sin enviar otra transacción.
     if (phase1.resume) {
       const claim = phase1.resume;
+      // v0.336 (bajo 116): lease de re-chequeo; concurrentes
+      // no esperan el mismo recibo 45 s en duplicado.
+      if (claim.txHash && (claim.nextCheckAt || 0) > now)
+        throw new Error(
+          "mint_in_progress: el mint de Fundición está en curso; espera unos segundos y reintenta reclamar",
+        );
+      await mutateDb((db) => {
+        const stored = db.smelteryClaims?.[claimId];
+        if (stored && stored.status === "minting")
+          stored.nextCheckAt = Date.now() + 15_000;
+        return { leased: true };
+      }).catch(() => undefined);
       if (!claim.txHash)
         throw new Error(
           "mint_in_progress: el mint de Fundición está en curso; espera unos segundos y reintenta reclamar",
@@ -7062,6 +7272,15 @@ module.exports = async (req, res) => {
       return send(res, 400, { error: "bad_json" });
     }
   }
+  // v0.336 (bajos 124/131/141/143/146): el cuerpo que la
+  // plataforma pre-parsea también respeta el tope.
+  if (body && typeof body === "object") {
+    let serialized = "";
+    try { serialized = JSON.stringify(body); } catch { serialized = ""; }
+    if (!serialized || serialized.length > 65_536 ||
+        Object.keys(body).length > 64)
+      return send(res, 413, { error: "body_too_large" });
+  }
   // Challenge de sesión (v0.220): sin auth, el servidor emite
   // nonce+fechas para firmar. Rate-limit preauth ya aplicado.
   if (body.action === "sessionChallenge") {
@@ -7069,7 +7288,7 @@ module.exports = async (req, res) => {
     if (!/^0x[0-9a-f]{40}$/.test(address))
       return send(res, 400, { error: "bad_address" });
     if (rateLimited(`challenge-ip:${clientIp(req)}`, 20) ||
-        rateLimited(`challenge-addr:${address}`, 10))
+        rateLimited(`challenge-addr:${address}`, 120)) // v0.336 bajo 60
       return send(res, 429, { error: "rate_limited: demasiados challenges, espera un minuto" });
     try {
       const challenge = issueSessionChallengeStateless(address) ||

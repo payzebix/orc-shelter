@@ -698,7 +698,11 @@
 // contracts/RUN6-ONCHAIN-PLAN.md, sin firmar.
 // Es grande: +0,01 => 0.326, anuncio 24 h exacto
 // «v0.326 — Auditoría corregida» / «Altos y medios cerrados.»
-export const GAME_VERSION = "0.326";
+// La ronda de los 89 bajos de run-6 + página /migration y
+// contrato nuevo GhorzunBankV3 (sin desplegar) es GRANDE:
+// +0,01 => 0.336, anuncio 24 h exacto
+// «v0.336 — Auditoría completa» / «También los bajos corregidos.»
+export const GAME_VERSION = "0.336";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

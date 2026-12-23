@@ -527,10 +527,17 @@ function rateLimited(key, max, nowMs = Date.now()) {
   // las claves más antiguas en vez de denegar para siempre a
   // clientes nuevos cuando 5000 claves se acumulan.
   if (!existing) {
+    // v0.336 (bajo 130): expulsar solo buckets vencidos;
+    // expulsar uno activo reseteaba su límite. Sin hueco
+    // vencido, la clave nueva se limita (fail-closed).
     while (rateBuckets.size >= 5000) {
-      const oldest = rateBuckets.keys().next().value;
-      if (oldest === undefined) break;
-      rateBuckets.delete(oldest);
+      let evicted = false;
+      for (const [k, v] of rateBuckets) {
+        if (!v.length || nowMs - v[v.length - 1] >= RATE_WINDOW_MS) {
+          rateBuckets.delete(k); evicted = true; break;
+        }
+      }
+      if (!evicted) return true;
     }
   }
   bucket.push(nowMs);
@@ -545,9 +552,9 @@ function clientIp(req) {
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
   ).split(",")[0].trim();
   if (platform) return platform;
-  const forwarded = String(headers["x-forwarded-for"] || "")
-    .split(",").map((x) => x.trim()).filter(Boolean);
-  if (forwarded.length) return forwarded[forwarded.length - 1];
+  // v0.336 (bajos 134/144): x-forwarded-for lo puede
+  // falsificar el cliente; solo cabeceras de plataforma
+  // (x-vercel-forwarded-for/x-real-ip) o el socket.
   return String((req && req.socket && req.socket.remoteAddress) || "unknown");
 }
 
@@ -675,12 +682,18 @@ async function blobDocRead(pathname) {
       authorization: `Bearer ${token}`,
       "cache-control": "no-cache", pragma: "no-cache",
     },
+    signal: AbortSignal.timeout(8000), // v0.336 bajo 75
   });
   if (res.status === 404) return { db: null, etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > 64 * 1024 * 1024) throw new Error("blob_too_large");
   try {
-    return { db: JSON.parse(await res.text()), etag: res.headers.get("etag") };
-  } catch {
+    const text = await res.text();
+    if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
+    return { db: JSON.parse(text), etag: res.headers.get("etag") };
+  } catch (e) {
+    if (e && e.message === "blob_too_large") throw e;
     throw new Error("blob_corrupt");
   }
 }
@@ -697,6 +710,7 @@ async function blobSavesWrite(db, etag) {
     "x-cache-control-max-age": "0",
   };
   if (etag) headers["x-if-match"] = etag;
+  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
   const res = await fetch(
     `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`,
     { method: "PUT", headers, body: JSON.stringify(db) },
@@ -721,11 +735,12 @@ function blobSaveEntry(db, wallet) {
 // Challenge + revocación desde el documento de gold (Supabase
 // ghorzun_docs con caché de 30 s; Blob solo de respaldo).
 let goldDocCache = { db: null, at: 0 };
+const blobImportNegative = new Map();
 async function readGoldDoc() {
   // v0.314: caché de instancia 15 s (la revocación tarda
   // como mucho eso en verse aquí; antes se leía el documento
   // de oro entero en cada guardado pese a existir la caché).
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 15_000)
+  if (goldDocCache.db && Date.now() - goldDocCache.at < 2_000)
     return goldDocCache.db;
   const cfg = supabaseConfig();
   if (cfg) {
@@ -813,16 +828,35 @@ async function loadSave(wallet) {
       // Sin fila: importar una vez desde Blob. v0.288
       // fail-closed: 404 es ausencia definitiva; otro fallo
       // no se disfraza de partida nueva.
+      // v0.336 (bajo 75): caché negativa breve por wallet;
+      // sin fila no se re-descarga el Blob entero cada vez.
+      const negKey = String(wallet).toLowerCase();
+      if ((blobImportNegative.get(negKey) || 0) > Date.now())
+        return { state: null, backend: "supabase", version: 0, updatedAt: null };
       const { db } = await blobDocRead(BLOB_PATHNAME);
       const entry = blobSaveEntry(db, wallet);
       if (entry) {
         const progress = saveProgress(entry.state);
-        if (progress) await supabaseSaveUpsert(
+        let imported = false;
+        if (progress) imported = await supabaseSaveUpsert(
           cfg, wallet, entry.state, progress, 1).catch(() => false);
+        if (!imported) {
+          // v0.336 (bajo 76): si la importación falló o ya
+          // existía fila concurrente, manda la fila real.
+          const again = await supabaseSaveRow(cfg, wallet)
+            .catch(() => ({ row: null }));
+          if (again.row) return { state: again.row.state,
+            backend: "supabase",
+            version: Number(again.row.version || 1),
+            updatedAt: again.row.updated_at || null };
+          if (progress) throw new Error("backend_unavailable: import");
+        }
         return { state: entry.state, backend: "supabase",
-          version: Number(entry.version || 1),
+          version: 1,
           updatedAt: entry.updatedAt || null };
       }
+      if (blobImportNegative.size > 5000) blobImportNegative.clear();
+      blobImportNegative.set(negKey, Date.now() + 60_000);
       return { state: null, backend: "supabase", version: 0, updatedAt: null };
     }
   }
@@ -874,6 +908,20 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
       if (row && row.state === state && !needsHeal)
         return { unchanged: true, version: currentVersion, backend: "supabase" };
       const version = row ? Number(row.version || 1) + 1 : 1;
+      if (!row) {
+        // v0.336 (bajo 120): cap agregado de partidas; la
+        // poda de inactivas va en SQL (ghorzun_prune_saves).
+        try {
+          const res = await fetch(
+            `${cfg.url}/rest/v1/ghorzun_saves?select=wallet&limit=1`,
+            { headers: { ...supabaseHeaders(cfg),
+              prefer: "count=exact", range: "0-0" } });
+          const total = Number(
+            (res.headers.get("content-range") || "").split("/")[1]);
+          if (Number.isFinite(total) && total >= 100_000)
+            return { error: "save_cap", backend: "supabase", version: 0 };
+        } catch { /* sin conteo no se bloquea al jugador */ }
+      }
       if (await supabaseSaveUpsert(
         cfg, wallet, state, progress, version, row, duplicates))
         return { backend: "supabase", version };
@@ -952,6 +1000,15 @@ module.exports = async (req, res) => {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     } catch { return send(res, 400, { error: "bad_json" }); }
   }
+  // v0.336 (bajos 124/131/141/143/146): el cuerpo que la
+  // plataforma pre-parsea también respeta el tope.
+  if (body && typeof body === "object") {
+    let serialized = "";
+    try { serialized = JSON.stringify(body); } catch { serialized = ""; }
+    if (!serialized || serialized.length > MAX_STATE_BYTES + 65_536 ||
+        Object.keys(body).length > 64)
+      return send(res, 413, { error: "body_too_large" });
+  }
   if (body.action !== "load" && body.action !== "save")
     return send(res, 400, { error: "bad_action" });
   const auth = String(req.headers.authorization || "");
@@ -975,6 +1032,10 @@ module.exports = async (req, res) => {
     void session;
     if (!sessionGateOk(await readGoldDoc(), parsedSession))
       return send(res, 401, { error: "bad_session_challenge" });
+    // v0.336 (bajo 120): cuota de partidas nuevas por IP.
+    if (body.action === "save" && Number(body.expectedVersion || 0) === 0 &&
+        rateLimited(`save-new-ip:${clientIp(req)}`, 5))
+      return send(res, 429, { error: "rate_limited" });
     if (rateLimited(`save-wallet:${wallet}`, 120))
       return send(res, 429, { error: "rate_limited" });
     if (body.action === "load") {

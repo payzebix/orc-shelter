@@ -260,7 +260,8 @@ begin
       p_body->>'code',
       left(coalesce(p_body->>'name', ''), 24),
       coalesce(to_timestamp((p_body->>'createdAt')::bigint / 1000.0), now()),
-      p_body->>'referredBy',
+      case when p_body->>'referredBy' = p_user_id then null
+           else p_body->>'referredBy' end,
       coalesce((p_body->>'pending')::numeric, 0),
       coalesce((p_body->>'totalEarned')::numeric, 0),
       coalesce((p_body->>'totalClaimed')::numeric, 0),
@@ -271,20 +272,44 @@ begin
       coalesce((p_body->>'earnedForReferrer')::numeric, 0))
     on conflict (user_id) do nothing;
     if p_body->'welcome' is not null and p_body->'welcome' <> 'null'::jsonb then
-      insert into public.ghorzun_welcome (user_id, id, gold, item_id, claimed)
+      -- v0.336 (bajo 104): conservar released/tranches/fecha.
+      insert into public.ghorzun_welcome
+        (user_id, id, gold, item_id, claimed, released, tranches, created_at)
       values (p_user_id, (p_body->'welcome'->>'id')::uuid,
         (p_body->'welcome'->>'gold')::integer,
         p_body->'welcome'->>'itemId',
-        coalesce((p_body->'welcome'->>'claimed')::boolean, false))
+        coalesce((p_body->'welcome'->>'claimed')::boolean, false),
+        coalesce((p_body->'welcome'->>'released')::integer, 0),
+        coalesce((p_body->'welcome'->>'tranches')::boolean, false),
+        coalesce(to_timestamp(
+          (p_body->'welcome'->>'createdAt')::bigint / 1000.0), now()))
       on conflict (user_id) do nothing;
     end if;
-    if p_body->'lastClaim' is not null and p_body->'lastClaim' <> 'null'::jsonb then
+    -- v0.336 (bajo 108): importar TODOS los claims.
+    insert into public.ghorzun_claims (id, user_id, amount, applied)
+    select (c->>'id')::uuid, p_user_id,
+      coalesce((c->>'amount')::numeric, 0),
+      coalesce((c->>'applied')::boolean, false)
+    from jsonb_array_elements(
+      case when jsonb_typeof(p_body->'claims') = 'array'
+           then p_body->'claims' else '[]'::jsonb end) c
+    where (c->>'id') ~ '^[0-9a-fA-F-]{36}$'
+    on conflict (id) do nothing;
+    if p_body->'lastClaim' is not null and p_body->'lastClaim' <> 'null'::jsonb
+       and (p_body->'lastClaim'->>'id') ~ '^[0-9a-fA-F-]{36}$' then
       insert into public.ghorzun_claims (id, user_id, amount, applied)
       values ((p_body->'lastClaim'->>'id')::uuid, p_user_id,
         (p_body->'lastClaim'->>'amount')::numeric,
         coalesce((p_body->'lastClaim'->>'applied')::boolean, false))
       on conflict (id) do nothing;
     end if;
+    update public.ghorzun_users set
+      welcome_deferred = coalesce((p_body->>'welcomeDeferred')::boolean, false),
+      generated_allowance = (p_body->>'generatedAllowance')::numeric,
+      credited_today = coalesce((p_body->>'creditedToday')::numeric, 0),
+      credited_global_today =
+        coalesce((p_body->>'creditedGlobalToday')::numeric, 0)
+    where user_id = p_user_id;
     return public.ghorzun_referral_state(p_user_id);
   end if;
 
@@ -409,7 +434,12 @@ begin
       update public.ghorzun_users
         set gold_reported = total, gold_reported_at = now()
         where user_id = p_user_id;
-      if delta > 0 and u.referred_by is not null then
+      -- v0.336 (bajo 107): referidor colgante/propio no
+      -- consume allowance ni caps.
+      if delta > 0 and u.referred_by is not null
+         and u.referred_by <> p_user_id
+         and exists (select 1 from public.ghorzun_users
+                     where user_id = u.referred_by) then
         if u.credited_day is distinct from (now() at time zone 'utc')::date then
           update public.ghorzun_users
             set credited_day = (now() at time zone 'utc')::date,
@@ -480,13 +510,25 @@ begin
     select pending into claim_amount from public.ghorzun_users
       where user_id = p_user_id;
     claim_amount := round(coalesce(claim_amount, 0), 2);
+    -- v0.336 (bajo 72): podar aplicados; tope 50 sin aplicar
+    -- fusionando en el más viejo.
+    delete from public.ghorzun_claims
+      where user_id = p_user_id and applied;
     if claim_amount > 0 then
       update public.ghorzun_users set
         pending = 0,
         total_claimed = round(total_claimed + claim_amount, 2)
         where user_id = p_user_id;
-      insert into public.ghorzun_claims (id, user_id, amount)
-      values (gen_random_uuid(), p_user_id, claim_amount);
+      if (select count(*) from public.ghorzun_claims
+          where user_id = p_user_id and not applied) >= 50 then
+        update public.ghorzun_claims set amount = amount + claim_amount
+          where id = (select id from public.ghorzun_claims
+            where user_id = p_user_id and not applied
+            order by created_at limit 1);
+      else
+        insert into public.ghorzun_claims (id, user_id, amount)
+        values (gen_random_uuid(), p_user_id, claim_amount);
+      end if;
     end if;
 
   elsif p_action = 'welcomeClaimed' then
@@ -523,6 +565,8 @@ begin
     update public.ghorzun_claims set applied = true
       where user_id = p_user_id
         and id = (p_body->>'claimId')::uuid;
+    delete from public.ghorzun_claims
+      where user_id = p_user_id and applied;
   end if;
 
   return public.ghorzun_referral_state(p_user_id)
@@ -615,8 +659,11 @@ begin
       where user_id = p_legacy_id;
     update public.ghorzun_claims set user_id = p_user_id
       where user_id = p_legacy_id;
+    -- v0.336 (bajos 105/106): nunca auto-referido.
+    update public.ghorzun_users set referred_by = null
+      where referred_by = p_legacy_id and user_id = p_user_id;
     update public.ghorzun_users set referred_by = p_user_id
-      where referred_by = p_legacy_id;
+      where referred_by = p_legacy_id and user_id <> p_user_id;
     delete from public.ghorzun_users where user_id = p_legacy_id;
     update public.ghorzun_users set code = legacy.code
       where user_id = p_user_id;
@@ -624,13 +671,29 @@ begin
   end if;
   -- Ambos existen: fusionar una sola vez (la tabla de reclamo
   -- de arriba ya impide repetir esta suma).
+  -- v0.336 (bajo 109): conservar deferred/progreso/caps.
   update public.ghorzun_users set
     pending = dest.pending + legacy.pending,
     total_earned = dest.total_earned + legacy.total_earned,
     total_claimed = dest.total_claimed + legacy.total_claimed,
-    referred_by = coalesce(dest.referred_by,
-      case when legacy.referred_by = p_user_id then null
-           else legacy.referred_by end)
+    welcome_deferred = (dest.welcome_deferred or legacy.welcome_deferred),
+    generated_credited = greatest(dest.generated_credited,
+      legacy.generated_credited),
+    earned_for_referrer = greatest(dest.earned_for_referrer,
+      legacy.earned_for_referrer),
+    generated_allowance = greatest(
+      coalesce(dest.generated_allowance, 0),
+      coalesce(legacy.generated_allowance, 0)),
+    gold_reported = greatest(coalesce(dest.gold_reported, 0),
+      coalesce(legacy.gold_reported, 0)),
+    credited_today = greatest(dest.credited_today, legacy.credited_today),
+    credited_global_today = greatest(dest.credited_global_today,
+      legacy.credited_global_today),
+    referred_by = case
+      when dest.referred_by = p_user_id then null
+      when dest.referred_by is not null then dest.referred_by
+      when legacy.referred_by in (p_user_id, p_legacy_id) then null
+      else legacy.referred_by end
     where user_id = p_user_id;
   if exists (select 1 from public.ghorzun_welcome
              where user_id = p_user_id) then
@@ -704,7 +767,25 @@ begin
       total_earned = dest.total_earned
         + coalesce((p_record->>'totalEarned')::numeric, 0),
       total_claimed = dest.total_claimed
-        + coalesce((p_record->>'totalClaimed')::numeric, 0)
+        + coalesce((p_record->>'totalClaimed')::numeric, 0),
+      welcome_deferred = dest.welcome_deferred
+        or coalesce((p_record->>'welcomeDeferred')::boolean, false),
+      generated_credited = greatest(dest.generated_credited,
+        coalesce((p_record->>'generatedCredited')::numeric, 0)),
+      earned_for_referrer = greatest(dest.earned_for_referrer,
+        coalesce((p_record->>'earnedForReferrer')::numeric, 0)),
+      generated_allowance = greatest(
+        coalesce(dest.generated_allowance, 0),
+        coalesce((p_record->>'generatedAllowance')::numeric, 0)),
+      credited_today = greatest(dest.credited_today,
+        coalesce((p_record->>'creditedToday')::numeric, 0)),
+      credited_global_today = greatest(dest.credited_global_today,
+        coalesce((p_record->>'creditedGlobalToday')::numeric, 0)),
+      referred_by = case
+        when dest.referred_by = p_user_id then null
+        when dest.referred_by is not null then dest.referred_by
+        when p_record->>'referredBy' in (p_user_id, p_legacy_id) then null
+        else p_record->>'referredBy' end
       where user_id = p_user_id;
   end if;
   if p_record->'welcome' is not null
@@ -712,13 +793,15 @@ begin
      and (p_record->'welcome'->>'id') ~
        '^[0-9a-fA-F-]{36}$' then
     insert into public.ghorzun_welcome
-      (user_id, id, gold, item_id, claimed, released, tranches)
+      (user_id, id, gold, item_id, claimed, released, tranches, created_at)
     values (p_user_id, (p_record->'welcome'->>'id')::uuid,
       coalesce((p_record->'welcome'->>'gold')::integer, 0),
       coalesce(p_record->'welcome'->>'itemId', ''),
       coalesce((p_record->'welcome'->>'claimed')::boolean, false),
       coalesce((p_record->'welcome'->>'released')::integer, 0),
-      coalesce((p_record->'welcome'->>'tranches')::boolean, false))
+      coalesce((p_record->'welcome'->>'tranches')::boolean, false),
+      coalesce(to_timestamp(
+        (p_record->'welcome'->>'createdAt')::bigint / 1000.0), now()))
     on conflict (user_id) do nothing;
   end if;
   for claim in
@@ -881,3 +964,112 @@ grant all on table public.ghorzun_users, public.ghorzun_welcome,
   public.ghorzun_claims, public.ghorzun_saves, public.ghorzun_docs,
   public.ghorzun_migrated_legacy
   to service_role;
+
+-- =====================================================================
+-- v0.336 (auditoría run-6, bajos). RE-PEGAR ESTE ARCHIVO ENTERO.
+-- Ligadura legacy atómica compartida gold/referrals (62/63),
+-- rate-limit compartido entre instancias (130/142), poda de
+-- partidas inactivas (120) y anti auto-referido (105/106).
+-- =====================================================================
+update public.ghorzun_users set referred_by = null
+  where referred_by = user_id;
+alter table public.ghorzun_users
+  drop constraint if exists ghorzun_users_no_self_referral;
+alter table public.ghorzun_users
+  add constraint ghorzun_users_no_self_referral
+  check (referred_by is null or referred_by <> user_id) not valid;
+alter table public.ghorzun_users
+  validate constraint ghorzun_users_no_self_referral;
+
+create or replace function public.ghorzun_claim_legacy_binding(
+  p_user_id text, p_legacy_id text)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare claimed_by text;
+begin
+  if p_legacy_id is null or p_legacy_id = '' or p_legacy_id = p_user_id
+     or p_user_id is null or p_user_id = '' then
+    return false;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('ghorzun-migrate:' || p_legacy_id));
+  select user_id into claimed_by from public.ghorzun_migrated_legacy
+    where legacy_id = p_legacy_id;
+  if claimed_by is not null then
+    return claimed_by = p_user_id;
+  end if;
+  -- La prueba legacy ya la verificó el servidor; esta fila solo
+  -- liga el destino (no confirma migración alguna: sin registro
+  -- legacy las funciones de migración siguen devolviendo false).
+  insert into public.ghorzun_migrated_legacy (legacy_id, user_id)
+    values (p_legacy_id, p_user_id)
+    on conflict (legacy_id) do nothing;
+  select user_id into claimed_by from public.ghorzun_migrated_legacy
+    where legacy_id = p_legacy_id;
+  return claimed_by = p_user_id;
+end;
+$$;
+revoke all on function public.ghorzun_claim_legacy_binding(text, text)
+  from public, anon, authenticated;
+grant execute on function public.ghorzun_claim_legacy_binding(text, text)
+  to service_role;
+
+create table if not exists public.ghorzun_rate_limits (
+  key text primary key,
+  window_start timestamptz not null default now(),
+  hits integer not null default 0
+);
+alter table public.ghorzun_rate_limits enable row level security;
+create or replace function public.ghorzun_rate_limit(
+  p_key text, p_max integer, p_window_secs integer)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare cur integer;
+begin
+  if p_key is null or length(p_key) > 200 or p_max <= 0 then
+    return false;
+  end if;
+  delete from public.ghorzun_rate_limits
+    where window_start < now() - interval '10 minutes';
+  insert into public.ghorzun_rate_limits (key, window_start, hits)
+    values (left(p_key, 200), now(), 1)
+  on conflict (key) do update set
+    hits = case when public.ghorzun_rate_limits.window_start
+        < now() - make_interval(secs => greatest(1, p_window_secs))
+      then 1 else public.ghorzun_rate_limits.hits + 1 end,
+    window_start = case when public.ghorzun_rate_limits.window_start
+        < now() - make_interval(secs => greatest(1, p_window_secs))
+      then now() else public.ghorzun_rate_limits.window_start end
+  returning hits into cur;
+  return cur <= p_max;
+end;
+$$;
+revoke all on function public.ghorzun_rate_limit(text, integer, integer)
+  from public, anon, authenticated;
+grant execute on function public.ghorzun_rate_limit(text, integer, integer)
+  to service_role;
+revoke all on table public.ghorzun_rate_limits
+  from public, anon, authenticated;
+grant all on table public.ghorzun_rate_limits to service_role;
+
+-- Poda de partidas frescas inactivas >180 días (bajo 120);
+-- nunca borra progreso real. La ejecuta el servidor/owner.
+create or replace function public.ghorzun_prune_saves()
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare n integer;
+begin
+  delete from public.ghorzun_saves
+    where fresh and level <= 1 and orcs <= 1
+      and updated_at < now() - interval '180 days';
+  get diagnostics n = row_count;
+  delete from public.ghorzun_claims where applied
+    and created_at < now() - interval '30 days';
+  return n;
+end;
+$$;
+revoke all on function public.ghorzun_prune_saves()
+  from public, anon, authenticated;
+grant execute on function public.ghorzun_prune_saves() to service_role;

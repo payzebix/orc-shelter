@@ -210,17 +210,32 @@ contract GhorzunGoldEconomyV7Test {
         // Oro nuevo para ambos vía paquetes.
         (, uint256 cost,,,,) = economy.quotePackage(2);
         vm.prank(PLAYER);
-        economy.buyPackage{value: cost}(2, cost, address(0));
+        economy.buyPackage{value: cost}(2, cost, address(0), 0);
         (, uint256 cost2,,,,) = economy.quotePackage(2);
         vm.prank(ALT);
-        economy.buyPackage{value: cost2}(2, cost2, address(0));
-        vm.prank(PLAYER);
-        gold.approve(address(economy), 240 ether);
-        vm.prank(PLAYER);
-        economy.sellGold(240 ether, 0);
-        vm.prank(ALT);
-        gold.approve(address(economy), 240 ether);
-        vm.prank(ALT);
+        economy.buyPackage{value: cost2}(2, cost2, address(0), 0);
+        address[4] memory sellers =
+            [PLAYER, ALT, address(0xA12), address(0xA13)];
+        for (uint256 i = 2; i < 4; i++) {
+            vm.deal(sellers[i], 100 ether);
+            (, uint256 c,,,,) = economy.quotePackage(2);
+            vm.prank(sellers[i]);
+            economy.buyPackage{value: c}(2, c, address(0), 0);
+        }
+        for (uint256 i = 0; i < 4; i++) {
+            vm.prank(sellers[i]);
+            gold.approve(address(economy), 60 ether);
+            vm.prank(sellers[i]);
+            economy.sellGold(60 ether, 0);
+        }
+        address fifth = address(0xA14);
+        vm.deal(fifth, 100 ether);
+        (, uint256 c5,,,,) = economy.quotePackage(2);
+        vm.prank(fifth);
+        economy.buyPackage{value: c5}(2, c5, address(0), 0);
+        vm.prank(fifth);
+        gold.approve(address(economy), 60 ether);
+        vm.prank(fifth);
         vm.expectRevert(bytes("global sell cap"));
         economy.sellGold(1 ether, 0);
     }
@@ -232,15 +247,15 @@ contract GhorzunGoldEconomyV7Test {
         vm.deal(TREASURY, 10 ether);
         vm.prank(TREASURY);
         vm.expectRevert(bytes("role wallet cannot trade"));
-        economy.buyPackage{value: cost}(2, cost, address(0));
+        economy.buyPackage{value: cost}(2, cost, address(0), 0);
 
         uint256 before = PLAYER.balance;
         vm.prank(PLAYER);
-        economy.buyPackage{value: cost}(2, cost, address(0));
+        economy.buyPackage{value: cost}(2, cost, address(0), 0);
         vm.prank(PLAYER);
-        gold.approve(address(economy), 240 ether);
+        gold.approve(address(economy), 60 ether);
         vm.prank(PLAYER);
-        economy.sellGold(240 ether, 0);
+        economy.sellGold(60 ether, 0);
         require(PLAYER.balance < before, "wash pierde, no drena");
         // Bruto capado al 50% de la curva.
         (uint256 gross,,) = economy.quoteSellDetailed(240 ether);

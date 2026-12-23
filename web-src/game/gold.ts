@@ -723,6 +723,50 @@ async function fetchEconomyChainStateInner(
   };
 }
 
+export interface MigrationStatus {
+  entitlement: number; claimed: number; remaining: number;
+  walletGgold: number; walletGoldLocked: number;
+  bankBalance: number; deadline: number;
+}
+/** Estado de migración para /migration (v0.336): lecturas
+ *  on-chain del Banco; sin wallet solo el deadline global. */
+export async function fetchMigrationStatus(
+  walletAddress: string,
+): Promise<MigrationStatus> {
+  const bank = GOLD_PURCHASE_CONFIG.bankAddress;
+  const token = GOLD_PURCHASE_CONFIG.bankWalletGoldTokenAddress;
+  const reads: { to: string; data: string }[] = [
+    { to: bank, data: BANK_SELECTORS.migrationDeadline },
+  ];
+  if (/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
+    reads.push(
+      { to: bank, data: BANK_SELECTORS.migrationEntitlement + addressArg(walletAddress) },
+      { to: bank, data: BANK_SELECTORS.migrationClaimed + addressArg(walletAddress) },
+      { to: bank, data: BANK_SELECTORS.migrationRemaining + addressArg(walletAddress) },
+      { to: bank, data: BANK_SELECTORS.walletGoldLocked + addressArg(walletAddress) },
+      { to: bank, data: BANK_SELECTORS.goldBalanceOf + addressArg(walletAddress) },
+      { to: token, data: GGOLD_SELECTORS.balanceOf + addressArg(walletAddress) },
+    );
+  }
+  const results = await rpcBatch(reads.map((r) => ({
+    method: "eth_call", params: [{ to: r.to, data: r.data }, "latest"],
+  })));
+  const word = (i: number): bigint => {
+    const hex = String(results[i] || "0x").replace(/^0x/, "");
+    return BigInt("0x" + (hex.slice(0, 64) || "0"));
+  };
+  const has = reads.length > 1;
+  return {
+    deadline: Number(word(0)),
+    entitlement: has ? weiToGold(word(1)) : 0,
+    claimed: has ? weiToGold(word(2)) : 0,
+    remaining: has ? weiToGold(word(3)) : 0,
+    walletGoldLocked: has ? weiToGold(word(4)) : 0,
+    bankBalance: has ? weiToGold(word(5)) : 0,
+    walletGgold: has ? weiToGold(word(6)) : 0,
+  };
+}
+
 /** GGOLD nuevo real en la wallet (una sola lectura): para
  *  mostrar la quema exacta en la ventana de confirmación
  *  antes de firmar la compra (v0.186). */
@@ -1717,6 +1761,9 @@ export async function fetchBankTransactions(
     "0x" + "0".repeat(24) + walletAddress.slice(2).toLowerCase();
   const latestHex = await rpc<string>("eth_blockNumber", []);
   const latest = Number(BigInt(latestHex || "0x0"));
+  // v0.336 (bajo 112): latest implausible se rechaza.
+  if (!Number.isFinite(latest) || latest <= 0 || latest > 500_000_000)
+    throw new Error("bad_latest_block");
   const CHUNK = 45_000;
   // V7 activa (token nuevo) + economías anteriores legacy
   // (V6 y V5): el historial no se pierde al cambiar de token.
@@ -1745,7 +1792,12 @@ export async function fetchBankTransactions(
       ranges.slice(i, i + 4).map(([address, a, b]) =>
         bankLogsRange(address, a, b, playerTopic)),
     );
-    for (const part of batch) logs.push(...part);
+    for (const part of batch) {
+      if (!Array.isArray(part) || part.length > 10_000)
+        throw new Error("too_many_logs");
+      logs.push(...part);
+      if (logs.length > 20_000) throw new Error("too_many_logs");
+    }
   }
   const txs: BankTransaction[] = [];
   for (const log of logs) {
@@ -1807,7 +1859,9 @@ export async function fetchBankTransactions(
   )];
   if (missing.length > 0) {
     const stamps = new Map<number, number>();
-    await Promise.all(missing.map(async (block) => {
+    // Concurrencia acotada para timestamps (bajo 112).
+    for (let i = 0; i < missing.length; i += 4)
+    await Promise.all(missing.slice(i, i + 4).map(async (block) => {
       try {
         const found = await rpc<{ timestamp?: string } | null>(
           "eth_getBlockByNumber",
