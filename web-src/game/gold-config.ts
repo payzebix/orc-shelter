@@ -447,6 +447,11 @@ export const GOLD_PURCHASE_CONFIG = {
   usdcDecimals: 6,
   ethUsdFeedAddress: "0x4aDC67696bA383F43DD60A9e78F2C97Fbbfc7cb1" as string,
   usdcFaucetUrl: "https://faucet.circle.com",
+  /** Compras solo en USDC por ahora (v0.384, orden del
+   *  usuario «por ahora solo deja compras en USDC»): la
+   *  compra en ETH queda desactivada en la tienda hasta
+   *  nuevo aviso. La venta no se toca. */
+  purchasesUsdcOnly: true,
   bankSellDailyCapGold: 240,
   bankSellDailyCapGlobalGold: 240,
   bankSmelteryClaimMinGold: 1,
@@ -521,6 +526,12 @@ export function bankV5Active(): boolean {
  *  buyPackage con minGoldOut solo existen ahí. */
 export function bankUsdcActive(): boolean {
   return bankV5Active() || bankV4Active();
+}
+
+/** Compras solo en USDC (v0.384): con la flag activa ninguna
+ *  ruta de la tienda puede comprar en ETH. */
+export function purchasesUsdcOnly(): boolean {
+  return GOLD_PURCHASE_CONFIG.purchasesUsdcOnly;
 }
 
 /** GGOLD en wallet (token de la V7 legacy): se entrega y

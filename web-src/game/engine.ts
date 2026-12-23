@@ -12,7 +12,7 @@ export type Stat = "FUE" | "AGI" | "INT" | "CAR" | "SUE" | "EFI";
 export type Resource = "comida" | "agua" | "energia" | "oro" | "hierro" | "minerales";
 export type RoomType =
   | "cocina" | "destileria" | "generador" | "granja" | "forja" | "taller"
-  | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "radio"
+  | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "hospital" | "radio"
   | "almacen" | "mina" | "fundicion" | "estar"
   | "torre" | "armeria" | "invernadero" | "laboratorio" | "tesoreria"
   | "guarderia" | "templo" | "prision" | "cerveceria"
@@ -58,8 +58,15 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Descansar cura y alegra." },
   entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto)." },
   biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: INT, CAR o SUE (+1 exacto)." },
-  enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos asignados. Rinde con CAR." },
-  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR." },
+  enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos heridos que llegan a sus camillas. Rinde con CAR. Los enfermeros del hospital pueden venir a atender aquí." },
+  // Hospital (v0.384, orden del usuario): sala premium que
+  // cura mucho más rápido que la enfermería consumiendo más
+  // recursos; su personal (médico y enfermeros/as) busca a
+  // los caídos y los lleva en camilla (máx. 3 caídos por
+  // hospital) y atiende también en la enfermería. Personal:
+  // orcos nivel 10+ con AGI, INT y CAR mínimo 6.
+  hospital:      { name: "Hospital",        stat: "INT", prod: null,      base: 0,   cost: 260, energy: 2, wall: "#1e4a4a", frame: "#e04a4a", desc: "Sala premium: cura mucho más rápido que la enfermería, pero consume más comida, agua y minerales por paciente. El médico y los enfermeros/as buscan a los orcos caídos y los llevan al hospital (máx. 3 caídos por hospital) si están de humor, y también atienden a los heridos de la enfermería. Personal: orcos nivel 10+ con AGI, INT y CAR mínimo 6. Construirla y mejorarla cuesta hierro y oro." },
+  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR. Solo puede haber 1 radio." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+50 de almacenamiento por nivel. Sin puestos." },
   mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.6, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por monedas de hierro." },
   // Fundición (v0.157, orden del usuario): sala tardía y única que
@@ -81,20 +88,25 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
   torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Avisa cuando un ítem está listo y cuando queda libre para seguir fabricando. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro." },
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco) Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel) Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia. Solo trabajan orcos nivel 15+ con INT mínimo 8. Avisa cuando una poción está lista y cuando queda libre para seguir produciendo Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel). Solo trabaja 1 orco: el banquero. Solo puede haber 1 tesorería Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Solo trabajan 2 niñeras Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos. Solo trabaja 1 orco: el padre Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Solo trabajan 2 policías Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  // v0.384: la cervecería ahora es la Taberna (mismo id
+  // interno «cerveceria» para no romper partidas): 1
+  // tabernero y hasta 3 orcos de break tomando y
+  // divirtiéndose; si toman mucho se emborrachan y se caen
+  // unos segundos.
+  cerveceria:    { name: "Taberna",         stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Solo trabaja 1 tabernero y caben 3 orcos de break tomando y divirtiéndose; si toman mucho se emborrachan y se caen unos segundos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro." },
   // Salas v0.349 (orden del usuario): clanes, expedición y
   // mercado viven en salas propias; los botones CLAN y MERCADO
   // salen de la barra (el botón queda solo para comercio).
-  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro." },
-  expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones." },
-  mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón." },
+  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Solo trabaja 1 orco: el Heraldo del clan. Solo puede haber 1 sala de clanes." },
+  expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición." },
+  mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
@@ -104,7 +116,7 @@ export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
  *  mina, gym (entrenamiento), forja, biblioteca, enfermería, almacén. */
 export const BUILD_ORDER: RoomType[] = [
   "cocina", "destileria", "dormitorio", "generador", "taller", "radio",
-  "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria",
+  "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria", "hospital",
   "estar", "torre", "armeria", "invernadero", "laboratorio",
   "tesoreria", "guarderia", "templo", "prision", "cerveceria",
   "clanes", "expedicion", "mercado",
@@ -219,10 +231,44 @@ export const FLOOR_COUNT = TOTAL_CELLS / FLOOR_CELLS;
 export function floorOfCell(cell: number): number {
   return Math.floor(cell / FLOOR_CELLS);
 }
-/** Nivel de refugio requerido para ROMPER el piso (v0.349):
- *  piso 2 = nivel 3, piso 3 = 5, piso 4 = 7… (+2 por piso). */
+/** Nivel de refugio requerido para ROMPER el piso (v0.384,
+ *  orden del usuario): cada piso pide 5 niveles más que el
+ *  anterior: piso 2 = nivel 5, piso 3 = 10, piso 4 = 15,
+ *  piso 5 = 20, piso 6 = 25, piso 7 = 30… Los pisos ya
+ *  rotos o construidos en partidas anteriores se quedan. */
 export function floorRequiredLevel(floor: number): number {
-  return floor <= 0 ? 1 : 1 + floor * 2;
+  return floor <= 0 ? 1 : floor * 5;
+}
+/** Hierro para romper la losa de un piso (v0.384): cada piso
+ *  cuesta más hierro que el anterior. */
+export function floorBreakIronCost(floor: number): number {
+  return floor <= 0 ? 0 : 150 + floor * 100;
+}
+/** Oro para romper la losa (v0.384): desde el piso 5
+ *  (índice 4) pide oro además de hierro, y sube por piso. */
+export function floorBreakGoldCost(floor: number): number {
+  return floor < 4 ? 0 : 5 + (floor - 3) * 5;
+}
+/** Pisos VISIBLES en el tablero (v0.384, orden del usuario):
+ *  no se muestran pisos que el nivel ni alcanza y el
+ *  deslizamiento se detiene donde el nivel alcanza: se ve
+ *  hasta el primer piso aún sin desbloquear (p. ej. refugio
+ *  nivel 30: pisos 1-7 desbloqueables y se muestra hasta el
+ *  8, el que no ha desbloqueado; nada de 16 pisos de roca
+ *  inalcanzable debajo). Los pisos ya rotos/construidos en
+ *  partidas anteriores siempre se ven, y también el
+ *  siguiente a ellos si aún no se veía. */
+export function visibleFloorCount(s: GameState): number {
+  const level = playerLevel(s);
+  let count = 1;
+  while (count < FLOOR_COUNT && level >= floorRequiredLevel(count)) count++;
+  // count = primer piso sin desbloquear por nivel (se muestra).
+  let deepest = 0;
+  s.cells.forEach((r, i) => { if (r) deepest = Math.max(deepest, floorOfCell(i)); });
+  for (const f of s.brokenFloors ?? []) deepest = Math.max(deepest, f);
+  if (s.floorBreak) deepest = Math.max(deepest, s.floorBreak.floor);
+  count = Math.max(count + 1, deepest + 2);
+  return Math.max(1, Math.min(FLOOR_COUNT, count));
 }
 /** ¿Está roto el piso? El primero siempre; los demás, cuando
  *  los orcos rompieron su losa a pico. Una sala ya construida
@@ -570,6 +616,7 @@ export const GOLD_UPKEEP_LV5: Partial<Record<RoomType, number>> = {
   taller: 0.005,
   radio: 0.004,
   enfermeria: 0.0025,
+  hospital: 0.005,
 };
 /** Upkeep total con las 4 salas nv5 ocupadas (v0.134, alto 5):
  *  0,0165 oro/min = ~0,99 oro/h, la mitad que antes (~1,98/h),
@@ -622,7 +669,7 @@ export function fundicionGoldUpgradeCost(level: number): number {
  *  quemado al instante como el resto de gastos en oro). */
 export const PREMIUM_ROOMS: RoomType[] = [
   "torre", "armeria", "invernadero", "laboratorio", "tesoreria",
-  "guarderia", "templo", "prision", "cerveceria",
+  "guarderia", "templo", "prision", "cerveceria", "hospital",
 ];
 export function isPremiumRoom(type: RoomType): boolean {
   return PREMIUM_ROOMS.includes(type);
@@ -636,6 +683,98 @@ export function buildGoldCost(type: RoomType): number {
   if (type === "fundicion") return FUNDICION_GOLD_BUILD_COST;
   return isPremiumRoom(type) ? premiumGoldCost(type) : 0;
 }
+/** Límites de trabajadores por sala (v0.384, orden del
+ *  usuario): taberna 1 tabernero (+3 clientes de break),
+ *  prisión 2 policías, tesorería 1 banquero, guardería 2
+ *  niñeras, templo 1 padre, clanes 1 Heraldo del clan,
+ *  expedición 1 Guía, mercado 2. El resto, MAX_WORKERS. */
+export const ROOM_WORKER_CAP: Partial<Record<RoomType, number>> = {
+  cerveceria: 1,
+  prision: 2,
+  tesoreria: 1,
+  guarderia: 2,
+  templo: 1,
+  clanes: 1,
+  expedicion: 1,
+  mercado: 2,
+};
+export function roomWorkerCap(type: RoomType): number {
+  return ROOM_WORKER_CAP[type] ?? MAX_WORKERS;
+}
+/** Cargo del trabajador de cada sala con límite (v0.384). */
+export const ROOM_ROLE: Partial<Record<RoomType, string>> = {
+  cerveceria: "Tabernero",
+  prision: "Policía",
+  tesoreria: "Banquero",
+  guarderia: "Niñera",
+  templo: "Padre",
+  clanes: "Heraldo del clan",
+  expedicion: "Guía",
+  mercado: "Mercader",
+  hospital: "Médico / Enfermero/a",
+  enfermeria: "Médico",
+  torre: "Vigía",
+};
+/** Salas de las que solo puede haber 1 (v0.384): expedición,
+ *  clanes, mercado, tesorería y radio (la Fundición ya era
+ *  única). Las duplicadas de partidas anteriores se quedan,
+ *  pero no se puede excavar otra. */
+export const UNIQUE_ROOMS: RoomType[] = [
+  "expedicion", "clanes", "mercado", "tesoreria", "radio", "fundicion",
+];
+export function isUniqueRoom(type: RoomType): boolean {
+  return UNIQUE_ROOMS.includes(type);
+}
+/** ¿Ya existe esta sala única (construida o excavándose)? */
+export function uniqueRoomExists(s: GameState, type: RoomType): boolean {
+  return s.cells.some((r) => r?.type === type) ||
+    (s.digs ?? []).some((d) => d.type === type) ||
+    (s.pendingFloorRooms ?? []).some((q) => q.type === type) ||
+    s.pendingFloorRoom?.type === type;
+}
+/** Requisitos del personal del hospital (v0.384): orco nivel
+ *  10+ y AGI, INT y CAR mínimo 6 (valores base, sin equipo). */
+export const HOSPITAL_ORC_LEVEL = 10;
+export const HOSPITAL_SKILL_MIN = 6;
+export const HOSPITAL_SKILLS: Stat[] = ["AGI", "INT", "CAR"];
+export function hospitalOrcCheck(orc: Orc): { ok: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (orc.level < HOSPITAL_ORC_LEVEL)
+    missing.push(`nivel ${HOSPITAL_ORC_LEVEL} (es nivel ${orc.level})`);
+  for (const stat of HOSPITAL_SKILLS) {
+    if ((orc.stats[stat] ?? 0) < HOSPITAL_SKILL_MIN)
+      missing.push(`${stat} ${HOSPITAL_SKILL_MIN} (tiene ${orc.stats[stat] ?? 0})`);
+  }
+  return { ok: missing.length === 0, missing };
+}
+/** Requisitos del laboratorio (v0.384): orco nivel 15+ e INT
+ *  mínimo 8 (base, sin equipo). */
+export const LAB_ORC_LEVEL = 15;
+export const LAB_INT_MIN = 8;
+export function labOrcCheck(orc: Orc): { ok: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (orc.level < LAB_ORC_LEVEL)
+    missing.push(`nivel ${LAB_ORC_LEVEL} (es nivel ${orc.level})`);
+  if ((orc.stats.INT ?? 0) < LAB_INT_MIN)
+    missing.push(`INT ${LAB_INT_MIN} (tiene ${orc.stats.INT ?? 0})`);
+  return { ok: missing.length === 0, missing };
+}
+/** ¿Puede este orco trabajar en esta sala por requisitos?
+ *  Null si puede; si no, el motivo en español. */
+export function roomRequirementMsg(type: RoomType, orc: Orc): string | null {
+  if (type === "hospital") {
+    const check = hospitalOrcCheck(orc);
+    return check.ok ? null
+      : `${orc.name} no puede trabajar en el Hospital: necesita ${check.missing.join(", ")}.`;
+  }
+  if (type === "laboratorio") {
+    const check = labOrcCheck(orc);
+    return check.ok ? null
+      : `${orc.name} no puede trabajar en el Laboratorio: necesita ${check.missing.join(", ")}.`;
+  }
+  return null;
+}
+
 /** Mínimo para reclamar el oro de la Fundición (v0.209, orden
  *  del usuario): por debajo de 1 oro no se puede reclamar, se
  *  acumula en la sala; al reclamar (>= 1) el servidor valida
@@ -953,6 +1092,32 @@ export interface Orc {
    *  adecuada (v0.268): tampoco trabaja; luego vuelve a su
    *  puesto anterior o queda disponible. */
   caringUntil?: number | null;
+  /** Rescate del hospital (v0.384): personal del hospital que
+   *  salió a buscar a un caído (rescueTargetId) y lo lleva en
+   *  camilla al hospital (rescueHospitalCell). Mientras tanto
+   *  room sigue siendo el hospital: no produce en él. */
+  rescueTargetId?: number | null;
+  rescueHospitalCell?: number | null;
+  /** Caído que está siendo llevado al hospital por este orco
+   *  (rescuedById): down sigue true hasta llegar a la camilla
+   *  del hospital, donde pasa a paciente y se cura. */
+  rescuedById?: number | null;
+  /** Enfermero/a del hospital atendiendo temporalmente en una
+   *  enfermería (v0.384): room = la enfermería mientras tanto
+   *  y nurseHomeCell = su hospital, al que vuelve al terminar
+   *  o si aparece un caído que rescatar. */
+  nurseHomeCell?: number | null;
+  /** Borracho de la taberna (v0.384): tomó de más, se cayó y
+   *  queda tirado unos segundos (no es un caído de combate:
+   *  no necesita poción ni rescate). */
+  drunkUntil?: number | null;
+  /** Minutos seguidos sin sitio para descansar (v0.384): de
+   *  break o queriendo dormir sin dormitorio/sala de estar/
+   *  taberna con sitio. Cuanto más, más molesto: pierde
+   *  felicidad y vida poco a poco y consume más recursos. */
+  restlessMin?: number;
+  /** Sin sitio para descansar ahora mismo (v0.384). */
+  noRestSpot?: boolean;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -1658,6 +1823,9 @@ export interface GameState {
   floorBreak?: {
     floor: number; progress: number; total: number;
     orcIds: number[]; startedAt: number;
+    /** Coste pagado al empezar (v0.384): hierro siempre y oro
+     *  desde el piso 5; cancelar devuelve la mitad. */
+    ironCost?: number; goldCost?: number;
   } | null;
   /** Sala esperando a que caiga el jefe de su piso. */
   pendingFloorRoom?: { cell: number; type: RoomType; ironCost: number; goldCost: number } | null;
@@ -1725,6 +1893,12 @@ export interface GameState {
   /** Fabricación en curso en la armería (v0.268): equipo al
    *  azar al terminar, rareza según el nivel guardado. */
   armoryJob?: { startedAt: number; endsAt: number; level: number } | null;
+  /** Aviso «armería libre» ya dado (v0.384): no repetir el log
+   *  cada tick; se rearma al empezar a fabricar. */
+  armoryIdleWarned?: boolean;
+  /** Aviso «laboratorio libre/parado» ya dado por celda
+   *  (v0.384): no repetir el log cada tick. */
+  labIdleWarnedByCell?: Record<string, boolean>;
   /** Hierro depositado en la tesorería (v0.268): protegido del
    *  robo y con interés lento; se retira desde su panel. */
   treasuryIron?: number;
@@ -2471,10 +2645,20 @@ export function ensureState(s: GameState): GameState {
       orc.breakUntil = null;
     }
     if (orc.health <= 0) orc.down = true;
+    // Campos v0.384 en partidas anteriores.
+    orc.rescueTargetId ??= null;
+    orc.rescueHospitalCell ??= null;
+    orc.rescuedById ??= null;
+    orc.nurseHomeCell ??= null;
+    orc.drunkUntil ??= null;
+    orc.restlessMin = Math.max(0, orc.restlessMin ?? 0);
+    orc.noRestSpot ??= false;
     if (orc.down) {
       orc.health = 0;
       orc.medical = null;
-      orc.arrivesAt = null;
+      // El caído que viene en camilla al hospital conserva su
+      // llegada; el tirado en el piso no viaja.
+      if (orc.rescuedById == null) orc.arrivesAt = null;
       orc.trainEndsAt = null;
       orc.trainPaid = 0;
       orc.dotDps = 0;
@@ -2482,7 +2666,8 @@ export function ensureState(s: GameState): GameState {
       orc.stunUntil = 0;
     } else if (orc.medical) {
       const room = orc.room !== null ? s.cells[orc.room] : null;
-      if (!room || room.type !== "enfermeria" || room.ruined) {
+      if (!room || (room.type !== "enfermeria" && room.type !== "hospital") ||
+          room.ruined) {
         orc.medical = null;
         orc.room = null;
         orc.arrivesAt = null;
@@ -2491,7 +2676,58 @@ export function ensureState(s: GameState): GameState {
     if (orc.returnRoom !== null && !s.cells[orc.returnRoom]) {
       orc.returnRoom = null;
     }
+    // Rescate/enfermero coherentes (v0.384).
+    if (orc.rescueTargetId != null &&
+        !s.orcs.some((o) => o.id === orc.rescueTargetId && o.down)) {
+      orc.rescueTargetId = null;
+      orc.rescueHospitalCell = null;
+    }
+    if (orc.rescuedById != null &&
+        !s.orcs.some((o) => o.id === orc.rescuedById &&
+          o.rescueTargetId === orc.id)) {
+      orc.rescuedById = null;
+      if (orc.down) orc.arrivesAt = null;
+    }
+    if (orc.nurseHomeCell != null) {
+      const home = s.cells[orc.nurseHomeCell];
+      const here = orc.room !== null ? s.cells[orc.room] : null;
+      if (!home || home.type !== "hospital" || home.ruined ||
+          !here || here.type !== "enfermeria" || orc.down || orc.medical) {
+        orc.nurseHomeCell = null;
+      }
+    }
+    if (!orcOnBreak(orc) && !orcSleeping(orc)) {
+      orc.noRestSpot = false;
+      orc.restlessMin = 0;
+    }
   }
+  // Límites y requisitos por sala (v0.384): en partidas
+  // anteriores sobra personal en taberna/prisión/tesorería/
+  // guardería/templo/clanes/expedición/mercado o no cumple
+  // hospital/laboratorio. Se desasigna el exceso (se quedan
+  // los de mayor nivel) con aviso; ninguna sala se demuele,
+  // ni siquiera las duplicadas que ahora son únicas.
+  s.cells.forEach((room, cell) => {
+    if (!room || room.ruined) return;
+    const staff = roomStaff(s, cell);
+    for (const orc of staff) {
+      const req = roomRequirementMsg(room.type, orc);
+      if (req) {
+        orc.room = null;
+        orc.arrivesAt = null;
+        logEvent(s, `${req} Queda sin sala: mándalo a trabajar a otra.`);
+      }
+    }
+    const remaining = roomStaff(s, cell)
+      .sort((a, b) => b.level - a.level || a.id - b.id);
+    const cap = roomWorkerCap(room.type);
+    for (const orc of remaining.slice(cap)) {
+      orc.room = null;
+      orc.arrivesAt = null;
+      const role = ROOM_ROLE[room.type];
+      logEvent(s, `${orc.name} deja ${ROOMS[room.type].name}: ahora solo caben ${cap} ${cap === 1 ? "trabajador" : "trabajadores"}${role ? ` (${role})` : ""}. Queda sin sala: mándalo a trabajar a otra.`);
+    }
+  });
   // Eficiencia (stat nuevo): partidas anteriores empiezan en 0.
   for (const orc of s.orcs) orc.stats.EFI ??= 0;
   for (const cand of s.candidates) cand.stats.EFI ??= 0;
@@ -2968,7 +3204,7 @@ export function workSpeedFactor(orc: Orc, stat: Stat): number {
 export const WORK_CYCLE_SEC: Record<RoomType, number> = {
   cocina: 60, destileria: 60, generador: 45, granja: 75,
   forja: 90, taller: 90, mina: 60, radio: 120,
-  enfermeria: 60, dormitorio: 120, entrenamiento: 60,
+  enfermeria: 60, hospital: 55, dormitorio: 120, entrenamiento: 60,
   biblioteca: 60, almacen: 60, fundicion: 120, estar: 90,
   torre: 120, armeria: 110, invernadero: 100, laboratorio: 130,
   tesoreria: 140, guarderia: 120, templo: 130, prision: 110,
@@ -3056,7 +3292,15 @@ export function roomOrcs(s: GameState, cell: number): Orc[] {
  *  pacientes. Un caído no cuenta como trabajador y un paciente
  *  no cura a otros: solo ocupa camilla. */
 export function roomWorkers(s: GameState, cell: number): Orc[] {
-  return s.orcs.filter((o) => o.room === cell && !o.down && !o.medical && !orcSleeping(o) && !orcMothering(o));
+  return s.orcs.filter((o) => o.room === cell && !o.down && !o.medical && !orcSleeping(o) && !orcMothering(o) &&
+    o.rescueTargetId == null && o.nurseHomeCell == null);
+}
+/** Personal asignado a la sala (v0.384): trabajadores sin
+ *  contar visitas al templo, clientes de break ni pacientes.
+ *  Es quien ocupa el cupo de la sala (roomWorkerCap). */
+export function roomStaff(s: GameState, cell: number): Orc[] {
+  return roomWorkers(s, cell).filter((o) =>
+    !orcOnBreak(o) && o.templeVisitUntil == null);
 }
 
 /** ¿Ya entró físicamente a su sala? Mientras camina por pasillos
@@ -3107,6 +3351,11 @@ export function infirmaryHealPerMin(
   const medics = roomWorkers(s, cell).filter(
     (o) => orcArrived(o, now) && !orcOnBreak(o),
   );
+  // Enfermeros/as del hospital atendiendo aquí (v0.384):
+  // curan más que un médico de enfermería.
+  const nurses = s.orcs.filter((o) =>
+    o.room === cell && o.nurseHomeCell != null && !o.down &&
+    orcArrived(o, now));
   // Enfermería nivel 5 sin oro: cura a la mitad (mantenimiento).
   const goldFactor =
     goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01 ? 0.5 : 1;
@@ -3114,7 +3363,64 @@ export function infirmaryHealPerMin(
     (acc, o) => acc + (0.5 + 0.05 * effectiveStat(o, "CAR")) *
       efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o) * 2,
     0,
+  ) + nurses.reduce(
+    (acc, o) => acc + (0.5 + 0.05 * effectiveStat(o, "CAR") +
+      0.03 * effectiveStat(o, "INT")) *
+      efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o) * 3,
+    0,
   ));
+}
+
+/** Base de curación del hospital por nivel (v0.384): mucho
+ *  más rápida que la enfermería (nv1 14 frente a 6). */
+export function hospitalHealBase(level: number): number {
+  return 10 + 4 * Math.max(1, Math.min(5, level));
+}
+/** Máximo de caídos/pacientes por hospital (v0.384). */
+export const HOSPITAL_MAX_PATIENTS = 3;
+/** Pacientes de un hospital: en camilla, caídos en él y
+ *  caídos que vienen en camilla de camino. */
+export function hospitalPatientCount(s: GameState, cell: number): number {
+  return s.orcs.filter((o) =>
+    (o.room === cell && (o.medical === "recovering" || o.down)) ||
+    (o.rescuedById != null && o.room === cell)).length;
+}
+/** Vida/min que recupera un paciente en este hospital:
+ *  base por nivel + personal presente. Sin comida, agua o
+ *  minerales cura a menos de la mitad: consume más recursos
+ *  que la enfermería (ver derived). */
+export function hospitalHealPerMin(
+  s: GameState, cell: number, now: number = Date.now(),
+): number {
+  const room = s.cells[cell];
+  if (!room || room.type !== "hospital" || room.ruined) return 0;
+  if (roomUnderAttack(s, cell)) return 0;
+  const staff = roomWorkers(s, cell).filter(
+    (o) => orcArrived(o, now) && !orcOnBreak(o),
+  );
+  const goldFactor =
+    goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01 ? 0.5 : 1;
+  const supplyFactor =
+    s.resources.comida <= 0.01 || s.resources.agua <= 0.01 ||
+    s.resources.minerales <= 0.01 ? 0.4 : 1;
+  return goldFactor * supplyFactor * (hospitalHealBase(room.level) +
+    staff.reduce(
+      (acc, o) => acc + (0.5 + 0.05 * effectiveStat(o, "INT") +
+        0.03 * effectiveStat(o, "CAR")) *
+        efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o) * 3,
+      0,
+    ));
+}
+/** Tasa de curación de un paciente según su sala (hospital o
+ *  enfermería); 0 si no está en ninguna. */
+export function patientHealPerMin(
+  s: GameState, cell: number, now: number = Date.now(),
+): number {
+  const room = s.cells[cell];
+  if (!room) return 0;
+  if (room.type === "hospital") return hospitalHealPerMin(s, cell, now);
+  if (room.type === "enfermeria") return infirmaryHealPerMin(s, cell, now);
+  return 0;
 }
 
 /** Vida/min que se cura a sí mismo un médico presente en la
@@ -3139,12 +3445,13 @@ export function healEtaSec(
   if (orc.health >= target) return 0;
   if (orc.down || orc.room === null || !orcArrived(orc, now)) return Infinity;
   const room = s.cells[orc.room];
-  if (!room || room.type !== "enfermeria" || room.ruined) return Infinity;
+  if (!room || (room.type !== "enfermeria" && room.type !== "hospital") ||
+      room.ruined) return Infinity;
   if (roomUnderAttack(s, orc.room)) return Infinity;
   const d = derived(s, now);
   if (!d.powered.has(orc.room)) return Infinity;
   const rate = orc.medical === "recovering"
-    ? infirmaryHealPerMin(s, orc.room, now)
+    ? patientHealPerMin(s, orc.room, now)
     : orc.medical
       ? 0
       : orcOnBreak(orc)
@@ -3323,7 +3630,7 @@ export function roomEnergyUse(
 }
 
 const ENERGY_PRIORITY: Record<RoomType, number> = {
-  generador: 0, cocina: 1, destileria: 1, enfermeria: 1,
+  generador: 0, cocina: 1, destileria: 1, enfermeria: 1, hospital: 1,
   dormitorio: 1, granja: 1, almacen: 1, mina: 2, forja: 2,
   taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
   fundicion: 3, estar: 3, torre: 2, armeria: 3, invernadero: 2,
@@ -3352,6 +3659,9 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   for (const o of s.orcs) {
     happinessSum += o.happiness;
     if (o.room === null || o.down || o.medical || orcSleeping(o) || orcMothering(o)) continue;
+    // Personal del hospital fuera rescatando o atendiendo en
+    // la enfermería (v0.384): no está presente en su sala.
+    if (o.rescueTargetId != null || o.nurseHomeCell != null) continue;
     if (!orcArrived(o, now) || orcOnBreak(o)) continue;
     const present = presentByCell.get(o.room);
     if (present) present.push(o);
@@ -3369,8 +3679,13 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     roomsBuilt++;
     if (room.ruined) return; // arruinada: ni consume ni da bonos
     if (room.type === "mina") minePresent = true;
-    if (room.type === "cerveceria")
-      cerveceriaWater += 0.2 * (workersByCell.get(i)?.length ?? 0);
+    if (room.type === "cerveceria") {
+      // Taberna (v0.384): consume el tabernero y cada cliente
+      // de break que está tomando (máx. 3).
+      const guests = s.orcs.filter((o) =>
+        o.room === i && orcOnBreak(o) && orcArrived(o, now)).length;
+      cerveceriaWater += 0.2 * (workersByCell.get(i)?.length ?? 0) + 0.15 * guests;
+    }
     // Solo consumen energía las salas con al menos un orco trabajando.
     if ((workersByCell.get(i)?.length ?? 0) > 0) {
       energyUse += ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
@@ -3493,10 +3808,25 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // de producción de hierro por compra) y sala de trofeos (+2%).
   prod.hierro *= 1 + 0.05 * Math.min(2, s.upgrades?.["estandarte_clan"] ?? 0);
   prod.hierro *= 1 + 0.02 * Math.min(5, s.upgrades?.["sala_trofeos"] ?? 0);
+  // Hospital (v0.384): cada paciente consume comida, agua y
+  // minerales por minuto (cura más rápido, gasta más). Solo
+  // con el hospital encendido.
+  let hospitalFood = 0;
+  s.cells.forEach((room, i) => {
+    if (!room || room.type !== "hospital" || room.ruined || !powered.has(i)) return;
+    const patients = s.orcs.filter((o) =>
+      o.room === i && o.medical === "recovering" && !o.down).length;
+    hospitalFood += 0.3 * patients;
+    waterUse += 0.3 * patients;
+    mineralUse += 0.1 * patients;
+  });
+  // Orcos sin sitio para descansar (v0.384): consumen comida
+  // y agua extra mientras se molestan esperando sitio.
+  const restlessUse = 0.1 * s.orcs.filter((o) => o.noRestSpot && !o.down).length;
   const pop = s.orcs.length;
   const net: Record<Resource, number> = {
-    comida: prod.comida - CONSUMPTION * pop - cerveceriaWater,
-    agua: prod.agua - CONSUMPTION * pop - waterUse,
+    comida: prod.comida - CONSUMPTION * pop - cerveceriaWater - hospitalFood - restlessUse,
+    agua: prod.agua - CONSUMPTION * pop - waterUse - restlessUse,
     energia: prod.energia - energyUse,
     // Oro: la Fundición produce (con tope diario e insumos) y
     // las salas nivel 5 consumen mantenimiento si hay oro.
@@ -4068,7 +4398,7 @@ export function startTraining(
     return { ok: false, msg: `${orc.name} está caído: usa una poción de salud en su ficha para revivirlo primero.` };
   }
   if (orc.medical) {
-    return { ok: false, msg: `${orc.name} está en la enfermería curándose: volverá a su sala al recuperarse.` };
+    return { ok: false, msg: `${orc.name} está curándose en la enfermería o el hospital: volverá a su sala al recuperarse.` };
   }
   if (orcMothering(orc)) {
     return { ok: false, msg: orcPregnant(orc)
@@ -4078,8 +4408,13 @@ export function startTraining(
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
   }
-  if (orc.room !== cell && roomOrcs(s, cell).length >= MAX_WORKERS) {
-    return { ok: false, msg: `${ROOMS[room.type].name} está llena (${MAX_WORKERS} orcos).` };
+  if (orc.room !== cell && roomStaff(s, cell).length >= roomWorkerCap(room.type)) {
+    const cap = roomWorkerCap(room.type);
+    const role = ROOM_ROLE[room.type];
+    return {
+      ok: false,
+      msg: `${ROOMS[room.type].name} está llena: solo ${cap} ${cap === 1 ? "trabajador" : "trabajadores"}${role ? ` (${role})` : ""}.`,
+    };
   }
   // Puerta de nivel: si ninguna habilidad de la sala puede subir,
   // no se manda ni se cobra nada.
@@ -4201,7 +4536,7 @@ export function findInfirmary(
   s.cells.forEach((room, cell) => {
     if (!room || room.type !== "enfermeria" || room.ruined) return;
     if (!d.powered.has(cell)) return;
-    if (roomOrcs(s, cell).length >= MAX_WORKERS) return;
+    if (roomOrcs(s, cell).length >= MAX_WORKERS + 2) return;
     const score = travelMs(fromCell, cell) - room.level * 1000;
     if (score < bestScore) {
       bestScore = score;
@@ -4211,7 +4546,30 @@ export function findInfirmary(
   return best;
 }
 
-/** Manda al orco herido a la enfermería si hay una disponible.
+/** Hospital disponible para un herido o un caído (v0.384):
+ *  con energía, personal asignado y menos de 3 pacientes. */
+export function findHospital(
+  s: GameState, fromCell: number | null, now: number,
+): number | null {
+  const d = derived(s, now);
+  let best: number | null = null;
+  let bestScore = Infinity;
+  s.cells.forEach((room, cell) => {
+    if (!room || room.type !== "hospital" || room.ruined) return;
+    if (!d.powered.has(cell)) return;
+    if (hospitalPatientCount(s, cell) >= HOSPITAL_MAX_PATIENTS) return;
+    if (roomStaff(s, cell).length === 0) return;
+    const score = travelMs(fromCell, cell) - room.level * 1000;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cell;
+    }
+  });
+  return best;
+}
+
+/** Manda al orco herido a curarse: hospital si hay uno con
+ *  personal y sitio (cura más rápido), si no enfermería.
  *  Devuelve true si salió corriendo (o ya estaba en ella y pasa
  *  a paciente). Sin enfermería disponible devuelve false y el
  *  orco sigue donde estaba. */
@@ -4219,9 +4577,10 @@ export function sendToInfirmary(
   s: GameState, orc: Orc, fromCell: number | null, now: number,
 ): boolean {
   if (orc.down || orc.medical) return false;
-  // Ya está en una enfermería (médico herido): pasa a paciente.
+  // Ya está en enfermería u hospital (personal herido): paciente.
   const current = fromCell !== null ? s.cells[fromCell] : null;
-  if (current?.type === "enfermeria" && !current.ruined) {
+  if ((current?.type === "enfermeria" || current?.type === "hospital") &&
+      !current.ruined) {
     orc.returnRoom = fromCell;
     orc.room = fromCell;
     orc.medical = "recovering";
@@ -4231,10 +4590,10 @@ export function sendToInfirmary(
     orc.stunUntil = 0;
     orc.onBreak = false;
     orc.breakUntil = null;
-    logEvent(s, `${orc.name}, muy herido, se tumba en una camilla de la enfermería.`);
+    logEvent(s, `${orc.name}, muy herido, se tumba en una camilla ${current.type === "hospital" ? "del hospital" : "de la enfermería"}.`);
     return true;
   }
-  const cell = findInfirmary(s, fromCell, now);
+  const cell = findHospital(s, fromCell, now) ?? findInfirmary(s, fromCell, now);
   if (cell === null) return false;
   orc.returnRoom = fromCell;
   orc.room = cell;
@@ -4246,8 +4605,177 @@ export function sendToInfirmary(
   orc.train = 0;
   orc.onBreak = false;
   orc.breakUntil = null;
-  logEvent(s, `${orc.name}, muy herido, corre a la enfermería a curarse.`);
+  const dest = s.cells[cell];
+  logEvent(s, `${orc.name}, muy herido, corre ${dest?.type === "hospital" ? "al hospital" : "a la enfermería"} a curarse.`);
   return true;
+}
+
+/** Personal del hospital disponible y de humor (v0.384):
+ *  presente, sin break, con felicidad 50+ y vida decente.
+ *  Ordenado para que salga antes el enfermero/a (menor INT)
+ *  y el médico se quede atendiendo. */
+export function hospitalStaffAvailable(
+  s: GameState, cell: number, now: number,
+): Orc[] {
+  return roomStaff(s, cell)
+    .filter((o) => orcArrived(o, now) && o.happiness >= 50 &&
+      o.health > o.maxHealth * 0.3 && !orcLocked(o, now))
+    .sort((a, b) => (a.stats.INT ?? 0) - (b.stats.INT ?? 0));
+}
+
+/**
+ * Hospital en marcha (v0.384, cada tick): el personal de
+ * humor busca a los orcos caídos y los lleva en camilla al
+ * hospital (máx. 3 pacientes por hospital); los enfermeros
+ * atienden también a los heridos de la enfermería cuando no
+ * hay caídos que rescatar. Sin hospital, personal o humor,
+ * el caído sigue esperando una poción, como antes.
+ */
+export function hospitalTick(s: GameState, now: number, powered: Set<number>) {
+  // 1) Rescates en curso: recoger al caído y llevarlo.
+  for (const rescuer of s.orcs) {
+    if (rescuer.rescueTargetId == null) continue;
+    const target = s.orcs.find((o) => o.id === rescuer.rescueTargetId);
+    const hospitalCell = rescuer.rescueHospitalCell ?? rescuer.room;
+    const hospital = hospitalCell !== null ? s.cells[hospitalCell] : null;
+    const cancel = () => {
+      rescuer.rescueTargetId = null;
+      rescuer.rescueHospitalCell = null;
+      if (target && target.rescuedById === rescuer.id) {
+        target.rescuedById = null;
+        if (target.down) {
+          target.room = rescuer.room;
+          target.arrivesAt = null;
+        }
+      }
+      rescuer.arrivesAt = null;
+    };
+    if (!target || rescuer.down || rescuer.medical || !hospital ||
+        hospitalCell === null ||
+        hospital.type !== "hospital" || hospital.ruined) {
+      cancel();
+      continue;
+    }
+    if (!target.down) {
+      // Lo revivieron con una poción: el personal vuelve.
+      logEvent(s, `${target.name} ya no está caído: ${rescuer.name} vuelve al hospital.`);
+      cancel();
+      continue;
+    }
+    if (!orcArrived(rescuer, now)) continue;
+    if (target.rescuedById == null) {
+      // Llegó junto al caído: lo carga en la camilla.
+      target.rescuedById = rescuer.id;
+      if (target.returnRoom == null) target.returnRoom = target.room;
+      const travel = Math.round(travelMs(target.room ?? hospitalCell, hospitalCell) * 1.2);
+      target.room = hospitalCell;
+      target.arrivesAt = now + travel;
+      rescuer.arrivesAt = now + travel;
+      logEvent(s, `${rescuer.name} recogió a ${target.name} y lo lleva en camilla al hospital.`);
+    } else {
+      // Llegaron al hospital: a la camilla y a curarse.
+      target.down = false;
+      target.health = Math.max(1, Math.round(target.maxHealth * 0.05));
+      target.medical = "recovering";
+      target.rescuedById = null;
+      target.arrivesAt = null;
+      target.onBreak = false;
+      target.breakUntil = null;
+      target.noRestSpot = false;
+      rescuer.rescueTargetId = null;
+      rescuer.rescueHospitalCell = null;
+      rescuer.arrivesAt = null;
+      logEvent(s, `${target.name} ya está en una camilla del hospital: empieza a curarse.`);
+    }
+  }
+  // 2) Enfermeros atendiendo en la enfermería: volver si ya
+  // no hay pacientes, si el hospital se arruinó o si aparece
+  // un caído que rescatar y nadie más puede ir.
+  const downWaiting = s.orcs.filter((o) =>
+    o.down && o.rescuedById == null &&
+    !s.orcs.some((r) => r.rescueTargetId === o.id));
+  for (const nurse of s.orcs) {
+    if (nurse.nurseHomeCell == null) continue;
+    const home = s.cells[nurse.nurseHomeCell];
+    const here = nurse.room !== null ? s.cells[nurse.room] : null;
+    const patientsHere = nurse.room !== null
+      ? s.orcs.some((o) => o.room === nurse.room && o.medical === "recovering")
+      : false;
+    const neededForRescue = downWaiting.length > 0 && home &&
+      hospitalPatientCount(s, nurse.nurseHomeCell) < HOSPITAL_MAX_PATIENTS &&
+      hospitalStaffAvailable(s, nurse.nurseHomeCell, now).length === 0;
+    if (nurse.down || nurse.medical || !home || home.ruined ||
+        !here || here.type !== "enfermeria" || !patientsHere ||
+        neededForRescue) {
+      const backCell = nurse.nurseHomeCell;
+      nurse.nurseHomeCell = null;
+      if (!nurse.down && !nurse.medical && home && !home.ruined) {
+        nurse.arrivesAt = now + travelMs(nurse.room, backCell);
+        nurse.room = backCell;
+        if (!patientsHere && !neededForRescue)
+          logEvent(s, `${nurse.name} termina de atender en la enfermería y vuelve al hospital.`);
+        else if (neededForRescue)
+          logEvent(s, `${nurse.name} vuelve al hospital: hay un orco caído que rescatar.`);
+      }
+    }
+  }
+  // 3) Nuevos rescates: caídos sin nadie yendo a buscarlos.
+  for (const down of downWaiting) {
+    if (down.room === null) continue;
+    const downRoom = s.cells[down.room];
+    if (downRoom?.type === "hospital") continue;
+    let bestRescuer: Orc | null = null;
+    let bestCell: number | null = null;
+    let bestScore = Infinity;
+    s.cells.forEach((room, cell) => {
+      if (!room || room.type !== "hospital" || room.ruined) return;
+      if (!powered.has(cell) || roomUnderAttack(s, cell)) return;
+      if (hospitalPatientCount(s, cell) >= HOSPITAL_MAX_PATIENTS) return;
+      const staff = hospitalStaffAvailable(s, cell, now);
+      if (staff.length === 0) return;
+      const score = travelMs(cell, down.room ?? cell);
+      if (score < bestScore) {
+        bestScore = score;
+        bestRescuer = staff[0] ?? null;
+        bestCell = cell;
+      }
+    });
+    if (bestRescuer && bestCell !== null) {
+      const rescuer: Orc = bestRescuer;
+      rescuer.rescueTargetId = down.id;
+      rescuer.rescueHospitalCell = bestCell;
+      rescuer.arrivesAt = now + travelMs(bestCell, down.room);
+      logEvent(s, `${rescuer.name}, del hospital, va a buscar a ${down.name}, caído${downRoom ? ` en ${ROOMS[downRoom.type].name}` : ""}, para llevarlo al hospital.`);
+    }
+  }
+  // 4) Enfermero/a a la enfermería: si hay heridos allí, no
+  // hay caídos esperando rescate y el hospital no se queda
+  // sin personal con pacientes.
+  if (downWaiting.length > 0) return;
+  s.cells.forEach((room, cell) => {
+    if (!room || room.type !== "hospital" || room.ruined) return;
+    if (!powered.has(cell) || roomUnderAttack(s, cell)) return;
+    const staff = hospitalStaffAvailable(s, cell, now);
+    if (staff.length === 0) return;
+    if (hospitalPatientCount(s, cell) > 0 && staff.length < 2) return;
+    for (let i = 0; i < s.cells.length; i++) {
+      const inf = s.cells[i];
+      if (!inf || inf.type !== "enfermeria" || inf.ruined) continue;
+      if (!powered.has(i) || roomUnderAttack(s, i)) continue;
+      const patients = s.orcs.some((o) =>
+        o.room === i && o.medical === "recovering");
+      if (!patients) continue;
+      const already = s.orcs.some((o) =>
+        o.room === i && o.nurseHomeCell === cell);
+      if (already) continue;
+      const nurse = staff[0]!;
+      nurse.nurseHomeCell = cell;
+      nurse.arrivesAt = now + travelMs(cell, i);
+      nurse.room = i;
+      logEvent(s, `${nurse.name}, enfermero/a del hospital, va a atender a los heridos de la enfermería.`);
+      break;
+    }
+  });
 }
 
 /** El orco cae a 0 de vida: queda tirado en el piso de la sala
@@ -4271,6 +4799,12 @@ export function knockDownOrc(s: GameState, orc: Orc, cell: number | null) {
   orc.stunUntil = 0;
   orc.onBreak = false;
   orc.breakUntil = null;
+  orc.rescueTargetId = null;
+  orc.rescueHospitalCell = null;
+  orc.nurseHomeCell = null;
+  orc.drunkUntil = null;
+  orc.noRestSpot = false;
+  orc.restlessMin = 0;
   for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 5);
   const room = cell !== null ? s.cells[cell] : null;
   logEvent(
@@ -4322,6 +4856,7 @@ export function tick(s: GameState, dt: number, now: number) {
   resolveExpeditions(s, now);
   // Salas con reloj propio (v0.268): armería, laboratorio y bebé.
   resolveArmoryCraft(s, now);
+  armoryIdleTick(s, now);
   resolveLabProduction(s, now);
   resolveNurseryBaby(s, now);
   resolveRomance(s, now);
@@ -4338,6 +4873,9 @@ export function tick(s: GameState, dt: number, now: number) {
   );
   const d = derived(s, now);
   const min = dt / 60;
+  // Hospital (v0.384): rescate de caídos y enfermeros en la
+  // enfermería, antes de curar pacientes en el bucle.
+  hospitalTick(s, now, d.powered);
   // Tesorería: interés lento con TOPE DIARIO REAL (v0.255,
   // auditoría: antes el acumulador crecía sin cap y componía
   // hasta 0,25%/min). Máximo 1 oro/día UTC por nivel de sala;
@@ -4387,7 +4925,10 @@ export function tick(s: GameState, dt: number, now: number) {
     }
   }
   const cervLevel = roomLevelOf(s, "cerveceria");
-  if (cervLevel > 0) {
+  const tavernOpen = s.cells.some((room, cell) =>
+    room?.type === "cerveceria" && !room.ruined &&
+    tavernHasKeeper(s, cell, now));
+  if (cervLevel > 0 && tavernOpen) {
     for (const o of s.orcs) {
       if (!o.down) o.happiness = clamp(o.happiness + 0.15 * cervLevel * min, 0, 100);
     }
@@ -4516,10 +5057,10 @@ export function tick(s: GameState, dt: number, now: number) {
     // la sala no está bajo ataque; el médico presente se cura a
     // sí mismo más despacio, como antes. Al llegar al umbral de
     // vuelta (RECOVER_HEALTH_FRAC) el paciente regresa a su sala.
-    if (!orc.down && room && room.type === "enfermeria" && arrived && !underAttack) {
+    if (!orc.down && room && (room.type === "enfermeria" || room.type === "hospital") && arrived && !underAttack) {
       if (orc.medical === "recovering") {
         if (powered && orc.room !== null) {
-          healOrc(s, orc, min * infirmaryHealPerMin(s, orc.room, now));
+          healOrc(s, orc, min * patientHealPerMin(s, orc.room, now));
         }
         if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
           // v0.349: el vigía herido vuelve a su puesto.
@@ -4531,11 +5072,12 @@ export function tick(s: GameState, dt: number, now: number) {
           orc.returnRoom = null;
           if (back !== null && back !== undefined && back === orc.room) {
             orc.arrivesAt = null;
-            logEvent(s, `${orc.name} se recuperó y vuelve a trabajar en la enfermería.`);
+            logEvent(s, `${orc.name} se recuperó y vuelve a trabajar en ${ROOMS[room.type].name}.`);
           } else if (
             back !== null && back !== undefined && backRoom && !backRoom.ruined &&
-            backRoom.type !== "almacen" &&
-            roomOrcs(s, back).length < MAX_WORKERS
+            backRoom.type !== "almacen" && backRoom.type !== "estar" &&
+            roomStaff(s, back).length < roomWorkerCap(backRoom.type) &&
+            !roomRequirementMsg(backRoom.type, orc)
           ) {
             orc.arrivesAt = now + travelMs(orc.room, back);
             orc.room = back;
@@ -4566,6 +5108,46 @@ export function tick(s: GameState, dt: number, now: number) {
         healOrc(s, orc, min * 0.4);
       }
     }
+    // Sin sitio para descansar (v0.384): si se libera un
+    // sitio en la sala de estar, la taberna o un dormitorio,
+    // el orco se mueve allí; si no, se molesta cada vez más:
+    // pierde felicidad y vida poco a poco (y consume comida y
+    // agua extra, ver derived) hasta que haya sitio.
+    if ((orcOnBreak(orc) || orcSleeping(orc)) && arrived && !underAttack &&
+        orc.noRestSpot) {
+      const spot = findRestSpot(s, orc, now, orcSleeping(orc));
+      if (spot !== null && spot !== orc.room) {
+        if (orc.returnRoom == null) orc.returnRoom = orc.room;
+        orc.arrivesAt = now + travelMs(orc.room, spot);
+        orc.room = spot;
+        orc.noRestSpot = false;
+        orc.restlessMin = 0;
+        const spotRoom = s.cells[spot];
+        logEvent(s, `${orc.name} por fin encontró sitio para descansar ${spotRoom?.type === "cerveceria" ? "en la taberna" : spotRoom?.type === "dormitorio" ? "en un dormitorio" : "en la sala de estar"}.`);
+      } else {
+        orc.restlessMin = (orc.restlessMin ?? 0) + min;
+        const r = orc.restlessMin;
+        orc.happiness = clamp(orc.happiness - min * (0.5 + 0.1 * r), 0, 100);
+        orc.health -= min * (0.05 + 0.01 * r);
+      }
+    }
+    // Taberna (v0.384): el cliente de break toma y se
+    // divierte (+felicidad); si toma mucho se emborracha y
+    // se cae unos segundos (no es un caído de combate).
+    if (orc.drunkUntil != null && now >= orc.drunkUntil) {
+      orc.drunkUntil = null;
+      logEvent(s, `${orc.name} se levantó de su borrachera en la taberna.`);
+    }
+    if (orcOnBreak(orc) && room?.type === "cerveceria" && arrived &&
+        !underAttack && orc.drunkUntil == null) {
+      orc.happiness = clamp(orc.happiness + 1.2 * min, 0, 100);
+      if (Math.random() < min * 0.015) {
+        orc.drunkUntil = now + (8 + Math.random() * 10) * 1000;
+        orc.happiness = clamp(orc.happiness + 5, 0, 100);
+        orc.fatigue = clamp((orc.fatigue ?? 0) + 5, 0, 100);
+        logEvent(s, `${orc.name} tomó de más en la taberna, se emborrachó y se cayó unos segundos.`);
+      }
+    }
     orc.health = orc.down ? 0 : clamp(orc.health, 1, orc.maxHealth);
 
     // Felicidad hacia su objetivo
@@ -4577,6 +5159,7 @@ export function tick(s: GameState, dt: number, now: number) {
     else if (orc.medical) target -= 10;
     else if (underAttack) target -= 15;
     if (orcOnBreak(orc)) target += 10;
+    if (orc.noRestSpot) target -= 25;
     if (
       orc.lastChatAt != null &&
       now - orc.lastChatAt < CHAT_TARGET_MIN * 60_000
@@ -4614,8 +5197,11 @@ export function tick(s: GameState, dt: number, now: number) {
     } else if (orc.medical) fatigueDelta = 0;
     else if (orcOnBreak(orc)) {
       const loungeBoost = room?.type === "estar" && arrived
-        ? 1 + 0.35 * room.level : 1;
-      fatigueDelta = -FATIGUE_RECOVER.break * loungeBoost * min;
+        ? 1 + 0.35 * room.level
+        : room?.type === "cerveceria" && arrived ? 1.2 : 1;
+      fatigueDelta = orc.noRestSpot
+        ? -0.8 * min
+        : -FATIGUE_RECOVER.break * loungeBoost * min;
       orc.happiness = clamp(
         orc.happiness + (0.6 + (room?.type === "estar" && arrived ? 0.5 * room.level : 0)) * min,
         0, 100,
@@ -4667,7 +5253,8 @@ export function tick(s: GameState, dt: number, now: number) {
         const inDorm = room?.type === "dormitorio";
         orc.sleepiness = clamp(
           (orc.sleepiness ?? 0) -
-            (inDorm ? SLEEP_RECOVER_DORM + 0.3 * (room?.level ?? 1) : SLEEP_RECOVER_OTHER) * min,
+            (inDorm ? SLEEP_RECOVER_DORM + 0.3 * (room?.level ?? 1)
+              : orc.noRestSpot ? SLEEP_RECOVER_OTHER / 2 : SLEEP_RECOVER_OTHER) * min,
           0, 100,
         );
         orc.happiness = clamp(orc.happiness + 0.5 * min, 0, 100);
@@ -5916,13 +6503,15 @@ export function applyOffline(
       }
       // Paciente en camilla: se cura offline a la tasa de la sala
       // y vuelve a su sala al llegar al umbral, igual que en línea.
-      if (!orc.down && room && room.type === "enfermeria" && arrived) {
+      if (!orc.down && room && (room.type === "enfermeria" || room.type === "hospital") && arrived) {
         if (orc.medical === "recovering") {
           if (powered && orc.room !== null) {
-            healOrc(s, orc, step * infirmaryHealPerMin(s, orc.room, simNow));
+            healOrc(s, orc, step * patientHealPerMin(s, orc.room, simNow));
           }
           if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
-            const back = orc.returnRoom;
+            const back = orc.guardPost ?? orc.returnRoom;
+            orc.guardPost = null;
+            orc.defending = false;
             const backRoom =
               back !== null && back !== undefined ? s.cells[back] : null;
             orc.medical = null;
@@ -5932,7 +6521,9 @@ export function applyOffline(
             } else if (
               back !== null && back !== undefined && backRoom &&
               !backRoom.ruined && backRoom.type !== "almacen" &&
-              roomOrcs(s, back).length < MAX_WORKERS
+              backRoom.type !== "estar" &&
+              roomStaff(s, back).length < roomWorkerCap(backRoom.type) &&
+              !roomRequirementMsg(backRoom.type, orc)
             ) {
               orc.room = back;
               orc.arrivesAt = simNow + travelMs(orc.room, back);
@@ -6135,6 +6726,12 @@ export function applyOffline(
       orc.onBreak = false;
       orc.breakUntil = null;
       orc.workProgress = 0;
+      orc.rescueTargetId = null;
+      orc.rescueHospitalCell = null;
+      orc.nurseHomeCell = null;
+      orc.drunkUntil = null;
+      orc.noRestSpot = false;
+      orc.restlessMin = 0;
     }
     for (const orc of s.orcs) {
       if (orc.down || orcMothering(orc)) continue;
@@ -6143,7 +6740,8 @@ export function applyOffline(
       const room = s.cells[back];
       if (!room || room.ruined || room.type === "almacen" || room.type === "estar") continue;
       if (room.type === "fundicion" && !fundicionOrcCheck(orc).ok) continue;
-      if (roomOrcs(s, back).length >= MAX_WORKERS) continue;
+      if (roomRequirementMsg(room.type, orc)) continue;
+      if (roomStaff(s, back).length >= roomWorkerCap(room.type)) continue;
       orc.room = back;
       orc.arrivesAt = null;
       reassigned++;
@@ -6206,9 +6804,12 @@ export function floorGateMsg(s: GameState, cell: number): string | null {
   const floor = floorOfCell(cell);
   if (isFloorBroken(s, floor)) return null;
   const req = floorRequiredLevel(floor);
+  const iron = floorBreakIronCost(floor);
+  const gold = floorBreakGoldCost(floor);
+  const cost = `${iron} de hierro${gold > 0 ? ` y ${gold} de oro` : ""}`;
   return playerLevel(s) < req
-    ? `El piso ${floor + 1} aún no está roto: romperlo requiere refugio nivel ${req} (vas por el ${playerLevel(s)}) y orcos con picos. Toca una celda del piso para romperlo.`
-    : `El piso ${floor + 1} aún no está roto: manda orcos con picos a romper su losa antes de excavar salas en él.`;
+    ? `El piso ${floor + 1} aún no está roto: romperlo requiere refugio nivel ${req} (vas por el ${playerLevel(s)}), ${cost} y orcos con picos. Toca una celda del piso para romperlo.`
+    : `El piso ${floor + 1} aún no está roto: manda orcos con picos a romper su losa (${cost}) antes de excavar salas en él.`;
 }
 
 export function buildRoom(
@@ -6227,6 +6828,9 @@ export function buildRoom(
     if (s.cells.some((r) => r?.type === "fundicion")) {
       return { ok: false, msg: "Ya tienes una Fundición: solo puede haber una." };
     }
+  }
+  if (type !== "fundicion" && isUniqueRoom(type) && uniqueRoomExists(s, type)) {
+    return { ok: false, msg: `Ya tienes ${ROOMS[type].name}: solo puede haber 1.` };
   }
   const required = digRequiredLevel(s);
   if (playerLevel(s) < required) {
@@ -6335,6 +6939,9 @@ export function startDig(
       (s.digs ?? []).some((d) => d.type === "fundicion")) {
       return { ok: false, msg: "Ya tienes una Fundición: solo puede haber una." };
     }
+  }
+  if (type !== "fundicion" && isUniqueRoom(type) && uniqueRoomExists(s, type)) {
+    return { ok: false, msg: `Ya tienes ${ROOMS[type].name}: solo puede haber 1.` };
   }
   const required = digRequiredLevel(s);
   if (playerLevel(s) < required) {
@@ -6494,9 +7101,10 @@ export function cancelDig(s: GameState, cell: number): ActionResult {
 // la losa y, una vez roto el piso, se puede excavar la sala.
 // -------------------------------------------------------------
 
-/** Trabajo total (puntos de pico) para romper la losa. */
+/** Trabajo total (puntos de pico) para romper la losa
+ *  (v0.384: cada piso tarda más que el anterior). */
 export function floorBreakTotalWork(floor: number): number {
-  return Math.round(300 * (1 + floor * 0.5));
+  return Math.round(450 * (1 + floor * 0.6));
 }
 export function floorBreakEtaMin(s: GameState): number {
   const job = s.floorBreak;
@@ -6510,6 +7118,7 @@ export function floorBreakEtaMin(s: GameState): number {
 
 export function startFloorBreak(
   s: GameState, floor: number, orcIds: number[], now: number,
+  paidOnChain = 0,
 ): ActionResult {
   if (floor <= 0 || floor >= FLOOR_COUNT) {
     return { ok: false, msg: "Ese piso no se puede romper." };
@@ -6540,10 +7149,23 @@ export function startFloorBreak(
     const busy = orcBusyReason(s, orc, now, { requireUnassigned: true });
     if (busy) return { ok: false, msg: `${orc.name} no puede picar ahora: ${busy}.` };
   }
+  // Coste (v0.384): hierro creciente por piso y, desde el
+  // piso 5, también oro (se quema como gasto premium).
+  const ironCost = floorBreakIronCost(floor);
+  const goldCost = floorBreakGoldCost(floor);
+  if (s.resources.hierro < ironCost) {
+    return { ok: false, msg: `Faltan ${ironCost - Math.floor(s.resources.hierro)} de hierro para romper el piso ${floor + 1} (cuesta ${ironCost} de hierro${goldCost > 0 ? ` y ${goldCost} de oro` : ""}).` };
+  }
+  if (displayGold(s) < goldCost) {
+    return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para romper el piso ${floor + 1} (cuesta ${ironCost} de hierro y ${goldCost} de oro).` };
+  }
+  s.resources.hierro -= ironCost;
+  if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "floorBreak", undefined, now);
   const cell = floor * FLOOR_CELLS;
   s.floorBreak = {
     floor, progress: 0, total: floorBreakTotalWork(floor),
     orcIds: diggers.map((o) => o.id), startedAt: now,
+    ironCost, goldCost,
   };
   for (const orc of diggers) {
     orc.arrivesAt = now + travelMs(orc.room, cell);
@@ -6552,7 +7174,7 @@ export function startFloorBreak(
     orc.returnRoom = null;
   }
   const eta = Math.ceil(floorBreakEtaMin(s));
-  logEvent(s, `Rompiendo el piso ${floor + 1} a pico con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (~${eta} min). Al romperlo se podrán excavar sus 9 salas.`);
+  logEvent(s, `Rompiendo el piso ${floor + 1} a pico con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (-${ironCost} hierro${goldCost > 0 ? ` y -${goldCost} oro` : ""}, ~${eta} min). Al romperlo se podrán excavar sus 9 salas.`);
   return { ok: true, msg: `Rompiendo el piso ${floor + 1}: ~${eta} min con ${diggers.length} orco${diggers.length > 1 ? "s" : ""}.` };
 }
 
@@ -6599,9 +7221,15 @@ export function advanceFloorBreak(s: GameState, minutes: number, now: number) {
 export function cancelFloorBreak(s: GameState): ActionResult {
   if (!s.floorBreak) return { ok: false, msg: "No se está rompiendo ningún piso." };
   const floor = s.floorBreak.floor;
+  const ironRefund = Math.floor((s.floorBreak.ironCost ?? 0) / 2);
+  const goldRefund = Math.floor((s.floorBreak.goldCost ?? 0) / 2);
   freeFloorBreakers(s);
   s.floorBreak = null;
-  logEvent(s, `Rotura del piso ${floor + 1} cancelada: los orcos dejan los picos.`);
+  s.resources.hierro += ironRefund;
+  if (goldRefund > 0) refundGold(s, goldRefund, "cancelFloorBreak");
+  logEvent(s, ironRefund > 0
+    ? `Rotura del piso ${floor + 1} cancelada: +${ironRefund} de hierro${goldRefund > 0 ? ` y +${goldRefund} de oro` : ""} (mitad de lo pagado).`
+    : `Rotura del piso ${floor + 1} cancelada: los orcos dejan los picos.`);
   return { ok: true, msg: `Rotura del piso ${floor + 1} cancelada.` };
 }
 
@@ -6997,6 +7625,15 @@ export function assignOrc(
   if (orcOnBreak(orc)) {
     return { ok: false, msg: `${orc.name} está de break: despiértalo o espera a que vuelva a su puesto.` };
   }
+  if (orc.rescueTargetId != null) {
+    return { ok: false, msg: `${orc.name} está rescatando a un orco caído para el hospital.` };
+  }
+  if (orc.nurseHomeCell != null) {
+    return { ok: false, msg: `${orc.name} está atendiendo heridos en la enfermería: volverá al hospital al terminar.` };
+  }
+  if (orc.drunkUntil != null && now < orc.drunkUntil) {
+    return { ok: false, msg: `${orc.name} está borracho en la taberna: espera a que se levante.` };
+  }
   if (orc.defending) return { ok: false, msg: `${orc.name} está defendiendo una sala.` };
   if (orc.templeVisitUntil != null) return { ok: false, msg: `${orc.name} está de visita en el templo.` };
   if (orc.patrolCell != null) {
@@ -7037,11 +7674,18 @@ export function assignOrc(
       };
     }
   }
+  const reqMsg = roomRequirementMsg(room.type, orc);
+  if (reqMsg) return { ok: false, msg: reqMsg };
   // Mandarlo a entrenar/estudiar cobra de una vez y lo bloquea 1 h
   // (también si ya estaba en la sala libre tras una sesión anterior).
   if (isTrainingRoom(room.type)) return startTraining(s, orc, cell, now);
-  if (orc.room !== cell && roomOrcs(s, cell).length >= MAX_WORKERS) {
-    return { ok: false, msg: `${ROOMS[room.type].name} está llena (${MAX_WORKERS} orcos).` };
+  if (orc.room !== cell && roomStaff(s, cell).length >= roomWorkerCap(room.type)) {
+    const cap = roomWorkerCap(room.type);
+    const role = ROOM_ROLE[room.type];
+    return {
+      ok: false,
+      msg: `${ROOMS[room.type].name} está llena: solo ${cap} ${cap === 1 ? "trabajador" : "trabajadores"}${role ? ` (${role})` : ""}.`,
+    };
   }
   // Camina hasta la sala: no produce ni defiende hasta entrar.: no defiende (ni le pegan) hasta entrar.
   orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
@@ -7107,6 +7751,9 @@ export function orcBusyReason(
   if (orcSleeping(orc)) return "está durmiendo";
   if (orcOnBreak(orc)) return "está de break";
   if (orc.defending) return "está defendiendo una sala";
+  if (orc.rescueTargetId != null) return "está rescatando a un caído para el hospital";
+  if (orc.nurseHomeCell != null) return "está atendiendo heridos en la enfermería";
+  if (orc.drunkUntil != null && now < orc.drunkUntil) return "está borracho en la taberna";
   if (orc.templeVisitUntil != null) return "está de visita en el templo";
   if (orc.patrolCell != null) return "está de patrulla";
   const romance = orcRomance(s, orc.id);
@@ -7123,16 +7770,54 @@ export function dormSleepSpots(s: GameState, cell: number): number {
   const room = s.cells[cell];
   return room?.type === "dormitorio" ? 2 * room.level : 0;
 }
+/** Orcos descansando en una sala (durmiendo o de break):
+ *  ocupan sitio de verdad (v0.384: los dormitorios no se
+ *  saturan con el break; cada cama/sitio cuenta una vez). */
+export function restOccupants(s: GameState, cell: number, excludeOrcId?: number): number {
+  return s.orcs.filter((o) =>
+    o.room === cell && o.id !== excludeOrcId && !o.down &&
+    (orcSleeping(o) || orcOnBreak(o))).length;
+}
 export function findDormToSleep(s: GameState, excludeOrcId?: number): number | null {
   for (let i = 0; i < s.cells.length; i++) {
     const room = s.cells[i];
     if (!room || room.type !== "dormitorio" || room.ruined) continue;
-    const sleeping = s.orcs.filter(
-      (o) => o.room === i && o.id !== excludeOrcId && orcSleeping(o),
-    ).length;
-    if (sleeping < dormSleepSpots(s, i)) return i;
+    if (restOccupants(s, i, excludeOrcId) < dormSleepSpots(s, i)) return i;
   }
   return null;
+}
+/** Clientes de la taberna (v0.384): orcos de break tomando;
+ *  caben 3 por taberna y hace falta el tabernero presente. */
+export const TAVERN_GUESTS = 3;
+export function tavernGuests(s: GameState, cell: number, excludeOrcId?: number): number {
+  return s.orcs.filter((o) =>
+    o.room === cell && o.id !== excludeOrcId && orcOnBreak(o)).length;
+}
+export function tavernHasKeeper(s: GameState, cell: number, now: number): boolean {
+  return s.orcs.some((o) =>
+    o.room === cell && !o.down && !o.medical && !orcOnBreak(o) &&
+    !orcSleeping(o) && !orcMothering(o) && orcArrived(o, now));
+}
+export function findTavern(s: GameState, now: number, excludeOrcId?: number): number | null {
+  for (let i = 0; i < s.cells.length; i++) {
+    const room = s.cells[i];
+    if (!room || room.type !== "cerveceria" || room.ruined) continue;
+    if (!tavernHasKeeper(s, i, now)) continue;
+    if (tavernGuests(s, i, excludeOrcId) < TAVERN_GUESTS) return i;
+  }
+  return null;
+}
+/** Sitio para descansar (v0.384): de break, primero la sala
+ *  de estar, luego la taberna (a tomar y divertirse) y por
+ *  último un dormitorio con cama libre; para dormir,
+ *  dormitorio y si no la sala de estar. Null = sin sitio:
+ *  el orco se molesta cada vez más (ver tick). */
+export function findRestSpot(
+  s: GameState, orc: Orc, now: number, forSleep: boolean,
+): number | null {
+  if (forSleep) return findDormToSleep(s, orc.id) ?? findLounge(s, orc.id);
+  return findLounge(s, orc.id) ?? findTavern(s, now, orc.id) ??
+    findDormToSleep(s, orc.id);
 }
 /** El orco se va a dormir: dormitorio si hay sitio; si no,
  *  sala de estar si hay sitio; si no, en su propio puesto. */
@@ -7143,12 +7828,22 @@ export function goToSleep(s: GameState, orc: Orc, now: number) {
   const dorm = findDormToSleep(s, orc.id);
   const target = dorm ?? findLounge(s, orc.id);
   if (target !== null && target !== orc.room) {
+    orc.noRestSpot = false;
+    orc.restlessMin = 0;
     orc.returnRoom = orc.room;
     orc.arrivesAt = now + travelMs(orc.room, target);
     orc.room = target;
     logEvent(s, `${orc.name} tiene demasiado sueño y se va a dormir ${dorm !== null ? "al dormitorio" : "a la sala de estar"}.`);
-  } else {
+  } else if (target !== null) {
+    orc.noRestSpot = false;
+    orc.restlessMin = 0;
     logEvent(s, `${orc.name} tiene demasiado sueño y se duerme donde está.`);
+  } else {
+    // Sin dormitorio ni sala de estar con sitio (v0.384): se
+    // duerme donde está, molesto, consumiendo recursos y
+    // perdiendo vida poco a poco hasta que haya sitio.
+    orc.noRestSpot = true;
+    logEvent(s, `${orc.name} tiene demasiado sueño y no hay dormitorio ni sala de estar con sitio: se duerme donde está, molesto. Construye o mejora dormitorios y salas de estar.`);
   }
 }
 /** Despierta y vuelve a su puesto anterior (o queda sin
@@ -7195,10 +7890,7 @@ export function findLounge(s: GameState, excludeOrcId?: number): number | null {
   for (let i = 0; i < s.cells.length; i++) {
     const room = s.cells[i];
     if (!room || room.type !== "estar" || room.ruined) continue;
-    const inside = s.orcs.filter(
-      (o) => o.room === i && o.id !== excludeOrcId && orcOnBreak(o),
-    ).length;
-    if (inside < loungeCapacity(room.level)) return i;
+    if (restOccupants(s, i, excludeOrcId) < loungeCapacity(room.level)) return i;
   }
   return null;
 }
@@ -7209,20 +7901,28 @@ export function findLounge(s: GameState, excludeOrcId?: number): number | null {
 export function returnFromBreak(
   s: GameState, orc: Orc, now: number, powered?: Set<number>,
 ) {
+  orc.noRestSpot = false;
+  orc.restlessMin = 0;
+  orc.drunkUntil = null;
   const room = orc.room !== null ? s.cells[orc.room] : null;
-  if (!room || (room.type !== "estar" && room.type !== "dormitorio")) { orc.returnRoom = null; return; }
+  if (!room || (room.type !== "estar" && room.type !== "dormitorio" &&
+      room.type !== "cerveceria")) { orc.returnRoom = null; return; }
   const back = orc.returnRoom;
   orc.returnRoom = null;
+  if (back !== null && back !== undefined && back === orc.room) return;
   const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
   const occupied = back !== null && back !== undefined
-    ? s.orcs.filter((o) => o.room === back && o.id !== orc.id && !o.down).length
+    ? s.orcs.filter((o) => o.room === back && o.id !== orc.id && !o.down &&
+        !o.medical && !orcOnBreak(o) && !orcSleeping(o) &&
+        o.rescueTargetId == null && o.nurseHomeCell == null).length
     : 99;
   const hasPower = !backRoom || ROOMS[backRoom.type].energy === 0 ||
     !powered || powered.has(back as number);
   if (
     back !== null && back !== undefined && backRoom && !backRoom.ruined &&
     backRoom.type !== "almacen" && backRoom.type !== "estar" &&
-    occupied < MAX_WORKERS && hasPower
+    occupied < roomWorkerCap(backRoom.type) && hasPower &&
+    !roomRequirementMsg(backRoom.type, orc)
   ) {
     orc.arrivesAt = now + travelMs(orc.room, back);
     orc.room = back;
@@ -7237,6 +7937,7 @@ export function returnFromBreak(
 export function startBreak(
   s: GameState, orc: Orc, now: number, manual = false,
 ): ActionResult {
+  void manual;
   if (orc.defending || orc.templeVisitUntil != null || orc.patrolCell != null || orcRomance(s, orc.id)) {
     return { ok: false, msg: `${orc.name} está ocupado ahora y no puede tomarse un break.` };
   }
@@ -7277,23 +7978,43 @@ export function startBreak(
       Math.min(25, Math.ceil(Math.max(0, fatigue - 25) / FATIGUE_RECOVER.break)),
     ) * (1 - 0.08 * cerv)),
   );
+  // Destino del break (v0.384): sala de estar, taberna a
+  // tomar y divertirse o dormitorio con cama libre, sin
+  // saturar ninguno. Sin sitio en ningún lado, descansa en
+  // su puesto molesto: cada vez más infeliz, consumiendo
+  // recursos y perdiendo vida poco a poco.
+  const spot = findRestSpot(s, orc, now, false);
   orc.onBreak = true;
   orc.breakUntil = now + minutes * 60_000;
-  const lounge = findLounge(s, orc.id);
-  if (lounge !== null && lounge !== orc.room) {
+  if (spot !== null && spot !== orc.room) {
+    orc.noRestSpot = false;
+    orc.restlessMin = 0;
     orc.returnRoom = orc.room;
-    orc.arrivesAt = now + travelMs(orc.room, lounge);
-    orc.room = lounge;
-    logEvent(s, `${orc.name} se toma un break de ${minutes} min en la sala de estar.`);
-    return { ok: true, msg: `${orc.name} de break ${minutes} min en la sala de estar.` };
+    orc.arrivesAt = now + travelMs(orc.room, spot);
+    orc.room = spot;
+    const spotRoom = s.cells[spot];
+    const where = spotRoom?.type === "cerveceria"
+      ? "en la taberna, a tomar y divertirse"
+      : spotRoom?.type === "dormitorio"
+        ? "en un dormitorio"
+        : "en la sala de estar";
+    logEvent(s, `${orc.name} se toma un break de ${minutes} min ${where}.`);
+    return { ok: true, msg: `${orc.name} de break ${minutes} min ${where}.` };
   }
+  if (spot !== null) {
+    orc.noRestSpot = false;
+    orc.restlessMin = 0;
+    orc.returnRoom = null;
+    logEvent(s, `${orc.name} se toma un break de ${minutes} min en la taberna.`);
+    return { ok: true, msg: `${orc.name} de break ${minutes} min en la taberna.` };
+  }
+  orc.noRestSpot = true;
+  orc.returnRoom = null;
   logEvent(
     s,
-    manual
-      ? `${orc.name} se toma un break de ${minutes} min para recuperar fuerzas.`
-      : `${orc.name} está agotado y se toma un break de ${minutes} min. Tócalo si quieres mandarlo a trabajar otra vez.`,
+    `${orc.name} quiere descansar ${minutes} min pero no hay sitio en la sala de estar, la taberna ni los dormitorios: descansa en su puesto, molesto. Construye o mejora salas de estar y dormitorios.`,
   );
-  return { ok: true, msg: `${orc.name} de break ${minutes} min.` };
+  return { ok: true, msg: `${orc.name} de break ${minutes} min sin sitio para descansar: está molesto.` };
 }
 
 /**
@@ -7582,6 +8303,7 @@ export function useItem(
         consume();
         const frac = item.id === "pocion_mayor" ? REVIVE_GREATER_FRAC : REVIVE_HEALTH_FRAC;
         orc.down = false;
+        orc.rescuedById = null;
         orc.health = Math.max(1, Math.ceil(orc.maxHealth * frac));
         s.counters.healed = (s.counters.healed ?? 0) + orc.health;
         if (item.id === "pocion_mayor") {
@@ -7592,14 +8314,14 @@ export function useItem(
         logEvent(
           s,
           went
-            ? `${orc.name} revive con poca vida y corre a la enfermería.`
-            : `${orc.name} revive con poca vida. Sin enfermería disponible: sigue vulnerable.`,
+            ? `${orc.name} revive con poca vida y corre a curarse.`
+            : `${orc.name} revive con poca vida. Sin enfermería ni hospital disponible: sigue vulnerable.`,
         );
         return {
           ok: true,
           msg: went
-            ? `¡${orc.name} revive y corre a la enfermería!`
-            : `¡${orc.name} revive con poca vida! Sin enfermería disponible: sigue vulnerable.`,
+            ? `¡${orc.name} revive y corre a curarse!`
+            : `¡${orc.name} revive con poca vida! Sin enfermería ni hospital disponible: sigue vulnerable.`,
         };
       }
       if (orc.health >= orc.maxHealth) {
@@ -7789,19 +8511,20 @@ export function reviveWithGold(
   }
   burnGold(s, REVIVE_GOLD_COST, "item", paidOnChain, undefined, "revive", orc.name, now);
   orc.down = false;
+  orc.rescuedById = null;
   orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_GOLD_FRAC));
   s.counters.healed = (s.counters.healed ?? 0) + orc.health;
   const went = sendToInfirmary(s, orc, orc.room, now);
   logEvent(
     s,
     went
-      ? `${orc.name} revive por ${REVIVE_GOLD_COST} de oro y corre a la enfermería.`
+      ? `${orc.name} revive por ${REVIVE_GOLD_COST} de oro y corre a curarse.`
       : `${orc.name} revive por ${REVIVE_GOLD_COST} de oro, con poca vida.`,
   );
   return {
     ok: true,
     msg: went
-      ? `¡${orc.name} revive y corre a la enfermería! (-${REVIVE_GOLD_COST} de oro)`
+      ? `¡${orc.name} revive y corre a curarse! (-${REVIVE_GOLD_COST} de oro)`
       : `¡${orc.name} revive con poca vida! (-${REVIVE_GOLD_COST} de oro)`,
   };
 }
@@ -8874,6 +9597,7 @@ export function startArmoryCraft(
   s.resources.minerales -= cost.minerales;
   const minutes = ARMORY_CRAFT_MIN[level] ?? 30;
   s.armoryCraftsToday = (s.armoryCraftsToday ?? 0) + 1;
+  s.armoryIdleWarned = false;
   s.armoryJob = { startedAt: now, endsAt: now + minutes * 60_000, level };
   logEvent(s, `La armería empieza a fabricar una pieza al azar (-${cost.hierro} hierro, -${cost.minerales} minerales). Tarda ~${minutes} min.`);
   return { ok: true, msg: `Fabricando… listo en ~${minutes} min.` };
@@ -8897,8 +9621,36 @@ export function resolveArmoryCraft(
   const item = pool[Math.floor(rand() * pool.length)] ?? pool[0];
   if (!item) return false;
   s.inventory[item.id] = (s.inventory[item.id] ?? 0) + 1;
-  logEvent(s, `La armería terminó: ${item.name} (${RARITY_NAMES[rarity].toLowerCase()}) al inventario.`);
+  // Aviso de ítem listo y sala libre (v0.384).
+  const capLeft = dailyCounter(s, "armoryDay", "armoryCraftsToday", now) < ARMORY_DAILY_CAP;
+  s.armoryIdleWarned = true;
+  logEvent(s, `¡Ítem listo en la armería: ${item.name} (${RARITY_NAMES[rarity].toLowerCase()}) al inventario!${capLeft ? " La armería queda libre para fabricar otra pieza." : " Ya fabricó su tope de hoy."}`);
   return true;
+}
+/** ¿Armería libre para seguir trabajando? (v0.384): con
+ *  orcos, sin fabricación en curso y sin llegar al tope. */
+export function armoryIdle(s: GameState, now: number = Date.now()): boolean {
+  if (s.armoryJob) return false;
+  if (dailyCounter(s, "armoryDay", "armoryCraftsToday", now) >= ARMORY_DAILY_CAP)
+    return false;
+  return s.cells.some((room, cell) => room?.type === "armeria" && !room.ruined &&
+    roomWorkers(s, cell).some((o) => orcArrived(o, now) && !orcOnBreak(o)));
+}
+/** Aviso «armería libre» una vez por parada (v0.384). */
+export function armoryIdleTick(s: GameState, now: number) {
+  if (!armoryIdle(s, now)) {
+    if (s.armoryJob) s.armoryIdleWarned = false;
+    return;
+  }
+  if (s.armoryIdleWarned) return;
+  s.armoryIdleWarned = true;
+  const level = roomLevelOf(s, "armeria");
+  const cost = armoryCraftCost(level);
+  const lacking = s.resources.hierro < cost.hierro ||
+    s.resources.minerales < cost.minerales;
+  logEvent(s, lacking
+    ? `La armería está libre para seguir trabajando, pero faltan recursos (${cost.hierro} hierro y ${cost.minerales} minerales).`
+    : "La armería está libre para seguir trabajando: entra en su sala para fabricar otra pieza.");
 }
 /** Compatibilidad: la fabricación ya no elige receta (v0.268). */
 export const ARMORY_RECIPES = [] as const;
@@ -8919,6 +9671,30 @@ export function labPotionPool(level: number): string[] {
   if (level >= 3) pool.push("elixir_guardia", "pocion_salud");
   if (level >= 5) pool.push("pocion_mayor");
   return pool;
+}
+/** Aviso «laboratorio libre/parado» una vez por parada. */
+function labIdleWarn(s: GameState, cell: number, msg: string) {
+  s.labIdleWarnedByCell ??= {};
+  if (s.labIdleWarnedByCell[String(cell)]) return;
+  s.labIdleWarnedByCell[String(cell)] = true;
+  logEvent(s, msg);
+}
+/** Por qué está parado un laboratorio con orcos (v0.384):
+ *  "tope" diario, "recursos" insuficientes o null si produce. */
+export function labIdleReason(
+  s: GameState, cell: number, now: number = Date.now(),
+): "tope" | "recursos" | null {
+  const room = s.cells[cell];
+  if (!room || room.type !== "laboratorio" || room.ruined) return null;
+  const workers = roomWorkers(s, cell).filter(
+    (o) => orcArrived(o, now) && !orcOnBreak(o),
+  );
+  if (workers.length === 0) return null;
+  if (dailyCounter(s, "labDay", "labPotionsToday", now) >= LAB_DAILY_CAP)
+    return "tope";
+  if (s.resources.minerales < LAB_INPUT.minerales ||
+      s.resources.comida < LAB_INPUT.comida) return "recursos";
+  return null;
 }
 export function resolveLabProduction(
   s: GameState, now: number, rand: () => number = Math.random,
@@ -8944,10 +9720,13 @@ export function resolveLabProduction(
     if (now < nextAt) continue;
     if (dailyCounter(s, "labDay", "labPotionsToday", now) >= LAB_DAILY_CAP) {
       s.labNextAtByCell[String(cell)] = now + interval;
+      labIdleWarn(s, cell, "El laboratorio ya produjo su tope de pociones de hoy y queda libre hasta mañana.");
       continue;
     }
     if (s.resources.minerales < LAB_INPUT.minerales || s.resources.comida < LAB_INPUT.comida) {
-      s.labNextAtByCell[String(cell)] = now + interval;
+      // Reintento corto: en cuanto haya recursos sigue solo.
+      s.labNextAtByCell[String(cell)] = now + 60_000;
+      labIdleWarn(s, cell, `El laboratorio está libre para seguir produciendo, pero faltan recursos (${LAB_INPUT.minerales} minerales y ${LAB_INPUT.comida} comida).`);
       continue;
     }
     s.resources.minerales -= LAB_INPUT.minerales;
@@ -8957,7 +9736,8 @@ export function resolveLabProduction(
     s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
     s.labPotionsToday = (s.labPotionsToday ?? 0) + 1;
     const item = SHOP.find((i) => i.id === itemId);
-    logEvent(s, `El laboratorio produce ${item?.name ?? itemId} (-${LAB_INPUT.minerales} minerales, -${LAB_INPUT.comida} comida) y la guarda en el inventario.`);
+    if (s.labIdleWarnedByCell) delete s.labIdleWarnedByCell[String(cell)];
+    logEvent(s, `¡Poción lista en el laboratorio: ${item?.name ?? itemId} al inventario (-${LAB_INPUT.minerales} minerales, -${LAB_INPUT.comida} comida)! Queda libre para seguir produciendo.`);
     s.labNextAtByCell[String(cell)] = now + interval;
     produced = true;
   }
@@ -9026,7 +9806,8 @@ function returnToPost(s: GameState, orc: Orc, now: number): void {
   if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
       backRoom.type !== "almacen" && backRoom.type !== "estar" &&
       backRoom.type !== "dormitorio" &&
-      roomOrcs(s, back).filter((o) => o.id !== orc.id).length < MAX_WORKERS &&
+      roomStaff(s, back).filter((o) => o.id !== orc.id).length < roomWorkerCap(backRoom.type) &&
+      !roomRequirementMsg(backRoom.type, orc) &&
       !(backRoom.type === "fundicion" && !fundicionOrcCheck(orc).ok)) {
     orc.arrivesAt = now + travelMs(orc.room, back);
     orc.room = back;
@@ -9471,7 +10252,7 @@ export function returnGuardsToPost(s: GameState, now: number) {
     const postRoom = s.cells[post];
     if (postRoom && !postRoom.ruined && postRoom.type === "torre" &&
         orc.room !== post &&
-        roomOrcs(s, post).filter((o) => o.id !== orc.id).length < MAX_WORKERS) {
+        roomStaff(s, post).filter((o) => o.id !== orc.id).length < roomWorkerCap("torre")) {
       orc.arrivesAt = now + travelMs(orc.room, post);
       orc.room = post;
       orc.patrolNextAt = now + 8000;
@@ -9546,7 +10327,8 @@ export function updateTempleVisits(s: GameState, now: number) {
     orc.returnRoom = null;
     if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
         backRoom.type !== "almacen" && backRoom.type !== "estar" &&
-        roomOrcs(s, back).length < MAX_WORKERS) {
+        roomStaff(s, back).length < roomWorkerCap(backRoom.type) &&
+        !roomRequirementMsg(backRoom.type, orc)) {
       orc.arrivesAt = now + travelMs(orc.room, back);
       orc.room = back;
     } else if (orc.room !== null && s.cells[orc.room]?.type === "templo") {

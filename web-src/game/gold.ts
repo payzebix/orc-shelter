@@ -1426,6 +1426,7 @@ export type BurnDescriptor =
   | { type: "templeBlessing" }
   | { type: "renamePlayer"; name: string }
   | { type: "accelerateDig"; cell: number; remaining?: number }
+  | { type: "floorBreak"; floor: number; orcIds: number[] }
   | { type: "trade"; listingId: string; seller: string;
       itemId: string; priceGold: number };
 

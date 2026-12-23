@@ -817,7 +817,29 @@
 // en PNG (transparencia nítida). Es normal: +0,001 => 0.374,
 // anuncio 24 h exacto «v0.374 — Imágenes» / «Imágenes en
 // AVIF, carga más rápido.»
-export const GAME_VERSION = "0.374";
+// La ronda grande (2026-12-23, orden del usuario «ok aplica
+// los cambios» + «por ahora solo deja compras en USDC» +
+// «después de que apliques los cambios quitas el
+// mantenimiento del juego»): pisos visibles solo hasta donde
+// alcanza el nivel (5 niveles por piso, más hierro/tiempo,
+// oro desde el piso 5 quemado con intención), hospital
+// premium nuevo (médico/enfermeros nv10+ AGI/INT/CAR 6+,
+// rescatan caídos si están de humor, máx. 3 pacientes, cura
+// más rápido consumiendo más, enfermeros atienden la
+// enfermería), cervecería -> taberna (1 tabernero + 3
+// clientes, borrachera breve), dormitorios sin saturar con
+// el break (estar/taberna/dormitorio; sin sitio, molestia
+// creciente con consumo y vida), límites y cargos por sala
+// (prisión 2 policías, tesorería 1 banquero, guardería 2
+// niñeras, templo 1 padre, clanes 1 Heraldo del clan,
+// expedición 1 Guía, mercado 2), salas únicas (expedición,
+// clanes, mercado, tesorería, radio), laboratorio nv15+
+// INT 8+, vigilante vuelve a su puesto tras curarse,
+// armería y laboratorio avisan listo/libre, compras solo en
+// USDC (ETH desactivado) y mantenimiento quitado. Es grande:
+// +0,01 => 0.384, anuncio 24 h exacto «v0.384 — Hospital y
+// cargos» / «Hospital premium, taberna y límites por sala.»
+export const GAME_VERSION = "0.384";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

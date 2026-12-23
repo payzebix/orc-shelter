@@ -1,3 +1,4 @@
+// v0.384: fondo nuevo del Hospital (3 camas, cruz roja).
 // Fondos completos de sala (2026-12-21): una imagen pixel art
 // neo-retro 16-bit por tipo de sala (14) + roca sin excavar,
 // generadas como láminas y recortadas a ~512px (ver
@@ -27,6 +28,7 @@ import granja from "../assets/rooms/granja.avif";
 import entrenamiento from "../assets/rooms/entrenamiento.avif";
 import biblioteca from "../assets/rooms/biblioteca.avif";
 import enfermeria from "../assets/rooms/enfermeria.avif";
+import hospital from "../assets/rooms/hospital.avif";
 import almacen from "../assets/rooms/almacen.avif";
 import fundicion from "../assets/rooms/fundicion.avif";
 import estar from "../assets/rooms/estar.avif";
@@ -46,7 +48,7 @@ import roca from "../assets/rooms/roca.avif";
 
 export const ROOM_BG_URL: Record<RoomType, string> = {
   cocina, destileria, generador, dormitorio, mina, forja, taller,
-  radio, granja, entrenamiento, biblioteca, enfermeria, almacen, fundicion, estar,
+  radio, granja, entrenamiento, biblioteca, enfermeria, hospital, almacen, fundicion, estar,
   torre, armeria, invernadero, laboratorio, tesoreria, guarderia, templo, prision, cerveceria,
   clanes, expedicion, mercado,
 };

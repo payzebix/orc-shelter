@@ -796,7 +796,7 @@ createRoot(rootEl).render(
       if (output.path.endsWith(".avif")) roomImages++;
     } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
-  if (roomImages !== 28) throw new Error(`Fondos de sala esperados 28 (27 salas + roca, v0.349), salieron ${roomImages}`);
+  if (roomImages !== 29) throw new Error(`Fondos de sala esperados 29 (28 salas + roca, v0.384 hospital), salieron ${roomImages}`);
   console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala AVIF`);
   if (!js || !css) throw new Error("Bundle sin JS o sin CSS");
   js = js.replaceAll("</script", "<\\/script");

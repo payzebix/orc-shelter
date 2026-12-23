@@ -100,7 +100,11 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # jpg ponlo en formato avif»: no habia JPG servidos; los 28
 # fondos de sala pasan de WebP a AVIF (mitad de peso). Logo
 # GGOLD y sprites de docs siguen en PNG. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.374', f'version.json no es 0.374: {version_json}'
+# v0.384 (hospital y cargos): pisos por nivel (oro desde el
+# 5), hospital premium con rescate, taberna, limites/cargos,
+# salas unicas, compras solo USDC y mantenimiento quitado.
+# api/gold.js acepta hospital y descriptor floorBreak.
+assert json.loads(version_json).get('version') == '0.384', f'version.json no es 0.384: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -176,7 +180,7 @@ logo_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/ro
 assert len(logo_files) == 1, f'logo GGOLD del bundle ausente o duplicado: {logo_files}: regenera con bun build-web.ts'
 # v0.258: sin Ascensor, 25 fondos (24 salas + roca); web
 # regenerada con version.json 0.258.
-assert len(room_files) == 28, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+assert len(room_files) == 29, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
 room_entries = [{
     'file': 'rooms/' + os.path.basename(f),
     'data': base64.b64encode(open(f, 'rb').read()).decode(),

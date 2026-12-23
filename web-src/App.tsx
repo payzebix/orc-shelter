@@ -433,7 +433,7 @@ function persistGame(state: string): boolean {
 }
 import {
   BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
-  FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, MAX_WORKERS, OBJECTIVES, RADIO_THRESHOLD,
+  FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, OBJECTIVES, RADIO_THRESHOLD,
   REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST, SELL_GOLD_MIN_PLAYER_LEVEL,
   RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
   SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, buildCost, canTrain,
@@ -453,13 +453,18 @@ import {
   digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
   startDig, startExpedition, startFloorBreak, cancelFloorBreak, floorBreakEtaMin, recordGoldJournal,
   floorRequiredLevel, isFloorBroken, isPremiumRoom,
+  floorBreakIronCost, floorBreakGoldCost, floorBreakTotalWork,
+  isUniqueRoom, uniqueRoomExists, roomWorkerCap, roomStaff,
+  roomRequirementMsg, hospitalPatientCount, hospitalHealPerMin,
+  patientHealPerMin, armoryIdle, labIdleReason, tavernGuests,
+  TAVERN_GUESTS, HOSPITAL_MAX_PATIENTS,
   templeBlessing, prisonerConvert, prisonerSell,
   ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
   LAB_POTION_MIN, labPotionPool,
   depositIron, withdrawIron, treasuryIronInterestPerDay,
   NAME_CHANGE_GOLD_COST, nameChangeState, renamePlayer,
   orcCaringBaby, orcMothering, orcPatrolling, orcPregnant, orcRomance, loungeCapacity,
-  WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor, infirmaryHealPerMin,
+  WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor,
   medicSelfHealPerMin,
   type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
   type ShopCategory
@@ -474,7 +479,7 @@ import {
 import {
   enemyAttackName, engineText, goldConceptLabel, incidentName, loadSettings, missionText, objectiveText, resourceName,
   roomDesc, roomName, roomShortDesc, saveSettings, shopDesc, shopName, statCode, statName, t,
-  rarityName, RARITY_COLORS,
+  rarityName, RARITY_COLORS, roomRole,
   type Lang, type Settings,
 } from "./game/i18n";
 import { gameAudio, type SfxKind } from "./game/audio";
@@ -515,6 +520,7 @@ import {
 } from "./game/gold";
 import {
   BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankUsdcActive, bankV5Active,
+  purchasesUsdcOnly,
   ethAmountWei, usdcAmountUnits,
   type GoldPackage,
 } from "./game/gold-config";
@@ -897,8 +903,11 @@ function UpdateBanner({
  *  «pon en mantenimiento el juego»): al entrar solo se ve la
  *  pantalla de mantenimiento, sin jugar, hasta nuevo aviso.
  *  Para reabrir: ponerlo en false y subir la versión. La
- *  partida y el oro no se tocan mientras tanto. */
-const MAINTENANCE_MODE = true;
+ *  partida y el oro no se tocan mientras tanto.
+ *  v0.384: mantenimiento quitado por orden del usuario
+ *  («después de que apliques los cambios quitas el
+ *  mantenimiento del juego»); el juego reabre. */
+const MAINTENANCE_MODE = false;
 
 function MaintenanceGate() {
   const [settings, setSettings] = useState<Settings>(
@@ -2314,6 +2323,7 @@ export function App() {
             const category = descriptor.type === "buyItem"
               ? BANK_SPEND_CATEGORY.item
               : descriptor.type === "build" ||
+                  descriptor.type === "floorBreak" ||
                   descriptor.type === "upgrade"
                 ? BANK_SPEND_CATEGORY.upgrade
                 : BANK_SPEND_CATEGORY.premium;
@@ -2463,6 +2473,17 @@ export function App() {
               return accelerateDig(state, descriptor.cell, now, paidOnChain, paidTotal);
             case "upgrade":
               return upgradeRoom(state, descriptor.cell, paidOnChain);
+            case "floorBreak": {
+              // Ya pagado: rompe el piso con los orcos elegidos
+              // (o los mejores libres si ya no pueden).
+              const chosen = descriptor.orcIds.filter((id) =>
+                state.orcs.some((o) => o.id === id && !o.down &&
+                  !o.medical && o.digCell == null &&
+                  o.expeditionId == null));
+              const diggers = chosen.length > 0 ? chosen
+                : availableDiggers(state, now).slice(0, 2).map((o) => o.id);
+              return startFloorBreak(state, descriptor.floor, diggers, now, paidOnChain);
+            }
             case "rerollCandidates":
               return rerollCandidates(state, now, paidOnChain);
             case "reviveGold":
@@ -4131,7 +4152,14 @@ export function App() {
           {sheet.kind === "build" && (
             <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy}
               onFloorBreak={(floor, orcIds) => {
-                update((s) => startFloorBreak(s, floor, orcIds, Date.now()), { sfx: "build" });
+                // Romper piso desde el 5 cuesta oro (v0.384):
+                // quema con intención como construir premium;
+                // sin oro (pisos 2-4) va directo.
+                void spendWithBurn(
+                  "upgrade", floorBreakGoldCost(floor),
+                  (s, paid) => startFloorBreak(s, floor, orcIds, Date.now(), paid),
+                  { sfx: "build", confirmTitle: lang === "en" ? `Break floor ${floor + 1}` : `Romper piso ${floor + 1}`, descriptor: { type: "floorBreak", floor, orcIds } },
+                );
               }}
               onFloorBreakCancel={() => {
                 update((s) => cancelFloorBreak(s), { sfx: "demolish" });
@@ -5616,9 +5644,11 @@ function BuildSheet({
           </p>
           <button type="button"
             onClick={() => onFloorBreakCancel()}
-            aria-label={es ? "Cancelar la rotura del piso" : "Cancel breaking the floor"}
+            aria-label={es ? "Cancelar la rotura del piso, devuelve la mitad" : "Cancel breaking the floor, half refunded"}
             className="px-btn font-pixel mt-4 w-full bg-[#b13e53] py-3 text-[10px] text-white">
-            {pxText(es ? "CANCELAR ROTURA" : "CANCEL BREAKING")}
+            {pxText(es
+              ? `CANCELAR · DEVUELVE ${Math.floor((breakJob.ironCost ?? 0) / 2)} HIERRO${(breakJob.goldCost ?? 0) > 0 ? ` Y ${Math.floor((breakJob.goldCost ?? 0) / 2)} ORO` : ""}`
+              : `CANCEL · REFUND ${Math.floor((breakJob.ironCost ?? 0) / 2)} IRON${(breakJob.goldCost ?? 0) > 0 ? ` AND ${Math.floor((breakJob.goldCost ?? 0) / 2)} GOLD` : ""}`)}
           </button>
         </div>
       );
@@ -5628,7 +5658,11 @@ function BuildSheet({
       return acc + (orc ? digPowerPerMin(orc) : 0);
     }, 0);
     const etaMin = power > 0
-      ? Math.ceil((300 * (1 + floor * 0.5)) / power) : null;
+      ? Math.ceil(floorBreakTotalWork(floor) / power) : null;
+    const ironCost = floorBreakIronCost(floor);
+    const goldCost = floorBreakGoldCost(floor);
+    const affordFloor = game.resources.hierro >= ironCost &&
+      displayGold(game) >= goldCost;
     return (
       <div>
         <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
@@ -5638,6 +5672,11 @@ function BuildSheet({
           {es
             ? `Cada 9 salas es un piso. Para excavar en el piso ${floor + 1} hay que romper su losa a pico. Romperlo requiere refugio nivel ${req} (vas por el ${level}).`
             : `Every 9 rooms is a floor. To dig on floor ${floor + 1} its slab must be broken with picks. Breaking it requires shelter level ${req} (you are ${level}).`}
+        </p>
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-lg leading-5 text-[#cdbcf5]">
+          <span>{es ? "Coste:" : "Cost:"}</span>
+          <IronCost amount={ironCost} game={game} lang={lang} />
+          {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
         </p>
         {breakJob && (
           <p className="mt-2 text-lg leading-5 text-[#ff8fa3]" role="alert">
@@ -5689,11 +5728,14 @@ function BuildSheet({
               </ul>
             )}
             <button type="button"
-              disabled={diggers.length === 0 || Boolean(breakJob)}
+              disabled={diggers.length === 0 || Boolean(breakJob) ||
+                !affordFloor || (burnBusy && goldCost > 0)}
               onClick={() => onFloorBreak(floor, diggers)}
               aria-label={es ? `Romper el piso ${floor + 1} a pico` : `Break floor ${floor + 1} with picks`}
-              className="px-btn font-pixel mt-3 w-full bg-[#f2760a] py-3 text-[10px] text-[#100c26]">
+              className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#f2760a] py-3 text-[10px] text-[#100c26]">
               {pxText(es ? `ROMPER EL PISO ${floor + 1}` : `BREAK FLOOR ${floor + 1}`)}
+              <IronCost amount={ironCost} game={game} lang={lang} />
+              {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
             </button>
           </>
         )}
@@ -5820,9 +5862,9 @@ function BuildSheet({
           const goldCost = buildGoldCost(type);
           const isFundicion = type === "fundicion";
           const fundicionLocked = isFundicion && level < FUNDICION_PLAYER_LEVEL;
-          const fundicionBuilt = isFundicion &&
-            (game.cells.some((r) => r?.type === "fundicion") ||
-              (game.digs ?? []).some((d) => d.type === "fundicion"));
+          // Salas únicas (v0.384): expedición, clanes, mercado,
+          // tesorería y radio solo 1 (la fundición ya lo era).
+          const uniqueBuilt = isUniqueRoom(type) && uniqueRoomExists(game, type);
           const afford = game.resources.hierro >= cost &&
             displayGold(game) >= goldCost;
           const infoOpen = infoType === type;
@@ -5843,6 +5885,9 @@ function BuildSheet({
                     {isPremiumRoom(type) && (
                       <span className="ml-1.5 bg-[#ffc21f] px-1 py-px text-[7px] text-[#100c26]">PREMIUM</span>
                     )}
+                    {isUniqueRoom(type) && (
+                      <span className="ml-1.5 bg-[#3b5dc9] px-1 py-px text-[7px] text-white">{es ? "SOLO 1" : "ONLY 1"}</span>
+                    )}
                   </p>
                   <p className="truncate text-lg leading-5 text-[#f4f4f4]/85">{roomShortDesc(lang, type)}</p>
                 </div>
@@ -5857,7 +5902,7 @@ function BuildSheet({
                 </button>
                 <button
                   type="button"
-                  disabled={!afford || locked || fundicionLocked || fundicionBuilt}
+                  disabled={!afford || locked || fundicionLocked || uniqueBuilt}
                   onClick={() => {
                     setDiggers(freeOrcs.slice(0, 2).map((o) => o.id));
                     setQuery("");
@@ -5865,8 +5910,8 @@ function BuildSheet({
                   }}
                   aria-label={fundicionLocked
                     ? t(lang, "fundicionReqPlayer", { level: FUNDICION_PLAYER_LEVEL })
-                    : fundicionBuilt
-                      ? t(lang, "fundicionOnlyOne")
+                    : uniqueBuilt
+                      ? (es ? "Ya tienes una" : "You already have one")
                       : locked
                         ? t(lang, "digLevelReq", { req: required, level })
                         : t(lang, "buildAria", { room: roomName(lang, type), cost })}
@@ -5874,10 +5919,10 @@ function BuildSheet({
                 >
                   {fundicionLocked
                     ? pxText(t(lang, "digLockedBtn", { req: FUNDICION_PLAYER_LEVEL }))
-                    : fundicionBuilt
-                      ? pxText(t(lang, "fundicionOnlyOne"))
+                    : uniqueBuilt
+                      ? pxText(es ? "YA TIENES UNA" : "ALREADY BUILT")
                       : locked ? pxText(t(lang, "digLockedBtn", { req: required })) : t(lang, "buildBtn")}
-                  {!fundicionBuilt && (
+                  {!uniqueBuilt && (
                   <span className="mt-0.5 flex flex-wrap justify-center gap-1.5">
                     <IronCost amount={cost} game={game} lang={lang} />
                     {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
@@ -5888,6 +5933,17 @@ function BuildSheet({
               {infoOpen && (
                 <div className="mt-1.5 border-t-2 border-black/50 pt-1.5">
                   <p className="text-lg leading-5 text-[#f4f4f4]/90">{roomDesc(lang, type)}</p>
+                  <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+                    {roomRole(lang, type)
+                      ? (es
+                        ? `${roomRole(lang, type)}: máx. ${roomWorkerCap(type)}`
+                        : `${roomRole(lang, type)}: max ${roomWorkerCap(type)}`)
+                      : (es
+                        ? `Trabajadores: máx. ${roomWorkerCap(type)}`
+                        : `Workers: max ${roomWorkerCap(type)}`)}
+                    {type === "cerveceria" && (es ? ` · ${TAVERN_GUESTS} clientes` : ` · ${TAVERN_GUESTS} guests`)}
+                    {type === "hospital" && (es ? ` · máx. ${HOSPITAL_MAX_PATIENTS} caídos` : ` · max ${HOSPITAL_MAX_PATIENTS} downed`)}
+                  </p>
                   {isFundicion && (
                     <>
                       <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
@@ -5950,7 +6006,7 @@ function OrcDetail({
   const eta70 = context === "heal" ? healEtaSec(game, orc, 0.7, now) : Infinity;
   const eta100 = context === "heal" ? healEtaSec(game, orc, 1, now) : Infinity;
   const healRate = orc.medical === "recovering" && orc.room !== null
-    ? infirmaryHealPerMin(game, orc.room, now)
+    ? patientHealPerMin(game, orc.room, now)
     : medicSelfHealPerMin(orc);
   return (
     <div className="mt-1.5 space-y-1">
@@ -6151,6 +6207,11 @@ function RoomSheet({
   const def = ROOMS[room.type];
   const workers = roomWorkers(game, cell);
   const occupants = roomOrcs(game, cell);
+  // Cupo de personal por sala (v0.384): taberna 1, prisión 2,
+  // tesorería 1…; clientes/pacientes/visitas no ocupan cupo.
+  const cap = roomWorkerCap(room.type);
+  const staffCount = roomStaff(game, cell).length;
+  const role = roomRole(lang, room.type);
   const presentWorkers = workers.filter((o) => orcArrived(o) && !orcOnBreak(o));
   const onTheWay = occupants.filter((o) => !orcArrived(o) && !o.down).length;
   const underAttack = roomUnderAttack(game, cell);
@@ -6209,6 +6270,38 @@ function RoomSheet({
           </p>
           {infoOpen && (
             <p className="text-lg leading-5 text-[#cdbcf5]">{roomDesc(lang, room.type)}</p>
+          )}
+          {role && room.type !== "estar" && (
+            <p className="text-lg leading-5 text-[#ffcd75]">
+              {lang === "es"
+                ? `${role}: ${staffCount}/${cap}`
+                : `${role}: ${staffCount}/${cap}`}
+              {room.type === "cerveceria" && (lang === "es"
+                ? ` · clientes ${tavernGuests(game, cell)}/${TAVERN_GUESTS}`
+                : ` · guests ${tavernGuests(game, cell)}/${TAVERN_GUESTS}`)}
+              {room.type === "hospital" && (lang === "es"
+                ? ` · pacientes ${hospitalPatientCount(game, cell)}/${HOSPITAL_MAX_PATIENTS}`
+                : ` · patients ${hospitalPatientCount(game, cell)}/${HOSPITAL_MAX_PATIENTS}`)}
+            </p>
+          )}
+          {room.type === "hospital" && (
+            <p className="text-lg leading-5 text-[#7bf0a0]">
+              {lang === "es"
+                ? `Cura ${hospitalHealPerMin(game, cell, Date.now()).toFixed(1)} vida/min · por paciente: 0,3 comida + 0,3 agua + 0,1 minerales/min`
+                : `Heals ${hospitalHealPerMin(game, cell, Date.now()).toFixed(1)} HP/min · per patient: 0.3 food + 0.3 water + 0.1 minerals/min`}
+            </p>
+          )}
+          {room.type === "armeria" && armoryIdle(game, Date.now()) && (
+            <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#a7f070]" role="alert">
+              {pxText(lang === "es" ? "LIBRE PARA FABRICAR" : "FREE TO CRAFT")}
+            </p>
+          )}
+          {room.type === "laboratorio" && labIdleReason(game, cell, Date.now()) && (
+            <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#ffcd75]" role="alert">
+              {pxText(labIdleReason(game, cell, Date.now()) === "tope"
+                ? (lang === "es" ? "TOPE DE HOY ALCANZADO" : "DAILY CAP REACHED")
+                : (lang === "es" ? "PARADO: FALTAN RECURSOS" : "STOPPED: MISSING RESOURCES"))}
+            </p>
           )}
           {def.prod && (
             <p className="flex items-center gap-1.5 text-xl leading-6">
@@ -6625,7 +6718,7 @@ function RoomSheet({
           )}
           {room.type === "cerveceria" && (
             <p className="text-xl leading-6 text-[#a7f070]">
-              {lang === "en" ? "Happiness for all · shorter breaks · uses food and water" : "Felicidad para todos · breaks más cortos · consume comida y agua"}
+              {lang === "en" ? "1 keeper · up to 3 guests on break drink and have fun (too much and they fall drunk) · uses food and water" : "1 tabernero · hasta 3 clientes de break toman y se divierten (si toman mucho se caen borrachos) · consume comida y agua"}
             </p>
           )}
           {room.level >= 5 && goldUpkeepPerMin(room) > 0 && !room.ruined && (
@@ -7036,7 +7129,7 @@ function RoomSheet({
         );
         return (
           <>
-            {room.type === "enfermeria" ? (
+            {room.type === "enfermeria" || room.type === "hospital" ? (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#7bf0a0]">
                   {pxText(t(lang, "healing", { n: patients.length }))}
@@ -7049,7 +7142,7 @@ function RoomSheet({
                   </ul>
                 )}
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-                  {pxText(t(lang, "medics", { n: staff.filter((o) => orcArrived(o)).length, max: MAX_WORKERS }))}
+                  {pxText(t(lang, "medics", { n: staff.filter((o) => orcArrived(o)).length, max: cap }))}
                 </h3>
                 {staff.length === 0 ? (
                   <p className="text-xl leading-6 text-[#ffcd75]">{t(lang, "nobodyMedics")}</p>
@@ -7062,7 +7155,7 @@ function RoomSheet({
             ) : (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-                  {pxText(t(lang, headingKey, { n: room.type === "estar" ? occupants.length : presentWorkers.length, max: room.type === "estar" ? loungeCapacity(room.level) : MAX_WORKERS }))}
+                  {pxText(t(lang, headingKey, { n: room.type === "estar" ? occupants.length : presentWorkers.length, max: room.type === "estar" ? loungeCapacity(room.level) : cap }))}
                 </h3>
                 {occupants.length === 0 ? (
                   <p className="text-xl leading-6 text-[#ffcd75]">{room.type === "estar" ? (lang === "en" ? "Nobody on break right now." : "Nadie de break ahora mismo.") : t(lang, "nobodyWorking")}</p>
@@ -7084,9 +7177,9 @@ function RoomSheet({
                     n: FUNDICION_SKILLS_NEEDED,
                   })}
                 </p>
-                {occupants.length >= MAX_WORKERS && (
+                {staffCount >= cap && (
                   <p className="mb-2 text-lg leading-5 text-[#ffcd75]" role="alert">
-                    {t(lang, "fundicionFull", { max: MAX_WORKERS })}
+                    {t(lang, "fundicionFull", { max: cap })}
                   </p>
                 )}
                 {fundicionQualified.length === 0 ? (
@@ -7106,7 +7199,7 @@ function RoomSheet({
                       const alreadyHere = orc.room === cell;
                       const unavailable = Boolean(orc.down || orc.medical) ||
                         orcLocked(orc, Date.now());
-                      const full = occupants.length >= MAX_WORKERS && !alreadyHere;
+                      const full = staffCount >= cap && !alreadyHere;
                       return (
                         <li
                           key={orc.id}
@@ -7204,7 +7297,7 @@ function RoomSheet({
                 )}
               </>
             )}
-            {room.type !== "estar" && occupants.length < MAX_WORKERS && idleForAssign.length > 0 && (
+            {room.type !== "estar" && staffCount < cap && idleForAssign.length > 0 && (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
                 {isTrainingRoom(room.type) && (
@@ -7218,7 +7311,8 @@ function RoomSheet({
                     const fundicionCheck = room.type === "fundicion"
                       ? fundicionOrcCheck(orc)
                       : null;
-                    const blocked = fundicionCheck !== null && !fundicionCheck.ok;
+                    const reqMsg = roomRequirementMsg(room.type, orc);
+                    const blocked = (fundicionCheck !== null && !fundicionCheck.ok) || reqMsg !== null;
                     return (
                       <span key={orc.id} className="block">
                         <OrcRow
@@ -7233,9 +7327,11 @@ function RoomSheet({
                               type="button"
                               disabled={blocked || (isTrainingRoom(room.type) && !canTrain(orc, room.type, room.level))}
                               onClick={() => onAssign(orc.id)}
-                              aria-label={blocked
-                                ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
-                                : t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
+                              aria-label={reqMsg
+                                ? engineText(lang, reqMsg)
+                                : blocked
+                                  ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
+                                  : t(lang, "assignAria", { name: orc.name, room: roomName(lang, room.type) })}
                               className="px-btn font-pixel shrink-0 bg-[#38b764] px-2 py-2 text-[8px] text-[#100c26]"
                             >
                               {t(lang, "assign")}
@@ -7244,7 +7340,9 @@ function RoomSheet({
                         />
                         {blocked && (
                           <span className="mt-0.5 block px-1 text-lg leading-5 text-[#ff6b7a]" role="alert">
-                            {t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })}
+                            {reqMsg
+                              ? engineText(lang, reqMsg)
+                              : t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })}
                           </span>
                         )}
                         {fundicionCheck?.ok && (
@@ -7259,7 +7357,7 @@ function RoomSheet({
               </>
             )}
             {room.type !== "fundicion" && room.type !== "estar" &&
-              occupants.length < MAX_WORKERS && idleForAssign.length === 0 && (
+              staffCount < cap && idleForAssign.length === 0 && (
               <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
                 {t(lang, "allAssigned")}
               </p>
@@ -7414,19 +7512,19 @@ function OrcSheet({
   // sala actual se ven pero no se pueden tocar.
   const roomCategory = (type: RoomType): "prod" | "service" | "rest" =>
     ROOMS[type].prod ? "prod"
-    : type === "dormitorio" || type === "enfermeria" || type === "guarderia" ||
-        type === "templo" || type === "cerveceria" ? "rest"
+    : type === "dormitorio" || type === "enfermeria" || type === "hospital" ||
+        type === "guarderia" || type === "templo" || type === "cerveceria" ? "rest"
     : "service";
   const moveRooms = game.cells
     .map((r, i) => ({ r, i }))
     .filter(({ r }) => r && r.type !== "almacen" && r.type !== "estar")
     .map(({ r, i }) => ({
       r: r!, i, floor: floorOfCell(i) + 1,
-      occupants: roomOrcs(game, i).length,
+      occupants: roomStaff(game, i).length,
       category: roomCategory(r!.type),
     }))
     .filter(({ r, occupants, category }) => {
-      if (moveFilter === "free" && (occupants >= MAX_WORKERS || r.ruined)) return false;
+      if (moveFilter === "free" && (occupants >= roomWorkerCap(r.type) || r.ruined)) return false;
       if (moveFilter !== "all" && moveFilter !== "free" && category !== moveFilter) return false;
       const q = moveQuery.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       if (!q) return true;
@@ -8029,9 +8127,11 @@ function OrcSheet({
           <ul className="grid grid-cols-1 gap-1.5 min-[480px]:grid-cols-2">
             {moveRooms.filter((x) => x.floor === floor).map(({ r, i, occupants }) => {
               const isCurrent = i === orc.room;
-              const isFull = occupants >= MAX_WORKERS && !isCurrent;
-              const fundicionBlocked = r.type === "fundicion" &&
-                !fundicionOrcCheck(orc).ok;
+              const cap = roomWorkerCap(r.type);
+              const isFull = occupants >= cap && !isCurrent;
+              const reqMsg = roomRequirementMsg(r.type, orc);
+              const fundicionBlocked = (r.type === "fundicion" &&
+                !fundicionOrcCheck(orc).ok) || reqMsg !== null;
               const stat = ROOMS[r.type].stat;
               const disabled = isCurrent || isFull || !!r.ruined ||
                 fundicionBlocked || orcLocked(orc, Date.now()) ||
@@ -8043,9 +8143,11 @@ function OrcSheet({
                     type="button"
                     disabled={disabled}
                     onClick={() => onAssignRoom(i)}
-                    aria-label={fundicionBlocked
-                      ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
-                      : `${t(lang, "assignAria", { name: orc.name, room: roomName(lang, r.type) })}, ${lang === "en" ? "floor" : "piso"} ${floor}, ${lang === "en" ? "level" : "nivel"} ${r.level}, ${occupants}/${MAX_WORKERS}`}
+                    aria-label={reqMsg
+                      ? engineText(lang, reqMsg)
+                      : fundicionBlocked
+                        ? t(lang, "fundicionNotQualified", { why: fundicionMissingText(lang, orc) })
+                        : `${t(lang, "assignAria", { name: orc.name, room: roomName(lang, r.type) })}, ${lang === "en" ? "floor" : "piso"} ${floor}, ${lang === "en" ? "level" : "nivel"} ${r.level}, ${occupants}/${cap}`}
                     className="px-btn flex w-full items-center gap-2 px-2 py-2 text-left text-white disabled:opacity-60"
                     style={{ background: ROOMS[r.type].wall,
                       outline: isCurrent ? "3px solid #ffcd75" : undefined, outlineOffset: -3 }}
@@ -8062,7 +8164,7 @@ function OrcSheet({
                       </span>
                     </span>
                     <span className={`font-pixel shrink-0 px-1.5 py-1 text-[8px] ${isFull ? "bg-[#b13e53] text-white" : "bg-[#100c26] text-[#a7f070]"}`}>
-                      {occupants}/{MAX_WORKERS}
+                      {occupants}/{cap}
                     </span>
                   </button>
                 </li>
@@ -8677,6 +8779,13 @@ function BankActionsPanel({
             ? t(lang, "sellForUsdc") : t(lang, "usdcSoon"))}
         </button>
       </div>
+      {purchasesUsdcOnly() && (
+        <p className="mt-1 text-lg leading-5 text-[#ffcd75]" role="status">
+          {lang === "es"
+            ? "Compras solo en USDC por ahora; ETH desactivado."
+            : "Purchases in USDC only for now; ETH disabled."}
+        </p>
+      )}
       {!bankUsdcActive() && (
         <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
           {t(lang, "usdcSoonLine")}
@@ -9349,7 +9458,8 @@ function GoldShopSheet({
   const [bankTab, setBankTab] = useState<"deposit" | "withdraw" | "history">("deposit");
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
-  const [payCurrency, setPayCurrency] = useState<"eth" | "usdc">("eth");
+  const [payCurrency, setPayCurrency] = useState<"eth" | "usdc">(
+    purchasesUsdcOnly() ? "usdc" : "eth");
   const [balances, setBalances] = useState<
     { ethWei: bigint; usdcUnits: bigint | null } | null
   >(null);
@@ -9442,6 +9552,8 @@ function GoldShopSheet({
   const depositPaused = cfg.bankDepositPausedUntilV6;
   const onConfirm = async (pkgArg?: GoldPackage) => {
     if (depositPaused) return;
+    // Compras solo en USDC (v0.384): ninguna ruta compra en ETH.
+    if (purchasesUsdcOnly() && payCurrency !== "usdc") return;
     if (!(pkgArg ?? selected) || !walletAddress || busy) return;
     let pkg = pkgArg ?? selected!;
     // Cotización exacta fresca antes de firmar (v0.173): si el
@@ -9578,6 +9690,7 @@ function GoldShopSheet({
   // reparto y saldos resultantes, sin subir ni hacer scroll.
   const onPackageClick = async (pkg: GoldPackage) => {
     if (depositPaused || busy) return;
+    if (purchasesUsdcOnly() && payCurrency !== "usdc") return;
     setSelected(pkg);
     setPhase("preview");
     setError(null);
@@ -9810,14 +9923,19 @@ function GoldShopSheet({
       <div className="mt-2 grid grid-cols-2 gap-2" role="group"
         aria-label={t(lang, "bankTabDeposit")}>
         <button type="button" aria-pressed={payCurrency === "eth"}
-          aria-label={t(lang, "payWithEth")}
+          aria-label={purchasesUsdcOnly()
+            ? (lang === "es" ? "ETH desactivado: compras solo en USDC" : "ETH disabled: purchases in USDC only")
+            : t(lang, "payWithEth")}
+          disabled={purchasesUsdcOnly()}
           onClick={() => setPayCurrency("eth")}
           className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
           style={{
             backgroundColor: payCurrency === "eth" ? "#38b764" : "#3b2d7a",
             color: payCurrency === "eth" ? "#100c26" : "#cdbcf5",
           }}>
-          {pxText(t(lang, "payWithEth"))}
+          {pxText(purchasesUsdcOnly()
+            ? (lang === "es" ? "ETH DESACTIVADO" : "ETH DISABLED")
+            : t(lang, "payWithEth"))}
         </button>
         <button type="button" aria-pressed={payCurrency === "usdc"}
           aria-label={bankUsdcActive()
@@ -10567,6 +10685,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "12:47",
+    title: { es: "v0.384 — Hospital y cargos", en: "v0.384 — Hospital and roles" },
+    body: {
+      es: "Hospital premium, taberna y límites por sala.",
+      en: "Premium hospital, tavern and room limits.",
+    },
+  },
   {
     date: "2026-12-23", time: "12:09",
     title: { es: "v0.374 — Imágenes", en: "v0.374 — Images" },

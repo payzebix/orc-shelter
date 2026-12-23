@@ -11,7 +11,7 @@
 
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-MAX_WORKERS, ROOMS, TOTAL_CELLS, FLOOR_CELLS, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, isFloorBroken, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, weaponKind,
+ROOMS, FLOOR_CELLS, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
@@ -85,7 +85,7 @@ const ROOM_SMOKE_AT: Record<string, [number, number]> = {
 const ORC_FRAME_MS: Record<string, number> = {
   forja: 230, taller: 250, entrenamiento: 320, cocina: 380, mina: 240,
   granja: 340, biblioteca: 520, radio: 420, dormitorio: 700,
-  destileria: 360, generador: 260, enfermeria: 400, almacen: 330,
+  destileria: 360, generador: 260, enfermeria: 400, hospital: 380, almacen: 330,
   estar: 560, torre: 620, armeria: 260, invernadero: 420,
   laboratorio: 380, tesoreria: 460, guarderia: 440, templo: 600,
   prision: 480, cerveceria: 320, fundicion: 300,
@@ -120,6 +120,17 @@ const POST_DEPTH = [
   { feet: 0.905, scale: 1.10 }, // primer plano
 ];
 function postFrac(index: number): { x: number; feet: number; scale: number } {
+  // Más de 4 ocupantes (v0.384: hospital con personal y
+  // pacientes, taberna con tabernero y clientes): segunda
+  // fila al fondo, más pequeña, sin salirse de la celda.
+  if (index >= 4) {
+    const i = index - 4;
+    return {
+      x: 0.155 + (i % 4) * 0.23,
+      feet: 0.775 + Math.floor(i / 4) * 0.03,
+      scale: 0.72,
+    };
+  }
   const depth = POST_DEPTH[Math.max(0, Math.min(3, index))] ?? POST_DEPTH[1]!;
   return { x: 0.155 + index * 0.23, feet: depth.feet, scale: depth.scale };
 }
@@ -134,7 +145,12 @@ export const Shelter = memo(function Shelter({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [avail, setAvail] = useState({ w: 0, h: 0 });
   const cols = colsForAspect(avail.w, avail.h);
-  const rows = TOTAL_CELLS / cols;
+  // Pisos visibles según nivel (v0.384): no se muestran pisos
+  // que el nivel ni alcanza y el deslizamiento se detiene
+  // donde el nivel alcanza (hasta el primer piso sin
+  // desbloquear). Las celdas ocultas no se dibujan ni se tocan.
+  const visibleCells = visibleFloorCount(game) * FLOOR_CELLS;
+  const rows = Math.ceil(visibleCells / cols);
   const [scrollRow, setScrollRow] = useState(0);
   const scrollRowRef = useRef(0);
   const scrollRef = useRef(0);
@@ -272,10 +288,10 @@ export const Shelter = memo(function Shelter({
 
     const buildStatic = (bandTop: number, bandH: number): HTMLCanvasElement => {
       const cellW = W / cols;
-      const cellH = H / (TOTAL_CELLS / cols);
+      const cellH = H / rows;
       const bandFirst = Math.max(0, Math.floor(bandTop / cellH) * cols);
       const bandLast = Math.min(
-        TOTAL_CELLS,
+        visibleCells,
         Math.ceil((bandTop + bandH) / cellH) * cols,
       );
       const { game: g } = stateRef.current;
@@ -417,7 +433,7 @@ export const Shelter = memo(function Shelter({
       const { game: g, lang: drawLang, assigning: assigningId, walkers: walkerList, bursts: burstList, paused: drawPaused, powered: poweredSet, roomBlocks: blocksByCell, roomProd: prodByCell, attacked: attackedSet } =
         stateRef.current;
       const cellW = W / cols;
-      const cellH = H / (TOTAL_CELLS / cols);
+      const cellH = H / rows;
       const q = qualityRef.current;
       const lite = performance.now() < scrollUntilRef.current;
 
@@ -490,7 +506,7 @@ export const Shelter = memo(function Shelter({
 
       // --- Ambiente por sala: solo filas visibles.
       const firstCell = Math.max(0, Math.floor(visTop / cellH) * cols);
-      const lastCell = Math.min(TOTAL_CELLS, Math.ceil(visBot / cellH) * cols);
+      const lastCell = Math.min(visibleCells, Math.ceil(visBot / cellH) * cols);
       g.cells.slice(firstCell, lastCell).forEach((room, offset) => {
         const cell = firstCell + offset;
         const { y: cellY } = cellXY(cell);
@@ -896,7 +912,7 @@ export const Shelter = memo(function Shelter({
       // por celda ya construido; no se filtra la tribu entera.
       const sortedOrcs: Orc[] = [];
       for (let cell = Math.max(0, firstCell - cols);
-          cell < Math.min(TOTAL_CELLS, lastCell + cols); cell++) {
+          cell < Math.min(visibleCells, lastCell + cols); cell++) {
         for (const o of orcsByCell.get(cell) ?? []) {
           if (o.patrolCell == null) sortedOrcs.push(o);
         }
@@ -986,7 +1002,8 @@ export const Shelter = memo(function Shelter({
             sway = Math.sin(ph * 0.55) * 1.8;
             bob = Math.sin(ph * 0.55) * 0.8;
             break;
-          case "enfermeria": // inclinarse sobre la camilla
+          case "enfermeria":
+          case "hospital": // inclinarse sobre la camilla
             sway = Math.sin(ph * 1.1) * 2.0;
             bob = Math.max(0, Math.cos(ph * 1.1)) * 1.8;
             break;
@@ -1034,7 +1051,8 @@ export const Shelter = memo(function Shelter({
         // de lado, sin pose de trabajo ni de dormir. El caído
         // lleva cruz roja pulsante y cartel CAIDO; el paciente,
         // cruces verdes de curación subiendo.
-        const lying = orc.down === true || orc.medical === "recovering";
+        const drunk = orc.drunkUntil != null && Date.now() < orc.drunkUntil;
+        const lying = orc.down === true || orc.medical === "recovering" || drunk;
         let orcH: number;
         if (lying) {
           const orcW = cellW * 0.205 * depthScale;
@@ -1044,7 +1062,7 @@ export const Shelter = memo(function Shelter({
           ctx.beginPath();
           ctx.ellipse(cx, feetY + 2, orcH * 0.42, orcH * 0.055, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.globalAlpha = orc.down ? 0.92 : 1;
+          ctx.globalAlpha = orc.down || drunk ? 0.92 : 1;
           const img = orcSpriteCanvas(
             orc.skin, orc.hair, ROOMS[room.type].frame, 0, room.type, orc.id, "work",
           );
@@ -1054,10 +1072,10 @@ export const Shelter = memo(function Shelter({
           ctx.drawImage(img, -orcW / 2, -orcH / 2, orcW, orcH);
           ctx.restore();
           ctx.globalAlpha = 1;
-          if (orc.down) {
+          if (orc.down || drunk) {
             const pulse = 0.65 + 0.35 * Math.sin(t * 0.01 + orc.id);
             ctx.globalAlpha = pulse;
-            ctx.fillStyle = "#ff5a4e";
+            ctx.fillStyle = drunk ? "#f2b83b" : "#ff5a4e";
             const crossY = feetY - orcW - 10;
             ctx.fillRect(cx - 2, crossY - 7, 4, 14);
             ctx.fillRect(cx - 7, crossY - 2, 14, 4);
@@ -1066,9 +1084,11 @@ export const Shelter = memo(function Shelter({
             ctx.textAlign = "center";
             ctx.lineWidth = 3;
             ctx.strokeStyle = "#0b0820";
-            const label = tr(drawLang, "downBadge");
+            const label = drunk
+              ? (drawLang === "es" ? "BORRACHO" : "DRUNK")
+              : tr(drawLang, "downBadge");
             ctx.strokeText(label, cx, crossY - 12);
-            ctx.fillStyle = "#ff8fa3";
+            ctx.fillStyle = drunk ? "#ffcd75" : "#ff8fa3";
             ctx.fillText(label, cx, crossY - 12);
             ctx.textAlign = "left";
           } else {
@@ -1929,7 +1949,7 @@ export const Shelter = memo(function Shelter({
       // --- Primer plano (profundidad): estalactitas oscuras y cadenas
       // colgando por delante de cada fila, con balanceo lento.
       // En lite (deslizando) se salta entero.
-      const rowCount = lite ? 0 : Math.ceil(TOTAL_CELLS / cols);
+      const rowCount = lite ? 0 : rows;
       for (let row = Math.max(0, Math.floor(visTop / cellH)); row < Math.min(rowCount, Math.ceil(visBot / cellH)); row++) {
         const topY = row * cellH;
         if (!inView(topY)) continue;
@@ -1940,7 +1960,7 @@ export const Shelter = memo(function Shelter({
         ctx.fillStyle = "#0d0a24";
         for (let colI = 0; colI < cols; colI++) {
           const cellI = row * cols + colI;
-          if (cellI >= TOTAL_CELLS || g.cells[cellI]) continue;
+          if (cellI >= visibleCells || g.cells[cellI]) continue;
           for (let i = 0; i < 3; i++) {
             const seedX = ((i * 197.3 + row * 89.7 + colI * 61.7) % 100) / 100;
             const px = colI * cellW + seedX * cellW;
@@ -1957,7 +1977,7 @@ export const Shelter = memo(function Shelter({
         ctx.globalAlpha = 1;
         // Cadena con gancho balanceándose, sobre la primera roca de la fila.
         const rockCol = Array.from({ length: cols }, (_, cI) => cI)
-          .find((cI) => row * cols + cI < TOTAL_CELLS && !g.cells[row * cols + cI]);
+          .find((cI) => row * cols + cI < visibleCells && !g.cells[row * cols + cI]);
         if (rockCol === undefined) continue;
         const chainX = (rockCol + 0.72) * cellW + Math.sin(t * 0.0011 + row * 2) * 3;
         ctx.strokeStyle = "#48596a";
@@ -2112,7 +2132,7 @@ export const Shelter = memo(function Shelter({
     // El bucle lee el estado por refs (stateRef): ni scroll ni
     // pausa ni fondos cargados lo reinician (v0.301).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, avail.h, cols, quality, reducedMotion]);
+  }, [size.w, size.h, avail.h, cols, quality, reducedMotion, visibleCells, rows]);
 
   // Listener de scroll pasivo (v0.312): React lo registraba
   // como no pasivo y el navegador esperaba al handler en cada
@@ -2167,7 +2187,8 @@ export const Shelter = memo(function Shelter({
         aria-label={t(lang, "shelterAria")}
       >
         {game.cells
-          .slice(renderFirstRow * cols, (renderLastRow + 1) * cols)
+          .slice(renderFirstRow * cols,
+            Math.min(visibleCells, (renderLastRow + 1) * cols))
           .map((room, offset) => {
             const cell = renderFirstRow * cols + offset;
             return (
@@ -2189,6 +2210,15 @@ export const Shelter = memo(function Shelter({
               ? Math.floor((game.floorBreak.progress / Math.max(1, game.floorBreak.total)) * 100)
               : null}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
+            badge={room?.type === "armeria" && armoryIdle(game)
+              ? (lang === "es" ? "LIBRE" : "FREE")
+              : room?.type === "laboratorio" && labIdleReason(game, cell)
+                ? (labIdleReason(game, cell) === "tope"
+                  ? (lang === "es" ? "TOPE" : "CAP")
+                  : (lang === "es" ? "LIBRE" : "FREE"))
+                : room?.type === "hospital" && hospitalPatientCount(game, cell) > 0
+                  ? `${lang === "es" ? "PAC" : "PAT"} ${hospitalPatientCount(game, cell)}/3`
+                  : null}
             adjacent={
               // Adyacencia LÓGICA (7 columnas del motor), no la de
               // pantalla: en vertical se muestran 3 columnas y la
@@ -2242,7 +2272,7 @@ export const Shelter = memo(function Shelter({
 
 const CellOverlay = memo(function CellOverlay({
   cell, cols, roomType, level, workers, block, ruined, powered,
-  incidentType, adjacent, candidates, lang, onTap, digPct,
+  incidentType, adjacent, candidates, badge, lang, onTap, digPct,
   floor, floorBroken, floorBreakPct,
   leftPct, topPx, widthPct, heightPx,
 }: {
@@ -2252,6 +2282,7 @@ const CellOverlay = memo(function CellOverlay({
   heightPx: number;
   cell: number;
   candidates: number;
+  badge: string | null;
   lang: Lang;
   cols: number;
   digPct: number | null;
@@ -2322,7 +2353,7 @@ const CellOverlay = memo(function CellOverlay({
       <button
         type="button"
         onClick={() => onTap(cell)}
-        aria-label={t(lang, "roomCellAria", { room: roomName(lang, roomType as RoomType), level, workers, max: MAX_WORKERS }) + (ruined ? `, ${t(lang, "roomRuined").toLowerCase()}` : "") + (noPower ? t(lang, "noEnergySuffix") : "") + (incidentType ? t(lang, "incidentSuffix") : "")}
+        aria-label={t(lang, "roomCellAria", { room: roomName(lang, roomType as RoomType), level, workers, max: roomWorkerCap(roomType as RoomType) }) + (ruined ? `, ${t(lang, "roomRuined").toLowerCase()}` : "") + (noPower ? t(lang, "noEnergySuffix") : "") + (incidentType ? t(lang, "incidentSuffix") : "")}
         className="absolute inset-0"
       />
       {/* Bajo ataque (objetivo y vecinas de jefe) la plaquita con
@@ -2351,6 +2382,11 @@ const CellOverlay = memo(function CellOverlay({
           aria-hidden
         >
           {candidates}
+        </span>
+      )}
+      {!ruined && badge && (
+        <span className="iron-badge font-pixel cell-badge px-blink pointer-events-none absolute right-1 top-7 z-20 px-1.5 py-0.5 text-[#a7f070]">
+          {badge}
         </span>
       )}
       {!ruined && workers === 0 && roomType !== "almacen" && (

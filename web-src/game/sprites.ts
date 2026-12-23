@@ -1003,6 +1003,7 @@ function drawTool(c: Ctx, tool: RoomType | null, hx: number, hy: number, frame: 
       R(c, hx + 3, hy - 9, 1, 7, "#c9ae74");
       break;
     case "enfermeria":
+    case "hospital":
       ell(c, hx + 4, hy - 6, 4, 4, "#c22e3e");
       R(c, hx + 3, hy - 13, 3, 4, "#bdeaff");
       R(c, hx + 2, hy - 8, 2, 2, "#ffb3ba");
@@ -1157,6 +1158,7 @@ const HAND_PATHS: Record<string, [number, number][]> = {
   biblioteca: [[35, 25], [36, 26], [35, 25], [34, 26]],
   radio: [[38, 11], [40, 14], [38, 11], [36, 14]],
   enfermeria: [[37, 19], [40, 23], [37, 27], [34, 22]],
+  hospital: [[37, 19], [40, 23], [37, 27], [34, 22]],
   generador: [[38, 15], [43, 21], [38, 28], [33, 21]],
   destileria: [[37, 15], [40, 18], [37, 22], [34, 18]],
   almacen: [[35, 26], [36, 27], [35, 26], [34, 27]],
@@ -1293,7 +1295,7 @@ function drawOrc(
     limb(c, 18 + lean, 24 + dy, 24 + lean, 32 + dy, 2, GOLD);
     limb(c, 31 + lean, 24 + dy, 25 + lean, 32 + dy, 2, GOLD);
     ell(c, 24 + lean, 34 + dy, 2, 2, tool === "radio" ? TURQ : "#6b2d8f");
-  } else if (tool === "enfermeria") {
+  } else if (tool === "enfermeria" || tool === "hospital") {
     limb(c, 16 + lean, 25 + dy, 33 + lean, 37 + dy, 5, "#e8e0cc");
     R(c, 23 + lean, 29 + dy, 3, 7, "#c22e3e");
     R(c, 21 + lean, 31 + dy, 7, 3, "#c22e3e");
@@ -1547,7 +1549,7 @@ function drawOrc(
     ell(c, 29 + lean, 2 + dy, 6, 5, "#f4efe2");
     ell(c, 24 + lean, 0 + dy, 7, 5, "#fffaf0");
     R(c, 15 + lean, 5 + dy, 18, 4, "#e8dcc0");
-  } else if (!resting && tool === "enfermeria") {
+  } else if (!resting && (tool === "enfermeria" || tool === "hospital")) {
     // Cofia con cruz roja.
     R(c, 16 + lean, 2 + dy, 16, 6, "#f4efe2");
     R(c, 16 + lean, 2 + dy, 16, 2, "#fff");
@@ -1798,6 +1800,7 @@ const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
   entrenamiento: { x: 64, y: 50, rgb: "255,180,90" },
   biblioteca: { x: 66, y: 58, rgb: "255,200,130" },
   enfermeria: { x: 64, y: 48, rgb: "190,255,220" },
+  hospital: { x: 64, y: 44, rgb: "200,255,230" },
   radio: { x: 66, y: 56, rgb: "110,240,220" },
   almacen: { x: 64, y: 52, rgb: "255,200,110" },
   mina: { x: 88, y: 50, rgb: "120,220,255" },
@@ -2151,6 +2154,7 @@ const TINTS: Record<RoomType, string> = {
   entrenamiento: "#572c10",
   biblioteca: "#2a3860",
   enfermeria: "#3f4022",
+  hospital: "#1e4a4a",
   radio: "#14423d",
   almacen: "#4d3712",
   mina: "#33265e",
@@ -2434,6 +2438,26 @@ function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
       barrel(c, 100, FLOOR_Y - 17);
       ell(c, 76, FLOOR_Y - 6, 9, 6, "#6b7f8f");
       ell(c, 76, FLOOR_Y - 8, 8, 3, "#41a6f6");
+      break;
+    }
+    case "hospital": {
+      // Cruz grande, 3 camas con cortinas azules y vitrina.
+      banner(c, 52, 10, "#e8e0cc");
+      R(c, 60, 16, 8, 18, "#c22e3e");
+      R(c, 55, 21, 18, 8, "#c22e3e");
+      for (let i = 0; i < 3; i++) {
+        const bx = 10 + i * 38;
+        R(c, bx, 62, 34, 6, WOOD);
+        R(c, bx + 2, 56, 30, 7, "#e8e0cc");
+        R(c, bx + 2, 56, 10, 7, "#fff");
+        R(c, bx + 13, 56, 19, 7, "#7cc2a8");
+        R(c, bx + 4, 68, 4, 10, WOOD_D);
+        R(c, bx + 26, 68, 4, 10, WOOD_D);
+        R(c, bx + 32, 34, 2, 30, "#9fb4c4");
+        for (let j = 0; j < 3; j++)
+          R(c, bx + 34 + j * 3, 36, 2, 26, j % 2 ? "#2b7fd4" : "#41a6f6");
+      }
+      shelf(c, 96, 30, 28, rnd);
       break;
     }
     case "radio": {
@@ -2783,7 +2807,7 @@ function roomBackdrop(c: Ctx, type: RoomType, seed: number) {
   // Siluetas lejanas específicas, desaturadas y en sombra.
   c.fillStyle = dark;
   switch (type) {
-    case "biblioteca": case "almacen": case "cocina": case "enfermeria":
+    case "biblioteca": case "almacen": case "cocina": case "enfermeria": case "hospital":
       for (const bx of [16, 92]) {
         c.fillRect(bx, 26, 20, FLOOR_Y - 26);
         for (let y = 34; y < FLOOR_Y - 6; y += 12) c.fillRect(bx - 1, y, 22, 2);

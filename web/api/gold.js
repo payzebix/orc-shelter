@@ -4717,7 +4717,8 @@ const BURN_KINDS = new Set(["burnItem", "burnUpgrade"]);
  *  saldaba la cola pendiente del otro tipo (auditoría run-4). */
 function burnKindForDescriptor(descriptor) {
   return descriptor &&
-    (descriptor.type === "build" || descriptor.type === "upgrade")
+    (descriptor.type === "build" || descriptor.type === "upgrade" ||
+      descriptor.type === "floorBreak")
     ? "burnUpgrade" : "burnItem";
 }
 
@@ -4727,6 +4728,7 @@ const ROOM_TYPES = new Set([
   "almacen", "mina", "estar", "torre", "armeria", "invernadero",
   "laboratorio", "tesoreria", "guarderia", "templo", "prision",
   "cerveceria", "fundicion", "clanes", "expedicion", "mercado",
+  "hospital",
 ]);
 const TRADEABLE_ITEMS = new Set([
   "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
@@ -4765,6 +4767,17 @@ function sanitizeBurnDescriptor(raw) {
         level >= 1 && level <= 4
         ? { type: "upgrade", cell, roomType: String(raw.roomType), level }
         : null;
+    }
+    case "floorBreak": {
+      // Romper piso desde el 5 (índice 4) cuesta oro (v0.384):
+      // 10 oro y +5 por piso, espejo de engine.ts.
+      const floor = Math.floor(Number(raw.floor));
+      const orcIds = Array.isArray(raw.orcIds)
+        ? raw.orcIds.map((id) => Math.floor(Number(id)))
+            .filter((id) => Number.isInteger(id) && id >= 0).slice(0, 4)
+        : [];
+      return Number.isInteger(floor) && floor >= 4 && floor < 24
+        ? { type: "floorBreak", floor, orcIds } : null;
     }
     case "rerollCandidates":
       return { type: "rerollCandidates" };
@@ -4846,7 +4859,7 @@ const ROOM_LEVEL5_GOLD = {
   mina: 25, estar: 11, torre: 14, armeria: 18, invernadero: 13,
   laboratorio: 20, tesoreria: 22, guarderia: 16, templo: 17,
   prision: 15, cerveceria: 14, fundicion: 40,
-  clanes: 16, expedicion: 15, mercado: 13,
+  clanes: 16, expedicion: 15, mercado: 13, hospital: 26,
 };
 // Salas premium (v0.349): construir y mejorar cuesta hierro
 // y oro = ceil(coste/10), igual en cada nivel. Sin esta tabla
@@ -4855,7 +4868,7 @@ const ROOM_LEVEL5_GOLD = {
 const PREMIUM_ROOM_GOLD = {
   torre: 14, armeria: 18, invernadero: 13, laboratorio: 20,
   tesoreria: 22, guarderia: 16, templo: 17, prision: 15,
-  cerveceria: 14,
+  cerveceria: 14, hospital: 26,
 };
 const FUNDICION_UPGRADE_GOLD = { 1: 10, 2: 15, 3: 25, 4: 40 };
 // [precio base, precio máximo posible] por ítem (crecientes
@@ -4933,6 +4946,10 @@ function burnDescriptorPriceRange(descriptor) {
           ? [p, p] : null;
       }
       return null;
+    }
+    case "floorBreak": {
+      const p = 5 + (descriptor.floor - 3) * 5;
+      return descriptor.floor >= 4 ? [p, p] : null;
     }
     case "rerollCandidates": return [2, 2];
     case "templeBlessing": return [5, 5];
