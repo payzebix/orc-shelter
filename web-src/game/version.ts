@@ -763,7 +763,36 @@
 // registrar la migración con timelock y activarlo.
 // Es grande: +0,01 => 0.360, anuncio 24 h exacto
 // «v0.360 — USDC» / «El Banco aceptará USDC además de ETH.»
-export const GAME_VERSION = "0.360";
+// La ronda del token nuevo (2026-12-23, «hazlo de una vez y
+// crea un nuevo token con foto del token y con nombre y
+// símbolo»): token Ghorzun Gold (GGOLD) con logo pixel art
+// (logoURI/contractURI en cadena y tarjeta en el Banco con
+// botón de añadir a la wallet) y GhorzunBankV5 con ese token
+// (respaldo 1:1 del saldo: mint al acreditar, burn al
+// debitar) y USDC, compilados y testeados SIN desplegar ni
+// firmar; el agente principal firma token + BankV5,
+// setMinter, siembra de liquidez separada ETH y USDC (cada
+// venta cobra de su pool) y registro de la migración de
+// saldos con timelock antes de apuntar el juego
+// (bankV5Active). BankV4 desplegado/pausado nunca se activó
+// y queda legacy. Precio base 0,005 USDC por oro, NO fijo:
+// la curva flotante se denomina en USDC y ETH se convierte
+// con el feed ETH/USD.
+// Es grande: +0,01 => 0.370, anuncio 24 h exacto
+// «v0.370 — Token nuevo» / «Ghorzun Gold (GGOLD) con logo.»
+// La ronda del guardado (2026-12-23, «sigue aún con los
+// problema al guardar la partida» tras la 0.350): causa real
+// encontrada en la BD —último guardado bueno 13:58 UTC, sync
+// de oro vivo—: la v0.349 migró la rejilla a 216 celdas
+// (24 pisos x 9) pero los validadores de partida del
+// servidor (/api/save), de la web (build-web) y del Space
+// seguían aceptando solo 21/24/63/210, así que cada
+// autoguardado de 216 celdas se rechazaba (400 bad_state) y
+// el aviso quedaba pegado. Ahora 216 es válido en todos
+// (y los descriptores de quema de /api/gold aceptan celdas
+// 210-215). Es normal: +0,001 => 0.371, anuncio 24 h exacto
+// «v0.371 — Guardado» / «Guardado corregido de verdad.»
+export const GAME_VERSION = "0.371";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

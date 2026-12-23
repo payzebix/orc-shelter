@@ -127,12 +127,17 @@ export const GRID_ROWS = 31;
 export const FLOOR_CELLS = 9;
 export const TOTAL_CELLS = 216;
 /** Tamaños de rejilla que una partida guardada puede traer:
- *  24 (8x3 antigua), 21 (7x3), 63 (7x9, v0.242) y 210
- *  (7x30, v0.255). v0.243:
+ *  24 (8x3 antigua), 21 (7x3), 63 (7x9, v0.242), 210
+ *  (7x30, v0.255) y 216 (24 pisos x 9, v0.349). v0.243:
  *  la carga aceptaba solo 21/24, así que una partida ya
  *  migrada a 63 se rechazaba, nacía una nueva y el
- *  autoguardado pisaba la buena. Toda validación de partida
- *  usa esta lista, nunca tamaños sueltos. */
+ *  autoguardado pisaba la buena. v0.371: lo mismo pasó con
+ *  las 216 en los validadores del servidor/web/Space (listas
+ *  sueltas sin actualizar) y el guardado falló en el
+ *  teléfono desde la v0.349. Toda validación de partida usa
+ *  esta lista, nunca tamaños sueltos; si TOTAL_CELLS cambia,
+ *  hay que tocar también api/save.js, api/gold.js,
+ *  build-web.ts y server/src/actions.ts. */
 export const VALID_CELL_COUNTS = [21, 24, 63, 210, TOTAL_CELLS] as const;
 export function isValidCellCount(n: unknown): boolean {
   return typeof n === "number" &&

@@ -35,6 +35,14 @@
 const crypto = require("node:crypto");
 const BLOB_PATHNAME = "ghorzun/saves.json";
 const MAX_STATE_BYTES = 500_000;
+// Tamaños de rejilla válidos (v0.371): 216 desde v0.349
+// (24 pisos x 9). Sin el 216 aquí, saveProgress devolvía
+// null y TODO autoguardado del cliente actualizado se
+// rechazaba con 400 bad_state («No se pudo guardar» pegado
+// en el teléfono desde la v0.349; último guardado bueno en
+// BD 2026-12-23 13:58 UTC). Si TOTAL_CELLS cambia en el
+// motor, esta lista cambia con él.
+const VALID_CELL_COUNTS = [21, 24, 63, 210, 216];
 
 const KECCAK_RC = [
   0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an,
@@ -336,7 +344,7 @@ function saveProgress(raw) {
   try {
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.cells) ||
-        ![21, 24, 63, 210].includes(parsed.cells.length) ||
+        !VALID_CELL_COUNTS.includes(parsed.cells.length) ||
         !Array.isArray(parsed.orcs))
       return null;
     const rooms = parsed.cells.filter(Boolean);
@@ -374,7 +382,7 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   } catch { return { ok: false, error: "implausible_save: json" }; }
   if (!parsed || typeof parsed !== "object" || parsed.version !== 1 ||
       !Array.isArray(parsed.cells) ||
-      ![21, 24, 63, 210].includes(parsed.cells.length) ||
+      !VALID_CELL_COUNTS.includes(parsed.cells.length) ||
       !Array.isArray(parsed.orcs) || parsed.orcs.length > 512)
     return { ok: false, error: "implausible_save: esquema" };
   const finiteIn = (v, min, max) =>

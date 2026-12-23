@@ -415,17 +415,38 @@ const GOLD_CONFIG = {
   bankOperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb",
   bankPackageCount: 3,
   bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF",
-  // BankV4 ETH+USDC (v0.360): compilado y testeado, SIN
-  // desplegar. BankV3 ya está desplegado/pausado
-  // (0x02Ba8159ab338357210cd24ec8cac11095eC6e57) y es
-  // inmutable. Activar V4 exige desplegarlo, registrar la
-  // migración con timelock y pegar aquí dirección/bloque +
-  // bankV4Active=true (y lo mismo en gold-config.ts). Hasta
-  // entonces bank-usdc:<i> se rechaza y nada cambia.
-  bankV4Deployed: false,
+  // BankV4 ETH+USDC (v0.360): desplegado y pausado por el
+  // agente principal el 2026-12-23
+  // (0xA59Cb647632F8d16fF94903cd7e69Ba761b7a19D), pero NUNCA
+  // activado: el usuario ordenó token nuevo y BankV5 lo
+  // sustituye. BankV4 queda legacy pausado.
+  bankV4Deployed: true,
   bankV4Active: false,
-  bankV4Address: "",
+  bankV4Address: "0xA59Cb647632F8d16fF94903cd7e69Ba761b7a19D",
   bankV4DeployBlock: 0,
+  // Token nuevo Ghorzun Gold (GGOLD) + BankV5 (v0.370):
+  // compilados y testeados, SIN desplegar ni firmar; el
+  // agente principal firma token + BankV5, setMinter,
+  // siembra liquidez separada ETH y USDC y registra la
+  // migración de saldos con timelock. Activar exige pegar
+  // aquí direcciones/bloque + bankV5Active=true (y lo mismo
+  // en gold-config.ts). Hasta entonces bank-usdc:<i> se
+  // rechaza y manda el Banco actual. Precio base 0,005
+  // USDC/oro con curva flotante en USDC; ETH se convierte
+  // con el feed ETH/USD.
+  bankV5Deployed: false,
+  bankV5Active: false,
+  bankV5Address: "",
+  bankV5DeployBlock: 0,
+  ggoldTokenDeployed: false,
+  ggoldTokenAddress: "",
+  ggoldTokenDeployBlock: 0,
+  ggoldTokenName: "Ghorzun Gold",
+  ggoldTokenSymbol: "GGOLD",
+  ggoldTokenDecimals: 18,
+  ggoldLogoUrl: "https://orc-shelter.vercel.app/token/ggold-logo.png",
+  ggoldMetadataUrl: "https://orc-shelter.vercel.app/token/ggold.json",
+  goldBasePriceUsdc: 0.005,
   // USDC oficial de Circle en Base Sepolia (6 decimales) y
   // feed Chainlink ETH/USD de Base Sepolia (8 decimales).
   usdcAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
@@ -622,12 +643,33 @@ function bankV4Active() {
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV4Address || "");
 }
 
-/** Dirección del Banco que manda: BankV4 si está activo,
- *  si no el Banco actual. Todo lo demás (operator, saldo,
- *  verificación) apunta aquí. */
+/** BankV5 activo solo con direcciones reales de BankV5 y
+ *  del token GGOLD nuevo pegadas tras el despliegue firmado
+ *  y la migración registrada. */
+function bankV5Active() {
+  return GOLD_CONFIG.bankV5Active === true &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV5Address || "") &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
+}
+
+/** Banco con USDC (BankV5 o BankV4). */
+function bankUsdcActive() {
+  return bankV5Active() || bankV4Active();
+}
+
+/** Dirección del Banco que manda: BankV5 si está activo,
+ *  si no BankV4, si no el Banco actual. Todo lo demás
+ *  (operator, saldo, verificación) apunta aquí. */
 function activeBankAddress() {
+  if (bankV5Active()) return GOLD_CONFIG.bankV5Address;
   return bankV4Active()
     ? GOLD_CONFIG.bankV4Address : GOLD_CONFIG.bankAddress;
+}
+
+function activeBankDeployBlock() {
+  if (bankV5Active()) return GOLD_CONFIG.bankV5DeployBlock || 0;
+  if (bankV4Active()) return GOLD_CONFIG.bankV4DeployBlock || 0;
+  return GOLD_CONFIG.bankDeployBlock || 0;
 }
 
 /** Monto exacto del paquete en wei (1 ETH = 10^18 wei), desde
@@ -1618,7 +1660,7 @@ function verifyBankPackageTx({ tx, receipt, pkg, buyerAddress }) {
  *  coste USDC). El coste lo da el evento (curva ETH
  *  convertida con ETH/USD en cadena). */
 function verifyBankUsdcTx({ tx, receipt, pkg, buyerAddress }) {
-  if (!bankV4Active())
+  if (!bankUsdcActive())
     throw new Error("usdc_not_active: USDC aún no está activo");
   if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
   if (!receipt) throw new Error("tx_pending: la transacción aún no está confirmada");
@@ -1627,9 +1669,9 @@ function verifyBankUsdcTx({ tx, receipt, pkg, buyerAddress }) {
   const from = lower(tx.from);
   if (from !== lower(buyerAddress))
     throw new Error("wrong_sender: el remitente no es tu wallet conectada");
-  const contract = lower(GOLD_CONFIG.bankV4Address);
+  const contract = lower(activeBankAddress());
   if (lower(tx.to) !== contract)
-    throw new Error("wrong_destination: el destino no es BankV4");
+    throw new Error("wrong_destination: el destino no es el Banco USDC activo");
   let value;
   try {
     value = BigInt(tx.value || "0x0");
@@ -1894,7 +1936,7 @@ async function fetchV7Package(index, deps = {}) {
 /** Lee un paquete del Banco activo (oro en wei, descuento
  *  bps, activo) para verificar una compra "bank:<índice>". */
 async function fetchBankPackage(index, deps = {}, currency = "ETH") {
-  if (currency === "USDC" && !bankV4Active())
+  if (currency === "USDC" && !bankUsdcActive())
     throw new Error("usdc_not_active: USDC aún no está activo");
   const arg = index.toString(16).padStart(64, "0");
   const hex = await rpc("eth_call", [
@@ -1953,9 +1995,9 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now(), deps
   let v6Route = false;
   let v7Route = false;
   if (isBankUsdc) {
-    if (!bankV4Active() || dest !== lower(GOLD_CONFIG.bankV4Address))
+    if (!bankUsdcActive() || dest !== lower(activeBankAddress()))
       throw new Error(
-        "wrong_destination: un paquete bank-usdc solo acredita con buyPackageUsdc a BankV4 activo",
+        "wrong_destination: un paquete bank-usdc solo acredita con buyPackageUsdc al Banco USDC activo",
       );
     ({ from, paidUsdc, goldTotal } =
       verifyBankUsdcTx({ tx, receipt, pkg, buyerAddress }));
@@ -2074,13 +2116,16 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now(), deps
     throw new Error(
       "legacy_route_closed: la V7 ya no acredita compras nuevas; compra por el Banco",
     );
-  // BankV4 activo: el Banco anterior queda legacy cerrado
-  // desde el bloque de despliegue de V4 (sin doble crédito).
-  if (isBank && bankV4Active() &&
-      receiptBlock >= (GOLD_CONFIG.bankV4DeployBlock || 0) &&
-      dest === lower(GOLD_CONFIG.bankAddress))
+  // Banco USDC activo: los Bancos anteriores quedan legacy
+  // cerrados desde el bloque de despliegue del activo (sin
+  // doble crédito).
+  if (isBank && bankUsdcActive() &&
+      receiptBlock >= activeBankDeployBlock() &&
+      dest !== lower(activeBankAddress()) &&
+      (dest === lower(GOLD_CONFIG.bankAddress) ||
+        dest === lower(GOLD_CONFIG.bankV4Address || "")))
     throw new Error(
-      "legacy_route_closed: el Banco anterior ya no acredita compras nuevas; compra por BankV4",
+      "legacy_route_closed: el Banco anterior ya no acredita compras nuevas; compra por el Banco activo",
     );
   assertTxFresh(blockTs, nowMs);
   return { from, paidEth, paidUsdc, goldTotal, blockTimestamp: blockTs };
@@ -4700,19 +4745,22 @@ const TRADEABLE_ITEMS = new Set([
   "pocion_vigor", "pocion_alegria", "pocion_produccion",
   "elixir_guardia",
 ]);
+// Celdas 0-215 (v0.371): rejilla de 216 desde v0.349; el
+// tope viejo (<210) rechazaba construir/mejorar/acelerar en
+// las celdas 210-215.
 function sanitizeBurnDescriptor(raw) {
   if (!raw || typeof raw !== "object") return null;
   const cell = Math.floor(Number(raw.cell));
   const orcId = Math.floor(Number(raw.orcId));
   switch (raw.type) {
     case "build":
-      return Number.isInteger(cell) && cell >= 0 && cell < 210 &&
+      return Number.isInteger(cell) && cell >= 0 && cell < 216 &&
         ROOM_TYPES.has(String(raw.roomType || ""))
         ? { type: "build", cell, roomType: String(raw.roomType) }
         : null;
     case "upgrade": {
       const level = Math.floor(Number(raw.level));
-      return Number.isInteger(cell) && cell >= 0 && cell < 210 &&
+      return Number.isInteger(cell) && cell >= 0 && cell < 216 &&
         ROOM_TYPES.has(String(raw.roomType || "")) &&
         level >= 1 && level <= 4
         ? { type: "upgrade", cell, roomType: String(raw.roomType), level }
@@ -4728,7 +4776,7 @@ function sanitizeBurnDescriptor(raw) {
     }
     case "accelerateDig": {
       const remaining = Number(raw.remaining);
-      return Number.isInteger(cell) && cell >= 0 && cell < 210
+      return Number.isInteger(cell) && cell >= 0 && cell < 216
         ? { type: "accelerateDig", cell,
             ...(Number.isFinite(remaining) && remaining >= 0 &&
                 remaining <= 1 ? { remaining } : {}) }
@@ -5750,9 +5798,7 @@ function bankStatus() {
       active: GOLD_CONFIG.bankActive === true &&
         /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankAddress || ""),
       address: activeBankAddress() || null,
-      deployBlock: bankV4Active()
-        ? GOLD_CONFIG.bankV4DeployBlock || null
-        : GOLD_CONFIG.bankDeployBlock || null,
+      deployBlock: activeBankDeployBlock() || null,
       bankV4: {
         deployed: GOLD_CONFIG.bankV4Deployed === true,
         active: bankV4Active(),
@@ -5760,6 +5806,25 @@ function bankStatus() {
         deployBlock: GOLD_CONFIG.bankV4DeployBlock || null,
         usdcAddress: GOLD_CONFIG.usdcAddress,
         ethUsdFeedAddress: GOLD_CONFIG.ethUsdFeedAddress,
+      },
+      bankV5: {
+        deployed: GOLD_CONFIG.bankV5Deployed === true,
+        active: bankV5Active(),
+        address: GOLD_CONFIG.bankV5Address || null,
+        deployBlock: GOLD_CONFIG.bankV5DeployBlock || null,
+        usdcAddress: GOLD_CONFIG.usdcAddress,
+        ethUsdFeedAddress: GOLD_CONFIG.ethUsdFeedAddress,
+        goldBasePriceUsdc: GOLD_CONFIG.goldBasePriceUsdc,
+      },
+      ggoldToken: {
+        deployed: GOLD_CONFIG.ggoldTokenDeployed === true,
+        address: GOLD_CONFIG.ggoldTokenAddress || null,
+        deployBlock: GOLD_CONFIG.ggoldTokenDeployBlock || null,
+        name: GOLD_CONFIG.ggoldTokenName,
+        symbol: GOLD_CONFIG.ggoldTokenSymbol,
+        decimals: GOLD_CONFIG.ggoldTokenDecimals,
+        logoUrl: GOLD_CONFIG.ggoldLogoUrl,
+        metadataUrl: GOLD_CONFIG.ggoldMetadataUrl,
       },
       walletGoldTokenAddress: GOLD_CONFIG.bankWalletGoldTokenAddress,
       sellDailyCapGold: GOLD_CONFIG.bankSellDailyCapGold,
@@ -6550,7 +6615,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const bankUsdcIndex = bankUsdcPackageIndex(body.packageId);
     if (bankIndex === null && bankUsdcIndex === null)
       throw new Error("bad_package");
-    if (bankUsdcIndex !== null && !bankV4Active())
+    if (bankUsdcIndex !== null && !bankUsdcActive())
       throw new Error("usdc_not_active: USDC aún no está activo");
     const packageId = bankUsdcIndex !== null
       ? `bank-usdc:${bankUsdcIndex}` : `bank:${bankIndex}`;
@@ -7115,7 +7180,9 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       ? parseInt(block.timestamp, 16) * 1000 : null;
     const economies = new Set([
       lower(activeBankAddress()),
-      ...(bankV4Active() ? [lower(GOLD_CONFIG.bankAddress)] : []),
+      ...(bankUsdcActive() ? [lower(GOLD_CONFIG.bankAddress)] : []),
+      ...(bankV5Active() && GOLD_CONFIG.bankV4Address
+        ? [lower(GOLD_CONFIG.bankV4Address)] : []),
       lower(GOLD_CONFIG.economyAddressV7),
       lower(GOLD_CONFIG.economyAddressV6),
       lower(GOLD_CONFIG.economyAddressV5),
@@ -7140,8 +7207,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           topicAddress(log.topics[1]) !== userId) continue;
       const isBankLog =
         lower(log.address) === lower(activeBankAddress());
-      const isOldBankLog = bankV4Active() &&
-        lower(log.address) === lower(GOLD_CONFIG.bankAddress);
+      const isOldBankLog = bankUsdcActive() &&
+        !isBankLog &&
+        (lower(log.address) === lower(GOLD_CONFIG.bankAddress) ||
+          (bankV5Active() && GOLD_CONFIG.bankV4Address &&
+            lower(log.address) === lower(GOLD_CONFIG.bankV4Address)));
       const isLegacyEconomy = isOldBankLog ||
         (!isBankLog &&
           (lower(log.address) !== lower(GOLD_CONFIG.economyAddressV7) ||
@@ -7645,7 +7715,10 @@ module.exports._test = {
   bankPackageIndex,
   bankUsdcPackageIndex,
   bankV4Active,
+  bankV5Active,
+  bankUsdcActive,
   activeBankAddress,
+  activeBankDeployBlock,
   fetchBankPackage,
   verifyBankUsdcTx,
   verifyBankPackageTx,

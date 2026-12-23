@@ -74,7 +74,21 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.360 (USDC): BankV4 compilado/testeado SIN desplegar;
 # cliente/servidor dormidos (bankV4Active=false), UI muestra
 # USDC proximo. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.360', f'version.json no es 0.360: {version_json}'
+# v0.370 (token nuevo): Ghorzun Gold (GGOLD) con logo +
+# BankV5 (token + USDC, precio base 0,005 USDC/oro con curva
+# flotante, pools separados ETH/USDC) compilados/testeados
+# SIN desplegar ni firmar; cliente/servidor dormidos
+# (bankV5Active=false) hasta que el principal despliegue,
+# siembre ambos pools, registre la migracion y pegue las
+# direcciones. Sube tambien /token/ggold-logo.png y
+# /token/ggold.json (logoURI/contractURI). Sin SQL nuevo.
+# v0.371 (guardado): la rejilla es de 216 celdas desde
+# v0.349 pero api/save.js (y build-web/Space) solo aceptaba
+# 21/24/63/210: todo autoguardado se rechazaba 400 y el
+# aviso quedaba pegado en el telefono. 216 valido en todos
+# los validadores + descriptores de quema celdas 210-215 en
+# api/gold.js. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.371', f'version.json no es 0.371: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -144,6 +158,10 @@ import glob
 # build-web.ts en web/rooms/): binarios en base64 con caché
 # inmutable; el juego los descarga solo para las salas presentes.
 room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/*.webp')))
+# v0.370: el logo GGOLD sale del bundle como rooms/*.png con
+# hash (lo importa App.tsx) y ademas en /token/ estable.
+logo_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/ggold-logo-*.png')))
+assert len(logo_files) == 1, f'logo GGOLD del bundle ausente o duplicado: {logo_files}: regenera con bun build-web.ts'
 # v0.258: sin Ascensor, 25 fondos (24 salas + roca); web
 # regenerada con version.json 0.258.
 assert len(room_files) == 28, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
@@ -151,7 +169,18 @@ room_entries = [{
     'file': 'rooms/' + os.path.basename(f),
     'data': base64.b64encode(open(f, 'rb').read()).decode(),
     'encoding': 'base64',
-} for f in room_files]
+} for f in room_files + logo_files]
+# Token GGOLD (v0.370): logo y metadatos con URL estable.
+token_logo = open(os.path.expanduser('~/workspace/orc-shelter/web/token/ggold-logo.png'), 'rb').read()
+token_json = open(os.path.expanduser('~/workspace/orc-shelter/web/token/ggold.json'), encoding='utf-8').read()
+assert json.loads(token_json).get('symbol') == 'GGOLD', 'ggold.json sin simbolo GGOLD'
+token_entries = [
+    {'file': 'token/ggold-logo.png',
+     'data': base64.b64encode(token_logo).decode(),
+     'encoding': 'base64'},
+    {'file': 'token/ggold.json', 'data': token_json},
+]
+print('token GGOLD', len(token_logo), 'bytes logo')
 print('room backgrounds', len(room_entries), 'webp,',
       sum(len(e['data']) for e in room_entries) * 3 // 4, 'bytes')
 # JS/CSS del juego en archivos con hash (v0.134, peso de carga):
@@ -199,6 +228,10 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'source': '/app-(.*)',
     'headers': [
         {'key': 'Cache-Control', 'value': 'public, max-age=31536000, immutable'},
+    ]}, {
+    'source': '/token/(.*)',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'public, max-age=86400'},
     ]}]})
 s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
@@ -211,7 +244,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'api/gold.js', 'data': gold_fn},
               {'file': 'api/social.js', 'data': social_fn},
               {'file': 'api/save.js', 'data': save_fn},
-              {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries,
+              {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries + token_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
 assert s in (200, 201) and out.get('id'), f'despliegue rechazado: {s} {out.get("error", "")}'

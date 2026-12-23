@@ -871,6 +871,39 @@ export async function sendWalletTransaction(input: {
   return hash.toLowerCase();
 }
 
+/** Añade un token ERC-20 a la wallet del jugador con su
+ *  logo (wallet_watchAsset, v0.370: GGOLD nuevo). Devuelve
+ *  true si la wallet lo aceptó; sin sesión o sin proveedor
+ *  devuelve false sin lanzar. */
+export async function addTokenToWallet(input: {
+  address: string;
+  symbol: string;
+  decimals: number;
+  image: string;
+}): Promise<boolean> {
+  const session = currentSession ?? storedWalletSession();
+  if (!session) return false;
+  const option = pickProvider(session.providerId);
+  if (!option) return false;
+  try {
+    const ok = await option.provider.request({
+      method: "wallet_watchAsset",
+      params: {
+        type: "ERC20",
+        options: {
+          address: input.address,
+          symbol: input.symbol,
+          decimals: input.decimals,
+          image: input.image,
+        },
+      },
+    });
+    return ok === true;
+  } catch {
+    return false;
+  }
+}
+
 /** true si parece un teléfono/tableta (para el aviso de abrir
  *  en el navegador de una wallet cuando no hay extensión). */
 export function isMobileBrowser(): boolean {

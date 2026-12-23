@@ -10,6 +10,10 @@ const SAVE_KEY = "orc-shelter-partida-v1";
 // empezar de cero y pisar lo que hubiera. Nunca se borra al
 // conectar o desconectar la wallet.
 const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
+// Tamaños válidos con 216 (v0.371): la rejilla es de 216
+// desde v0.349; sin el 216, saveProgressOf devolvía null
+// para la partida actual y la fusión local la trataba como
+// inválida frente a la vieja de 210 del servidor.
 function validSave(raw: string | null): raw is string {
   if (!raw) return false;
   try {
@@ -21,7 +25,7 @@ function validSave(raw: string | null): raw is string {
         .every((v) => typeof v === "string");
     }
     return parsed.version === 1 && Array.isArray(parsed.cells) &&
-      [21, 24, 63, 210].includes(parsed.cells.length);
+      [21, 24, 63, 210, 216].includes(parsed.cells.length);
   } catch {
     return false;
   }
@@ -34,7 +38,7 @@ function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
       counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.cells) ||
-        ![21, 24, 63, 210].includes(parsed.cells.length) ||
+        ![21, 24, 63, 210, 216].includes(parsed.cells.length) ||
         !Array.isArray(parsed.orcs)) return null;
     const rooms = parsed.cells.filter(Boolean) as { level?: unknown }[];
     const roomLevelSum = rooms.reduce(
@@ -479,7 +483,7 @@ import { MigrationPage } from "./game/MigrationPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
   currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
-  isMobileBrowser, legacyClaim, shortAddress, startWallet,
+  addTokenToWallet, isMobileBrowser, legacyClaim, shortAddress, startWallet,
   subscribeWallet, walletErrorDetail, type WalletState
 } from "./game/wallet";
 import {
@@ -510,11 +514,12 @@ import {
   type GoldMovement, type GoldPurchase,
 } from "./game/gold";
 import {
-  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankV4Active,
+  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankUsdcActive, bankV5Active,
   ethAmountWei, usdcAmountUnits,
   type GoldPackage,
 } from "./game/gold-config";
 import { migrateWalletGoldOnChain } from "./game/gold";
+import ggoldLogo from "./assets/ggold-logo.png";
 import {
   buyTradeListing, cancelTradeListing, claimClanMission, confirmSocialDeliveries,
   reserveTradeListing,
@@ -8590,20 +8595,20 @@ function BankActionsPanel({
           {pxText(t(lang, "sellForEth"))}
         </button>
         <button type="button" aria-pressed={sellCurrency === "usdc"}
-          aria-label={bankV4Active()
+          aria-label={bankUsdcActive()
             ? t(lang, "sellForUsdc") : t(lang, "usdcSoon")}
-          disabled={!bankV4Active()}
+          disabled={!bankUsdcActive()}
           onClick={() => setSellCurrency("usdc")}
           className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
           style={{
             backgroundColor: sellCurrency === "usdc" ? "#2b7fd4" : "#3b2d7a",
             color: sellCurrency === "usdc" ? "#ffffff" : "#cdbcf5",
           }}>
-          {pxText(bankV4Active()
+          {pxText(bankUsdcActive()
             ? t(lang, "sellForUsdc") : t(lang, "usdcSoon"))}
         </button>
       </div>
-      {!bankV4Active() && (
+      {!bankUsdcActive() && (
         <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
           {t(lang, "usdcSoonLine")}
         </p>
@@ -9122,6 +9127,96 @@ function BankHistory({
   );
 }
 
+/** Tarjeta del token nuevo Ghorzun Gold (GGOLD) con logo
+ *  (v0.370): nombre, símbolo, precio base 0,005 USDC/oro con
+ *  curva flotante y pools separados ETH/USDC. Sin BankV5
+ *  activo se muestra como próximo, sin cobrar nada; activo,
+ *  lee spot/pools de cadena y permite añadir GGOLD (con su
+ *  logo) a la wallet. */
+function GgoldTokenCard({ lang, walletAddress }: {
+  lang: Lang;
+  walletAddress: string;
+}) {
+  const cfg = GOLD_PURCHASE_CONFIG;
+  const active = bankV5Active();
+  const [chain, setChain] = useState<EconomyChainState | null>(null);
+  const [addMsg, setAddMsg] = useState("");
+  useEffect(() => {
+    if (!active) return;
+    let alive = true;
+    fetchEconomyChainState(walletAddress)
+      .then((state) => { if (alive) setChain(state); })
+      .catch(() => { /* sin cifras inventadas */ });
+    return () => { alive = false; };
+  }, [active, walletAddress]);
+  const onAdd = async () => {
+    const ok = await addTokenToWallet({
+      address: cfg.ggoldTokenAddress,
+      symbol: cfg.ggoldTokenSymbol,
+      decimals: cfg.ggoldTokenDecimals,
+      image: cfg.ggoldLogoUrl,
+    });
+    setAddMsg(t(lang, ok ? "ggoldAdded" : "ggoldAddFailed"));
+  };
+  return (
+    <div className="mt-2 flex items-center gap-3 border-2 border-black bg-[#100c26] px-3 py-2.5">
+      <img
+        src={ggoldLogo}
+        alt={lang === "en"
+          ? "Ghorzun Gold (GGOLD) token logo"
+          : "Logo del token Ghorzun Gold (GGOLD)"}
+        width={56}
+        height={56}
+        className="pixelated shrink-0 border-2 border-black"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="font-pixel flex flex-wrap items-center gap-2 text-[10px] leading-4 text-[#ffcd75]">
+          {pxText("GHORZUN GOLD (GGOLD)")}
+          {!active && (
+            <span className="bg-[#3b2d7a] px-1.5 py-0.5 text-[7px] text-[#5ce1ff]">
+              {pxText(t(lang, "ggoldSoonBadge"))}
+            </span>
+          )}
+        </p>
+        <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "ggoldTokenLine")}
+        </p>
+        {active && chain?.spotUsdcPerGold != null && (
+          <p className="text-lg leading-5 text-[#a7f070]">
+            {t(lang, "ggoldSpotLine", {
+              price: fmtUsdcAmount(chain.spotUsdcPerGold, lang),
+            })}
+          </p>
+        )}
+        {active && chain?.liquidityEthPool != null &&
+          chain?.liquidityUsdcPool != null && (
+          <p className="text-lg leading-5 text-[#a8b8e8]">
+            {t(lang, "ggoldPoolsLine", {
+              eth: fmtEthAmount(chain.liquidityEthPool, lang),
+              usdc: fmtUsdcAmount(chain.liquidityUsdcPool, lang),
+            })}
+          </p>
+        )}
+        {active && walletAddress && (
+          <button
+            type="button"
+            onClick={() => void onAdd()}
+            aria-label={t(lang, "ggoldAddWallet")}
+            className="px-btn font-pixel mt-2 bg-[#f2b83b] px-3 py-2.5 text-[8px] leading-4 text-[#100c26]"
+          >
+            {pxText(t(lang, "ggoldAddWallet"))}
+          </button>
+        )}
+        {addMsg && (
+          <p className="mt-1 text-lg leading-5 text-[#a7f070]" role="status">
+            {addMsg}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function GoldShopSheet({
   game, lang, walletAddress, chainId, referrerAddress,
   onConnectWallet, onSwitchChain,
@@ -9537,6 +9632,7 @@ function GoldShopSheet({
           </>
         )}
       </div>
+      <GgoldTokenCard lang={lang} walletAddress={walletAddress} />
       {walletAddress ? (
         <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
@@ -9655,20 +9751,20 @@ function GoldShopSheet({
           {pxText(t(lang, "payWithEth"))}
         </button>
         <button type="button" aria-pressed={payCurrency === "usdc"}
-          aria-label={bankV4Active()
+          aria-label={bankUsdcActive()
             ? t(lang, "payWithUsdc") : t(lang, "usdcSoon")}
-          disabled={!bankV4Active()}
+          disabled={!bankUsdcActive()}
           onClick={() => setPayCurrency("usdc")}
           className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
           style={{
             backgroundColor: payCurrency === "usdc" ? "#2b7fd4" : "#3b2d7a",
             color: payCurrency === "usdc" ? "#ffffff" : "#cdbcf5",
           }}>
-          {pxText(bankV4Active()
+          {pxText(bankUsdcActive()
             ? t(lang, "payWithUsdc") : t(lang, "usdcSoon"))}
         </button>
       </div>
-      {!bankV4Active() && (
+      {!bankUsdcActive() && (
         <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
           {t(lang, "usdcSoonLine")}
         </p>
@@ -10402,6 +10498,22 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "11:39",
+    title: { es: "v0.371 — Guardado", en: "v0.371 — Saving" },
+    body: {
+      es: "Guardado corregido de verdad.",
+      en: "Saving truly fixed.",
+    },
+  },
+  {
+    date: "2026-12-23", time: "11:22",
+    title: { es: "v0.370 — Token nuevo", en: "v0.370 — New token" },
+    body: {
+      es: "Ghorzun Gold (GGOLD) con logo.",
+      en: "Ghorzun Gold (GGOLD) with logo.",
+    },
+  },
   {
     date: "2026-12-23", time: "10:44",
     title: { es: "v0.360 — USDC", en: "v0.360 — USDC" },

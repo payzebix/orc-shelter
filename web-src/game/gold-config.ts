@@ -399,16 +399,48 @@ export const GOLD_PURCHASE_CONFIG = {
   /** GGOLD en wallet que se entrega y bloquea al migrar al
    *  Banco (el token de la V7 legacy). */
   bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF" as string,
-  /** BankV4 ETH+USDC (v0.360): compilado y testeado, SIN
-   *  desplegar. BankV3 ya está desplegado/pausado y es
-   *  inmutable. Activar exige desplegar V4, registrar la
-   *  migración con timelock y pegar aquí dirección/bloque +
-   *  bankV4Active=true (y lo mismo en api/gold.js). Hasta
-   *  entonces la UI muestra USDC como próximo y no cobra. */
-  bankV4Deployed: false,
+  /** BankV4 ETH+USDC (v0.360): desplegado y pausado por el
+   *  agente principal el 2026-12-23
+   *  (0xA59Cb647632F8d16fF94903cd7e69Ba761b7a19D, tx
+   *  0xea2cdda47e9e1e899a7276f51c991372407cf32f132f3445030235b8d8f6ae0a),
+   *  pero NUNCA activado: el usuario ordenó token nuevo y
+   *  BankV5 lo sustituye. BankV4 queda legacy pausado. */
+  bankV4Deployed: true,
   bankV4Active: false,
-  bankV4Address: "" as string,
+  bankV4Address: "0xA59Cb647632F8d16fF94903cd7e69Ba761b7a19D" as string,
   bankV4DeployBlock: 0,
+  /** Token nuevo Ghorzun Gold (GGOLD) + BankV5 (v0.370, orden
+   *  del usuario 2026-12-23): compilados y testeados, SIN
+   *  desplegar ni firmar; el agente principal firma los
+   *  despliegues. El token lleva nombre, símbolo y logo
+   *  (logoURI/contractURI en cadena); BankV5 es su minter y
+   *  respalda 1:1 el saldo del Banco (mint al acreditar,
+   *  burn al debitar). Precio base 0,005 USDC/oro con curva
+   *  flotante denominada en USDC; ETH se convierte con el
+   *  feed ETH/USD. Liquidez separada: pool ETH y pool USDC,
+   *  cada venta cobra de su pool. Activar exige desplegar
+   *  token + BankV5, setMinter, sembrar liquidez ETH y USDC,
+   *  registrar la migración de saldos (timelock 2 días) y
+   *  pegar aquí direcciones/bloque + bankV5Active=true (y lo
+   *  mismo en api/gold.js). Hasta entonces manda el Banco
+   *  actual y la UI muestra el token como próximo. */
+  bankV5Deployed: false,
+  bankV5Active: false,
+  bankV5Address: "" as string,
+  bankV5DeployBlock: 0,
+  ggoldTokenDeployed: false,
+  ggoldTokenAddress: "" as string,
+  ggoldTokenDeployBlock: 0,
+  ggoldTokenName: "Ghorzun Gold",
+  ggoldTokenSymbol: "GGOLD",
+  ggoldTokenDecimals: 18,
+  ggoldLogoUrl: "https://orc-shelter.vercel.app/token/ggold-logo.png",
+  ggoldMetadataUrl: "https://orc-shelter.vercel.app/token/ggold.json",
+  /** Precio base/inicial del oro en BankV5: 0,005 USDC por
+   *  oro; se mueve con la curva (no es fijo). */
+  goldBasePriceUsdc: 0.005,
+  bankV5PricingReserveUsd: 500,
+  bankV5PricingReserveGold: 100_000,
   /** USDC oficial de Circle en Base Sepolia (6 decimales) y
    *  feed Chainlink ETH/USD de Base Sepolia (8 decimales). */
   usdcAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as string,
@@ -464,6 +496,7 @@ export function explorerTxUrl(txHash: string): string {
 /** Contrato activo: el Banco GhorzunBank (v0.232), un solo
  *  saldo en cadena. La V7, la V6 y el V5 son legacy. */
 export function activeGoldContract(): string {
+  if (bankV5Active()) return GOLD_PURCHASE_CONFIG.bankV5Address;
   return GOLD_PURCHASE_CONFIG.bankV4Active &&
       GOLD_PURCHASE_CONFIG.bankV4Address
     ? GOLD_PURCHASE_CONFIG.bankV4Address
@@ -473,6 +506,21 @@ export function activeGoldContract(): string {
 export function bankV4Active(): boolean {
   return GOLD_PURCHASE_CONFIG.bankV4Active &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV4Address);
+}
+
+/** BankV5 activo solo con dirección real pegada tras el
+ *  despliegue firmado por el principal y la migración
+ *  registrada; sin dirección nunca se cobra contra él. */
+export function bankV5Active(): boolean {
+  return GOLD_PURCHASE_CONFIG.bankV5Active &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV5Address) &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.ggoldTokenAddress);
+}
+
+/** Banco con USDC (BankV5 o BankV4): compra/venta USDC y
+ *  buyPackage con minGoldOut solo existen ahí. */
+export function bankUsdcActive(): boolean {
+  return bankV5Active() || bankV4Active();
 }
 
 /** GGOLD en wallet (token de la V7 legacy): se entrega y
@@ -625,7 +673,7 @@ export function buyPackageCalldata(
   const ref = /^0x[0-9a-fA-F]{40}$/.test(referrer)
     ? referrer
     : "0x" + "0".repeat(40);
-  if (bankV4Active()) {
+  if (bankUsdcActive()) {
     return (
       BANK_V4_SELECTORS.buyPackage +
       word256(BigInt(index)) +
@@ -746,8 +794,8 @@ export const BANK_SELECTORS = {
   founderBps: "0xfc1037f1",
 } as const;
 
-/** Selectores BankV4 (v0.360, sin desplegar): compra ETH con
- *  minGoldOut y compra/venta/cotización USDC. */
+/** Selectores BankV4/BankV5: compra ETH con minGoldOut y
+ *  compra/venta/cotización USDC (mismas firmas en ambos). */
 export const BANK_V4_SELECTORS = {
   buyPackage: "0xc9818779", // buyPackage(uint8,uint256,address,uint256)
   buyPackageUsdc: "0x6b96b419", // buyPackageUsdc(uint8,uint256,address,uint256)
@@ -758,6 +806,18 @@ export const BANK_V4_SELECTORS = {
   ethUsdPrice: "0x9478ab8c",
   pendingUsdc: "0x5def5f5e", // pendingUsdc(address)
   withdrawPendingUsdc: "0x91683343",
+} as const;
+
+/** Selectores BankV5 (v0.370): token GGOLD nuevo, spot en
+ *  USDC y pools de liquidez separados ETH/USDC. */
+export const BANK_V5_SELECTORS = {
+  goldToken: "0x94002b57", // goldToken()
+  spotPriceUsdc: "0xcf80c88e", // spotPriceUsdc()
+  spotPriceUsd: "0xca9ae5f7", // spotPriceUsd()
+  pricingReserveUsd: "0x2930dffc", // pricingReserveUsd()
+  availableLiquidityWei: "0xb28797fd", // pool ETH
+  availableLiquidityUsdc: "0x00258c56", // pool USDC
+  liquidityAccumulatedUsdc: "0x8761c8d1",
 } as const;
 
 export function usdcAmountUnits(pkg: GoldPackage): bigint {

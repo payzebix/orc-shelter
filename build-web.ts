@@ -136,6 +136,10 @@ async function main() {
   // Fondos de sala (webp ~38 KB, carga perezosa por tipo presente).
   await mkdir(join(STAGE, "assets"), { recursive: true });
   await cp(join(SPACE_SRC, "assets", "rooms"), join(STAGE, "assets", "rooms"), { recursive: true });
+  // Logo del token GGOLD (v0.370): App.tsx lo importa y el
+  // bundle lo emite como asset; además sale en /token/ con
+  // URL estable para logoURI/wallets.
+  await cp(join(SPACE_SRC, "assets", "ggold-logo.png"), join(STAGE, "assets", "ggold-logo.png"));
   if (!existsSync(join(STAGE, "node_modules"))) {
     await symlink(SPACE_MODULES, join(STAGE, "node_modules"), "dir");
   }
@@ -160,6 +164,10 @@ const SAVE_KEY = "orc-shelter-partida-v1";
 // empezar de cero y pisar lo que hubiera. Nunca se borra al
 // conectar o desconectar la wallet.
 const SAVE_BACKUP_KEY = "orc-shelter-partida-respaldo-v1";
+// Tamaños válidos con 216 (v0.371): la rejilla es de 216
+// desde v0.349; sin el 216, saveProgressOf devolvía null
+// para la partida actual y la fusión local la trataba como
+// inválida frente a la vieja de 210 del servidor.
 function validSave(raw: string | null): raw is string {
   if (!raw) return false;
   try {
@@ -171,7 +179,7 @@ function validSave(raw: string | null): raw is string {
         .every((v) => typeof v === "string");
     }
     return parsed.version === 1 && Array.isArray(parsed.cells) &&
-      [21, 24, 63, 210].includes(parsed.cells.length);
+      [21, 24, 63, 210, 216].includes(parsed.cells.length);
   } catch {
     return false;
   }
@@ -184,7 +192,7 @@ function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
       counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.cells) ||
-        ![21, 24, 63, 210].includes(parsed.cells.length) ||
+        ![21, 24, 63, 210, 216].includes(parsed.cells.length) ||
         !Array.isArray(parsed.orcs)) return null;
     const rooms = parsed.cells.filter(Boolean) as { level?: unknown }[];
     const roomLevelSum = rooms.reduce(
@@ -781,11 +789,11 @@ createRoot(rootEl).render(
   for (const output of result.outputs) {
     if (output.path.endsWith(".js")) js = await output.text();
     else if (output.path.endsWith(".css")) css = await output.text();
-    else if (output.path.endsWith(".webp")) {
+    else if (output.path.endsWith(".webp") || output.path.endsWith(".png")) {
       const name = output.path.split("/").pop() ?? "";
       if (!name) throw new Error(`Asset sin nombre: ${output.path}`);
       await writeFile(join(OUT_DIR, "rooms", name), Buffer.from(await output.arrayBuffer()));
-      roomImages++;
+      if (output.path.endsWith(".webp")) roomImages++;
     } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
   if (roomImages !== 28) throw new Error(`Fondos de sala esperados 28 (27 salas + roca, v0.349), salieron ${roomImages}`);
@@ -869,6 +877,31 @@ createRoot(rootEl).render(
   const versionPath = join(OUT_DIR, "version.json");
   await writeFile(versionPath, JSON.stringify({ version: GAME_VERSION }) + "\n");
   console.log(`OK ${versionPath}: versión ${GAME_VERSION}`);
+
+  // 7a2. Token GGOLD (v0.370): logo y metadatos con URL
+  // estable (/token/ggold-logo.png y /token/ggold.json), los
+  // que apuntan logoURI/contractURI del contrato y leen las
+  // wallets al añadir el token.
+  await mkdir(join(OUT_DIR, "token"), { recursive: true });
+  await cp(
+    join(SPACE_SRC, "assets", "ggold-logo.png"),
+    join(OUT_DIR, "token", "ggold-logo.png"),
+  );
+  await writeFile(
+    join(OUT_DIR, "token", "ggold.json"),
+    JSON.stringify({
+      name: "Ghorzun Gold",
+      symbol: "GGOLD",
+      decimals: 18,
+      description:
+        "Ghorzun Gold (GGOLD) is the gold token of Ghorzun, " +
+        "the neo-retro 16-bit pixel orc shelter game. It backs " +
+        "the in-game Bank gold balance 1:1 on Base Sepolia testnet.",
+      image: "https://orc-shelter.vercel.app/token/ggold-logo.png",
+      external_url: "https://orc-shelter.vercel.app",
+    }, null, 2) + "\n",
+  );
+  console.log(`OK ${join(OUT_DIR, "token")}: logo y metadatos GGOLD`);
 
   // 7b. Backend de referidos: función serverless /api/referrals
   // (fuente en ~/workspace/orc-shelter/api/referrals.js, se copia a
@@ -1335,6 +1368,9 @@ function pageBody(lang: Lang, id: string): string {
         p(T(lang,
           "Package prices float with the Bank's curve: the exact ETH quote is shown in the Bank before you sign.",
           "Los precios de los paquetes flotan con la curva del Banco: la cotización exacta en ETH se muestra en el Banco antes de firmar.")),
+        p(T(lang,
+          "Gold is backed by the <b>Ghorzun Gold (GGOLD)</b> token, with its own logo in the Bank. Its base price is <b>0.005 USDC per gold</b> and floats with the curve; ETH amounts convert at the ETH/USD rate. The Bank keeps separate ETH and USDC liquidity pools: each sale is paid from its own pool.",
+          "El oro está respaldado por el token <b>Ghorzun Gold (GGOLD)</b>, con su logo en el Banco. Su precio base es <b>0,005 USDC por oro</b> y flota con la curva; los importes en ETH se convierten con el cambio ETH/USD. El Banco mantiene liquidez separada en ETH y en USDC: cada venta se paga de su pool.")),
         ul([
           T(lang, "<b>Buy</b> a package with your browser wallet; the gold lands in your Bank balance.",
             "<b>Compra</b> un paquete con tu wallet del navegador; el oro llega a tu saldo del Banco."),

@@ -104,10 +104,11 @@ import {
 } from "./wallet";
 import {
   BANK_SELECTORS, BANK_SPEND_CATEGORY, BANK_V4_SELECTORS,
+  BANK_V5_SELECTORS,
   GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG,
   activeGoldContract, approveUsdcCalldata,
   bankApproveWalletGoldCalldata, bankClaimMigrationCalldata,
-  bankMigrateWalletGoldCalldata, bankSpendCalldata, bankV4Active,
+  bankMigrateWalletGoldCalldata, bankSpendCalldata, bankUsdcActive, bankV5Active,
   buyPackageCalldata, buyPackageUsdcCalldata, ethAmountWei,
   explorerTxUrl, goldToWei, sellGoldCalldata,
   sellGoldUsdcCalldata, usdcAmountUnits,
@@ -422,7 +423,7 @@ async function rpcBatch(
 export interface WalletBalances {
   /** ETH de Base Sepolia (pago + gas), en wei. */
   ethWei: bigint;
-  /** USDC de Base Sepolia (6 decimales), solo BankV4 activo. */
+  /** USDC de Base Sepolia (6 decimales), solo con Banco USDC activo. */
   usdcUnits: bigint | null;
 }
 
@@ -431,7 +432,7 @@ export async function fetchWalletBalances(
 ): Promise<WalletBalances> {
   const ethHex = await rpc<string>("eth_getBalance", [address, "latest"]);
   let usdcUnits: bigint | null = null;
-  if (bankV4Active()) {
+  if (bankUsdcActive()) {
     try {
       usdcUnits = await ethCallWord(
         GOLD_PURCHASE_CONFIG.usdcAddress,
@@ -540,11 +541,11 @@ export async function fetchContractPackages(
         "latest",
       ],
     }))) as string[];
-    // BankV4 activo: cotización USDC exacta por paquete. Si
+    // Banco USDC activo: cotización USDC exacta por paquete. Si
     // el feed falla, ETH sigue disponible y USDC queda sin
     // precio (la UI lo muestra no disponible, sin inventar).
     let usdcQuoteHexes: string[] = [];
-    if (bankV4Active()) {
+    if (bankUsdcActive()) {
       try {
         usdcQuoteHexes = await rpcBatch(active.map(({ index }) => ({
           method: "eth_call",
@@ -643,6 +644,13 @@ export interface EconomyChainState {
   bankMigrationClaimed: number;
   /** GGOLD en wallet (V7 legacy) migrable al Banco. */
   walletGgold: number;
+  /** BankV5 (v0.370): spot en USDC/oro (base 0,005, curva),
+   *  pools de liquidez separados y supply del token GGOLD
+   *  nuevo que respalda el saldo. Null sin BankV5 activo. */
+  spotUsdcPerGold: number | null;
+  liquidityEthPool: number | null;
+  liquidityUsdcPool: number | null;
+  ggoldSupply: number | null;
 }
 
 const chainStateInFlight = new Map<string, Promise<EconomyChainState>>();
@@ -672,7 +680,11 @@ async function fetchEconomyChainStateInner(
   // lecturas del jugador se sustituyen por cero sin pedirlas.
   const bankReads = [
     BANK_SELECTORS.spotPriceWei,
-    BANK_SELECTORS.pricingReserveEth,
+    // BankV5 denomina la curva en USDC: reserva USD en vez
+    // de ETH (mismo hueco, valor /1e18 en USD).
+    bankV5Active()
+      ? BANK_V5_SELECTORS.pricingReserveUsd
+      : BANK_SELECTORS.pricingReserveEth,
     BANK_SELECTORS.pricingReserveGold,
     BANK_SELECTORS.totalGoldSupply,
     BANK_SELECTORS.liquidityAccumulatedEth,
@@ -683,9 +695,9 @@ async function fetchEconomyChainStateInner(
     BANK_SELECTORS.totalGoldSpent,
     BANK_SELECTORS.totalGoldSold,
     BANK_SELECTORS.coverageBps,
-    // BankV4 internaliza los bps (EIP-170): reparto fijo
+    // BankV4/V5 internalizan los bps (EIP-170): reparto fijo
     // 60/30/10 conocido; no leer getters que no existen.
-    ...(bankV4Active() ? [] : [
+    ...(bankUsdcActive() ? [] : [
       BANK_SELECTORS.liquidityBps,
       BANK_SELECTORS.treasuryBps,
       BANK_SELECTORS.founderBps,
@@ -725,7 +737,7 @@ async function fetchEconomyChainStateInner(
     sold = 0n, coverageBps = 0n,
   ] = bankWords;
   const [liqBps = 6_000n, treBps = 3_000n, fouBps = 1_000n] =
-    bankV4Active() ? [] : bankWords.slice(12);
+    bankUsdcActive() ? [] : bankWords.slice(12);
   const playerWord = (i: number): bigint =>
     walletAddress ? word(bankReads.length + i) : 0n;
   const playerGgold = playerWord(0);
@@ -736,6 +748,29 @@ async function fetchEconomyChainStateInner(
   const migRemaining = playerWord(5);
   const contractEthHex = String(results[results.length - 1] || "0x0");
   const contractEthBalance = Number(BigInt(contractEthHex || "0x0")) / 1e18;
+  // BankV5: spot USDC, pools separados ETH/USDC y supply del
+  // token GGOLD nuevo (respaldo 1:1 del saldo total).
+  let spotUsdcPerGold: number | null = null;
+  let liquidityEthPool: number | null = null;
+  let liquidityUsdcPool: number | null = null;
+  let ggoldSupply: number | null = null;
+  if (bankV5Active()) {
+    try {
+      const [spotUsdc, poolEth, poolUsdc, supplyToken] = await Promise.all([
+        ethCallWord(bank, BANK_V5_SELECTORS.spotPriceUsdc),
+        ethCallWord(bank, BANK_V5_SELECTORS.availableLiquidityWei),
+        ethCallWord(bank, BANK_V5_SELECTORS.availableLiquidityUsdc),
+        ethCallWord(
+          GOLD_PURCHASE_CONFIG.ggoldTokenAddress,
+          GGOLD_SELECTORS.totalSupply,
+        ),
+      ]);
+      spotUsdcPerGold = Number(spotUsdc) / 1e6;
+      liquidityEthPool = Number(poolEth) / 1e18;
+      liquidityUsdcPool = Number(poolUsdc) / 1e6;
+      ggoldSupply = weiToGold(supplyToken);
+    } catch { /* pools quedan null: la UI no inventa cifras */ }
+  }
   return {
     spotEthPerGold: Number(spot) / 1e18,
     reserveEth: Number(reserveEth) / 1e18,
@@ -767,6 +802,10 @@ async function fetchEconomyChainStateInner(
     bankMigrationEntitlement: weiToGold(migEntitlement),
     bankMigrationClaimed: weiToGold(migClaimed),
     walletGgold: weiToGold(playerGgold),
+    spotUsdcPerGold,
+    liquidityEthPool,
+    liquidityUsdcPool,
+    ggoldSupply,
   };
 }
 
@@ -1012,11 +1051,11 @@ export interface WithdrawQuoteUsdc {
   netUnits: bigint;
 }
 
-/** Desglose exacto de venta en USDC (BankV4 activo). */
+/** Desglose exacto de venta en USDC (Banco USDC activo). */
 export async function quoteSellDetailedUsdcGold(
   goldAmount: number,
 ): Promise<WithdrawQuoteUsdc> {
-  if (!bankV4Active()) throw new Error("usdc_not_active");
+  if (!bankUsdcActive()) throw new Error("usdc_not_active");
   const hex = await rpc<string>("eth_call", [
     {
       to: activeGoldContract(),
@@ -1036,7 +1075,7 @@ export async function quoteSellDetailedUsdcGold(
   };
 }
 
-/** Vende oro del Banco cobrando USDC (BankV4): mismo 30% a
+/** Vende oro del Banco cobrando USDC (BankV5): mismo 30% a
  *  tesorería y topes compartidos con la venta ETH. */
 export async function sellGoldUsdcOnChain(
   goldAmount: number,
@@ -1055,7 +1094,7 @@ export async function sellGoldUsdcOnChain(
   };
 }
 
-/** Compra un paquete pagando USDC (BankV4): approve exacto
+/** Compra un paquete pagando USDC (BankV5): approve exacto
  *  si falta allowance y buyPackageUsdc con maxCost/minGold
  *  de la cotización mostrada. Puede pedir dos firmas. */
 export async function payGoldPackageUsdc(
@@ -1063,7 +1102,7 @@ export async function payGoldPackageUsdc(
   walletAddress: string,
   referrer = "",
 ): Promise<string> {
-  if (!bankV4Active()) throw new Error("usdc_not_active");
+  if (!bankUsdcActive()) throw new Error("usdc_not_active");
   const cost = usdcAmountUnits(pkg);
   const allowance = await ethCallWord(
     GOLD_PURCHASE_CONFIG.usdcAddress,
@@ -1925,7 +1964,7 @@ export async function fetchBankTransactions(
           GOLD_PURCHASE_CONFIG.bankDeployBlock,
         ] as [string, number]]
       : []),
-    ...(bankV4Active()
+    ...(bankUsdcActive()
       ? [[
           GOLD_PURCHASE_CONFIG.bankV4Address,
           GOLD_PURCHASE_CONFIG.bankV4DeployBlock,
