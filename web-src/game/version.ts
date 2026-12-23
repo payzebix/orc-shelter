@@ -1025,7 +1025,33 @@
 // de trabajo en cada sala. Es GRANDE: +0,01 => 0.440, anuncio
 // 24 h exacto «v0.440 — Mejoras» / «Avisos, filtros y
 // animaciones.»
-export const GAME_VERSION = "0.440";
+// v0.441 (orden «hazlo» / «Sí, redespliega con 5 paquetes» +
+// «que se puedan agregar, cambiar o eliminar paquetes sin
+// timelock»): el contrato Banco (BankV5) nace con los 5
+// paquetes desde el constructor (20/110/240/500/1.200, bonus
+// reducido 0/5/10/15/20% = descuentos 0/476/909/1304/1667
+// bps) y el owner los gestiona al momento con
+// addPackage/setPackage/removePackage, sin propuesta ni
+// timelock (límites duros y anti-arbitraje se quedan; tope
+// por paquete 1.200). Compilado y testeado, listo para que
+// el principal despliegue token + Banco, siembre 10.000 USDC
+// y active; las direcciones se pegan al desplegar. Es
+// normal: +0,001 => 0.441, anuncio 24 h exacto
+// «v0.441 — Paquetes» / «Cinco paquetes de oro.»
+// v0.442 (Banco redesplegado con 5 paquetes sin timelock,
+// 2026-12-23): token GGOLD nuevo
+// 0xa355BF5488C1a671896E5E1903362f6C10b81A29 (bloque
+// 75681555) y Banco nuevo
+// 0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 (bloque
+// 75681565), spot 5000 (0,005 USDC por oro), pool 10.000
+// USDC y despausado; verificado en cadena
+// (spotPriceUsdc=5000, paused=false, packageCount=5 con
+// descuentos 0/476/909/1304/1667 bps). Cliente
+// (gold-config.ts) y servidor (api/gold.js) apuntan a
+// estas direcciones; el Banco de v0.396 queda legacy. Es
+// normal: +0,001 => 0.442, anuncio 24 h exacto
+// «v0.442 — Paquetes» / «Cinco paquetes activos.»
+export const GAME_VERSION = "0.442";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

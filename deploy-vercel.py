@@ -156,7 +156,21 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # bata de paciente, burbuja de peligro, excavacion
 # Generales/Premium, filtro de tribu y animacion de trabajo
 # por sala. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.440', f'version.json no es 0.440: {version_json}'
+# v0.441 (normal +0,001): Banco redesplegado con los 5
+# paquetes desde el constructor (20/110/240/500/1.200,
+# bonus 0/5/10/15/20%) y gestionables sin timelock
+# (agregar/cambiar/eliminar al momento). El principal
+# despliega token + Banco, siembra 10.000 USDC, activa,
+# pega direcciones y redespliega. Sin SQL nuevo.
+# v0.442 (normal +0,001): Banco redesplegado con 5
+# paquetes sin timelock: GGOLD
+# 0xa355BF5488C1a671896E5E1903362f6C10b81A29 (bloque
+# 75681555) y Banco
+# 0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 (bloque
+# 75681565), spot 5000, pool 10.000 USDC y despausado;
+# cliente (gold-config.ts) y servidor (api/gold.js)
+# apuntan a estas direcciones. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.442', f'version.json no es 0.442: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

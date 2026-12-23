@@ -433,6 +433,16 @@ const GOLD_CONFIG = {
   // 75618894), spot 5000 (0,005 USDC/oro), pool 10.000
   // USDC y despausado; verificado en cadena. Mismas
   // direcciones que gold-config.ts.
+  // v0.442: Banco redesplegado con los 5 paquetes sin
+  // timelock (20/110/240/500/1.200, descuentos
+  // 0/476/909/1304/1667 bps): GGOLD nuevo
+  // 0xa355BF5488C1a671896E5E1903362f6C10b81A29 (bloque
+  // 75681555), Banco nuevo
+  // 0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 (bloque
+  // 75681565), spot 5000, pool 10.000 USDC y despausado;
+  // verificado en cadena (spotPriceUsdc=5000,
+  // paused=false, packageCount=5). Mismas direcciones que
+  // gold-config.ts; el Banco de v0.396 queda legacy.
   // Token nuevo Ghorzun Gold (GGOLD) + BankV5 (v0.370):
   // compilados y testeados, SIN desplegar ni firmar; el
   // agente principal firma token + BankV5, setMinter,
@@ -445,11 +455,11 @@ const GOLD_CONFIG = {
   // con el feed ETH/USD.
   bankV5Deployed: true,
   bankV5Active: true,
-  bankV5Address: "0x476fFB664780549412f525806568C9f3365EA43F",
-  bankV5DeployBlock: 75618894,
+  bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1",
+  bankV5DeployBlock: 75681565,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300",
-  ggoldTokenDeployBlock: 75618883,
+  ggoldTokenAddress: "0xa355BF5488C1a671896E5E1903362f6C10b81A29",
+  ggoldTokenDeployBlock: 75681555,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -473,10 +483,16 @@ const GOLD_CONFIG = {
   bankMaxItemsPerSpend: 5,
   withdrawFeeBps: 3000,
   withdrawPlayerPct: 70,
+  // Cinco paquetes (v0.440/v0.441): bonus reducido
+  // 0/5/10/15/20%; el Banco redesplegado los trae desde el
+  // constructor y el owner los gestiona sin timelock. La
+  // cadena manda; este es el catálogo local de respaldo.
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1, bonusPct: 0 },
-    { id: "oro_110", gold: 110, eth: 0.5, bonusPct: 10 },
-    { id: "oro_240", gold: 240, eth: 1.0, bonusPct: 20 },
+    { id: "oro_110", gold: 110, eth: 0.524, bonusPct: 5 },
+    { id: "oro_240", gold: 240, eth: 1.091, bonusPct: 10 },
+    { id: "oro_500", gold: 500, eth: 2.174, bonusPct: 15 },
+    { id: "oro_1200", gold: 1200, eth: 5.0, bonusPct: 20 },
   ],
 };
 

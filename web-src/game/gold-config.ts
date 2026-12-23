@@ -426,7 +426,18 @@ export const GOLD_PURCHASE_CONFIG = {
    *  75618894), spot 5000 (0,005 USDC/oro), pool USDC
    *  sembrado con 10.000 USDC y despausado; verificado en
    *  cadena. Cliente y api/gold.js apuntan a estas
-   *  direcciones. El
+   *  direcciones. REDESPLEGADO otra vez en v0.442 con los 5
+   *  paquetes sin timelock (20/110/240/500/1.200, descuentos
+   *  0/476/909/1304/1667 bps, gestionables por el owner al
+   *  momento): GGOLD nuevo
+   *  0xa355BF5488C1a671896E5E1903362f6C10b81A29 (bloque
+   *  75681555) y Banco nuevo
+   *  0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 (bloque
+   *  75681565), spot 5000 (0,005 USDC/oro), pool 10.000
+   *  USDC y despausado; verificado en cadena
+   *  (spotPriceUsdc=5000, paused=false, packageCount=5).
+   *  Cliente y api/gold.js apuntan a estas direcciones; el
+   *  Banco de v0.396 queda legacy. El
    *  botón de migrar/reclamar oro lee y firma contra este
    *  BankV5 (activeGoldContract), nunca contra BankV4. El
    *  token lleva nombre, símbolo y logo
@@ -443,11 +454,11 @@ export const GOLD_PURCHASE_CONFIG = {
    *  actual y la UI muestra el token como próximo. */
   bankV5Deployed: true,
   bankV5Active: true,
-  bankV5Address: "0x476fFB664780549412f525806568C9f3365EA43F" as string,
-  bankV5DeployBlock: 75618894,
+  bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1" as string,
+  bankV5DeployBlock: 75681565,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0xA6F8Be53b30D83fFf263be9782e9de22Cf7a1300" as string,
-  ggoldTokenDeployBlock: 75618883,
+  ggoldTokenAddress: "0xa355BF5488C1a671896E5E1903362f6C10b81A29" as string,
+  ggoldTokenDeployBlock: 75681555,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -489,11 +500,13 @@ export const GOLD_PURCHASE_CONFIG = {
    *  (500 y 1.200) y bonus reducido a la mitad en los de
    *  siempre: 110 pasa de +10% a +5%, 240 de +20% a +10%;
    *  los nuevos llevan +15% y +20%. Precio base 0,005/oro.
-   *  La tienda lee los paquetes del contrato Banco: para que
-   *  se vendan así en cadena, el dueño debe configurar los
-   *  5 paquetes en el contrato (descuentos 0/476/909/1304/
-   *  1667 bps); hasta entonces la cadena manda y este es el
-   *  catálogo local de respaldo. Sin limitación diaria. */
+   *  La tienda lee los paquetes del contrato Banco. Desde
+   *  v0.441 el Banco redesplegado nace con los 5 paquetes en
+   *  el constructor (descuentos 0/476/909/1304/1667 bps) y
+   *  el owner puede agregar/cambiar/eliminar paquetes al
+   *  momento, sin timelock (addPackage/setPackage/
+   *  removePackage); la cadena manda y este es el catálogo
+   *  local de respaldo. Sin limitación diaria. */
   packages: [
     { id: "oro_20", gold: 20, eth: 0.1, bonusPct: 0 },
     { id: "oro_110", gold: 110, eth: 0.524, bonusPct: 5 },

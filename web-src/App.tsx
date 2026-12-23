@@ -11089,6 +11089,22 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "16:36",
+    title: { es: "v0.442 — Paquetes", en: "v0.442 — Packages" },
+    body: {
+      es: "Cinco paquetes activos.",
+      en: "Five packages active.",
+    },
+  },
+  {
+    date: "2026-12-23", time: "16:33",
+    title: { es: "v0.441 — Paquetes", en: "v0.441 — Packages" },
+    body: {
+      es: "Cinco paquetes de oro.",
+      en: "Five gold packages.",
+    },
+  },
+  {
     date: "2026-12-23", time: "16:20",
     title: { es: "v0.440 — Mejoras", en: "v0.440 — Improvements" },
     body: {
