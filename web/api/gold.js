@@ -415,6 +415,22 @@ const GOLD_CONFIG = {
   bankOperatorWallet: "0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb",
   bankPackageCount: 3,
   bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF",
+  // BankV4 ETH+USDC (v0.360): compilado y testeado, SIN
+  // desplegar. BankV3 ya está desplegado/pausado
+  // (0x02Ba8159ab338357210cd24ec8cac11095eC6e57) y es
+  // inmutable. Activar V4 exige desplegarlo, registrar la
+  // migración con timelock y pegar aquí dirección/bloque +
+  // bankV4Active=true (y lo mismo en gold-config.ts). Hasta
+  // entonces bank-usdc:<i> se rechaza y nada cambia.
+  bankV4Deployed: false,
+  bankV4Active: false,
+  bankV4Address: "",
+  bankV4DeployBlock: 0,
+  // USDC oficial de Circle en Base Sepolia (6 decimales) y
+  // feed Chainlink ETH/USD de Base Sepolia (8 decimales).
+  usdcAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  usdcDecimals: 6,
+  ethUsdFeedAddress: "0x4aDC67696bA383F43DD60A9e78F2C97Fbbfc7cb1",
   bankSellDailyCapGold: 240,
   bankSellDailyCapGlobalGold: 240,
   bankSmelteryClaimMinGold: 1,
@@ -590,6 +606,28 @@ function bankPackageIndex(id) {
   if (!match) return null;
   const index = Number(match[1]);
   return index <= 255 ? index : null;
+}
+
+/** Id de paquete pagado en USDC: "bank-usdc:<índice>"
+ *  (BankV4, v0.360; solo válido con BankV4 activo). */
+function bankUsdcPackageIndex(id) {
+  const match = /^bank-usdc:(\d{1,3})$/.exec(String(id || ""));
+  if (!match) return null;
+  const index = Number(match[1]);
+  return index <= 255 ? index : null;
+}
+
+function bankV4Active() {
+  return GOLD_CONFIG.bankV4Active === true &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV4Address || "");
+}
+
+/** Dirección del Banco que manda: BankV4 si está activo,
+ *  si no el Banco actual. Todo lo demás (operator, saldo,
+ *  verificación) apunta aquí. */
+function activeBankAddress() {
+  return bankV4Active()
+    ? GOLD_CONFIG.bankV4Address : GOLD_CONFIG.bankAddress;
 }
 
 /** Monto exacto del paquete en wei (1 ETH = 10^18 wei), desde
@@ -1411,6 +1449,11 @@ const EARNED_MINTED_V5_TOPIC =
   "0x4f490ea9142bafb1a73353af77657b0d35f52f3184487fa177b2de15ccb76ab3";
 const MIGRATION_CLAIMED_V5_TOPIC =
   "0xdc119af32a8db82f48d6cf3d8347399c4253fb47b8313c43afd4af6243b4a54c";
+// BankV4 (v0.360, sin desplegar): compra/venta en USDC.
+const PACKAGE_PURCHASED_USDC_TOPIC =
+  "0x1927284c4f16f80428cacc663f1908f7920a37ca03a9d2a35b26163b0841d8fa";
+const GOLD_SOLD_USDC_TOPIC =
+  "0xefb2164090baedd49757dce22712caf557b4ac3c41c101fa0fbbd41bce343c0a";
 
 /** Comprueba una compra V4: buyPackage desde la wallet
  *  autenticada y evento PackagePurchased exacto (comprador,
@@ -1563,9 +1606,71 @@ function verifyV7Tx({ tx, receipt, pkg, buyerAddress }) {
 function verifyBankPackageTx({ tx, receipt, pkg, buyerAddress }) {
   return verifyV5Tx({
     tx, receipt, pkg, buyerAddress,
-    contractAddress: GOLD_CONFIG.bankAddress,
+    contractAddress: activeBankAddress(),
     label: "Banco",
   });
+}
+
+/** Comprueba una compra en USDC en BankV4 (v0.360): destino
+ *  BankV4 activo, remitente autenticado, tx.value == 0 y
+ *  evento PackagePurchasedUsdc exacto (comprador, paquete,
+ *  oro = paquete, reparto 60/30/10 + referido que suma el
+ *  coste USDC). El coste lo da el evento (curva ETH
+ *  convertida con ETH/USD en cadena). */
+function verifyBankUsdcTx({ tx, receipt, pkg, buyerAddress }) {
+  if (!bankV4Active())
+    throw new Error("usdc_not_active: USDC aún no está activo");
+  if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
+  if (!receipt) throw new Error("tx_pending: la transacción aún no está confirmada");
+  if (receipt.status !== "0x1")
+    throw new Error("tx_reverted: la transacción falló on-chain");
+  const from = lower(tx.from);
+  if (from !== lower(buyerAddress))
+    throw new Error("wrong_sender: el remitente no es tu wallet conectada");
+  const contract = lower(GOLD_CONFIG.bankV4Address);
+  if (lower(tx.to) !== contract)
+    throw new Error("wrong_destination: el destino no es BankV4");
+  let value;
+  try {
+    value = BigInt(tx.value || "0x0");
+  } catch {
+    throw new Error("wrong_amount: monto ilegible en la transacción");
+  }
+  if (value !== 0n)
+    throw new Error("wrong_amount: una compra USDC no lleva ETH");
+  const index = pkg.contractIndex;
+  const topicAddress = (topic) => "0x" + lower(topic).slice(-40);
+  const logs = (receipt.logs || []).filter(
+    (entry) =>
+      entry &&
+      lower(entry.address) === contract &&
+      Array.isArray(entry.topics) &&
+      lower(entry.topics[0]) === PACKAGE_PURCHASED_USDC_TOPIC &&
+      topicAddress(entry.topics[1]) === from &&
+      BigInt(entry.topics[2] || "0x0") === BigInt(index),
+  );
+  if (!logs.length)
+    throw new Error("wrong_event: no se ve la compra USDC en el recibo");
+  let goldMinted = 0n;
+  let costUsdc = 0n;
+  for (const log of logs) {
+    const words = String(log.data || "0x").replace(/^0x/, "");
+    const word = (i) => BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+    if (word(0) !== BigInt(Math.round(pkg.gold * 1_000_000)) * 10n ** 12n)
+      throw new Error("wrong_event: el oro acreditado no coincide con el paquete");
+    if (word(2) + word(3) + word(4) + word(5) !== word(1))
+      throw new Error("wrong_event: el reparto 60/30/10 no suma el coste USDC");
+    if (word(1) <= 0n)
+      throw new Error("wrong_event: coste USDC cero");
+    goldMinted += word(0);
+    costUsdc += word(1);
+  }
+  return {
+    from,
+    paidUsdc: Number(costUsdc) / 1e6,
+    goldTotal: Number(goldMinted) / 1e18,
+    referrer: topicAddress(logs[0].topics[3]),
+  };
 }
 
 /** JSON-RPC contra Base Sepolia (v0.206): fallback entre
@@ -1788,10 +1893,12 @@ async function fetchV7Package(index, deps = {}) {
 
 /** Lee un paquete del Banco activo (oro en wei, descuento
  *  bps, activo) para verificar una compra "bank:<índice>". */
-async function fetchBankPackage(index, deps = {}) {
+async function fetchBankPackage(index, deps = {}, currency = "ETH") {
+  if (currency === "USDC" && !bankV4Active())
+    throw new Error("usdc_not_active: USDC aún no está activo");
   const arg = index.toString(16).padStart(64, "0");
   const hex = await rpc("eth_call", [
-    { to: GOLD_CONFIG.bankAddress, data: V5_PACKAGES_SELECTOR + arg },
+    { to: activeBankAddress(), data: V5_PACKAGES_SELECTOR + arg },
     "latest",
   ], deps);
   const words = String(hex || "0x").replace(/^0x/, "");
@@ -1801,8 +1908,9 @@ async function fetchBankPackage(index, deps = {}) {
   if (!(gold > 0) || gold > 100000 || discountBps > 3000 || word(2) !== 1n)
     throw new Error("bad_package");
   return {
-    id: `bank:${index}`, gold, eth: 0, contractIndex: index,
-    bank: true, discountBps,
+    id: currency === "USDC" ? `bank-usdc:${index}` : `bank:${index}`,
+    gold, eth: 0, contractIndex: index,
+    bank: true, discountBps, currency,
   };
 }
 
@@ -1826,7 +1934,10 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now(), deps
   ]);
   if (!tx) throw new Error("tx_not_found: la transacción aún no se ve en la red");
   const dest = lower(tx.to);
-  const isBank = pkg.bank === true || /^bank:/.test(String(pkg.id || ""));
+  const isBankUsdc = pkg.currency === "USDC" ||
+    /^bank-usdc:/.test(String(pkg.id || ""));
+  const isBank = !isBankUsdc &&
+    (pkg.bank === true || /^bank:/.test(String(pkg.id || "")));
   const isV7 = pkg.v7 === true || /^v7:/.test(String(pkg.id || ""));
   const isV6 = pkg.v6 === true || /^v6:/.test(String(pkg.id || ""));
   const isV5 = pkg.v5 === true || /^v5:/.test(String(pkg.id || ""));
@@ -1834,14 +1945,23 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now(), deps
   const isChainPkg = /^contract:/.test(String(pkg.id || ""));
   let from;
   let paidEth = pkg.eth;
+  let paidUsdc = 0;
   let goldTotal = pkg.gold;
   let legacyRoute = false;
   let v4LegacyRoute = false;
   let v5Route = false;
   let v6Route = false;
   let v7Route = false;
-  if (isBank) {
-    if (dest !== lower(GOLD_CONFIG.bankAddress))
+  if (isBankUsdc) {
+    if (!bankV4Active() || dest !== lower(GOLD_CONFIG.bankV4Address))
+      throw new Error(
+        "wrong_destination: un paquete bank-usdc solo acredita con buyPackageUsdc a BankV4 activo",
+      );
+    ({ from, paidUsdc, goldTotal } =
+      verifyBankUsdcTx({ tx, receipt, pkg, buyerAddress }));
+    paidEth = 0;
+  } else if (isBank) {
+    if (dest !== lower(activeBankAddress()))
       throw new Error(
         "wrong_destination: un paquete bank solo acredita con buyPackage al contrato Banco",
       );
@@ -1954,8 +2074,16 @@ async function verifyOnChain(txHash, pkg, buyerAddress, nowMs = Date.now(), deps
     throw new Error(
       "legacy_route_closed: la V7 ya no acredita compras nuevas; compra por el Banco",
     );
+  // BankV4 activo: el Banco anterior queda legacy cerrado
+  // desde el bloque de despliegue de V4 (sin doble crédito).
+  if (isBank && bankV4Active() &&
+      receiptBlock >= (GOLD_CONFIG.bankV4DeployBlock || 0) &&
+      dest === lower(GOLD_CONFIG.bankAddress))
+    throw new Error(
+      "legacy_route_closed: el Banco anterior ya no acredita compras nuevas; compra por BankV4",
+    );
   assertTxFresh(blockTs, nowMs);
-  return { from, paidEth, goldTotal, blockTimestamp: blockTs };
+  return { from, paidEth, paidUsdc, goldTotal, blockTimestamp: blockTs };
 }
 
 /** GGOLD real en la wallet (balanceOf por RPC) para la
@@ -2052,7 +2180,7 @@ async function fetchBankState(address, deps = {}) {
   try {
     const arg = lower(address).replace(/^0x/, "").padStart(64, "0");
     const call = (signature) => ["eth_call", [
-      { to: GOLD_CONFIG.bankAddress, data: selectorOf(signature) + arg },
+      { to: activeBankAddress(), data: selectorOf(signature) + arg },
       "latest",
     ]];
     const hexes = await rpcBatch([
@@ -2229,7 +2357,7 @@ class MintError extends Error {
 /** Lee un uint256 de un eth_call al Banco activo. */
 async function economyUint(data, deps) {
   const hex = await rpc("eth_call", [
-    { to: GOLD_CONFIG.bankAddress, data }, "latest",
+    { to: activeBankAddress(), data }, "latest",
   ], deps);
   return BigInt(hex || "0x0");
 }
@@ -2326,7 +2454,7 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
       rpc("eth_getTransactionCount", [operator, "pending"], deps),
       rpc("eth_gasPrice", [], deps),
       rpc("eth_estimateGas", [{
-        from: operator, to: GOLD_CONFIG.bankAddress, data,
+        from: operator, to: activeBankAddress(), data,
       }], deps),
     ]);
     const gasLimit = (BigInt(gasHex) * 120n) / 100n + 5000n;
@@ -2346,7 +2474,7 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
       gasPrice: gasPrice > OPERATOR_MAX_GAS_PRICE_WEI
         ? OPERATOR_MAX_GAS_PRICE_WEI : gasPrice,
       gasLimit,
-      to: GOLD_CONFIG.bankAddress,
+      to: activeBankAddress(),
       value: 0n,
       data,
       chainId: GOLD_CONFIG.chainId,
@@ -2401,7 +2529,7 @@ function verifyBankEventReceipt(receipt, topic, player, amount) {
   const topicAddress = (t) => "0x" + lower(t).slice(-40);
   for (const log of receipt.logs || []) {
     if (!log || !Array.isArray(log.topics)) continue;
-    if (lower(log.address) !== lower(GOLD_CONFIG.bankAddress)) continue;
+    if (lower(log.address) !== lower(activeBankAddress())) continue;
     if (lower(log.topics[0]) !== topic) continue;
     if (topicAddress(log.topics[1]) !== lower(player)) continue;
     const words = String(log.data || "0x").replace(/^0x/, "");
@@ -4489,8 +4617,9 @@ function publicPurchase(p) {
     gold: p.gold,
     eth,
     usdc,
-    currency: eth > 0 ? "ETH" : "USDC",
-    legacy: eth <= 0 && usdc > 0,
+    currency: p.currency || (eth > 0 ? "ETH" : "USDC"),
+    legacy: eth <= 0 && usdc > 0 &&
+      !/^bank-usdc:/.test(String(p.packageId || "")),
     verifiedAt: p.verifiedAt,
     applied: p.applied === true,
   };
@@ -5588,6 +5717,9 @@ const BANK_EVENT_TOPICS = {
   "0xa5fadd55ede449fc4f616b91e00fecd63059a3ffc1b037c199216ea3a5318272": "ganancia",
   // WalletGoldMigrated(player,amount,lockedTotal)
   "0x61fc3ab6683db601a0f55ec0f2f163e546d2a22c8ba1d3bf8508c8eafc15e37b": "migracion",
+  // BankV4 (v0.360): compra/venta en USDC.
+  "0x1927284c4f16f80428cacc663f1908f7920a37ca03a9d2a35b26163b0841d8fa": "compra",
+  "0xefb2164090baedd49757dce22712caf557b4ac3c41c101fa0fbbd41bce343c0a": "retiro",
 };
 const BANK_SPEND_CATEGORY = {
   item: 0, upgrade: 1, premium: 2, upkeep: 3, steal: 4,
@@ -5617,8 +5749,18 @@ function bankStatus() {
       deployed: GOLD_CONFIG.bankDeployed === true,
       active: GOLD_CONFIG.bankActive === true &&
         /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankAddress || ""),
-      address: GOLD_CONFIG.bankAddress || null,
-      deployBlock: GOLD_CONFIG.bankDeployBlock || null,
+      address: activeBankAddress() || null,
+      deployBlock: bankV4Active()
+        ? GOLD_CONFIG.bankV4DeployBlock || null
+        : GOLD_CONFIG.bankDeployBlock || null,
+      bankV4: {
+        deployed: GOLD_CONFIG.bankV4Deployed === true,
+        active: bankV4Active(),
+        address: GOLD_CONFIG.bankV4Address || null,
+        deployBlock: GOLD_CONFIG.bankV4DeployBlock || null,
+        usdcAddress: GOLD_CONFIG.usdcAddress,
+        ethUsdFeedAddress: GOLD_CONFIG.ethUsdFeedAddress,
+      },
       walletGoldTokenAddress: GOLD_CONFIG.bankWalletGoldTokenAddress,
       sellDailyCapGold: GOLD_CONFIG.bankSellDailyCapGold,
       sellDailyCapGlobalGold: GOLD_CONFIG.bankSellDailyCapGlobalGold,
@@ -5639,14 +5781,14 @@ function requireBankActive() {
     throw new Error(
       "bank_not_deployed: el contrato Banco no está activo",
     );
-  return lower(GOLD_CONFIG.bankAddress);
+  return lower(activeBankAddress());
 }
 
 /** Parsea movimientos del Banco de los logs de un recibo:
  *  solo logs del propio contrato con el jugador en topic1.
  *  Devuelve [{kind, gold, category?}] en oro decimal. */
 function parseBankLogs(logs, userId) {
-  const bank = lower(GOLD_CONFIG.bankAddress || "");
+  const bank = lower(activeBankAddress() || "");
   const playerTopic =
     "0x" + lower(userId).replace(/^0x/, "").padStart(64, "0");
   const movements = [];
@@ -6405,8 +6547,13 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         "bank_paused_until_v6: depositar está pausado",
       );
     const bankIndex = bankPackageIndex(body.packageId);
-    if (bankIndex === null) throw new Error("bad_package");
-    const packageId = `bank:${bankIndex}`;
+    const bankUsdcIndex = bankUsdcPackageIndex(body.packageId);
+    if (bankIndex === null && bankUsdcIndex === null)
+      throw new Error("bad_package");
+    if (bankUsdcIndex !== null && !bankV4Active())
+      throw new Error("usdc_not_active: USDC aún no está activo");
+    const packageId = bankUsdcIndex !== null
+      ? `bank-usdc:${bankUsdcIndex}` : `bank:${bankIndex}`;
     const now = Date.now();
     return mutateDb((db) => {
       // v0.336 (bajo 128): sin ledger no hay intención y el
@@ -6743,12 +6890,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     let pkg = packageById(body.packageId);
     if (!pkg) {
       const bankIndex = bankPackageIndex(body.packageId);
+      const bankUsdcIndex = bankUsdcPackageIndex(body.packageId);
       const v7Index = v7PackageIndex(body.packageId);
       const v6Index = v6PackageIndex(body.packageId);
       const v5Index = v5PackageIndex(body.packageId);
       const v4Index = v4PackageIndex(body.packageId);
       const chainIndex = contractPackageIndex(body.packageId);
-      if (bankIndex !== null) pkg = await fetchBankPackage(bankIndex, deps);
+      if (bankUsdcIndex !== null)
+        pkg = await fetchBankPackage(bankUsdcIndex, deps, "USDC");
+      else if (bankIndex !== null) pkg = await fetchBankPackage(bankIndex, deps);
       else if (v7Index !== null) pkg = await fetchV7Package(v7Index, deps);
       else if (v6Index !== null) pkg = await fetchV6Package(v6Index, deps);
       else if (v5Index !== null) pkg = await fetchV5Package(v5Index, deps);
@@ -6779,7 +6929,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // Sin límite diario: se puede comprar el mismo paquete
     // varias veces el mismo día. Verificación completa antes de registrar nada: el pago
     // debe salir de la wallet autenticada (firma de sesión).
-    const { from, paidEth, goldTotal } = await verifyOnChain(txHash, pkg, userId, Date.now(), deps);
+    const { from, paidEth, paidUsdc, goldTotal } =
+      await verifyOnChain(txHash, pkg, userId, Date.now(), deps);
     // Reclamo real tras la compra (v0.220): verificar un
     // paquete histórico tras vender/transferir/quemar el
     // GGOLD ya no acredita el importe completo otra vez.
@@ -6819,7 +6970,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         packageId: pkg.id,
         gold: goldTotal ?? pkg.gold,
         eth: paidEth,
-        currency: "ETH",
+        usdc: paidUsdc || 0,
+        currency: pkg.currency === "USDC" ? "USDC" : "ETH",
         chainId: GOLD_CONFIG.chainId,
         verifiedAt: now,
         dayUtc: utcDayKey(now),
@@ -6962,7 +7114,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const blockTs = block && block.timestamp
       ? parseInt(block.timestamp, 16) * 1000 : null;
     const economies = new Set([
-      lower(GOLD_CONFIG.bankAddress),
+      lower(activeBankAddress()),
+      ...(bankV4Active() ? [lower(GOLD_CONFIG.bankAddress)] : []),
       lower(GOLD_CONFIG.economyAddressV7),
       lower(GOLD_CONFIG.economyAddressV6),
       lower(GOLD_CONFIG.economyAddressV5),
@@ -6986,10 +7139,13 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       if (!economies.has(lower(log.address)) ||
           topicAddress(log.topics[1]) !== userId) continue;
       const isBankLog =
+        lower(log.address) === lower(activeBankAddress());
+      const isOldBankLog = bankV4Active() &&
         lower(log.address) === lower(GOLD_CONFIG.bankAddress);
-      const isLegacyEconomy = !isBankLog &&
-        (lower(log.address) !== lower(GOLD_CONFIG.economyAddressV7) ||
-          receiptBlock >= BANK_DEPLOY_BLOCK);
+      const isLegacyEconomy = isOldBankLog ||
+        (!isBankLog &&
+          (lower(log.address) !== lower(GOLD_CONFIG.economyAddressV7) ||
+            receiptBlock >= BANK_DEPLOY_BLOCK));
       let kind = null;
       if (isBankLog && topic === BANK_EVENT_TOPICS.gasto) {
         // GoldSpent: amount, category, itemCount, refId, balanceAfter.
@@ -7004,7 +7160,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         });
         kind = category === 1 ? "burnUpgrade" : "burnItem";
       }
-      else if (isBankLog && topic === BANK_EVENT_TOPICS.retiro)
+      else if (isBankLog && (topic === BANK_EVENT_TOPICS.retiro ||
+          topic === GOLD_SOLD_USDC_TOPIC))
         kind = "sellGold";
       else if (isBankLog && topic === BANK_EVENT_TOPICS.migracion)
         kind = "bankMigration";
@@ -7486,7 +7643,11 @@ module.exports._test = {
   v7PackageIndex,
   fetchV7Package,
   bankPackageIndex,
+  bankUsdcPackageIndex,
+  bankV4Active,
+  activeBankAddress,
   fetchBankPackage,
+  verifyBankUsdcTx,
   verifyBankPackageTx,
   fetchBankState,
   flushBankOperatorMovements,

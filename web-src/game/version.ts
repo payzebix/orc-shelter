@@ -750,7 +750,20 @@
 // deltas de plausibilidad dejan de bloquear partidas legítimas.
 // Es normal: +0,001 => 0.350, anuncio 24 h exacto
 // «v0.350 — Historial» / «Cada gasto de oro queda registrado.»
-export const GAME_VERSION = "0.350";
+// La ronda USDC (2026-12-23, «el contrato puede aceptar
+// USDC? / si»): BankV3 ya estaba desplegado/pausado y es
+// inmutable, así que nace GhorzunBankV4 (compilado y
+// testeado, SIN desplegar ni firmar) con compra de paquetes
+// en USDC de Base Sepolia además de ETH: misma curva,
+// descuento y reparto 60/30/10, referido 5% desde tesorería,
+// conversión con feed ETH/USD fresco y venta en USDC con el
+// mismo 30% y topes compartidos. Cliente y servidor quedan
+// preparados pero dormidos (bankV4Active=false): la UI
+// muestra USDC como próximo y no cobra hasta desplegar V4,
+// registrar la migración con timelock y activarlo.
+// Es grande: +0,01 => 0.360, anuncio 24 h exacto
+// «v0.360 — USDC» / «El Banco aceptará USDC además de ETH.»
+export const GAME_VERSION = "0.360";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

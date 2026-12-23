@@ -478,9 +478,9 @@ import { GAME_VERSION, isNewerVersion } from "./game/version";
 import { MigrationPage } from "./game/MigrationPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
-  currentWalletAddress, disconnectWallet, ensureWalletChain, expireWalletSession, getWalletToken,
+  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
   isMobileBrowser, legacyClaim, shortAddress, startWallet,
-  subscribeWallet, walletErrorDetail, type WalletState,
+  subscribeWallet, walletErrorDetail, type WalletState
 } from "./game/wallet";
 import {
   capturePendingRef, claimReferralGold, clearPendingRef,
@@ -498,17 +498,20 @@ import {
   fetchBankBalance, fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
   fetchWalletBalances, loadPendingBurnDeliveries,
   loadPendingBurnVerifies, loadPendingGoldPurchase,
-  payGoldPackage, quoteSellDetailedGold, registerGoldIntent,
+  payGoldPackage, payGoldPackageUsdc, quoteSellDetailedGold,
+  quoteSellDetailedUsdcGold, registerGoldIntent,
   savePendingBurnDelivery, savePendingBurnVerify,
   inventoryConsume, inventoryRelease, syncTradeInventory,
-  sellGoldOnChain, syncGoldBalance, verifyEconomyTx,
+  sellGoldOnChain, sellGoldUsdcOnChain, syncGoldBalance,
+  verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
   type BankTransaction, type BurnDescriptor,
   type EconomyChainState, type GoldEconomyServerState,
   type GoldMovement, type GoldPurchase,
 } from "./game/gold";
 import {
-  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, ethAmountWei,
+  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankV4Active,
+  ethAmountWei, usdcAmountUnits,
   type GoldPackage,
 } from "./game/gold-config";
 import { migrateWalletGoldOnChain } from "./game/gold";
@@ -8096,6 +8099,13 @@ function fmtEthWei(wei: bigint): string {
   return scaled >= 0.01 ? scaled.toFixed(3) : scaled.toFixed(5);
 }
 
+function fmtUsdcAmount(usdc: number, lang: Lang): string {
+  const text = usdc.toLocaleString(lang === "es" ? "es-ES" : "en-US", {
+    minimumFractionDigits: 2, maximumFractionDigits: 6,
+  });
+  return text;
+}
+
 // Acciones del Banco activo (v0.232): en Comprar, reclamo
 // de migración y migración del GGOLD anterior; en Vender,
 // venta desde el saldo único y gasto pendiente antiguo.
@@ -8126,8 +8136,9 @@ function BankActionsPanel({
   const [burnBusy, setBurnBusy] = useState<"item" | "upgrade" | null>(null);
   const [burnMsg, setBurnMsg] = useState<string | null>(null);
   const [sellAmount, setSellAmount] = useState("20");
+  const [sellCurrency, setSellCurrency] = useState<"eth" | "usdc">("eth");
   const [sellQuote, setSellQuote] = useState<
-    { grossEth: number; feeEth: number; netEth: number } | null
+    { gross: number; fee: number; net: number } | null
   >(null);
   const [sellQuoteError, setSellQuoteError] = useState(false);
   const [sellBusy, setSellBusy] = useState(false);
@@ -8248,7 +8259,7 @@ function BankActionsPanel({
   const sellOverPurchased = sellEarnedLocked && sellCap !== null &&
     requestedSellAmount > sellCap + 0.000001 && !sellOverWallet;
   const sellQuoteZero = sellQuote !== null && sellGoldAmount > 0 &&
-    !(sellQuote.grossEth > 0);
+    !(sellQuote.gross > 0);
   useEffect(() => {
     if (!(sellGoldAmount > 0)) {
       setSellQuote(null);
@@ -8262,7 +8273,13 @@ function BankActionsPanel({
     // debounce (v0.312): teclear la cantidad ya no dispara
     // un RPC por tecla. Antes de firmar se re-cotiza fresco.
     const timer = window.setTimeout(() => {
-      quoteSellDetailedGold(sellGoldAmount)
+      (sellCurrency === "usdc"
+        ? quoteSellDetailedUsdcGold(sellGoldAmount).then((q) => ({
+            gross: q.grossUsdc, fee: q.feeUsdc, net: q.netUsdc,
+          }))
+        : quoteSellDetailedGold(sellGoldAmount).then((q) => ({
+            gross: q.grossEth, fee: q.feeEth, net: q.netEth,
+          })))
         .then((quote) => { if (alive) setSellQuote(quote); })
         .catch(() => {
           if (alive) {
@@ -8272,17 +8289,18 @@ function BankActionsPanel({
         });
     }, 350);
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [sellGoldAmount]);
+  }, [sellGoldAmount, sellCurrency]);
   // Desglose de retiro V6 (v0.208, Banco abierto sobre el
   // token nuevo): bruto acotado por respaldo real pro-rata,
   // comisión 30% a tesorería y neto 70%, leídos exactos de
   // quoteSellDetailed en la cadena.
   const withdrawPaused = GOLD_PURCHASE_CONFIG.bankWithdrawPausedUntilV6;
   const withdrawBreakdown = (
-    quote: { grossEth: number; feeEth: number; netEth: number } | null,
-  ) => quote
-    ? { gross: quote.grossEth, fee: quote.feeEth, net: quote.netEth }
-    : null;
+    quote: { gross: number; fee: number; net: number } | null,
+  ) => quote;
+  const sellUnit = sellCurrency === "usdc" ? "USDC" : "ETH";
+  const fmtSellAmount = (n: number) => sellCurrency === "usdc"
+    ? fmtUsdcAmount(n, lang) : fmtEthAmount(n, lang);
   const onSell = async () => {
     if (withdrawPaused) return;
     if (sellEarnedLocked && !(sellGoldAmount > 0)) {
@@ -8306,7 +8324,13 @@ function BankActionsPanel({
     // (v0.222, nunca un 0 sin explicación).
     let quote = sellQuote;
     try {
-      quote = await quoteSellDetailedGold(amount);
+      quote = sellCurrency === "usdc"
+        ? await quoteSellDetailedUsdcGold(amount).then((q) => ({
+            gross: q.grossUsdc, fee: q.feeUsdc, net: q.netUsdc,
+          }))
+        : await quoteSellDetailedGold(amount).then((q) => ({
+            gross: q.grossEth, fee: q.feeEth, net: q.netEth,
+          }));
       setSellQuote(quote);
       setSellQuoteError(false);
     } catch {
@@ -8314,7 +8338,7 @@ function BankActionsPanel({
       setBurnMsg(t(lang, "econSellQuoteUnavailable"));
       return;
     }
-    if (!quote || !(quote.grossEth > 0)) {
+    if (!quote || !(quote.gross > 0)) {
       setBurnMsg(t(lang, "econSellQuoteZero"));
       return;
     }
@@ -8324,7 +8348,9 @@ function BankActionsPanel({
       lines: [
         {
           label: t(lang, "txWhatSign"),
-          value: t(lang, "txSellSignLine", { n: fmtGold(amount) }),
+          value: t(lang, sellCurrency === "usdc"
+            ? "txSellSignLineUsdc" : "txSellSignLine",
+            { n: fmtGold(amount) }),
         },
         {
           label: t(lang, "txCost"),
@@ -8337,16 +8363,16 @@ function BankActionsPanel({
             ? [
                 {
                   label: t(lang, "withdrawGross"),
-                  value: `${fmtEthAmount(breakdown.gross, lang)} ETH`,
+                  value: `${fmtSellAmount(breakdown.gross)} ${sellUnit}`,
                 },
                 {
                   label: t(lang, "withdrawFee"),
-                  value: `${fmtEthAmount(breakdown.fee, lang)} ETH`,
+                  value: `${fmtSellAmount(breakdown.fee)} ${sellUnit}`,
                   color: "#ff8fa3",
                 },
                 {
                   label: t(lang, "withdrawNet"),
-                  value: `${fmtEthAmount(breakdown.net, lang)} ETH`,
+                  value: `${fmtSellAmount(breakdown.net)} ${sellUnit}`,
                   color: "#a7f070",
                 },
               ]
@@ -8362,13 +8388,24 @@ function BankActionsPanel({
     setSellBusy(true);
     setBurnMsg(null);
     try {
-      const { hash, ethOut } = await sellGoldOnChain(amount, walletAddress);
-      await waitForReceipt(hash);
-      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      const sold = sellCurrency === "usdc"
+        ? await sellGoldUsdcOnChain(amount).then((r) => ({
+            hash: r.hash, out: r.usdcOut,
+          }))
+        : await sellGoldOnChain(amount, walletAddress).then((r) => ({
+            hash: r.hash, out: r.ethOut,
+          }));
+      await waitForReceipt(sold.hash);
+      const serverEconomy = await verifyEconomyTx(sold.hash)
+        .catch(() => null);
       onSold(amount, serverEconomy);
-      setBurnMsg(t(lang, "econSellDone", {
-        n: fmtGold(amount), eth: fmtEthAmount(ethOut, lang),
-      }));
+      setBurnMsg(sellCurrency === "usdc"
+        ? t(lang, "econSellDoneUsdc", {
+            n: fmtGold(amount), usdc: fmtUsdcAmount(sold.out, lang),
+          })
+        : t(lang, "econSellDone", {
+            n: fmtGold(amount), eth: fmtEthAmount(sold.out, lang),
+          }));
       void loadChain();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -8540,6 +8577,37 @@ function BankActionsPanel({
           </p>
         </div>
       )}
+      <div className="mt-1.5 grid grid-cols-2 gap-2" role="group"
+        aria-label={t(lang, "bankTabWithdraw")}>
+        <button type="button" aria-pressed={sellCurrency === "eth"}
+          aria-label={t(lang, "sellForEth")}
+          onClick={() => setSellCurrency("eth")}
+          className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
+          style={{
+            backgroundColor: sellCurrency === "eth" ? "#f2b83b" : "#3b2d7a",
+            color: sellCurrency === "eth" ? "#100c26" : "#cdbcf5",
+          }}>
+          {pxText(t(lang, "sellForEth"))}
+        </button>
+        <button type="button" aria-pressed={sellCurrency === "usdc"}
+          aria-label={bankV4Active()
+            ? t(lang, "sellForUsdc") : t(lang, "usdcSoon")}
+          disabled={!bankV4Active()}
+          onClick={() => setSellCurrency("usdc")}
+          className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
+          style={{
+            backgroundColor: sellCurrency === "usdc" ? "#2b7fd4" : "#3b2d7a",
+            color: sellCurrency === "usdc" ? "#ffffff" : "#cdbcf5",
+          }}>
+          {pxText(bankV4Active()
+            ? t(lang, "sellForUsdc") : t(lang, "usdcSoon"))}
+        </button>
+      </div>
+      {!bankV4Active() && (
+        <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
+          {t(lang, "usdcSoonLine")}
+        </p>
+      )}
       {sellEarnedLocked && (
         <p className="mt-1 border-[3px] border-black bg-[#3d2c14] px-3 py-2 text-lg leading-5 text-[#ffcd75]" role="alert">
           {t(lang, "econSellLevelLocked", {
@@ -8584,15 +8652,15 @@ function BankActionsPanel({
           <div className="mt-1.5 border-2 border-black bg-[#100c26] px-3 py-2 text-lg leading-6">
             <p className="flex justify-between gap-3 text-[#e6defc]">
               <span>{t(lang, "withdrawGross")}</span>
-              <span>{fmtEthAmount(breakdown.gross, lang)} ETH</span>
+              <span>{fmtSellAmount(breakdown.gross)} {sellUnit}</span>
             </p>
             <p className="flex justify-between gap-3 text-[#ff8fa3]">
               <span>{t(lang, "withdrawFee")}</span>
-              <span>-{fmtEthAmount(breakdown.fee, lang)} ETH</span>
+              <span>-{fmtSellAmount(breakdown.fee)} {sellUnit}</span>
             </p>
             <p className="flex justify-between gap-3 font-bold text-[#a7f070]">
               <span>{t(lang, "withdrawNet")}</span>
-              <span>{fmtEthAmount(breakdown.net, lang)} ETH</span>
+              <span>{fmtSellAmount(breakdown.net)} {sellUnit}</span>
             </p>
           </div>
         ) : null;
@@ -8738,6 +8806,7 @@ function BankHistory({
       kind: "compra" as const,
       gold: purchase.gold,
       eth: purchase.eth > 0 ? purchase.eth : null,
+      usdc: purchase.usdc > 0 ? purchase.usdc : null,
       txHash: purchase.txHash,
       at: purchase.verifiedAt,
       blockNumber: 0,
@@ -8991,6 +9060,23 @@ function BankHistory({
                       })}
                     </span>
                   )}
+                  {typeof tx.usdc === "number" && (
+                    <span className="whitespace-nowrap text-[#cdbcf5]">
+                      · {t(lang, "bankUsdcLine", {
+                        usdc: fmtUsdcAmount(tx.usdc, lang),
+                      })}
+                    </span>
+                  )}
+                  {tx.kind === "retiro" &&
+                    typeof tx.feeUsdc === "number" &&
+                    typeof tx.grossUsdc === "number" && (
+                      <span className="whitespace-nowrap text-[#ff8fa3]">
+                        · {t(lang, "withdrawFeeHistoryUsdc", {
+                          fee: fmtUsdcAmount(tx.feeUsdc, lang),
+                          gross: fmtUsdcAmount(tx.grossUsdc, lang),
+                        })}
+                      </span>
+                    )}
                   {tx.kind === "retiro" &&
                     typeof tx.feeEth === "number" &&
                     typeof tx.grossEth === "number" && (
@@ -9099,7 +9185,10 @@ function GoldShopSheet({
   const [bankTab, setBankTab] = useState<"deposit" | "withdraw" | "history">("deposit");
   const [selected, setSelected] = useState<GoldPackage | null>(null);
   const [phase, setPhase] = useState<GoldBuyPhase>("idle");
-  const [balances, setBalances] = useState<{ ethWei: bigint } | null>(null);
+  const [payCurrency, setPayCurrency] = useState<"eth" | "usdc">("eth");
+  const [balances, setBalances] = useState<
+    { ethWei: bigint; usdcUnits: bigint | null } | null
+  >(null);
   const [balancesError, setBalancesError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorHash, setErrorHash] = useState<string | null>(null);
@@ -9199,7 +9288,9 @@ function GoldShopSheet({
       const quoted = fresh?.find(
         (p) => p.contractIndex === pkg.contractIndex,
       );
-      if (quoted && quoted.priceWei !== pkg.priceWei) {
+      if (quoted && (payCurrency === "usdc"
+        ? quoted.priceUsdc !== pkg.priceUsdc
+        : quoted.priceWei !== pkg.priceWei)) {
         setChainPackages(fresh);
         setSelected(quoted);
         setPhase("preview");
@@ -9213,8 +9304,10 @@ function GoldShopSheet({
     }
     // Intención registrada en el servidor antes de firmar; sin
     // límite diario, solo valida paquete y sesión.
+    const packageId = payCurrency === "usdc"
+      ? `bank-usdc:${pkg.contractIndex ?? 0}` : pkg.id;
     try {
-      await registerGoldIntent(pkg.id);
+      await registerGoldIntent(packageId);
     } catch (e) {
       fail(clearErrorText(lang, e));
       return;
@@ -9231,23 +9324,39 @@ function GoldShopSheet({
       fail(clearErrorText(lang, e));
       return;
     }
-    const needWei = ethAmountWei(pkg);
-    const gasWei = await estimateTransferGasWei(walletAddress, pkg, referrerAddress);
-    if (current.ethWei < needWei + (gasWei ?? 0n)) {
-      fail(t(lang, "buyGoldNoEth", {
-        have: fmtEthWei(current.ethWei),
-        need: fmtEthAmount(pkg.eth, lang),
-      }));
-      return;
+    if (payCurrency === "usdc") {
+      const needUsdc = usdcAmountUnits(pkg);
+      if (!current || current.usdcUnits === null ||
+          current.usdcUnits < needUsdc || current.ethWei <= 0n) {
+        fail(t(lang, "buyGoldNoUsdc", {
+          have: fmtUsdcAmount(
+            Number(current?.usdcUnits ?? 0n) / 1e6, lang),
+          need: fmtUsdcAmount(pkg.usdc ?? 0, lang),
+        }));
+        return;
+      }
+    } else {
+      const needWei = ethAmountWei(pkg);
+      const gasWei = await estimateTransferGasWei(
+        walletAddress, pkg, referrerAddress);
+      if (!current || current.ethWei < needWei + (gasWei ?? 0n)) {
+        fail(t(lang, "buyGoldNoEth", {
+          have: fmtEthWei(current?.ethWei ?? 0n),
+          need: fmtEthAmount(pkg.eth, lang),
+        }));
+        return;
+      }
     }
     let txHash = "";
     try {
       setCanRetryBuy(false);
       setPhase("signing");
-      txHash = await payGoldPackage(pkg, walletAddress, referrerAddress);
+      txHash = payCurrency === "usdc"
+        ? await payGoldPackageUsdc(pkg, walletAddress, referrerAddress)
+        : await payGoldPackage(pkg, walletAddress, referrerAddress);
       setPhase("confirming");
       await waitForReceipt(txHash);
-      await verifyAndCredit(txHash, pkg);
+      await verifyAndCredit(txHash, { ...pkg, id: packageId });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       // Firma no disponible / cancelada: se puede reintentar
@@ -9281,15 +9390,20 @@ function GoldShopSheet({
   const onRetryVerify = async () => {
     if (!errorHash || busy) return;
     const pending = loadPendingGoldPurchase();
-    const pkg =
-      selected ??
+    const pendingIndex = pending?.packageId.startsWith("bank-usdc:")
+      ? Number(pending.packageId.slice("bank-usdc:".length)) : null;
+    const pkg = selected ??
       packages.find((p) => p.id === pending?.packageId) ??
+      (pendingIndex !== null
+        ? packages.find((p) => p.contractIndex === pendingIndex)
+        : undefined) ??
       packages[0];
     if (!pkg) return;
     setError(null);
     try {
       await waitForReceipt(errorHash, 30_000);
-      await verifyAndCredit(errorHash, pkg);
+      await verifyAndCredit(errorHash, pending?.packageId
+        ? { ...pkg, id: pending.packageId } : pkg);
     } catch (e) {
       fail(clearErrorText(lang, e), errorHash);
     }
@@ -9306,13 +9420,17 @@ function GoldShopSheet({
     setErrorHash(null);
     const ethAfter = balances
       ? balances.ethWei - ethAmountWei(pkg) : null;
+    const usdcAfter = balances?.usdcUnits != null && pkg.priceUsdc
+      ? balances.usdcUnits - BigInt(pkg.priceUsdc) : null;
     const ok = await onRequestTxConfirm({
       title: t(lang, "txPackageTitle", { gold: pkg.gold }),
       confirmLabel: t(lang, "buyGoldConfirm"),
       lines: [
         {
           label: t(lang, "txWhatSign"),
-          value: t(lang, "txPackageSignLine", { gold: pkg.gold }),
+          value: t(lang, payCurrency === "usdc"
+            ? "txPackageSignLineUsdc" : "txPackageSignLine",
+            { gold: pkg.gold }),
         },
         {
           label: t(lang, "txReceive"),
@@ -9321,19 +9439,35 @@ function GoldShopSheet({
         },
         {
           label: t(lang, "txCost"),
-          value: `${fmtEthAmount(pkg.eth, lang)} ETH + gas`,
+          value: payCurrency === "usdc"
+            ? `${fmtUsdcAmount(pkg.usdc ?? 0, lang)} USDC + gas`
+            : `${fmtEthAmount(pkg.eth, lang)} ETH + gas`,
           color: "#ffcd75",
         },
         {
           label: t(lang, "txBalanceAfter"),
           value: `${fmtGoldAmount(displayGold(game) + pkg.gold, lang)} ${t(lang, "txGoldUnit")}`,
         },
-        ...(ethAfter !== null && ethAfter >= 0n
-          ? [{
-              label: t(lang, "txEthAfter"),
-              value: `${fmtEthWei(ethAfter)} ETH`,
-            }]
-          : []),
+        ...(payCurrency === "usdc"
+          ? [
+              ...(usdcAfter !== null && usdcAfter >= 0n
+                ? [{
+                    label: t(lang, "txBalanceAfter"),
+                    value: `${fmtUsdcAmount(
+                      Number(usdcAfter) / 1e6, lang)} USDC`,
+                  }]
+                : []),
+              {
+                label: t(lang, "txWhatSign"),
+                value: t(lang, "buyGoldUsdcApproveLine"),
+              },
+            ]
+          : ethAfter !== null && ethAfter >= 0n
+            ? [{
+                label: t(lang, "txEthAfter"),
+                value: `${fmtEthWei(ethAfter)} ETH`,
+              }]
+            : []),
       ],
     });
     if (ok) void onConfirm(pkg);
@@ -9346,6 +9480,8 @@ function GoldShopSheet({
     const text = (pkg.eth / pkg.gold).toFixed(4).replace(/\.?0+$/, "");
     return lang === "es" ? text.replace(".", ",") : text;
   };
+  const perGoldUsdc = (pkg: GoldPackage) =>
+    fmtUsdcAmount((pkg.usdc ?? 0) / pkg.gold, lang);
 
   return (
     <section
@@ -9406,9 +9542,15 @@ function GoldShopSheet({
           {t(lang, "buyGoldWallet", { address: shortAddress(walletAddress) })}
           {" · "}
           {balances
-            ? t(lang, "buyGoldBalances", {
-                eth: fmtEthWei(balances.ethWei),
-              })
+            ? payCurrency === "usdc" && balances.usdcUnits !== null
+              ? t(lang, "buyGoldBalancesUsdc", {
+                  usdc: fmtUsdcAmount(
+                    Number(balances.usdcUnits) / 1e6, lang),
+                  eth: fmtEthWei(balances.ethWei),
+                })
+              : t(lang, "buyGoldBalances", {
+                  eth: fmtEthWei(balances.ethWei),
+                })
             : balancesError
               ? balancesError
               : t(lang, "buyGoldBalancesLoading")}
@@ -9500,18 +9642,55 @@ function GoldShopSheet({
           </button>
         </div>
       )}
+      <div className="mt-2 grid grid-cols-2 gap-2" role="group"
+        aria-label={t(lang, "bankTabDeposit")}>
+        <button type="button" aria-pressed={payCurrency === "eth"}
+          aria-label={t(lang, "payWithEth")}
+          onClick={() => setPayCurrency("eth")}
+          className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
+          style={{
+            backgroundColor: payCurrency === "eth" ? "#38b764" : "#3b2d7a",
+            color: payCurrency === "eth" ? "#100c26" : "#cdbcf5",
+          }}>
+          {pxText(t(lang, "payWithEth"))}
+        </button>
+        <button type="button" aria-pressed={payCurrency === "usdc"}
+          aria-label={bankV4Active()
+            ? t(lang, "payWithUsdc") : t(lang, "usdcSoon")}
+          disabled={!bankV4Active()}
+          onClick={() => setPayCurrency("usdc")}
+          className="px-btn font-pixel px-2 py-2.5 text-[8px] leading-4"
+          style={{
+            backgroundColor: payCurrency === "usdc" ? "#2b7fd4" : "#3b2d7a",
+            color: payCurrency === "usdc" ? "#ffffff" : "#cdbcf5",
+          }}>
+          {pxText(bankV4Active()
+            ? t(lang, "payWithUsdc") : t(lang, "usdcSoon"))}
+        </button>
+      </div>
+      {!bankV4Active() && (
+        <p className="mt-1 text-lg leading-5 text-[#a8b8e8]">
+          {t(lang, "usdcSoonLine")}
+        </p>
+      )}
       <ul className="mt-2 grid grid-cols-3 gap-2">
         {packages.map((pkg) => {
           return (
           <li key={pkg.id}>
             <button
               type="button"
-              disabled={depositPaused || !walletAddress || wrongChain || busy || packagesLoading || packagesError}
+              disabled={depositPaused || !walletAddress || wrongChain || busy || packagesLoading || packagesError ||
+                (payCurrency === "usdc" && !pkg.priceUsdc)}
               onClick={() => void onPackageClick(pkg)}
-              aria-label={t(lang, "buyGoldPackageAria", {
-                gold: pkg.gold,
-                eth: fmtEthAmount(pkg.eth, lang),
-              })}
+              aria-label={payCurrency === "usdc"
+                ? t(lang, "buyGoldPackageAriaUsdc", {
+                    gold: pkg.gold,
+                    usdc: fmtUsdcAmount(pkg.usdc ?? 0, lang),
+                  })
+                : t(lang, "buyGoldPackageAria", {
+                    gold: pkg.gold,
+                    eth: fmtEthAmount(pkg.eth, lang),
+                  })}
               aria-pressed={selected?.id === pkg.id}
               className="px-btn flex w-full flex-col items-center gap-1 bg-[#3b2d7a] px-2 py-3 text-white"
               style={{
@@ -9525,11 +9704,21 @@ function GoldShopSheet({
                   {pkg.gold}
                 </span>
               </span>
-              <span className="font-pixel text-[10px]">{fmtEthAmount(pkg.eth, lang)} ETH</span>
+              <span className="font-pixel text-[10px]">
+                {payCurrency === "usdc"
+                  ? `${fmtUsdcAmount(pkg.usdc ?? 0, lang)} USDC`
+                  : `${fmtEthAmount(pkg.eth, lang)} ETH`}
+              </span>
               <span className="text-base leading-4 text-[#cdbcf5]">
                 {`${pkg.bonusPct > 0
                   ? `${t(lang, "buyGoldBonus", { n: pkg.bonusPct })} · `
-                  : ""}${t(lang, "buyGoldPerGold", { price: perGold(pkg) })}`}
+                  : ""}${payCurrency === "usdc"
+                    ? t(lang, "buyGoldPerGoldUsdc", {
+                        price: perGoldUsdc(pkg),
+                      })
+                    : t(lang, "buyGoldPerGold", {
+                        price: perGold(pkg),
+                      })}`}
               </span>
             </button>
           </li>
@@ -10213,6 +10402,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "10:44",
+    title: { es: "v0.360 — USDC", en: "v0.360 — USDC" },
+    body: {
+      es: "El Banco aceptará USDC además de ETH.",
+      en: "The Bank will accept USDC as well as ETH.",
+    },
+  },
   {
     date: "2026-12-23", time: "10:34",
     title: { es: "v0.350 — Historial", en: "v0.350 — History" },

@@ -3837,7 +3837,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.350",
+  "version": "0.360",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 27,
   "enemy_count": 10,
@@ -4130,5 +4130,15 @@
     "neteo": "el gasto pendiente se netea contra oro ganado aun sin acreditar por allowance, contando para el tope diario de ganado (15) y topes globales, sin crear oro vendible ni derecho minteable; el cliente resta nettedPendingEarned y conserva el gasto no aplicado",
     "premium": "el servidor acepta el precio premium exacto al construir y mejorar (ceil(coste/10) en cada nivel) y las salas clanes/expedicion/mercado en descriptores y precio nv5; antes bad_burn_intent_price y el gasto no se registraba",
     "guardado": "sesion caducada en memoria se limpia y pide reconectar (antes 401 eterno en save/gold), 401 cierra la sesion local, reintentar fuerza el guardado, pendiente con puerta de carga cerrada se conserva, readGoldDoc con cache/respaldo Blob y deltas de plausibilidad generosos para no bloquear partidas legitimas"
+  },
+  "actualizacion_0_360": {
+    "version": "0.360",
+    "anuncio_24h": {
+      "titulo": "v0.360 — USDC",
+      "cuerpo": "El Banco aceptará USDC además de ETH."
+    },
+    "contrato": "GhorzunBankV4 nuevo (contracts/src/GhorzunBankV4.sol), compilado y testeado SIN desplegar ni firmar: BankV3 ya estaba desplegado/pausado y es inmutable. Compra de paquetes 20/110/240 con USDC de Base Sepolia (Circle 0x036CbD53842c5426634e7929541eC2318f3dCF7e, 6 decimales) ademas de ETH, misma curva flotante, descuento y reparto 60/30/10, referido registrado 5% desde tesoreria con topes compartidos ETH/USDC; coste USDC = coste ETH exacto convertido con feed Chainlink ETH/USD Base Sepolia 0x4aDC67696bA383F43DD60A9e78F2C97Fbbfc7cb1 fresco (max 1 h), sin precio paralelo. Venta en USDC con el mismo 30% a tesoreria y topes diarios compartidos (60 jugador, 240 global); liquidez USDC sembrable/retirada con timelock 7d, max 10%, cooldown y cobertura ETH+USDC; pull-payments USDC si un destinatario no puede recibir",
+    "cliente_servidor": "preparados pero dormidos (bankV4Active=false en gold-config.ts y api/gold.js): selector ETH/USDC en Comprar y Vender con USDC proximo y desactivado, sin precios inventados; al activar, cotizacion/saldo/allowance/approve exacto, paquete bank-usdc:<i> verificado en servidor por evento PackagePurchasedUsdc y venta USDC registrada por GoldSoldUsdc; el Banco anterior queda legacy cerrado desde el bloque de V4",
+    "activacion_pendiente": "desplegar BankV4 pausado con contracts/script/DeployBankV4.s.sol (reservas leidas en vivo por entorno, siembra ETH/USDC), registrar migracion con timelock 2d, pegar direccion/bloque y bankV4Active=true en cliente y servidor, regenerar web y verificar antes de despausar. Nada de eso se hizo en esta ronda"
   }
 }

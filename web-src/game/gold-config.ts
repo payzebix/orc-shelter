@@ -138,6 +138,14 @@ export interface GoldPackage {
   /** Descuento de paquete grande en bps leído del V5
    *  (110: 909, 240: 1667; 0 en el de 20). */
   discountBps?: number;
+  /** Cotización USDC exacta de BankV4 (6 decimales), solo
+   *  cuando BankV4 está activo; null si el feed no responde. */
+  usdc?: number;
+  priceUsdc?: string;
+  liquidityUsdc?: string;
+  treasuryUsdc?: string;
+  founderUsdc?: string;
+  ethUsdPrice?: string;
 }
 
 export const GOLD_PURCHASE_CONFIG = {
@@ -391,6 +399,22 @@ export const GOLD_PURCHASE_CONFIG = {
   /** GGOLD en wallet que se entrega y bloquea al migrar al
    *  Banco (el token de la V7 legacy). */
   bankWalletGoldTokenAddress: "0x034E33c0b7C9f453fF6ca4Bf3d0D30099b47e7dF" as string,
+  /** BankV4 ETH+USDC (v0.360): compilado y testeado, SIN
+   *  desplegar. BankV3 ya está desplegado/pausado y es
+   *  inmutable. Activar exige desplegar V4, registrar la
+   *  migración con timelock y pegar aquí dirección/bloque +
+   *  bankV4Active=true (y lo mismo en api/gold.js). Hasta
+   *  entonces la UI muestra USDC como próximo y no cobra. */
+  bankV4Deployed: false,
+  bankV4Active: false,
+  bankV4Address: "" as string,
+  bankV4DeployBlock: 0,
+  /** USDC oficial de Circle en Base Sepolia (6 decimales) y
+   *  feed Chainlink ETH/USD de Base Sepolia (8 decimales). */
+  usdcAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" as string,
+  usdcDecimals: 6,
+  ethUsdFeedAddress: "0x4aDC67696bA383F43DD60A9e78F2C97Fbbfc7cb1" as string,
+  usdcFaucetUrl: "https://faucet.circle.com",
   bankSellDailyCapGold: 240,
   bankSellDailyCapGlobalGold: 240,
   bankSmelteryClaimMinGold: 1,
@@ -440,7 +464,15 @@ export function explorerTxUrl(txHash: string): string {
 /** Contrato activo: el Banco GhorzunBank (v0.232), un solo
  *  saldo en cadena. La V7, la V6 y el V5 son legacy. */
 export function activeGoldContract(): string {
-  return GOLD_PURCHASE_CONFIG.bankAddress;
+  return GOLD_PURCHASE_CONFIG.bankV4Active &&
+      GOLD_PURCHASE_CONFIG.bankV4Address
+    ? GOLD_PURCHASE_CONFIG.bankV4Address
+    : GOLD_PURCHASE_CONFIG.bankAddress;
+}
+
+export function bankV4Active(): boolean {
+  return GOLD_PURCHASE_CONFIG.bankV4Active &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV4Address);
 }
 
 /** GGOLD en wallet (token de la V7 legacy): se entrega y
@@ -593,6 +625,15 @@ export function buyPackageCalldata(
   const ref = /^0x[0-9a-fA-F]{40}$/.test(referrer)
     ? referrer
     : "0x" + "0".repeat(40);
+  if (bankV4Active()) {
+    return (
+      BANK_V4_SELECTORS.buyPackage +
+      word256(BigInt(index)) +
+      word256(ethAmountWei(pkg)) +
+      addressWord(ref) +
+      word256(goldToWei(pkg.gold))
+    );
+  }
   return (
     V7_SELECTORS.buyPackage +
     word256(BigInt(index)) +
@@ -705,6 +746,60 @@ export const BANK_SELECTORS = {
   founderBps: "0xfc1037f1",
 } as const;
 
+/** Selectores BankV4 (v0.360, sin desplegar): compra ETH con
+ *  minGoldOut y compra/venta/cotización USDC. */
+export const BANK_V4_SELECTORS = {
+  buyPackage: "0xc9818779", // buyPackage(uint8,uint256,address,uint256)
+  buyPackageUsdc: "0x6b96b419", // buyPackageUsdc(uint8,uint256,address,uint256)
+  quotePackageUsdc: "0xac68148d", // quotePackageUsdc(uint8)
+  quoteSellDetailedUsdc: "0x2ce7365b", // quoteSellDetailedUsdc(uint256)
+  sellGoldUsdc: "0x738fcc99", // sellGoldUsdc(uint256,uint256)
+  availableLiquidityUsdc: "0x00258c56",
+  ethUsdPrice: "0x9478ab8c",
+  pendingUsdc: "0x5def5f5e", // pendingUsdc(address)
+  withdrawPendingUsdc: "0x91683343",
+} as const;
+
+export function usdcAmountUnits(pkg: GoldPackage): bigint {
+  if (!pkg.priceUsdc) throw new Error("usdc_quote_unavailable");
+  return BigInt(pkg.priceUsdc);
+}
+
+/** Calldata buyPackageUsdc(paquete, maxCostUsdc, referidor,
+ *  minGoldOut) de BankV4. */
+export function buyPackageUsdcCalldata(
+  pkg: GoldPackage,
+  referrer = "",
+): string {
+  const index = contractPackageIndex(pkg);
+  if (index < 0) throw new Error("bad_package");
+  const ref = /^0x[0-9a-fA-F]{40}$/.test(referrer)
+    ? referrer
+    : "0x" + "0".repeat(40);
+  return (
+    BANK_V4_SELECTORS.buyPackageUsdc +
+    word256(BigInt(index)) +
+    word256(usdcAmountUnits(pkg)) +
+    addressWord(ref) +
+    word256(goldToWei(pkg.gold))
+  );
+}
+
+/** Calldata sellGoldUsdc(cantidadWei, minNetOutUsdc). */
+export function sellGoldUsdcCalldata(
+  amountWei: bigint,
+  minNetOutUsdc: bigint,
+): string {
+  return BANK_V4_SELECTORS.sellGoldUsdc +
+    word256(amountWei) + word256(minNetOutUsdc);
+}
+
+/** Calldata approve(BankV4, cantidad) en USDC. */
+export function approveUsdcCalldata(amountUsdc: bigint): string {
+  return GGOLD_SELECTORS.approve +
+    addressWord(activeGoldContract()) + word256(amountUsdc);
+}
+
 /** Categorías de gasto del Banco (spendGold) y de consumo
  *  automático (debitConsumption del operator). */
 export const BANK_SPEND_CATEGORY = {
@@ -760,7 +855,7 @@ export function bankMigrateWalletGoldCalldata(amountWei: bigint): string {
 export function bankApproveWalletGoldCalldata(amountWei: bigint): string {
   return (
     GGOLD_SELECTORS.approve +
-    addressWord(GOLD_PURCHASE_CONFIG.bankAddress) +
+    addressWord(activeGoldContract()) +
     word256(amountWei)
   );
 }

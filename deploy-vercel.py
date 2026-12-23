@@ -71,7 +71,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # v0.350 (historial): diario de oro con concepto al momento,
 # neteo gasto/ganado sin acreditar, precio premium aceptado,
 # sesion caducada y guardado corregidos. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.350', f'version.json no es 0.350: {version_json}'
+# v0.360 (USDC): BankV4 compilado/testeado SIN desplegar;
+# cliente/servidor dormidos (bankV4Active=false), UI muestra
+# USDC proximo. Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.360', f'version.json no es 0.360: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

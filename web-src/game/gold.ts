@@ -103,13 +103,14 @@ import {
   legacyClaim, sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
-  BANK_SELECTORS, BANK_SPEND_CATEGORY, GGOLD_SELECTORS,
-  GOLD_PURCHASE_CONFIG,
-  activeGoldContract, bankApproveWalletGoldCalldata,
-  bankClaimMigrationCalldata, bankMigrateWalletGoldCalldata,
-  bankSpendCalldata,
-  buyPackageCalldata, ethAmountWei,
+  BANK_SELECTORS, BANK_SPEND_CATEGORY, BANK_V4_SELECTORS,
+  GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG,
+  activeGoldContract, approveUsdcCalldata,
+  bankApproveWalletGoldCalldata, bankClaimMigrationCalldata,
+  bankMigrateWalletGoldCalldata, bankSpendCalldata, bankV4Active,
+  buyPackageCalldata, buyPackageUsdcCalldata, ethAmountWei,
   explorerTxUrl, goldToWei, sellGoldCalldata,
+  sellGoldUsdcCalldata, usdcAmountUnits,
   weiToGold, type BankSpendCategory, type GoldPackage,
 } from "./gold-config";
 
@@ -421,13 +422,24 @@ async function rpcBatch(
 export interface WalletBalances {
   /** ETH de Base Sepolia (pago + gas), en wei. */
   ethWei: bigint;
+  /** USDC de Base Sepolia (6 decimales), solo BankV4 activo. */
+  usdcUnits: bigint | null;
 }
 
 export async function fetchWalletBalances(
   address: string,
 ): Promise<WalletBalances> {
   const ethHex = await rpc<string>("eth_getBalance", [address, "latest"]);
-  return { ethWei: BigInt(ethHex || "0x0") };
+  let usdcUnits: bigint | null = null;
+  if (bankV4Active()) {
+    try {
+      usdcUnits = await ethCallWord(
+        GOLD_PURCHASE_CONFIG.usdcAddress,
+        GGOLD_SELECTORS.balanceOf + addressArg(address),
+      );
+    } catch { usdcUnits = null; }
+  }
+  return { ethWei: BigInt(ethHex || "0x0"), usdcUnits };
 }
 
 /** Coste de gas estimado (wei) de la transferencia nativa,
@@ -528,7 +540,29 @@ export async function fetchContractPackages(
         "latest",
       ],
     }))) as string[];
+    // BankV4 activo: cotización USDC exacta por paquete. Si
+    // el feed falla, ETH sigue disponible y USDC queda sin
+    // precio (la UI lo muestra no disponible, sin inventar).
+    let usdcQuoteHexes: string[] = [];
+    if (bankV4Active()) {
+      try {
+        usdcQuoteHexes = await rpcBatch(active.map(({ index }) => ({
+          method: "eth_call",
+          params: [
+            {
+              to: contract,
+              data: BANK_V4_SELECTORS.quotePackageUsdc + uintArg(index),
+            },
+            "latest",
+          ],
+        }))) as string[];
+      } catch { usdcQuoteHexes = []; }
+    }
     const packages = active.map(({ index, goldWei, discountBps }, i) => {
+      const uHex = String(usdcQuoteHexes[i] || "0x").replace(/^0x/, "");
+      const uWord = (w: number) =>
+        BigInt("0x" + (uHex.slice(w * 64, w * 64 + 64) || "0"));
+      const usdcCost = uHex ? uWord(1) : 0n;
       const hex = String(quoteHexes[i] || "0x").replace(/^0x/, "");
       const word = (w: number) =>
         BigInt("0x" + (hex.slice(w * 64, w * 64 + 64) || "0"));
@@ -549,6 +583,14 @@ export async function fetchContractPackages(
         founderWei: word(4).toString(),
         spotAfterWei: word(5).toString(),
         discountBps,
+        ...(usdcCost > 0n ? {
+          usdc: Number(usdcCost) / 1e6,
+          priceUsdc: usdcCost.toString(),
+          liquidityUsdc: uWord(2).toString(),
+          treasuryUsdc: uWord(3).toString(),
+          founderUsdc: uWord(4).toString(),
+          ethUsdPrice: uWord(6).toString(),
+        } : {}),
       };
     });
     packagesCache = { at: Date.now(), packages };
@@ -623,7 +665,7 @@ export function fetchEconomyChainState(
 async function fetchEconomyChainStateInner(
   walletAddress: string,
 ): Promise<EconomyChainState> {
-  const bank = GOLD_PURCHASE_CONFIG.bankAddress;
+  const bank = activeGoldContract();
   const token = GOLD_PURCHASE_CONFIG.bankWalletGoldTokenAddress;
   // v0.312: las 22 lecturas van en UN lote JSON-RPC (antes 22
   // POST en paralelo al abrir el Banco). Sin wallet, las
@@ -641,9 +683,13 @@ async function fetchEconomyChainStateInner(
     BANK_SELECTORS.totalGoldSpent,
     BANK_SELECTORS.totalGoldSold,
     BANK_SELECTORS.coverageBps,
-    BANK_SELECTORS.liquidityBps,
-    BANK_SELECTORS.treasuryBps,
-    BANK_SELECTORS.founderBps,
+    // BankV4 internaliza los bps (EIP-170): reparto fijo
+    // 60/30/10 conocido; no leer getters que no existen.
+    ...(bankV4Active() ? [] : [
+      BANK_SELECTORS.liquidityBps,
+      BANK_SELECTORS.treasuryBps,
+      BANK_SELECTORS.founderBps,
+    ]),
   ].map((data) => ({ to: bank, data }));
   const playerReads = walletAddress
     ? [
@@ -671,14 +717,15 @@ async function fetchEconomyChainStateInner(
     const hex = String(results[i] || "0x").replace(/^0x/, "");
     return BigInt("0x" + (hex.slice(0, 64) || "0"));
   };
+  const bankWords = bankReads.map((_, i) => word(i));
   const [
-    spot, reserveEth, reserveGold, supply, liquidity,
-    packageMinted, smelteryMinted, earnedMinted, migrationMinted,
-    burned, sold, coverageBps, liqBps, treBps, fouBps,
-  ] = bankReads.map((_, i) => word(i)) as [
-    bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint,
-    bigint, bigint, bigint, bigint, bigint, bigint, bigint,
-  ];
+    spot = 0n, reserveEth = 0n, reserveGold = 0n, supply = 0n,
+    liquidity = 0n, packageMinted = 0n, smelteryMinted = 0n,
+    earnedMinted = 0n, migrationMinted = 0n, burned = 0n,
+    sold = 0n, coverageBps = 0n,
+  ] = bankWords;
+  const [liqBps = 6_000n, treBps = 3_000n, fouBps = 1_000n] =
+    bankV4Active() ? [] : bankWords.slice(12);
   const playerWord = (i: number): bigint =>
     walletAddress ? word(bankReads.length + i) : 0n;
   const playerGgold = playerWord(0);
@@ -733,7 +780,7 @@ export interface MigrationStatus {
 export async function fetchMigrationStatus(
   walletAddress: string,
 ): Promise<MigrationStatus> {
-  const bank = GOLD_PURCHASE_CONFIG.bankAddress;
+  const bank = activeGoldContract();
   const token = GOLD_PURCHASE_CONFIG.bankWalletGoldTokenAddress;
   const reads: { to: string; data: string }[] = [
     { to: bank, data: BANK_SELECTORS.migrationDeadline },
@@ -798,13 +845,13 @@ const bankBalanceInFlight = new Map<string, Promise<number | null>>();
 export function fetchBankBalance(
   walletAddress: string,
 ): Promise<number | null> {
-  if (!GOLD_PURCHASE_CONFIG.bankActive || !GOLD_PURCHASE_CONFIG.bankAddress)
+  if (!GOLD_PURCHASE_CONFIG.bankActive || !activeGoldContract())
     return Promise.resolve(null);
   const key = walletAddress.toLowerCase();
   const existing = bankBalanceInFlight.get(key);
   if (existing) return existing;
   const promise = ethCallWord(
-    GOLD_PURCHASE_CONFIG.bankAddress,
+    activeGoldContract(),
     BANK_SELECTORS.goldBalanceOf + addressArg(walletAddress),
   ).then((wei) => weiToGold(wei));
   bankBalanceInFlight.set(key, promise);
@@ -816,9 +863,9 @@ export function fetchBankBalance(
 }
 
 function requireBankActive(): string {
-  if (!GOLD_PURCHASE_CONFIG.bankActive || !GOLD_PURCHASE_CONFIG.bankAddress)
+  if (!GOLD_PURCHASE_CONFIG.bankActive || !activeGoldContract())
     throw new Error("bank_not_deployed");
-  return GOLD_PURCHASE_CONFIG.bankAddress;
+  return activeGoldContract();
 }
 
 /** Gasta oro del saldo único del Banco con una firma
@@ -883,7 +930,7 @@ export { BANK_SPEND_CATEGORY };
  *  `goldAmount`, ya cobrado el 30% a tesorería. */
 export async function quoteSellGold(goldAmount: number): Promise<number> {
   const wei = await ethCallWord(
-    GOLD_PURCHASE_CONFIG.bankAddress,
+    activeGoldContract(),
     BANK_SELECTORS.quoteSellDetailed + goldToWei(goldAmount).toString(16).padStart(64, "0"),
     2,
   );
@@ -907,7 +954,7 @@ export async function quoteSellDetailedGold(
 ): Promise<WithdrawQuoteOnChain> {
   const hex = await rpc<string>("eth_call", [
     {
-      to: GOLD_PURCHASE_CONFIG.bankAddress,
+      to: activeGoldContract(),
       data:
         BANK_SELECTORS.quoteSellDetailed +
         goldToWei(goldAmount).toString(16).padStart(64, "0"),
@@ -955,6 +1002,91 @@ export async function sellGoldOnChain(
     hash, ethOut: quote.netEth,
     grossEth: quote.grossEth, feeEth: quote.feeEth,
   };
+}
+
+export interface WithdrawQuoteUsdc {
+  grossUsdc: number;
+  feeUsdc: number;
+  netUsdc: number;
+  /** Neto exacto en unidades USDC (6 decimales). */
+  netUnits: bigint;
+}
+
+/** Desglose exacto de venta en USDC (BankV4 activo). */
+export async function quoteSellDetailedUsdcGold(
+  goldAmount: number,
+): Promise<WithdrawQuoteUsdc> {
+  if (!bankV4Active()) throw new Error("usdc_not_active");
+  const hex = await rpc<string>("eth_call", [
+    {
+      to: activeGoldContract(),
+      data: BANK_V4_SELECTORS.quoteSellDetailedUsdc +
+        goldToWei(goldAmount).toString(16).padStart(64, "0"),
+    },
+    "latest",
+  ]);
+  const words = String(hex || "0x").replace(/^0x/, "");
+  const raw = (i: number) =>
+    BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+  return {
+    grossUsdc: Number(raw(0)) / 1e6,
+    feeUsdc: Number(raw(1)) / 1e6,
+    netUsdc: Number(raw(2)) / 1e6,
+    netUnits: raw(2),
+  };
+}
+
+/** Vende oro del Banco cobrando USDC (BankV4): mismo 30% a
+ *  tesorería y topes compartidos con la venta ETH. */
+export async function sellGoldUsdcOnChain(
+  goldAmount: number,
+): Promise<{ hash: string; usdcOut: number; grossUsdc: number; feeUsdc: number }> {
+  const amountWei = goldToWei(goldAmount);
+  if (amountWei <= 0n) throw new Error("bad_sell_amount");
+  const quote = await quoteSellDetailedUsdcGold(goldAmount);
+  if (quote.netUnits <= 0n) throw new Error("bad_sell_quote");
+  const hash = await signEconomyTx(
+    requireBankActive(),
+    sellGoldUsdcCalldata(amountWei, quote.netUnits),
+  );
+  return {
+    hash, usdcOut: quote.netUsdc,
+    grossUsdc: quote.grossUsdc, feeUsdc: quote.feeUsdc,
+  };
+}
+
+/** Compra un paquete pagando USDC (BankV4): approve exacto
+ *  si falta allowance y buyPackageUsdc con maxCost/minGold
+ *  de la cotización mostrada. Puede pedir dos firmas. */
+export async function payGoldPackageUsdc(
+  pkg: GoldPackage,
+  walletAddress: string,
+  referrer = "",
+): Promise<string> {
+  if (!bankV4Active()) throw new Error("usdc_not_active");
+  const cost = usdcAmountUnits(pkg);
+  const allowance = await ethCallWord(
+    GOLD_PURCHASE_CONFIG.usdcAddress,
+    GGOLD_SELECTORS.allowance +
+      addressArg(walletAddress) + addressArg(activeGoldContract()),
+  );
+  if (allowance < cost) {
+    const approveHash = await signEconomyTx(
+      GOLD_PURCHASE_CONFIG.usdcAddress,
+      approveUsdcCalldata(cost),
+    );
+    await waitForReceipt(approveHash, 120_000, 1);
+  }
+  const hash = await signEconomyTx(
+    activeGoldContract(),
+    buyPackageUsdcCalldata(pkg, referrer),
+  );
+  savePendingGoldPurchase({
+    txHash: hash,
+    packageId: `bank-usdc:${pkg.contractIndex ?? 0}`,
+    at: Date.now(),
+  });
+  return hash;
 }
 
 /** Reclama la migración registrada en el Banco (v0.232,
@@ -1673,6 +1805,10 @@ export interface BankTransaction {
    *  V6/V7 es 30% y el evento la trae explícita. */
   grossEth?: number | null;
   feeEth?: number | null;
+  /** Compra/venta USDC de BankV4 (6 decimales ya a número). */
+  usdc?: number | null;
+  grossUsdc?: number | null;
+  feeUsdc?: number | null;
   txHash: string;
   /** Instante del bloque (ms); 0 si el RPC no lo dio. */
   at: number;
@@ -1718,6 +1854,11 @@ const BANK_TOPICS: Record<string, BankTxKind> = {
   "0xa5fadd55ede449fc4f616b91e00fecd63059a3ffc1b037c199216ea3a5318272": "ganancia",
   // WalletGoldMigrated(address,uint256,uint256)
   "0x61fc3ab6683db601a0f55ec0f2f163e546d2a22c8ba1d3bf8508c8eafc15e37b": "migracion",
+  // BankV4 (v0.360, sin desplegar): compra/venta en USDC.
+  // PackagePurchasedUsdc(address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,address,uint256,uint256)
+  "0x1927284c4f16f80428cacc663f1908f7920a37ca03a9d2a35b26163b0841d8fa": "compra",
+  // GoldSoldUsdc(address,uint256,uint256,uint256,uint256,uint256,uint256)
+  "0xefb2164090baedd49757dce22712caf557b4ac3c41c101fa0fbbd41bce343c0a": "retiro",
 };
 
 interface ChainLog {
@@ -1784,6 +1925,12 @@ export async function fetchBankTransactions(
           GOLD_PURCHASE_CONFIG.bankDeployBlock,
         ] as [string, number]]
       : []),
+    ...(bankV4Active()
+      ? [[
+          GOLD_PURCHASE_CONFIG.bankV4Address,
+          GOLD_PURCHASE_CONFIG.bankV4DeployBlock,
+        ] as [string, number]]
+      : []),
     [GOLD_PURCHASE_CONFIG.v7EconomyAddress, GOLD_PURCHASE_CONFIG.v7EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v6EconomyAddress, GOLD_PURCHASE_CONFIG.v6EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v5EconomyAddress, GOLD_PURCHASE_CONFIG.v5EconomyDeployBlock],
@@ -1832,25 +1979,39 @@ export async function fetchBankTransactions(
     const isV6Sell = // V6/V7: mismo evento con desglose 30%
       topic ===
       "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2";
-    const netEth = kind === "retiro"
-      ? Number(word(isV6Sell ? 3 : 1)) / 1e18
-      : kind === "compra"
-        ? Number(word(1)) / 1e18
-        : null;
+    const isUsdc =
+      topic ===
+        "0x1927284c4f16f80428cacc663f1908f7920a37ca03a9d2a35b26163b0841d8fa" ||
+      topic ===
+        "0xefb2164090baedd49757dce22712caf557b4ac3c41c101fa0fbbd41bce343c0a";
+    const netEth = isUsdc
+      ? null
+      : kind === "retiro"
+        ? Number(word(isV6Sell ? 3 : 1)) / 1e18
+        : kind === "compra"
+          ? Number(word(1)) / 1e18
+          : null;
     txs.push({
       kind,
       gold: weiToGold(word(0)),
       eth: netEth,
-      grossEth: kind === "retiro"
+      grossEth: !isUsdc && kind === "retiro"
         ? isV6Sell
           ? Number(word(1)) / 1e18
           : (netEth ?? 0) / 0.99
         : null,
-      feeEth: kind === "retiro"
+      feeEth: !isUsdc && kind === "retiro"
         ? isV6Sell
           ? Number(word(2)) / 1e18
           : (netEth ?? 0) / 0.99 - (netEth ?? 0)
         : null,
+      usdc: isUsdc
+        ? Number(word(kind === "retiro" ? 3 : 1)) / 1e6
+        : null,
+      grossUsdc: isUsdc && kind === "retiro"
+        ? Number(word(1)) / 1e6 : null,
+      feeUsdc: isUsdc && kind === "retiro"
+        ? Number(word(2)) / 1e6 : null,
       txHash: log.transactionHash,
       at: log.blockTimestamp
         ? Number(BigInt(log.blockTimestamp)) * 1000
