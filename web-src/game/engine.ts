@@ -15,7 +15,8 @@ export type RoomType =
   | "dormitorio" | "entrenamiento" | "biblioteca" | "enfermeria" | "radio"
   | "almacen" | "mina" | "fundicion" | "estar"
   | "torre" | "armeria" | "invernadero" | "laboratorio" | "tesoreria"
-  | "guarderia" | "templo" | "prision" | "cerveceria";
+  | "guarderia" | "templo" | "prision" | "cerveceria"
+  | "clanes" | "expedicion" | "mercado";
 
 export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE", "EFI"];
 export const STAT_NAMES: Record<Stat, string> = {
@@ -79,15 +80,21 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "No es un trabajo y no se asignan orcos: los de break vienen solos aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
-  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación." },
-  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario." },
-  invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco)." },
-  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia." },
-  tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel)." },
-  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia." },
-  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos." },
-  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel." },
-  cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua." },
+  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco) Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel) Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  cerveceria:    { name: "Cervecería",      stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  // Salas v0.349 (orden del usuario): clanes, expedición y
+  // mercado viven en salas propias; los botones CLAN y MERCADO
+  // salen de la barra (el botón queda solo para comercio).
+  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro." },
+  expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones." },
+  mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
@@ -100,6 +107,7 @@ export const BUILD_ORDER: RoomType[] = [
   "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria",
   "estar", "torre", "armeria", "invernadero", "laboratorio",
   "tesoreria", "guarderia", "templo", "prision", "cerveceria",
+  "clanes", "expedicion", "mercado",
   "almacen", "fundicion",
 ];
 
@@ -112,8 +120,12 @@ export const GRID_COLS = 7;
  *  rellenando roca debajo: ninguna sala ni orco cambia de
  *  celda. Cada piso nuevo tiene su jefe guardián, minerales
  *  mejores en la mina y enemigos más duros. */
-export const GRID_ROWS = 30;
-export const TOTAL_CELLS = GRID_COLS * GRID_ROWS;
+export const GRID_ROWS = 31;
+/** v0.349 (orden del usuario): cada 9 salas es un piso. 24
+ *  pisos x 9 = 216 celdas. Cada piso nuevo exige un nivel de
+ *  refugio y romper su losa a pico antes de excavar en él. */
+export const FLOOR_CELLS = 9;
+export const TOTAL_CELLS = 216;
 /** Tamaños de rejilla que una partida guardada puede traer:
  *  24 (8x3 antigua), 21 (7x3), 63 (7x9, v0.242) y 210
  *  (7x30, v0.255). v0.243:
@@ -121,7 +133,7 @@ export const TOTAL_CELLS = GRID_COLS * GRID_ROWS;
  *  migrada a 63 se rechazaba, nacía una nueva y el
  *  autoguardado pisaba la buena. Toda validación de partida
  *  usa esta lista, nunca tamaños sueltos. */
-export const VALID_CELL_COUNTS = [21, 24, 63, TOTAL_CELLS] as const;
+export const VALID_CELL_COUNTS = [21, 24, 63, 210, TOTAL_CELLS] as const;
 export function isValidCellCount(n: unknown): boolean {
   return typeof n === "number" &&
     (VALID_CELL_COUNTS as readonly number[]).includes(n);
@@ -197,16 +209,28 @@ export function wouldOverwriteProgress(
   // solo puede ser una partida vieja/borrada tapando la buena.
   return prev.score > next.score + 50_000;
 }
-export const FLOOR_ROWS = 3;
-export const FLOOR_COUNT = GRID_ROWS / FLOOR_ROWS;
-/** Piso de una celda: 0 = el de siempre, 1..9 = profundos. */
+export const FLOOR_COUNT = TOTAL_CELLS / FLOOR_CELLS;
+/** Piso de una celda: cada 9 salas es un piso (0 = el primero). */
 export function floorOfCell(cell: number): number {
-  return Math.floor(Math.floor(cell / GRID_COLS) / FLOOR_ROWS);
+  return Math.floor(cell / FLOOR_CELLS);
+}
+/** Nivel de refugio requerido para ROMPER el piso (v0.349):
+ *  piso 2 = nivel 3, piso 3 = 5, piso 4 = 7… (+2 por piso). */
+export function floorRequiredLevel(floor: number): number {
+  return floor <= 0 ? 1 : 1 + floor * 2;
+}
+/** ¿Está roto el piso? El primero siempre; los demás, cuando
+ *  los orcos rompieron su losa a pico. Una sala ya construida
+ *  en el piso (partidas anteriores a v0.349) también lo abre. */
+export function isFloorBroken(s: GameState, floor: number): boolean {
+  if (floor <= 0) return true;
+  if ((s.brokenFloors ?? []).includes(floor)) return true;
+  return s.cells.some((r, i) => r && floorOfCell(i) === floor);
 }
 /** Minerales mejores en profundidad (v0.288, auditoría run-3):
  *  +25% por piso bajo el primero (piso 10: x3,25). El x7,75
  *  anterior no tenía contrapeso y rompía la economía profunda. */
-export const DEPTH_MINERAL_PER_FLOOR = 0.25;
+export const DEPTH_MINERAL_PER_FLOOR = 0.1;
 export function depthMineralMult(cell: number): number {
   return 1 + DEPTH_MINERAL_PER_FLOOR * floorOfCell(cell);
 }
@@ -586,9 +610,26 @@ export function fundicionDailyCap(level: number): number {
 export function fundicionGoldUpgradeCost(level: number): number {
   return FUNDICION_GOLD_UPGRADE_COST[level] ?? 0;
 }
-/** Oro que cuesta construir esta sala (solo la Fundición). */
+/** Salas premium (v0.349, orden del usuario): estación de
+ *  vigilancia, armería, invernadero, laboratorio, tesorería,
+ *  guardería, templo, prisión y cervecería. Construirlas y
+ *  mejorarlas cuesta hierro Y oro (coste base / 10 de oro,
+ *  quemado al instante como el resto de gastos en oro). */
+export const PREMIUM_ROOMS: RoomType[] = [
+  "torre", "armeria", "invernadero", "laboratorio", "tesoreria",
+  "guarderia", "templo", "prision", "cerveceria",
+];
+export function isPremiumRoom(type: RoomType): boolean {
+  return PREMIUM_ROOMS.includes(type);
+}
+export function premiumGoldCost(type: RoomType): number {
+  return Math.ceil(ROOMS[type].cost / 10);
+}
+/** Oro que cuesta construir esta sala: la Fundición (tabla
+ *  fija) y las salas premium (v0.349). */
 export function buildGoldCost(type: RoomType): number {
-  return type === "fundicion" ? FUNDICION_GOLD_BUILD_COST : 0;
+  if (type === "fundicion") return FUNDICION_GOLD_BUILD_COST;
+  return isPremiumRoom(type) ? premiumGoldCost(type) : 0;
 }
 /** Mínimo para reclamar el oro de la Fundición (v0.209, orden
  *  del usuario): por debajo de 1 oro no se puede reclamar, se
@@ -618,6 +659,8 @@ export function level5GoldCost(type: RoomType): number {
  *  hierro. */
 export function upgradeGoldCost(room: Room): number {
   if (room.type === "fundicion") return fundicionGoldUpgradeCost(room.level);
+  // Premium (v0.349): cada mejora cuesta oro, también la de nv5.
+  if (isPremiumRoom(room.type)) return premiumGoldCost(room.type);
   return room.level === ROOM_MAX_LEVEL - 1 ? level5GoldCost(room.type) : 0;
 }
 export interface FundicionOrcCheck {
@@ -888,6 +931,12 @@ export interface Orc {
   /** Corriendo a defender una sala atacada sin defensores
    *  (v0.268): returnRoom guarda la estación de vigilancia. */
   defending?: boolean;
+  /** Puesto de vigilancia (v0.349): la estación de la que salió
+   *  a defender. Al terminar el ataque vuelve a su puesto,
+   *  también si cayó o huyó a la enfermería (al recuperarse). */
+  guardPost?: number | null;
+  /** Rompiendo la losa de este piso a pico (v0.349). */
+  floorBreakFloor?: number | null;
   /** De visita en el templo (v0.268): confesarse, pedir o misa
    *  hasta templeVisitUntil; returnRoom guarda su puesto. */
   templeVisitUntil?: number | null;
@@ -1041,6 +1090,10 @@ export interface Incident {
    *  aparece en la primera celda excavada; hasta derrotarlo no
    *  se construye en ese piso y la sala queda pendiente. */
   floorBoss?: number;
+  /** v0.349: algún defensor cayó en este ataque. Si ya no
+   *  queda quien defienda, el enemigo destruye la sala sin
+   *  tope y, si le queda tiempo de ataque, busca otra sala. */
+  orcsFell?: boolean;
 }
 export interface EnemyDef {
   name: string;
@@ -1575,8 +1628,16 @@ export interface GameState {
   digs?: DigJob[];
   /** Expediciones fuera del refugio (v0.242). */
   expeditions?: Expedition[];
-  /** Pisos profundos ya liberados de su jefe (1..9). */
+  /** Pisos profundos ya liberados de su jefe. */
   floorsCleared?: number[];
+  /** Pisos con la losa rota a pico (v0.349): sin romper el
+   *  piso no se excava ninguna sala en él. */
+  brokenFloors?: number[];
+  /** Orcos rompiendo la losa de un piso (v0.349). */
+  floorBreak?: {
+    floor: number; progress: number; total: number;
+    orcIds: number[]; startedAt: number;
+  } | null;
   /** Sala esperando a que caiga el jefe de su piso. */
   pendingFloorRoom?: { cell: number; type: RoomType; ironCost: number; goldCost: number } | null;
   /** Cola de salas pagadas esperando jefe de piso (v0.288): ninguna se pierde. */
@@ -1857,7 +1918,7 @@ export function randomOrc(id: number, usedNames: Set<string>): Orc {
 
 export function newGame(now: number): GameState {
   const cells: (Room | null)[] = Array.from(
-    { length: GRID_COLS * GRID_ROWS },
+    { length: TOTAL_CELLS },
     () => null,
   );
   const startRoom = (type: RoomType): Room => ({
@@ -1901,6 +1962,8 @@ export function newGame(now: number): GameState {
     digs: [],
     expeditions: [],
     floorsCleared: [],
+    brokenFloors: [0],
+    floorBreak: null,
     pendingFloorRoom: null,
     nextOrcId: 7,
     lastSeen: now,
@@ -2120,6 +2183,38 @@ export function ensureState(s: GameState): GameState {
     s.digs = s.digs.filter((d) => d && !s.cells[d.cell]);
   s.expeditions = Array.isArray(s.expeditions) ? s.expeditions : [];
   s.floorsCleared = Array.isArray(s.floorsCleared) ? s.floorsCleared : [];
+  // v0.349: pisos de 9 salas. Partidas anteriores: todo piso
+  // con una sala ya construida (o excavación/pendiente) cuenta
+  // como roto; nadie pierde salas ni queda bloqueado dentro.
+  if (!Array.isArray(s.brokenFloors)) {
+    const open = new Set<number>([0]);
+    s.cells.forEach((r, i) => { if (r) open.add(floorOfCell(i)); });
+    for (const d of s.digs ?? []) if (d) open.add(floorOfCell(d.cell));
+    for (const q of s.pendingFloorRooms ?? []) if (q) open.add(floorOfCell(q.cell));
+    if (s.pendingFloorRoom) open.add(floorOfCell(s.pendingFloorRoom.cell));
+    s.brokenFloors = [...open].sort((a, b) => a - b);
+  }
+  if (s.floorBreak && (isFloorBroken(s, s.floorBreak.floor) ||
+      !Array.isArray(s.floorBreak.orcIds) || s.floorBreak.orcIds.length === 0)) {
+    for (const orc of s.orcs) {
+      if (orc.floorBreakFloor === s.floorBreak.floor) {
+        orc.floorBreakFloor = null;
+        if (orc.room !== null && !s.cells[orc.room]) orc.room = null;
+      }
+    }
+    s.floorBreak = null;
+  }
+  for (const orc of s.orcs) {
+    if (orc.floorBreakFloor != null &&
+        (!s.floorBreak || s.floorBreak.floor !== orc.floorBreakFloor ||
+         !s.floorBreak.orcIds.includes(orc.id))) {
+      orc.floorBreakFloor = null;
+      if (orc.room !== null && !s.cells[orc.room] && orc.digCell == null) {
+        orc.room = null;
+        orc.arrivesAt = null;
+      }
+    }
+  }
   s.pendingFloorRoom ??= null;
   s.counters.digsDone ??= 0;
   s.counters.expeditionsDone ??= 0;
@@ -2386,7 +2481,23 @@ export function ensureState(s: GameState): GameState {
           (orc.room === null || s.cells[orc.room]?.type !== "templo")) {
         orc.templeVisitUntil = null; orc.templeVisitKind = null;
       }
-      if (orc.defending && !s.incident) orc.defending = false;
+      if (orc.defending && !s.incident && !orc.down && !orc.medical) {
+        // v0.349: sin incidente, el vigía vuelve a su puesto
+        // (antes solo se apagaba la marca y se quedaba asignado
+        // a la sala defendida).
+        const post = orc.guardPost ?? orc.returnRoom;
+        orc.defending = false;
+        orc.guardPost = null;
+        if (post !== null && post !== undefined && orc.returnRoom === post) {
+          orc.returnRoom = null;
+        }
+        const postRoom = post !== null && post !== undefined ? s.cells[post] : null;
+        if (post !== null && post !== undefined && postRoom &&
+            !postRoom.ruined && postRoom.type === "torre" && orc.room !== post) {
+          orc.room = post;
+          orc.arrivesAt = null;
+        }
+      }
       if (orc.caringUntil != null && orc.caringUntil <= nowMs && !s.nurseryBaby) {
         orc.caringUntil = null;
       }
@@ -2740,7 +2851,7 @@ export const WORK_CYCLE_SEC: Record<RoomType, number> = {
   biblioteca: 60, almacen: 60, fundicion: 120, estar: 90,
   torre: 120, armeria: 110, invernadero: 100, laboratorio: 130,
   tesoreria: 140, guarderia: 120, templo: 130, prision: 110,
-  cerveceria: 100,
+  cerveceria: 100, clanes: 120, expedicion: 110, mercado: 100,
 };
 
 /** Segundos que tarda este orco en completar un ciclo en esta
@@ -3096,7 +3207,7 @@ const ENERGY_PRIORITY: Record<RoomType, number> = {
   taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
   fundicion: 3, estar: 3, torre: 2, armeria: 3, invernadero: 2,
   laboratorio: 3, tesoreria: 3, guarderia: 3, templo: 3, prision: 2,
-  cerveceria: 3,
+  cerveceria: 3, clanes: 3, expedicion: 3, mercado: 2,
 };
 
 export function derived(s: GameState, now: number = Date.now()): Derived {
@@ -4086,6 +4197,7 @@ function gainXp(s: GameState, orc: Orc, amount: number) {
 export function tick(s: GameState, dt: number, now: number) {
   ensureMissions(s, now);
   advanceDigs(s, dt / 60, now);
+  advanceFloorBreak(s, dt / 60, now);
   resolveExpeditions(s, now);
   // Salas con reloj propio (v0.268): armería, laboratorio y bebé.
   resolveArmoryCraft(s, now);
@@ -4289,7 +4401,10 @@ export function tick(s: GameState, dt: number, now: number) {
           healOrc(s, orc, min * infirmaryHealPerMin(s, orc.room, now));
         }
         if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
-          const back = orc.returnRoom;
+          // v0.349: el vigía herido vuelve a su puesto.
+          const back = orc.guardPost ?? orc.returnRoom;
+          orc.guardPost = null;
+          orc.defending = false;
           const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
           orc.medical = null;
           orc.returnRoom = null;
@@ -4575,7 +4690,7 @@ export function tick(s: GameState, dt: number, now: number) {
       const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
       // Pisos profundos (v0.242): excavar hondo atrae enemigos
       // más fuertes (+45% de escala por piso abierto, v0.255).
-      const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + deepestFloor(s) * 0.45;
+      const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + deepestFloor(s) * 0.18;
       // Nivel de dificultad según el avance (1/2/3 JEFE): multiplica
       // vida, ataque, botín y plazo sobre la escala de progreso.
       const level = rollEnemyLevel(roomsBuilt, s.orcs.length, playerLevel(s));
@@ -4670,7 +4785,7 @@ export function tick(s: GameState, dt: number, now: number) {
       for (const o of roomWorkers(s, cell)) {
         if ((o.dotUntil ?? 0) > now && (o.dotDps ?? 0) > 0) {
           o.health -= (o.dotDps ?? 0) * dt;
-          afterEnemyDamage(s, o, cell, now);
+          if (afterEnemyDamage(s, o, cell, now) === "down") inc.orcsFell = true;
         }
       }
     }
@@ -4734,6 +4849,7 @@ export function tick(s: GameState, dt: number, now: number) {
         },
       ].slice(-24);
       const result = afterEnemyDamage(s, target, cell, now);
+      if (result === "down") inc.orcsFell = true;
       if (
         result === "stays" &&
         before > target.maxHealth * LOW_HEALTH_FRAC &&
@@ -4980,9 +5096,40 @@ export function tick(s: GameState, dt: number, now: number) {
             damageRoom(inc.cell, baseDmg * lvl.areaFrac * areaMult, lvl.roomCapFrac);
           }
         } else if (room && !room.ruined) {
-          if (damageRoom(inc.cell, baseDmg, lvl.roomCapFrac)) {
-            s.incident = null;
-            s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+          // v0.349 (orden del usuario): si los orcos cayeron, el
+          // enemigo destruye la sala sin tope de daño; si aún le
+          // queda tiempo de ataque, busca otra sala y continúa.
+          const fell = inc.orcsFell === true && inc.floorBoss == null;
+          if (damageRoom(inc.cell, fell ? baseDmg * 3 : baseDmg,
+              fell ? 1 : lvl.roomCapFrac)) {
+            const leftMs = inc.deadline - now;
+            const nextCell = fell && leftMs > 3000
+              ? s.cells
+                  .map((r, i) => (r && !r.ruined && i !== inc.cell &&
+                    r.type !== "almacen" ? i : -1))
+                  .filter((i) => i >= 0)
+                  .sort((a, b) =>
+                    Math.abs(a - inc.cell) - Math.abs(b - inc.cell))[0]
+              : undefined;
+            if (nextCell !== undefined) {
+              const nextRoom = s.cells[nextCell]!;
+              logEvent(s, `¡${ROOMS[room.type].name} destruida! Al enemigo le queda tiempo de ataque y va a por ${ROOMS[nextRoom.type].name}. ¡Defiéndela!`);
+              inc.cell = nextCell;
+              inc.phase = "arriving";
+              inc.arriveStart = now;
+              inc.arriveEnd = now + Math.max(900,
+                travelMs(null, nextCell) * 0.6);
+              inc.roomDamage = 0;
+              inc.roomDamageWarned = false;
+              inc.orcsFell = false;
+              // Los vigías vuelven a su puesto; si la nueva sala
+              // no tiene defensores saldrán corriendo otra vez.
+              returnGuardsToPost(s, now);
+            } else {
+              s.incident = null;
+              s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+              returnGuardsToPost(s, now);
+            }
             break;
           }
         }
@@ -5080,6 +5227,7 @@ export function tick(s: GameState, dt: number, now: number) {
       );
       s.incident = null;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+      returnGuardsToPost(s, now);
     } else if (s.incident && now >= inc.deadline) {
       // El jefe de piso no se va: si vence el plazo sigue ahí
       // con plazo nuevo hasta que lo derrotes (v0.242).
@@ -5088,6 +5236,7 @@ export function tick(s: GameState, dt: number, now: number) {
         // sala pagada queda en cola y el jefe vuelve tras el respiro.
         logEvent(s, `El jefe del piso ${inc.floorBoss + 1} se retira por ahora. La sala sigue pendiente: reagrupa a tus orcos y vuelve a por él.`);
         s.incident = null;
+        returnGuardsToPost(s, now);
         s.floorBossCooldownUntil = now + 10 * 60_000;
         s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       } else {
@@ -5099,6 +5248,7 @@ export function tick(s: GameState, dt: number, now: number) {
       logEvent(s, `El incidente causó daños: -${stolenFood} comida, -${stolenGold} hierro.`);
       s.incident = null;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+      returnGuardsToPost(s, now);
       }
     }
   }
@@ -5243,7 +5393,7 @@ function rollOfflineAttack(
   const def = ENEMIES[type];
   const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
   const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 +
-    maxLevel * 0.05 + deepestFloor(s) * 0.45;
+    maxLevel * 0.05 + deepestFloor(s) * 0.18;
   const level = rollEnemyLevel(roomsBuilt, s.orcs.length, playerLevel(s), rand);
   const lvl = ENEMY_LEVELS[level];
   return {
@@ -5785,6 +5935,7 @@ export function applyOffline(
   // Excavación offline (v0.242): avanza con el mismo tope de
   // 3 h que la producción; las expediciones vencidas vuelven.
   advanceDigs(s, minutes * OFFLINE_RATE, now);
+  advanceFloorBreak(s, minutes * OFFLINE_RATE, now);
   resolveExpeditions(s, now, OFFLINE_RATE);
   // Armería y bebé siguen su reloj offline (v0.268); el
   // laboratorio produce como mucho una poción al volver.
@@ -5928,10 +6079,23 @@ export function applyOffline(
 
 export type ActionResult = { ok: boolean; msg: string };
 
+/** Puerta de piso (v0.349): sin romper la losa del piso no se
+ *  excava ninguna sala en él. Null si se puede excavar. */
+export function floorGateMsg(s: GameState, cell: number): string | null {
+  const floor = floorOfCell(cell);
+  if (isFloorBroken(s, floor)) return null;
+  const req = floorRequiredLevel(floor);
+  return playerLevel(s) < req
+    ? `El piso ${floor + 1} aún no está roto: romperlo requiere refugio nivel ${req} (vas por el ${playerLevel(s)}) y orcos con picos. Toca una celda del piso para romperlo.`
+    : `El piso ${floor + 1} aún no está roto: manda orcos con picos a romper su losa antes de excavar salas en él.`;
+}
+
 export function buildRoom(
   s: GameState, cell: number, type: RoomType, paidOnChain = 0,
 ): ActionResult {
   if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
+  const gate = floorGateMsg(s, cell);
+  if (gate) return { ok: false, msg: gate };
   if (type === "fundicion") {
     if (playerLevel(s) < FUNDICION_PLAYER_LEVEL) {
       return {
@@ -5954,7 +6118,7 @@ export function buildRoom(
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = buildGoldCost(type);
   if (displayGold(s) < goldCost) {
-    return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
+    return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para ${ROOMS[type].name} (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain); // construir la Fundición quema oro de una vez (v0.186)
@@ -5988,7 +6152,7 @@ export function digPowerPerMin(orc: Orc): number {
 /** Trabajo total para excavar una celda: más hondo, más duro. */
 export function digTotalWork(s: GameState, cell: number, type: RoomType): number {
   const floor = floorOfCell(cell);
-  return Math.round((120 + buildCost(s, type) * 0.25) * (1 + floor * 0.6));
+  return Math.round((120 + buildCost(s, type) * 0.25) * (1 + floor * 0.25));
 }
 export function digJobAt(s: GameState, cell: number): DigJob | null {
   return (s.digs ?? []).find((d) => d.cell === cell) ?? null;
@@ -6024,6 +6188,8 @@ export function startDig(
   now: number, paidOnChain = 0,
 ): ActionResult {
   if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
+  const gate = floorGateMsg(s, cell);
+  if (gate) return { ok: false, msg: gate };
   if (digJobAt(s, cell)) return { ok: false, msg: "Ya se está excavando esa celda." };
   if ((s.pendingFloorRooms ?? []).some((q) => q.cell === cell) || s.pendingFloorRoom?.cell === cell) {
     return { ok: false, msg: "El jefe de este piso guarda esa celda: derróbalo primero." };
@@ -6070,7 +6236,7 @@ export function startDig(
   if (s.resources.hierro < cost) return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro.` };
   const goldCost = buildGoldCost(type);
   if (displayGold(s) < goldCost) {
-    return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para la Fundición (cuesta ${cost} de hierro y ${goldCost} de oro).` };
+    return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para ${ROOMS[type].name} (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
   s.resources.hierro -= cost;
   if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain);
@@ -6139,7 +6305,7 @@ export function spawnFloorBoss(s: GameState, now: number): boolean {
   if ((s.floorsCleared ?? []).includes(floor)) return false;
   const roomsBuilt = s.cells.filter(Boolean).length;
   const maxLevel = Math.max(1, ...s.orcs.map((o) => o.level));
-  const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + floor * 0.65;
+  const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 + maxLevel * 0.05 + floor * 0.28;
   const def = ENEMIES.troll;
   const lvl = ENEMY_LEVELS[3];
   const hp = Math.round(def.hp * scale * lvl.hpMult);
@@ -6149,7 +6315,7 @@ export function spawnFloorBoss(s: GameState, now: number): boolean {
     // v0.290: la cuenta arranca con su primer ataque.
     combatMs: 5 * 60_000,
     deadline: now + 5 * 60_000,
-    reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult) + floor * 150,
+    reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult) + floor * 70,
     attack: def.attack * (1.0 + scale * 0.3) * lvl.attackMult,
     hitAcc: 0, enemyHitAcc: 0, enemyTargetIdx: 0, areaDamage: {},
   };
@@ -6198,6 +6364,124 @@ export function cancelDig(s: GameState, cell: number): ActionResult {
     ? `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro y +${Math.floor(job.goldCost / 2)} de oro (mitad de lo pagado).`
     : `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro (mitad de lo pagado).`);
   return { ok: true, msg: `Excavación cancelada: +${refund} de hierro.` };
+}
+
+// -------------------------------------------------------------
+// Romper el piso a pico (v0.349, orden del usuario): cada 9
+// salas es un piso; cada piso requiere un nivel de refugio
+// para poder romperlo; los orcos usan picos para ir rompiendo
+// la losa y, una vez roto el piso, se puede excavar la sala.
+// -------------------------------------------------------------
+
+/** Trabajo total (puntos de pico) para romper la losa. */
+export function floorBreakTotalWork(floor: number): number {
+  return Math.round(300 * (1 + floor * 0.5));
+}
+export function floorBreakEtaMin(s: GameState): number {
+  const job = s.floorBreak;
+  if (!job) return Infinity;
+  const power = job.orcIds.reduce((acc, id) => {
+    const orc = s.orcs.find((o) => o.id === id);
+    return acc + (orc && !orc.down ? digPowerPerMin(orc) : 0);
+  }, 0);
+  return power > 0 ? Math.max(0, job.total - job.progress) / power : Infinity;
+}
+
+export function startFloorBreak(
+  s: GameState, floor: number, orcIds: number[], now: number,
+): ActionResult {
+  if (floor <= 0 || floor >= FLOOR_COUNT) {
+    return { ok: false, msg: "Ese piso no se puede romper." };
+  }
+  if (isFloorBroken(s, floor)) {
+    return { ok: false, msg: `El piso ${floor + 1} ya está roto: excava salas en él.` };
+  }
+  if (s.floorBreak) {
+    return { ok: false, msg: `Ya se está rompiendo el piso ${s.floorBreak.floor + 1}: termina ese primero.` };
+  }
+  if (!isFloorBroken(s, floor - 1)) {
+    return { ok: false, msg: `Primero rompe el piso ${floor}: no se llega al ${floor + 1} sin abrir el anterior.` };
+  }
+  const req = floorRequiredLevel(floor);
+  if (playerLevel(s) < req) {
+    return { ok: false, msg: `Romper el piso ${floor + 1} requiere refugio nivel ${req} (vas por el ${playerLevel(s)}).` };
+  }
+  const diggers = [...new Set(orcIds)]
+    .map((id) => s.orcs.find((o) => o.id === id))
+    .filter((o): o is Orc => !!o);
+  if (diggers.length === 0) {
+    return { ok: false, msg: "Asigna al menos un orco con pico a romper el piso." };
+  }
+  if (diggers.length > MAX_WORKERS) {
+    return { ok: false, msg: `Máximo ${MAX_WORKERS} orcos rompiendo el piso.` };
+  }
+  for (const orc of diggers) {
+    const busy = orcBusyReason(s, orc, now, { requireUnassigned: true });
+    if (busy) return { ok: false, msg: `${orc.name} no puede picar ahora: ${busy}.` };
+  }
+  const cell = floor * FLOOR_CELLS;
+  s.floorBreak = {
+    floor, progress: 0, total: floorBreakTotalWork(floor),
+    orcIds: diggers.map((o) => o.id), startedAt: now,
+  };
+  for (const orc of diggers) {
+    orc.arrivesAt = now + travelMs(orc.room, cell);
+    orc.room = cell;
+    orc.floorBreakFloor = floor;
+    orc.returnRoom = null;
+  }
+  const eta = Math.ceil(floorBreakEtaMin(s));
+  logEvent(s, `Rompiendo el piso ${floor + 1} a pico con ${diggers.length} orco${diggers.length > 1 ? "s" : ""} (~${eta} min). Al romperlo se podrán excavar sus 9 salas.`);
+  return { ok: true, msg: `Rompiendo el piso ${floor + 1}: ~${eta} min con ${diggers.length} orco${diggers.length > 1 ? "s" : ""}.` };
+}
+
+function freeFloorBreakers(s: GameState) {
+  const job = s.floorBreak;
+  if (!job) return;
+  for (const id of job.orcIds) {
+    const orc = s.orcs.find((o) => o.id === id);
+    if (orc && orc.floorBreakFloor === job.floor) {
+      orc.floorBreakFloor = null;
+      if (orc.room !== null && !s.cells[orc.room]) {
+        orc.room = null;
+        orc.arrivesAt = null;
+      }
+    }
+  }
+}
+
+/** Avanza la rotura del piso `minutes` (tick y offline). */
+export function advanceFloorBreak(s: GameState, minutes: number, now: number) {
+  const job = s.floorBreak;
+  if (!job || !(minutes > 0)) return;
+  const power = job.orcIds.reduce((acc, id) => {
+    const orc = s.orcs.find((o) => o.id === id);
+    return acc + (orc && !orc.down && orcArrived(orc, now) ? digPowerPerMin(orc) : 0);
+  }, 0);
+  job.progress += power * minutes;
+  for (const id of job.orcIds) {
+    const orc = s.orcs.find((o) => o.id === id);
+    if (orc && !orc.down) {
+      orc.fatigue = clamp((orc.fatigue ?? 0) + FATIGUE_GAIN_PER_MIN * minutes, 0, 100);
+      gainXp(s, orc, ORC_XP_PER_MIN * minutes);
+    }
+  }
+  if (job.progress >= job.total) {
+    const floor = job.floor;
+    freeFloorBreakers(s);
+    s.floorBreak = null;
+    s.brokenFloors = [...new Set([...(s.brokenFloors ?? []), floor])].sort((a, b) => a - b);
+    logEvent(s, `¡Piso ${floor + 1} roto! Ya se pueden excavar sus 9 salas.`);
+  }
+}
+
+export function cancelFloorBreak(s: GameState): ActionResult {
+  if (!s.floorBreak) return { ok: false, msg: "No se está rompiendo ningún piso." };
+  const floor = s.floorBreak.floor;
+  freeFloorBreakers(s);
+  s.floorBreak = null;
+  logEvent(s, `Rotura del piso ${floor + 1} cancelada: los orcos dejan los picos.`);
+  return { ok: true, msg: `Rotura del piso ${floor + 1} cancelada.` };
 }
 
 /** Acelerar con oro: termina ya y el oro se quema en el Banco
@@ -6280,6 +6564,10 @@ export function startExpedition(
 ): ActionResult {
   const def = EXPEDITION_TIERS.find((t) => t.tier === tier);
   if (!def) return { ok: false, msg: "Expedición no válida." };
+  // v0.349: las expediciones salen de su sala.
+  if (!roomLevelOf(s, "expedicion")) {
+    return { ok: false, msg: "Necesitas una Sala de expedición construida para mandar expediciones." };
+  }
   const party = [...new Set(orcIds)]
     .map((id) => s.orcs.find((o) => o.id === id))
     .filter((o): o is Orc => !!o);
@@ -6576,6 +6864,9 @@ export function assignOrc(
   if (orc.digCell != null) {
     return { ok: false, msg: `${orc.name} está excavando: termina o cancela la excavación primero.` };
   }
+  if (orc.floorBreakFloor != null) {
+    return { ok: false, msg: `${orc.name} está rompiendo el piso a pico: termina o cancela la rotura primero.` };
+  }
   if (orc.expeditionId != null) {
     return { ok: false, msg: `${orc.name} está de expedición y volverá cuando termine.` };
   }
@@ -6690,6 +6981,7 @@ export function orcBusyReason(
   if (orcMothering(orc)) return orcPregnant(orc) ? "está embarazada" : "está cuidando a su bebé";
   if (orcLocked(orc, now)) return "está bloqueado entrenando";
   if (orc.digCell != null) return "está excavando";
+  if (orc.floorBreakFloor != null) return "está rompiendo el piso a pico";
   if (orc.expeditionId != null) return "está de expedición";
   if (orcSleeping(orc)) return "está durmiendo";
   if (orcOnBreak(orc)) return "está de break";
@@ -6844,6 +7136,9 @@ export function startBreak(
   }
   if (orc.digCell != null) {
     return { ok: false, msg: `${orc.name} está excavando: termina o cancela la excavación primero.` };
+  }
+  if (orc.floorBreakFloor != null) {
+    return { ok: false, msg: `${orc.name} está rompiendo el piso a pico: termina o cancela la rotura primero.` };
   }
   if (orc.expeditionId != null) {
     return { ok: false, msg: `${orc.name} está de expedición.` };
@@ -7290,6 +7585,10 @@ export function sellResource(
   qty: number,
   now: number,
 ): ActionResult {
+  // v0.349: los recursos se comercializan en la sala de mercado.
+  if (!roomLevelOf(s, "mercado")) {
+    return { ok: false, msg: "Necesitas un Mercado construido para vender recursos." };
+  }
   const available = Math.floor(s.resources[resource]);
   const sell = Math.min(qty, available);
   if (sell <= 0) return { ok: false, msg: `No tienes ${RESOURCE_NAMES[resource].toLowerCase()} para vender.` };
@@ -9034,29 +9333,44 @@ export function updatePatrols(s: GameState, now: number) {
   }
 }
 
+/** Vuelta al puesto (v0.349, orden del usuario): al terminar
+ *  el ataque los vigilantes vuelven a su estación. También si
+ *  cayeron o huyeron a la enfermería: guardPost recuerda su
+ *  puesto y al recuperarse/revivir vuelven allí, no a la sala
+ *  que defendían. */
+export function returnGuardsToPost(s: GameState, now: number) {
+  for (const orc of s.orcs) {
+    const post = orc.guardPost ??
+      (orc.defending ? orc.returnRoom : null);
+    if (post === null || post === undefined) continue;
+    if (orc.down || orc.medical) continue; // al recuperarse
+    orc.defending = false;
+    orc.guardPost = null;
+    if (orc.returnRoom === post) orc.returnRoom = null;
+    const postRoom = s.cells[post];
+    if (postRoom && !postRoom.ruined && postRoom.type === "torre" &&
+        orc.room !== post &&
+        roomOrcs(s, post).filter((o) => o.id !== orc.id).length < MAX_WORKERS) {
+      orc.arrivesAt = now + travelMs(orc.room, post);
+      orc.room = post;
+      orc.patrolNextAt = now + 8000;
+      logEvent(s, `${orc.name} vuelve a su puesto en la Estación de vigilancia.`);
+    } else if (orc.room === post) {
+      orc.patrolNextAt = now + 8000;
+    }
+  }
+}
+
 /** Defensa corrida (v0.268): si atacan una sala sin defensores,
  *  los vigías salen corriendo con sus armas a defenderla. Al
  *  terminar el incidente vuelven a la estación. */
 export function updateGuardDefense(s: GameState, now: number) {
   const inc = s.incident;
-  if (!inc || inc.phase === "arriving") {
-    if (!inc) {
-      for (const orc of s.orcs) {
-        if (!orc.defending) continue;
-        orc.defending = false;
-        const back = orc.returnRoom;
-        const backRoom = back !== null && back !== undefined ? s.cells[back] : null;
-        orc.returnRoom = null;
-        if (back !== null && back !== undefined && backRoom && !backRoom.ruined &&
-            backRoom.type === "torre") {
-          orc.arrivesAt = now + travelMs(orc.room, back);
-          orc.room = back;
-          orc.patrolNextAt = now + 8000;
-        }
-      }
-    }
+  if (!inc) {
+    returnGuardsToPost(s, now);
     return;
   }
+  if (inc.phase === "arriving") return;
   const defenders = roomWorkers(s, inc.cell).filter(
     (o) => o.health > 0 && orcArrived(o, now),
   );
@@ -9072,6 +9386,7 @@ export function updateGuardDefense(s: GameState, now: number) {
   for (const { guard, torreCell } of guards) {
     clearPatrol(guard);
     guard.defending = true;
+    guard.guardPost = torreCell;
     guard.returnRoom = torreCell;
     guard.onBreak = false;
     guard.breakUntil = null;

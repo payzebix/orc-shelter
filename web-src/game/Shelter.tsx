@@ -11,7 +11,7 @@
 
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-MAX_WORKERS, ROOMS, TOTAL_CELLS, enemyLevelOf, enemyOf, floorOfCell, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, weaponKind,
+MAX_WORKERS, ROOMS, TOTAL_CELLS, FLOOR_CELLS, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, isFloorBroken, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType,
 } from "./engine";
 import {
@@ -2216,6 +2216,10 @@ export const Shelter = memo(function Shelter({
             incidentType={room && attacked.has(cell) ? (game.incident?.type ?? null) : null}
             digPct={digPctByCell.get(cell) ?? null}
             floor={floorOfCell(cell)}
+            floorBroken={isFloorBroken(game, floorOfCell(cell))}
+            floorBreakPct={game.floorBreak && game.floorBreak.floor === floorOfCell(cell)
+              ? Math.floor((game.floorBreak.progress / Math.max(1, game.floorBreak.total)) * 100)
+              : null}
             candidates={room?.type === "radio" ? (game.candidates?.length ?? 0) : 0}
             adjacent={
               // Adyacencia LÓGICA (7 columnas del motor), no la de
@@ -2271,6 +2275,7 @@ export const Shelter = memo(function Shelter({
 const CellOverlay = memo(function CellOverlay({
   cell, cols, roomType, level, workers, block, ruined, powered,
   incidentType, adjacent, candidates, lang, onTap, digPct,
+  floor, floorBroken, floorBreakPct,
   leftPct, topPx, widthPct, heightPx,
 }: {
   leftPct: number;
@@ -2283,6 +2288,8 @@ const CellOverlay = memo(function CellOverlay({
   cols: number;
   digPct: number | null;
   floor: number;
+  floorBroken: boolean;
+  floorBreakPct: number | null;
   roomType: string | null;
   level: number;
   workers: number;
@@ -2316,7 +2323,14 @@ const CellOverlay = memo(function CellOverlay({
           className={`${adjacent ? "px-dig" : ""} group absolute inset-0 flex items-center justify-center`}
           style={{ animationDelay: `${(cell % 6) * 0.43}s` }}
         >
-          {adjacent && (
+          {!floorBroken && cell % FLOOR_CELLS === 0 && (
+            <span className="iron-badge font-pixel cell-badge pointer-events-none absolute left-1 top-1 z-20 px-1.5 py-0.5 text-[#ffcd75]">
+              {floorBreakPct !== null
+                ? `${lang === "es" ? "ROMPIENDO" : "BREAKING"} ${floorBreakPct}%`
+                : `${lang === "es" ? "PISO" : "FLOOR"} ${floor + 1} · NV${floorRequiredLevel(floor)}`}
+            </span>
+          )}
+          {adjacent && floorBroken && (
             <img
               src={iconSprite("pico")}
               alt=""

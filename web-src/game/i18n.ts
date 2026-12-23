@@ -1455,16 +1455,19 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   radio: { name: "Radio", desc: "Attracts tribe candidates (max 5 waiting; one CHA 5 orc takes ~20 min per candidate). Scales with CHA.", short: "RADIO" },
   almacen: { name: "Storage", desc: "+50 storage per level. No work posts.", short: "STORAGE" },
   mina: { name: "Mine", desc: "Extracts minerals. Scales with STR. Sell them at the market for iron coins.", short: "MINE" },
-  torre: { name: "Watch Station", desc: "Lookouts patrol corridors and rooms searching for hidden enemies and spot invasions earlier (more warning by level). If a room with no defenders is attacked, they run armed to defend it; otherwise they help from the station.", short: "WATCH ST." },
-  armeria: { name: "Armory", desc: "Crafts random gear with iron and minerals: it takes time by level (lv1: 45 min; lv5: 20 min; max 3/day, with an orc working) and comes out common, uncommon or rare. Epic, legendary and mythic are gold-shop only, except at lv5 with a very low epic/legendary chance.", short: "ARMORY" },
-  invernadero: { name: "Greenhouse", desc: "Grows food and herbs under crystal light. Scales with AGI and uses water (0.3/min per orc).", short: "GREENHOUSE" },
-  laboratorio: { name: "Laboratory", desc: "Brews varied potions every so often by level (lv1: every 90 min; lv5: every 40 min; uses minerals and food, max 4/day) into your inventory: vigor, joy, production and guard.", short: "LAB" },
-  tesoreria: { name: "Treasury", desc: "Deposit and withdraw iron from its panel: deposited iron is theft-proof and earns slow interest. Also slow interest on stored gold and goblin-theft protection (20% per level).", short: "TREASURY" },
-  guarderia: { name: "Nursery", desc: "Orcs are mammals and pregnancy cannot be predicted or forced: rarely, two orcs flirt, go together to a bedroom and, after a while, she may get pregnant or may not. If there is a baby, the mother cannot work until she gives birth and cares for it in the crib until it is old enough. The baby inherits each skill at random: from the mother, the father, both, or its own.", short: "NURSERY" },
-  templo: { name: "Temple", desc: "Orcs come every so often to confess, pray or attend mass and leave happier. Blessing for gold burned in the Bank: +20 happiness for every orc.", short: "TEMPLE" },
-  prision: { name: "Prison", desc: "Captures raiders who come to steal (goblin or orc raider) when defeated: turn them into orcs or sell them for iron from its panel.", short: "PRISON" },
-  cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water.", short: "BREWERY" },
+  torre: { name: "Watch Station", desc: "Lookouts patrol corridors and rooms searching for hidden enemies and spot invasions earlier (more warning by level). If a room with no defenders is attacked, they run armed to defend it; otherwise they help from the station. Premium room: building and upgrading it costs iron and gold.", short: "WATCH ST." },
+  armeria: { name: "Armory", desc: "Crafts random gear with iron and minerals: it takes time by level (lv1: 45 min; lv5: 20 min; max 3/day, with an orc working) and comes out common, uncommon or rare. Epic, legendary and mythic are gold-shop only, except at lv5 with a very low epic/legendary chance. Premium room: building and upgrading it costs iron and gold.", short: "ARMORY" },
+  invernadero: { name: "Greenhouse", desc: "Grows food and herbs under crystal light. Scales with AGI and uses water (0.3/min per orc). Premium room: building and upgrading it costs iron and gold.", short: "GREENHOUSE" },
+  laboratorio: { name: "Laboratory", desc: "Brews varied potions every so often by level (lv1: every 90 min; lv5: every 40 min; uses minerals and food, max 4/day) into your inventory: vigor, joy, production and guard. Premium room: building and upgrading it costs iron and gold.", short: "LAB" },
+  tesoreria: { name: "Treasury", desc: "Deposit and withdraw iron from its panel: deposited iron is theft-proof and earns slow interest. Also slow interest on stored gold and goblin-theft protection (20% per level). Premium room: building and upgrading it costs iron and gold.", short: "TREASURY" },
+  guarderia: { name: "Nursery", desc: "Orcs are mammals and pregnancy cannot be predicted or forced: rarely, two orcs flirt, go together to a bedroom and, after a while, she may get pregnant or may not. If there is a baby, the mother cannot work until she gives birth and cares for it in the crib until it is old enough. The baby inherits each skill at random: from the mother, the father, both, or its own. Premium room: building and upgrading it costs iron and gold.", short: "NURSERY" },
+  templo: { name: "Temple", desc: "Orcs come every so often to confess, pray or attend mass and leave happier. Blessing for gold burned in the Bank: +20 happiness for every orc. Premium room: building and upgrading it costs iron and gold.", short: "TEMPLE" },
+  prision: { name: "Prison", desc: "Captures raiders who come to steal (goblin or orc raider) when defeated: turn them into orcs or sell them for iron from its panel. Premium room: building and upgrading it costs iron and gold.", short: "PRISON" },
+  cerveceria: { name: "Brewery", desc: "Cave beer: happiness for everyone and shorter breaks. Uses food and water. Premium room: building and upgrading it costs iron and gold.", short: "BREWERY" },
   estar: { name: "Lounge", desc: "Not a job and orcs are not assigned here: orcs on break come on their own to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
+  clanes: { name: "Clan Hall", desc: "All clan management lives in this room: create a clan or join one, see the members' shelters, the clan level, its resources and its medals. Members add ally defense and complete the weekly clan quest for iron together.", short: "CLAN HALL" },
+  expedicion: { name: "Expedition Hall", desc: "Expeditions leave from here: send up to 4 orcs out for loot and track in its panel where they went, how long they have been out, how long is left, what they have found and their health. No hall, no expeditions.", short: "EXPEDITION" },
+  mercado: { name: "Market", desc: "Resources are traded here: sell minerals, food, water and energy for iron at the hourly price. Without this room resources cannot be sold; item trade between players keeps its own button.", short: "MARKET" },
   fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 10+ with at least 8 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
 };
 
@@ -1476,7 +1479,8 @@ const ROOM_SHORT_ES: Record<RoomType, string> = {
   radio: "RADIO", almacen: "ALMACEN", mina: "MINA", fundicion: "FUNDICION", estar: "SALA ESTAR", torre: "VIGILANCIA", armeria: "ARMERIA",
   invernadero: "INVERNADERO", laboratorio: "LABORATORIO", tesoreria: "TESORERIA",
   guarderia: "GUARDERIA", templo: "TEMPLO", prision: "PRISION",
-  cerveceria: "CERVECERIA",
+  cerveceria: "CERVECERIA", clanes: "CLANES",
+  expedicion: "EXPEDICION", mercado: "MERCADO",
 };
 
 export function roomName(lang: Lang, type: RoomType): string {
@@ -1513,6 +1517,9 @@ const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
   prision: { es: "Captura saqueadores", en: "Captures raiders" },
   cerveceria: { es: "Felicidad y breaks cortos", en: "Happiness, shorter breaks" },
   estar: { es: "Descanso en el break", en: "Rest during breaks" },
+  clanes: { es: "Gestión de clanes · CAR", en: "Clan management · CHA" },
+  expedicion: { es: "Expediciones por botín · SUE", en: "Loot expeditions · LCK" },
+  mercado: { es: "Vende recursos por hierro · CAR", en: "Sell resources for iron · CHA" },
   fundicion: { es: "Refina oro · solo una · nv15+", en: "Refines gold · one only · LV15+" },
 };
 export function roomShortDesc(lang: Lang, type: RoomType): string {
@@ -2479,6 +2486,24 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Cinco minutos más y vuelvo", "Yo igual, a recargar fuerzas."],
       ["Este sofá de setas es lo mejor", "La tribu descansa como reyes."],
     ],
+    clanes: [
+      ["¿Cómo va la misión del clan?", "Casi, faltan pocos enemigos."],
+      ["Nuestro estandarte se ve de lejos", "Que todos sepan quiénes somos."],
+      ["¿Viste las medallas nuevas?", "Brillan más que el oro."],
+      ["El refugio aliado creció mucho", "Juntos somos más fuertes."],
+    ],
+    expedicion: [
+      ["¿A dónde salieron hoy?", "A las cuevas de cristal, por botín."],
+      ["Revisa las mochilas, porfa", "Listas, con comida de sobra."],
+      ["El mapa marca una ruta nueva", "La probamos en la próxima salida."],
+      ["¿Cuánto les falta por volver?", "Poco, ya se oyen los pasos."],
+    ],
+    mercado: [
+      ["¿A cómo está el mineral hoy?", "Subiendo, buen momento para vender."],
+      ["Esos hongos se venden solos", "La tribu come y gana hierro."],
+      ["Pesa bien esa caja, porfa", "Justa, ni un gramo de más."],
+      ["El precio cambia cada hora", "Vende cuando esté alto."],
+    ],
     fundicion: [
       ["El oro fundido brilla como el sol", "Despacio, que cada gota cuenta."],
       ["¿Cuánto llevamos hoy?", "Casi el tope diario, jefe."],
@@ -2606,6 +2631,24 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Tried today's stew yet?", "Delicious. Just what I needed."],
       ["Five more minutes, then back", "Same here, recharging."],
       ["This mushroom sofa is the best", "The tribe rests like royalty."],
+    ],
+    clanes: [
+      ["How is the clan quest going?", "Almost there, few enemies left."],
+      ["Our banner shows from afar", "Let everyone know who we are."],
+      ["Seen the new medals?", "They shine brighter than gold."],
+      ["The allied shelter grew a lot", "Together we are stronger."],
+    ],
+    expedicion: [
+      ["Where did they head today?", "To the crystal caves, for loot."],
+      ["Check the backpacks, please", "Ready, with food to spare."],
+      ["The map shows a new route", "We try it on the next trip."],
+      ["How long until they return?", "Not long, I can hear steps."],
+    ],
+    mercado: [
+      ["What is minerals at today?", "Rising, good time to sell."],
+      ["Those mushrooms sell themselves", "The tribe eats and earns iron."],
+      ["Weigh that crate well, please", "Exact, not a gram over."],
+      ["The price changes every hour", "Sell when it is high."],
     ],
     fundicion: [
       ["Molten gold shines like the sun", "Slowly now, every drop counts."],

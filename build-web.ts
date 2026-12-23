@@ -750,7 +750,7 @@ createRoot(rootEl).render(
       roomImages++;
     } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
-  if (roomImages !== 25) throw new Error(`Fondos de sala esperados 25 (24 salas + roca, sin Ascensor v0.258), salieron ${roomImages}`);
+  if (roomImages !== 28) throw new Error(`Fondos de sala esperados 28 (27 salas + roca, v0.349), salieron ${roomImages}`);
   console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala webp`);
   if (!js || !css) throw new Error("Bundle sin JS o sin CSS");
   js = js.replaceAll("</script", "<\\/script");
@@ -1241,8 +1241,12 @@ function pageBody(lang: Lang, id: string): string {
           "<b>Prisión:</b> los goblins y orcos saqueadores derrotados quedan capturados: únelos a tu tribu o véndelos por hierro."),
         T(lang, "<b>Damaged rooms</b> can be repaired; a ruined room must be rebuilt. A repair kit fixes every damaged room at once.",
           "<b>Las salas dañadas</b> se reparan; una arruinada hay que reconstruirla. Un kit de reparación arregla todas las dañadas de una vez."),
-        T(lang, "<b>Digging deeper</b> opens new floors with better minerals and tougher enemies — and a guardian boss on each new floor.",
-          "<b>Excavar más profundo</b> abre pisos nuevos con mejores minerales y enemigos más duros, y un jefe guardián en cada piso nuevo."),
+        T(lang, "<b>Every 9 rooms is a floor.</b> Each floor requires a shelter level to break it (floor 2 = level 3, floor 3 = 5, +2 per floor): send orcs with picks to break its slab, and once broken you can dig its rooms. Deeper floors have better minerals, tougher enemies and a guardian boss.",
+          "<b>Cada 9 salas es un piso.</b> Cada piso requiere un nivel de refugio para romperlo (piso 2 = nivel 3, piso 3 = 5, +2 por piso): manda orcos con picos a romper su losa y, una vez roto, ya se excavan sus salas. Más profundo hay mejores minerales, enemigos más duros y un jefe guardián."),
+        T(lang, "<b>If your orcs fall</b>, the enemy destroys the room and, with attack time left, moves on to another room. When the attack ends, lookouts return to their Watch Station post.",
+          "<b>Si tus orcos caen</b>, el enemigo destruye la sala y, si le queda tiempo de ataque, busca otra sala. Al terminar el ataque, los vigilantes vuelven a su puesto en la Estación de vigilancia."),
+        T(lang, "<b>Premium rooms</b> (Watch Station, Armory, Greenhouse, Laboratory, Treasury, Nursery, Temple, Prison and Brewery) cost iron <b>and gold</b> to build and to upgrade.",
+          "<b>Las salas premium</b> (Estación de vigilancia, Armería, Invernadero, Laboratorio, Tesorería, Guardería, Templo, Prisión y Cervecería) cuestan hierro <b>y oro</b> al construirlas y al mejorarlas."),
       ]),
     ].join("");
     case "coins": return [
@@ -1266,18 +1270,18 @@ function pageBody(lang: Lang, id: string): string {
     case "market": return [
       h3(T(lang, "Market", "Mercado")),
       p(T(lang,
-        "Sell surplus food, water, energy and minerals for iron. Prices change every hour, so sell when the price is good. Minerals usually pay best.",
-        "Vende el excedente de comida, agua, energía y minerales por hierro. Los precios cambian cada hora, así que vende cuando el precio esté bueno. Los minerales suelen pagar mejor.")),
+        "Resources are traded in the <b>Market room</b>: build it and sell surplus food, water, energy and minerals for iron there. Prices change every hour, so sell when the price is good. Minerals usually pay best.",
+        "Los recursos se comercializan en la <b>sala de Mercado</b>: constrúyela y vende allí el excedente de comida, agua, energía y minerales por hierro. Los precios cambian cada hora, así que vende cuando el precio esté bueno. Los minerales suelen pagar mejor.")),
       h3(T(lang, "Trade with players", "Comercio entre jugadores")),
       p(T(lang,
-        "In CLAN you can list your items for gold and buy other players' items. A 10% commission is burned on each sale, and the game shows what you will receive before you confirm.",
-        "En CLAN puedes poner tus ítems a la venta por oro y comprar los de otros jugadores. En cada venta se quema una comisión del 10%, y el juego te muestra cuánto recibes antes de confirmar.")),
+        "The TRADE button is only for trading: list your items for gold and buy other players' items. A 10% commission is burned on each sale, and the game shows what you will receive before you confirm.",
+        "El botón COMERCIO es solo para comercio: pon tus ítems a la venta por oro y compra los de otros jugadores. En cada venta se quema una comisión del 10%, y el juego te muestra cuánto recibes antes de confirmar.")),
       h3(T(lang, "Clan & expeditions", "Clan y expediciones")),
       ul([
-        T(lang, "Join or create a clan: members add defense, and together you complete a weekly clan quest for iron.",
-          "Únete a un clan o crea uno: los miembros suman defensa y juntos completan una misión semanal de clan por hierro."),
-        T(lang, "Send orcs on expeditions for loot. They take food for the trip and come back after a while.",
-          "Manda orcos de expedición por botín. Llevan comida para el viaje y vuelven al cabo de un rato."),
+        T(lang, "Clans live in the <b>Clan Hall</b>: create or join a clan there and see the members' shelters, the clan level, its resources and its medals. Members add defense and complete a weekly clan quest for iron together.",
+          "Los clanes viven en la <b>Sala de clanes</b>: crea o únete a un clan allí y ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa y completan juntos una misión semanal de clan por hierro."),
+        T(lang, "Expeditions leave from the <b>Expedition Hall</b>: send orcs out for loot and track where they went, how long they have been out, how long is left, what they have found and their health. They take food for the trip.",
+          "Las expediciones salen de la <b>Sala de expedición</b>: manda orcos por botín y sigue a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Llevan comida para el viaje."),
       ]),
     ].join("");
     case "bank": {

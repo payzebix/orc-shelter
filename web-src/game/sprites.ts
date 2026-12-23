@@ -1812,6 +1812,9 @@ const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
   templo: { x: 50, y: 50, rgb: "216,185,138" },
   prision: { x: 50, y: 50, rgb: "138,138,168" },
   cerveceria: { x: 40, y: 55, rgb: "255,170,90" },
+  clanes: { x: 50, y: 50, rgb: "192,38,211" },
+  expedicion: { x: 50, y: 50, rgb: "167,240,112" },
+  mercado: { x: 50, y: 55, rgb: "255,205,117" },
 };
 
 function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, type: RoomType) {
@@ -2156,7 +2159,8 @@ const TINTS: Record<RoomType, string> = {
   torre: "#2c3a5e", armeria: "#4a2c1e", invernadero: "#1e4a2e",
   laboratorio: "#2e5a4a", tesoreria: "#5a4a14", guarderia: "#5e2c4a",
   templo: "#3a2c5e", prision: "#2e2e3e",
-  cerveceria: "#4a3414",
+  cerveceria: "#4a3414", clanes: "#3a2c5e",
+  expedicion: "#2e4a3a", mercado: "#5e3414",
 };
 
 function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {

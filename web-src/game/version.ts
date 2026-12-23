@@ -724,7 +724,20 @@
 // Es normal: +0,001 => 0.339, anuncio 24 h exacto
 // «v0.339 — Fundición» / «Fundición pide orcos nivel 10 y 3
 // habilidades en 8.»
-export const GAME_VERSION = "0.339";
+// La ronda de salas nuevas (2026-12-23, orden del usuario):
+// vigilancia, armería, invernadero, laboratorio, tesorería,
+// guardería, templo, prisión y cervecería son premium (hierro
+// y oro al construir y mejorar); cada 9 salas es un piso, cada
+// piso requiere nivel de refugio y romper su losa a pico antes
+// de excavar; sala de clanes, sala de expedición y sala de
+// mercado nuevas (botón CLAN solo comercio, sin botón de
+// mercado); si los orcos caen el enemigo destruye la sala y
+// busca otra con el tiempo que le quede; los vigilantes
+// vuelven a su puesto al terminar.
+// Es grande: +0,01 => 0.349, anuncio 24 h exacto
+// «v0.349 — Salas nuevas» / «Clanes, expedición y mercado en
+// salas.»
+export const GAME_VERSION = "0.349";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

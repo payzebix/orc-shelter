@@ -409,7 +409,8 @@ import {
   claimEmergencySalvage, emergencySalvageAvailable,
   EXPEDITION_TIERS, EXPEDITION_GATES, PRISON_SELL_DAILY_CAP, accelerateDig, addGold, availableDiggers, burnGold, cancelDig, digAccelerateGoldCost,
   digEtaMin, digJobAt, digPowerPerMin, digTotalWork, floorOfCell, orcSleeping,
-  startDig, startExpedition,
+  startDig, startExpedition, startFloorBreak, cancelFloorBreak, floorBreakEtaMin,
+  floorRequiredLevel, isFloorBroken, isPremiumRoom,
   templeBlessing, prisonerConvert, prisonerSell,
   ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
   LAB_POTION_MIN, labPotionPool,
@@ -487,7 +488,6 @@ type Sheet =
   | { kind: "orcos" }
   | { kind: "tienda" }
   | { kind: "oro" }
-  | { kind: "mercado" }
   | { kind: "objetivos" }
   | { kind: "anuncios" }
   | { kind: "ajustes" }
@@ -3504,9 +3504,8 @@ export function App() {
           <NavBtn icon="orco" label={t(lang, "navOrcs")} color="#f2760a" badge={unassigned.length + candidatesCount + downCount || undefined} active={sheet?.kind === "orcos"} onClick={() => setSheet({ kind: "orcos" })} />
           <NavBtn icon="pergamino" label={t(lang, "navQuests")} color="#1e9be0" badge={claimable || undefined} active={sheet?.kind === "objetivos"} onClick={() => setSheet({ kind: "objetivos" })} />
           <NavBtn icon="cofre" label={t(lang, "navShop")} color="#22b14c" active={sheet?.kind === "tienda"} onClick={() => setSheet({ kind: "tienda" })} />
-          <NavBtn icon="hoguera" label={t(lang, "navMarket")} color="#e02424" active={sheet?.kind === "mercado"} onClick={() => setSheet({ kind: "mercado" })} />
           <NavBtn icon="regalo" label={t(lang, "navInvite")} color="#c026d3" badge={referrals && referrals.pending >= 1 ? Math.floor(referrals.pending) : undefined} active={sheet?.kind === "referidos"} onClick={() => setSheet({ kind: "referidos" })} />
-          <NavBtn icon="espadas" label={lang === "es" ? "CLAN" : "CLAN"} color="#0e7490" active={sheet?.kind === "social"} onClick={() => setSheet({ kind: "social" })} />
+          <NavBtn icon="espadas" label={lang === "es" ? "COMERCIO" : "TRADE"} color="#0e7490" active={sheet?.kind === "social"} onClick={() => setSheet({ kind: "social" })} />
           <NavBtn icon="megafono" label={t(lang, "navNews")} color="#8b2fc9" badge={newsUnread > 0 ? newsUnread : undefined} ariaLabel={newsUnread > 0 ? t(lang, "newsUnreadAria", { n: newsUnread }) : undefined} active={sheet?.kind === "anuncios"} onClick={openNews} />
         </div>
       </nav>
@@ -3999,6 +3998,12 @@ export function App() {
         <SheetShell title={sheetTitle(sheet, game, lang)} lang={lang} onClose={() => setSheet(null)}>
           {sheet.kind === "build" && (
             <BuildSheet game={game} lang={lang} cell={sheet.cell} burnBusy={burnBusy}
+              onFloorBreak={(floor, orcIds) => {
+                update((s) => startFloorBreak(s, floor, orcIds, Date.now()), { sfx: "build" });
+              }}
+              onFloorBreakCancel={() => {
+                update((s) => cancelFloorBreak(s), { sfx: "demolish" });
+              }}
               onCancelDig={() => { update((s) => cancelDig(s, sheet.cell), { sfx: "demolish" }); setSheet(null); }}
               onAccelerateDig={() => {
                 const job = digJobAt(game, sheet.cell);
@@ -4260,14 +4265,6 @@ export function App() {
               }}
             />
           )}
-          {sheet.kind === "mercado" && (
-            <MercadoSheet
-              game={game}
-              lang={lang}
-              now={now}
-              onSell={(r, qty) => update((s) => sellResource(s, r, qty, Date.now()), { sfx: "sell" })}
-            />
-          )}
           {sheet.kind === "objetivos" && (
             <ObjetivosSheet
               game={game}
@@ -4377,13 +4374,12 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "orcos": return t(lang, "tribe");
     case "tienda": return t(lang, "shop");
     case "oro": return t(lang, "buyGoldTitle");
-    case "mercado": return t(lang, "market");
     case "objetivos": return t(lang, "questsTitle");
     case "anuncios": return t(lang, "newsTitle");
     case "ajustes": return t(lang, "settingsTitle");
     case "perfil": return t(lang, "profile");
     case "referidos": return t(lang, "refTitle");
-    case "social": return lang === "es" ? "CLAN Y COMERCIO" : "CLAN & TRADE";
+    case "social": return lang === "es" ? "COMERCIO" : "TRADE";
   }
 }
 
@@ -4719,14 +4715,17 @@ function fundicionMissingText(lang: Lang, orc: Orc): string {
  *  comprador se quema en el Banco y el vendedor recibe el
  *  precio menos la comisión como entrega idempotente. */
 function SocialSheet({
-  game, lang, onGame,
+  game, lang, onGame, mode = "trade",
 }: {
   game: GameState;
   lang: Lang;
   onGame: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
+  /** v0.349: el botón es solo comercio; clan y expedición
+   *  viven en sus salas y reutilizan este panel por modo. */
+  mode?: "trade" | "clan" | "expedition";
 }) {
   const es = lang === "es";
-  const [tab, setTab] = useState<"trade" | "clan" | "expedition">("trade");
+  const tab = mode;
   const [state, setState] = useState<SocialState | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -4843,20 +4842,6 @@ function SocialSheet({
 
   return (
     <div>
-      <div className="mb-3 flex gap-1.5" role="tablist" aria-label={es ? "Secciones sociales" : "Social sections"}>
-        {([
-          ["trade", es ? "COMERCIO" : "TRADE"],
-          ["clan", es ? "CLAN" : "CLAN"],
-          ["expedition", es ? "EXPEDICION" : "EXPEDITION"],
-        ] as const).map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className="px-btn font-pixel flex-1 py-2.5 text-[9px]"
-            style={{ backgroundColor: tab === id ? "#ffc21f" : "#2c2360", color: tab === id ? "#100c26" : "#cdbcf5" }}>
-            {label}
-          </button>
-        ))}
-      </div>
       {error && <p className="mb-2 text-lg text-[#ff6b7a]" role="alert">{error}</p>}
       {busy && <p className="mb-2 text-lg text-[#8fa3c9]">{es ? "Conectando…" : "Connecting…"}</p>}
 
@@ -5101,20 +5086,66 @@ function SocialSheet({
                 <p className="font-pixel text-[12px] leading-5 text-[#ffcd75]">
                   {pxText(`[${state.clan.tag}] ${state.clan.name.toUpperCase()}`)}
                 </p>
-                <div className="mt-2 grid grid-cols-3 gap-1.5 text-center">
-                  <div>
-                    <p className="font-pixel text-[11px] text-white">{state.clan.members.length}</p>
-                    <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Miembros" : "Members"}</p>
-                  </div>
-                  <div>
-                    <p className="font-pixel text-[11px] text-[#a7f070]">+{state.clan.defensePct}%</p>
-                    <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Defensa aliada" : "Ally defense"}</p>
-                  </div>
-                  <div>
-                    <p className="font-pixel text-[11px] text-[#ffcd75]">{state.clan.mission.iron}</p>
-                    <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Hierro misión" : "Mission iron"}</p>
-                  </div>
-                </div>
+                {(() => {
+                  // Sala de clanes (v0.349): nivel, recursos y
+                  // medallas del clan, derivados de sus datos
+                  // reales (miembros, enemigos de la semana y
+                  // misión): nivel = 1 + miembros/5 + enemigos/50.
+                  const members = state.clan.members.length;
+                  const weekKills = state.clan.members.reduce((a, m) => a + m.weekKills, 0);
+                  const clanLevel = 1 + Math.floor(members / 5) + Math.floor(weekKills / 50);
+                  const medals = [
+                    { label: es ? "Clan fundado" : "Clan founded", got: true },
+                    { label: es ? "5 refugios" : "5 shelters", got: members >= 5 },
+                    { label: es ? "10 refugios" : "10 shelters", got: members >= 10 },
+                    { label: es ? "50 enemigos/semana" : "50 enemies/week", got: weekKills >= 50 },
+                    { label: es ? "200 enemigos/semana" : "200 enemies/week", got: weekKills >= 200 },
+                    { label: es ? "Misión semanal" : "Weekly quest", got: state.clan.mission.kills >= state.clan.mission.target },
+                  ];
+                  return (
+                    <>
+                      <div className="mt-2 grid grid-cols-3 gap-1.5 text-center">
+                        <div>
+                          <p className="font-pixel text-[11px] text-[#5ce1ff]">{clanLevel}</p>
+                          <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Nivel del clan" : "Clan level"}</p>
+                        </div>
+                        <div>
+                          <p className="font-pixel text-[11px] text-white">{members}</p>
+                          <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Refugios" : "Shelters"}</p>
+                        </div>
+                        <div>
+                          <p className="font-pixel text-[11px] text-[#a7f070]">+{state.clan.defensePct}%</p>
+                          <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Defensa aliada" : "Ally defense"}</p>
+                        </div>
+                        <div>
+                          <p className="font-pixel text-[11px] text-[#ffcd75]">{state.clan.mission.iron}</p>
+                          <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Hierro del clan" : "Clan iron"}</p>
+                        </div>
+                        <div>
+                          <p className="font-pixel text-[11px] text-[#ff8fa3]">{weekKills}</p>
+                          <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Enemigos/semana" : "Enemies/week"}</p>
+                        </div>
+                        <div>
+                          <p className="font-pixel text-[11px] text-[#ffc21f]">{medals.filter((m) => m.got).length}/{medals.length}</p>
+                          <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Medallas" : "Medals"}</p>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {medals.map((m) => (
+                          <span key={m.label}
+                            className="font-pixel px-1.5 py-1 text-[7px] leading-3"
+                            style={{
+                              backgroundColor: m.got ? "#ffc21f" : "#241a4d",
+                              color: m.got ? "#100c26" : "#8fa3c9",
+                              border: "2px solid #0b0820",
+                            }}>
+                            {pxText(m.label.toUpperCase())}
+                          </span>
+                        ))}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
@@ -5145,7 +5176,7 @@ function SocialSheet({
               </div>
 
               <h3 className="font-pixel mb-1.5 mt-4 text-[9px] text-[#5ce1ff]">
-                {es ? "MIEMBROS" : "MEMBERS"}
+                {es ? "REFUGIOS DEL CLAN" : "CLAN SHELTERS"}
               </h3>
               <ul className="space-y-1">
                 {[...state.clan.members]
@@ -5244,12 +5275,58 @@ function SocialSheet({
               ? "Manda hasta 4 orcos fuera por botín (hierro, minerales y comida). Más nivel y equipo, más botín; pueden volver heridos."
               : "Send up to 4 orcs out for loot (iron, minerals and food). Higher level and gear, more loot; they may return wounded."}
           </p>
-          {(game.expeditions ?? []).map((exp) => (
-            <p key={exp.id} className="mt-2 border-2 border-black bg-[#100c26] px-2 py-2 text-lg text-[#ffcd75]">
-              {es ? "Expedición" : "Expedition"} NV{exp.tier} · {exp.orcIds.map((id) => game.orcs.find((o) => o.id === id)?.name ?? "").filter(Boolean).join(", ")}
-              {" · "}{fmtCountdown(Math.max(0, (exp.endsAt - Date.now()) / 1000))}
+          {(game.expeditions ?? []).map((exp) => {
+            // Sala de expedición (v0.349): a dónde fueron, cuánto
+            // llevan, cuánto falta, qué han conseguido (estimado
+            // por el tiempo fuera) y la vida de cada orco.
+            const dest = ([
+              { es: "Cuevas de cristal", en: "Crystal caves" },
+              { es: "Ruinas del clan antiguo", en: "Ancient clan ruins" },
+              { es: "Profundidades de magma", en: "Magma depths" },
+            ] as const)[exp.tier - 1] ?? { es: "Cuevas", en: "Caves" };
+            const def = EXPEDITION_TIERS.find((x) => x.tier === exp.tier);
+            const nowMs = Date.now();
+            const totalMs = Math.max(1, exp.endsAt - exp.startedAt);
+            const frac = Math.max(0, Math.min(1, (nowMs - exp.startedAt) / totalMs));
+            const partyOrcs = exp.orcIds
+              .map((id) => game.orcs.find((o) => o.id === id))
+              .filter((o): o is Orc => Boolean(o));
+            return (
+              <div key={exp.id} className="mt-2 border-[3px] border-black bg-[#100c26] px-2.5 py-2"
+                style={{ boxShadow: "inset 0 0 0 2px rgba(167,240,112,0.4)" }}>
+                <p className="font-pixel text-[9px] leading-4 text-[#a7f070]">
+                  {pxText(`${es ? "EXPEDICION" : "EXPEDITION"} NV${exp.tier} · ${dest[lang].toUpperCase()}`)}
+                </p>
+                <div className="mt-1.5"><Bar value={frac * 100} max={100} color="#a7f070" /></div>
+                <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
+                  {es
+                    ? `Llevan ${fmtCountdown(Math.max(0, (nowMs - exp.startedAt) / 1000))} fuera · faltan ${fmtCountdown(Math.max(0, (exp.endsAt - nowMs) / 1000))}`
+                    : `Out for ${fmtCountdown(Math.max(0, (nowMs - exp.startedAt) / 1000))} · ${fmtCountdown(Math.max(0, (exp.endsAt - nowMs) / 1000))} left`}
+                </p>
+                {def && (
+                  <p className="text-lg leading-5 text-[#ffcd75]">
+                    {es
+                      ? `Conseguido (estimado): ~${Math.round(def.iron * frac)} hierro · ~${Math.round(def.minerals * frac)} minerales · ~${Math.round(def.food * frac)} comida`
+                      : `Found so far (estimate): ~${Math.round(def.iron * frac)} iron · ~${Math.round(def.minerals * frac)} minerals · ~${Math.round(def.food * frac)} food`}
+                  </p>
+                )}
+                <ul className="mt-1 space-y-1">
+                  {partyOrcs.map((o) => (
+                    <li key={o.id} className="flex items-center gap-2 text-lg leading-5 text-[#e6defc]">
+                      <span className="min-w-0 flex-1 truncate">{o.name} NV{o.level}</span>
+                      <span className="w-24 shrink-0"><Bar value={o.health} max={o.maxHealth} color={o.health <= o.maxHealth * 0.25 ? "#e04a4a" : "#38b764"} /></span>
+                      <span className="shrink-0 text-base text-[#cdbcf5]">{Math.floor(o.health)}/{o.maxHealth}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+          {(game.expeditions ?? []).length === 0 && (
+            <p className="mt-2 text-lg leading-5 text-[#8fa3c9]">
+              {es ? "Ninguna expedición fuera ahora mismo." : "No expedition out right now."}
             </p>
-          ))}
+          )}
           <div className="mt-3 flex gap-1.5" role="group" aria-label={es ? "Nivel de expedición" : "Expedition tier"}>
             {EXPEDITION_TIERS.map((t) => (
               <button key={t.tier} type="button" aria-pressed={tier === t.tier}
@@ -5307,6 +5384,7 @@ function SocialSheet({
 
 function BuildSheet({
   game, lang, cell, burnBusy, onBuild, onCancelDig, onAccelerateDig,
+  onFloorBreak, onFloorBreakCancel,
 }: {
   game: GameState;
   lang: Lang;
@@ -5315,6 +5393,8 @@ function BuildSheet({
   onBuild: (type: RoomType, orcIds: number[]) => void;
   onCancelDig: () => void;
   onAccelerateDig: () => void;
+  onFloorBreak: (floor: number, orcIds: number[]) => void;
+  onFloorBreakCancel: () => void;
 }) {
   const required = digRequiredLevel(game);
   const level = playerLevel(game);
@@ -5375,6 +5455,117 @@ function BuildSheet({
           ? `El jefe del piso ${floorOfCell(cell) + 1} guarda esta celda. Derróbalo para construir ${roomName(lang, pending.type)}.`
           : `The floor ${floorOfCell(cell) + 1} boss holds this cell. Defeat it to build ${roomName(lang, pending.type)}.`}
       </p>
+    );
+  }
+  // Piso sin romper (v0.349): cada 9 salas es un piso; hay que
+  // romper su losa a pico (con el nivel de refugio requerido)
+  // antes de excavar ninguna sala en él.
+  const floor = floorOfCell(cell);
+  if (!isFloorBroken(game, floor)) {
+    const req = floorRequiredLevel(floor);
+    const breakJob = game.floorBreak;
+    if (breakJob && breakJob.floor === floor) {
+      const pct = Math.floor((breakJob.progress / Math.max(1, breakJob.total)) * 100);
+      const eta = floorBreakEtaMin(game);
+      return (
+        <div>
+          <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
+            {pxText(es ? `ROMPIENDO EL PISO ${floor + 1} A PICO` : `BREAKING FLOOR ${floor + 1} WITH PICKS`)}
+          </p>
+          <div className="mt-3 h-5 border-[3px] border-black bg-[#14213d]" role="progressbar" aria-valuenow={pct} aria-valuemax={100} aria-label={es ? "Progreso de rotura del piso" : "Floor breaking progress"}>
+            <div className="h-full bg-[#f2b83b]" style={{ width: `${pct}%` }} />
+          </div>
+          <p className="mt-2 text-xl leading-6 text-[#cdbcf5]">
+            {pct}% · {breakJob.orcIds.map((id) => game.orcs.find((o) => o.id === id)?.name ?? "").filter(Boolean).join(", ")}
+            {" · "}{Number.isFinite(eta) ? `~${Math.ceil(eta)} min` : "—"}
+          </p>
+          <p className="mt-1 text-lg leading-5 text-[#8fa3c9]">
+            {es ? "Al romperlo se podrán excavar sus 9 salas." : "Once broken, its 9 rooms can be dug."}
+          </p>
+          <button type="button"
+            onClick={() => onFloorBreakCancel()}
+            aria-label={es ? "Cancelar la rotura del piso" : "Cancel breaking the floor"}
+            className="px-btn font-pixel mt-4 w-full bg-[#b13e53] py-3 text-[10px] text-white">
+            {pxText(es ? "CANCELAR ROTURA" : "CANCEL BREAKING")}
+          </button>
+        </div>
+      );
+    }
+    const power = diggers.reduce((acc, id) => {
+      const orc = game.orcs.find((o) => o.id === id);
+      return acc + (orc ? digPowerPerMin(orc) : 0);
+    }, 0);
+    const etaMin = power > 0
+      ? Math.ceil((300 * (1 + floor * 0.5)) / power) : null;
+    return (
+      <div>
+        <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
+          {pxText(es ? `PISO ${floor + 1} SIN ROMPER` : `FLOOR ${floor + 1} NOT BROKEN`)}
+        </p>
+        <p className="mt-2 text-xl leading-6 text-[#cdbcf5]">
+          {es
+            ? `Cada 9 salas es un piso. Para excavar en el piso ${floor + 1} hay que romper su losa a pico. Romperlo requiere refugio nivel ${req} (vas por el ${level}).`
+            : `Every 9 rooms is a floor. To dig on floor ${floor + 1} its slab must be broken with picks. Breaking it requires shelter level ${req} (you are ${level}).`}
+        </p>
+        {breakJob && (
+          <p className="mt-2 text-lg leading-5 text-[#ff8fa3]" role="alert">
+            {es
+              ? `Ya se está rompiendo el piso ${breakJob.floor + 1}: termina ese primero.`
+              : `Floor ${breakJob.floor + 1} is already being broken: finish that one first.`}
+          </p>
+        )}
+        {level < req ? (
+          <p className="mt-3 text-xl leading-6 text-[#ff6b7a]" role="alert">
+            {es
+              ? `Sube el refugio al nivel ${req} construyendo, mejorando, reclutando y reclamando objetivos.`
+              : `Raise the shelter to level ${req} by building, upgrading, recruiting and claiming quests.`}
+          </p>
+        ) : (
+          <>
+            <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
+              {es ? "Elige hasta 4 orcos con picos" : "Pick up to 4 orcs with picks"}
+              {etaMin !== null ? ` · ~${etaMin} min` : ""}
+            </p>
+            {freeOrcs.length === 0 ? (
+              <p className="mt-2 text-xl leading-6 text-[#ff6b7a]" role="alert">
+                {es ? "No hay orcos disponibles. Libera alguno de su sala." : "No orcs available. Free one from its room."}
+              </p>
+            ) : (
+              <ul className="mt-2 max-h-[36dvh] space-y-1.5 overflow-y-auto pr-1" role="group"
+                aria-label={es ? "Orcos disponibles para romper el piso" : "Orcs available to break the floor"}>
+                {freeOrcs.map((orc) => {
+                  const active = diggers.includes(orc.id);
+                  return (
+                    <li key={orc.id}>
+                      <button type="button" aria-pressed={active}
+                        aria-label={`${orc.name} ${statCode(lang, "FUE")} ${effectiveStat(orc, "FUE")}`}
+                        onClick={() => setDiggers((prev) => active
+                          ? prev.filter((id) => id !== orc.id)
+                          : prev.length >= 4 ? prev : [...prev, orc.id])}
+                        className="px-btn flex w-full items-center gap-2 px-2.5 py-2 text-left"
+                        style={{ backgroundColor: active ? "#38b764" : "#2c2360", color: active ? "#100c26" : "#e6defc" }}>
+                        <span className="font-pixel min-w-0 flex-1 truncate text-[9px] leading-4">
+                          {pxText(orc.name.toUpperCase())}
+                        </span>
+                        <span className="font-pixel shrink-0 text-[8px] leading-4">
+                          {statCode(lang, "FUE")}{effectiveStat(orc, "FUE")} · NV{orc.level}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <button type="button"
+              disabled={diggers.length === 0 || Boolean(breakJob)}
+              onClick={() => onFloorBreak(floor, diggers)}
+              aria-label={es ? `Romper el piso ${floor + 1} a pico` : `Break floor ${floor + 1} with picks`}
+              className="px-btn font-pixel mt-3 w-full bg-[#f2760a] py-3 text-[10px] text-[#100c26]">
+              {pxText(es ? `ROMPER EL PISO ${floor + 1}` : `BREAK FLOOR ${floor + 1}`)}
+            </button>
+          </>
+        )}
+      </div>
     );
   }
   // Paso 2 (v0.256): sala elegida -> panel de excavadores
@@ -5515,7 +5706,12 @@ function BuildSheet({
               <div className="flex items-center gap-2.5">
                 <img src={ROOM_BG_URL[type]} alt="" width={56} height={42} loading="lazy" className="h-[42px] w-14 shrink-0 border-2 border-black object-cover" draggable={false} />
                 <div className="min-w-0 flex-1">
-                  <p className="font-pixel truncate text-[9px] leading-4 text-white">{pxText(roomName(lang, type).toUpperCase())}</p>
+                  <p className="font-pixel truncate text-[9px] leading-4 text-white">
+                    {pxText(roomName(lang, type).toUpperCase())}
+                    {isPremiumRoom(type) && (
+                      <span className="ml-1.5 bg-[#ffc21f] px-1 py-px text-[7px] text-[#100c26]">PREMIUM</span>
+                    )}
+                  </p>
                   <p className="truncate text-lg leading-5 text-[#f4f4f4]/85">{roomShortDesc(lang, type)}</p>
                 </div>
                 <button
@@ -5866,6 +6062,11 @@ function RoomSheet({
         <div className="min-w-0 flex-1">
           <p className="font-pixel text-[10px] leading-5 text-white">
             {t(lang, "levelOf", { level: room.level })}
+            {isPremiumRoom(room.type) && (
+              <span className="ml-2 bg-[#ffc21f] px-1.5 py-0.5 text-[8px] text-[#100c26]">
+                {pxText(lang === "es" ? "PREMIUM" : "PREMIUM")}
+              </span>
+            )}
           </p>
           <p className="flex items-center gap-2 text-xl leading-6 text-[#cdbcf5]">
             <span className="min-w-0 flex-1">{roomShortDesc(lang, room.type)}</span>
@@ -6488,6 +6689,33 @@ function RoomSheet({
           onReject={onRejectCandidate}
           onReroll={onRerollCandidates}
         />
+      )}
+
+      {/* Salas v0.349: clanes, expedición y mercado en su sala */}
+      {!room.ruined && room.type === "clanes" && onRoomAction && (
+        <div className="mt-3">
+          <SocialSheet game={game} lang={lang} mode="clan"
+            onGame={(fn) => onRoomAction(fn)} />
+        </div>
+      )}
+      {!room.ruined && room.type === "expedicion" && onRoomAction && (
+        <div className="mt-3">
+          <SocialSheet game={game} lang={lang} mode="expedition"
+            onGame={(fn) => onRoomAction(fn)} />
+        </div>
+      )}
+      {!room.ruined && room.type === "mercado" && onRoomAction && (
+        <div className="mt-3">
+          <MercadoSheet game={game} lang={lang} now={Date.now()}
+            onSell={(r, qty) => onRoomAction((st) => sellResource(st, r, qty, Date.now()))} />
+        </div>
+      )}
+      {room.ruined && (room.type === "clanes" || room.type === "expedicion" || room.type === "mercado") && (
+        <p className="mt-2 text-lg leading-5 text-[#ff8fa3]" role="alert">
+          {lang === "es"
+            ? "Sala arruinada: reconstrúyela para volver a usarla."
+            : "Ruined room: rebuild it to use it again."}
+        </p>
       )}
 
       <button
@@ -9839,6 +10067,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "09:39",
+    title: { es: "v0.349 — Salas nuevas", en: "v0.349 — New rooms" },
+    body: {
+      es: "Clanes, expedición y mercado en salas.",
+      en: "Clans, expeditions and market in rooms.",
+    },
+  },
   {
     date: "2026-12-23", time: "09:13",
     title: { es: "v0.339 — Fundición", en: "v0.339 — Smeltery" },
