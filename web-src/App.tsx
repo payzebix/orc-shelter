@@ -2495,8 +2495,7 @@ export function App() {
               const capable = state.orcs
                 .filter((o) => !o.down && !o.medical &&
                   o.digCell == null && o.floorBreakFloor == null &&
-                  o.expeditionId == null && !orcOnBreak(o) &&
-                  !orcSleeping(o) && !orcMothering(o))
+                  o.expeditionId == null && !orcMothering(o))
                 .sort((a, b) => digPowerPerMin(b) - digPowerPerMin(a))
                 .slice(0, 2)
                 .map((o) => o.id);
@@ -2548,28 +2547,38 @@ export function App() {
       if (status === "issued") {
         // ¿Se firmó y se cerró antes de guardar el hash? Se
         // busca la quema en el historial de cadena y se
-        // verifica contra la intención.
-        let hash = local.get(intent.id)?.txHash;
-        if (!hash) {
-          try {
-            const txs = await fetchBankTransactions(wallet);
-            // Acelerar quema como premium (v0.256): las
-            // intenciones viejas burnUpgrade de acelerar se
-            // pagaron con gasto_premium y deben encontrarse.
-            const wantedKinds = intent.descriptor.type === "accelerateDig"
-              ? ["gasto_premium", "gasto_mejora"]
-              : intent.kind === "burnItem"
-                ? ["gasto_item", "gasto_premium"] : ["gasto_mejora"];
-            hash = txs.find(
-              (tx) => wantedKinds.includes(tx.kind) &&
+        // verifica contra la intención. v0.399: se prueban
+        // TODAS las tx candidatas (hash local primero), no
+        // solo la primera que casa por tipo/importe: con dos
+        // quemas de 10 de oro (romper piso cobrado dos veces
+        // antes de v0.397) la primera era la de la otra
+        // intención, la verificación fallaba por refId y la
+        // recuperación abandonaba la intención en cada
+        // intento, dejando el piso pagado sin romper.
+        const candidates: string[] = [];
+        const localHash = local.get(intent.id)?.txHash;
+        if (localHash) candidates.push(localHash);
+        try {
+          const txs = await fetchBankTransactions(wallet);
+          // Acelerar quema como premium (v0.256): las
+          // intenciones viejas burnUpgrade de acelerar se
+          // pagaron con gasto_premium y deben encontrarse.
+          const wantedKinds = intent.descriptor.type === "accelerateDig"
+            ? ["gasto_premium", "gasto_mejora"]
+            : intent.kind === "burnItem"
+              ? ["gasto_item", "gasto_premium"] : ["gasto_mejora"];
+          for (const tx of txs) {
+            if (wantedKinds.includes(tx.kind) &&
                 Math.abs(tx.gold - intent.onChainAmount) < 0.011 &&
-                tx.at >= intent.createdAt - 5 * 60_000,
-            )?.txHash;
-          } catch {
-            hash = undefined;
+                tx.at >= intent.createdAt - 5 * 60_000 &&
+                !candidates.includes(tx.txHash))
+              candidates.push(tx.txHash);
+            if (candidates.length >= 6) break;
           }
+        } catch {
+          // Sin historial se prueba al menos el hash local.
         }
-        if (hash) {
+        for (const hash of candidates) {
           try {
             const economy = await verifyEconomyTx(hash, {
               intentId: intent.id,
@@ -2580,12 +2589,19 @@ export function App() {
             const fresh = await fetchBurnIntents().catch(() => []);
             status = fresh.find((i) => i.id === intent.id)?.status ??
               status;
+            if (status === "burned" || status === "claimed") break;
           } catch {
-            continue;
+            // Esa tx no es la de esta intención (refId de
+            // otra): se prueba la siguiente candidata.
           }
         }
       }
-      if (status === "burned" || status === "no_burn_required") {
+      if (status === "burned" || status === "no_burn_required" ||
+          // Reclamado sin entregar (v0.399, romper piso): el
+          // claim ya confirmó y la entrega local falló; se
+          // entrega ahora sin cobrar otra vez (el claim es
+          // idempotente y el id aplicado evita duplicar).
+          status === "claimed") {
         // Claim antes de entregar (v0.220): si el servidor no
         // confirma el reclamo, no se entrega nada esta vez.
         try {
@@ -4196,6 +4212,39 @@ export function App() {
                     setSheet(null);
                     return;
                   }
+                  // Piso ya pagado sin entregar (v0.399): si
+                  // queda una intención de este piso quemada/
+                  // reclamada (o firmada en local) y la
+                  // recuperación no la entregó esta vez, NO se
+                  // crea otro gasto: sería cobrar otra vez o
+                  // chocar con el duplicado («ya está pagado
+                  // o en curso») sin que nadie pique. Se avisa
+                  // y la recuperación lo entrega sin cobrar.
+                  const pendingLocal = loadPendingBurnDeliveries()
+                    .some((x) => x.descriptor.type === "floorBreak" &&
+                      x.descriptor.floor === floor && !!x.txHash);
+                  let paidPending = pendingLocal;
+                  if (!paidPending) {
+                    try {
+                      const intents = await fetchBurnIntents();
+                      paidPending = intents.some((x) =>
+                        x.descriptor.type === "floorBreak" &&
+                        x.descriptor.floor === floor &&
+                        !(g?.appliedBurnIntentIds ?? []).includes(x.id) &&
+                        (x.status === "burned" ||
+                          x.status === "claimed" ||
+                          x.status === "no_burn_required"));
+                    } catch {
+                      // Sin lectura se sigue con el gasto normal;
+                      // el servidor bloquea el duplicado igual.
+                    }
+                  }
+                  if (paidPending) {
+                    showToast(lang === "en"
+                      ? "That floor is already paid: it will be broken without charging you again."
+                      : "Ese piso ya está pagado: se romperá sin cobrarte otra vez.");
+                    return;
+                  }
                   // Romper piso desde el 5 cuesta oro (v0.384):
                   // quema con intención como construir premium;
                   // sin oro (pisos 2-4) va directo.
@@ -5709,6 +5758,15 @@ function BuildSheet({
     const goldCost = floorBreakGoldCost(floor);
     const affordFloor = game.resources.hierro >= ironCost &&
       displayGold(game) >= goldCost;
+    // Piso ya pagado sin entregar (v0.399): el panel lo dice
+    // y el botón completa la rotura sin cobrar otra vez, en
+    // vez de seguir mostrando el coste como si no se hubiera
+    // pagado (captura del usuario: «ya se pagó»).
+    const floorAlreadyPaid = loadPendingBurnDeliveries().some(
+      (x) => x.wallet === currentWalletAddress() &&
+        x.descriptor.type === "floorBreak" &&
+        x.descriptor.floor === floor && !!x.txHash,
+    );
     return (
       <div>
         <p className="font-pixel text-[10px] leading-5 text-[#ffcd75]">
@@ -5719,11 +5777,19 @@ function BuildSheet({
             ? `Cada 9 salas es un piso. Para excavar en el piso ${floor + 1} hay que romper su losa a pico. Romperlo requiere refugio nivel ${req} (vas por el ${level}).`
             : `Every 9 rooms is a floor. To dig on floor ${floor + 1} its slab must be broken with picks. Breaking it requires shelter level ${req} (you are ${level}).`}
         </p>
-        <p className="mt-2 flex flex-wrap items-center gap-2 text-lg leading-5 text-[#cdbcf5]">
-          <span>{es ? "Coste:" : "Cost:"}</span>
-          <IronCost amount={ironCost} game={game} lang={lang} />
-          {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
-        </p>
+        {floorAlreadyPaid ? (
+          <p className="mt-2 text-xl leading-6 text-[#a7f070]" role="alert">
+            {es
+              ? "Ya pagado: se rompe sin volver a cobrar."
+              : "Already paid: it breaks without charging again."}
+          </p>
+        ) : (
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-lg leading-5 text-[#cdbcf5]">
+            <span>{es ? "Coste:" : "Cost:"}</span>
+            <IronCost amount={ironCost} game={game} lang={lang} />
+            {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
+          </p>
+        )}
         {breakJob && (
           <p className="mt-2 text-lg leading-5 text-[#ff8fa3]" role="alert">
             {es
@@ -5774,14 +5840,19 @@ function BuildSheet({
               </ul>
             )}
             <button type="button"
-              disabled={diggers.length === 0 || Boolean(breakJob) ||
-                !affordFloor || (burnBusy && goldCost > 0)}
+              disabled={(diggers.length === 0 && !floorAlreadyPaid) ||
+                Boolean(breakJob) || (!floorAlreadyPaid &&
+                  (!affordFloor || (burnBusy && goldCost > 0)))}
               onClick={() => onFloorBreak(floor, diggers)}
-              aria-label={es ? `Romper el piso ${floor + 1} a pico` : `Break floor ${floor + 1} with picks`}
+              aria-label={floorAlreadyPaid
+                ? (es ? `Romper el piso ${floor + 1} ya pagado, sin cobrar otra vez` : `Break floor ${floor + 1}, already paid, no new charge`)
+                : (es ? `Romper el piso ${floor + 1} a pico` : `Break floor ${floor + 1} with picks`)}
               className="px-btn font-pixel mt-3 flex w-full items-center justify-center gap-2 bg-[#f2760a] py-3 text-[10px] text-[#100c26]">
-              {pxText(es ? `ROMPER EL PISO ${floor + 1}` : `BREAK FLOOR ${floor + 1}`)}
-              <IronCost amount={ironCost} game={game} lang={lang} />
-              {goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
+              {pxText(floorAlreadyPaid
+                ? (es ? `ROMPER EL PISO ${floor + 1} · YA PAGADO` : `BREAK FLOOR ${floor + 1} · ALREADY PAID`)
+                : (es ? `ROMPER EL PISO ${floor + 1}` : `BREAK FLOOR ${floor + 1}`))}
+              {!floorAlreadyPaid && <IronCost amount={ironCost} game={game} lang={lang} />}
+              {!floorAlreadyPaid && goldCost > 0 && <GoldCost amount={goldCost} game={game} lang={lang} />}
             </button>
           </>
         )}
@@ -10731,6 +10802,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "13:40",
+    title: { es: "v0.399 — Piso", en: "v0.399 — Floor" },
+    body: {
+      es: "Piso pagado se rompe sin volver a cobrar.",
+      en: "A paid floor breaks without charging again.",
+    },
+  },
   {
     date: "2026-12-23", time: "13:30",
     title: { es: "v0.398 — Piso", en: "v0.398 — Floor" },

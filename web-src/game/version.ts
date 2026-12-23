@@ -922,7 +922,31 @@
 // categoría/ref/importe coinciden. Es normal: +0,001 =>
 // 0.398, anuncio 24 h exacto «v0.398 — Piso» / «Orcos
 // picando el piso visibles.»
-export const GAME_VERSION = "0.398";
+// La ronda del piso pagado (2026-12-23, captura del usuario
+// «sigue diciendo y ya se pagó para romperse»: piso 5 sin
+// romper, coste 550 hierro y 10 oro, botón ROMPER EL PISO 5
+// tras haber pagado): causa — el enlace de quema huérfana de
+// v0.398 en api/gold.js era inalcanzable, porque el chequeo
+// previo de tx ya registrada lanzaba burn_intent_mismatch
+// antes de llegar al enlace; la intención quedaba "issued",
+// el piso sin picar y cada reintento salía «ya está pagado
+// o en curso». Además la recuperación probaba solo la
+// primera tx candidata (con dos quemas de 10, la de la otra
+// intención) y abandonaba, y un piso reclamado sin entregar
+// desaparecía de la lista de intenciones. Corregido: la
+// huérfana se enlaza con su intención (categoría + refId +
+// importe + ventana, sin contar dos veces, aunque la
+// recuperación llegue tras caducar si la quema cayó en
+// ventana); la recuperación prueba todas las tx candidatas;
+// el piso reclamado sin entregar sigue visible 24 h y se
+// entrega sin cobrar; tocar «romper» con un gasto pagado
+// pendiente no crea otro gasto; el panel dice «Ya pagado»
+// y el botón completa sin coste; y la entrega ya pagada no
+// falla por orco asignado/de break/durmiendo ni por hierro
+// justo (descuenta lo que haya). Es normal: +0,001
+// => 0.399, anuncio 24 h exacto «v0.399 — Piso» / «Piso
+// pagado se rompe sin volver a cobrar.»
+export const GAME_VERSION = "0.399";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

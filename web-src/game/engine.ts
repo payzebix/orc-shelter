@@ -7175,9 +7175,21 @@ export function startFloorBreak(
     return { ok: false, msg: `Máximo ${MAX_WORKERS} orcos rompiendo el piso.` };
   }
   for (const orc of diggers) {
-    // Recuperación ya pagada (v0.398): si no queda nadie libre,
-    // se saca a los elegidos de su puesto; el oro ya se cobró
-    // y la losa no puede quedar sin picar por eso.
+    // Recuperación ya pagada (v0.398/v0.399): el oro ya se
+    // cobró, así que la entrega no puede fallar porque el
+    // orco esté asignado, de break, durmiendo, de patrulla,
+    // borracho o de visita: se le saca de ahí y pica. Solo
+    // bloquea lo imposible (caído, en enfermería, cuidando
+    // bebé/embarazada, excavando, rompiendo otro piso o de
+    // expedición); la recuperación elige a otro si hace falta.
+    if (opts.alreadyPaid) {
+      const hard = orc.down || orc.medical || orcMothering(orc) ||
+        orc.digCell != null || orc.floorBreakFloor != null ||
+        orc.expeditionId != null;
+      if (hard)
+        return { ok: false, msg: `${orc.name} no puede picar ahora.` };
+      continue;
+    }
     const busy = orcBusyReason(s, orc, now, {
       requireUnassigned: !opts.allowAssigned,
     });
@@ -7185,9 +7197,16 @@ export function startFloorBreak(
   }
   // Coste (v0.384): hierro creciente por piso y, desde el
   // piso 5, también oro (se quema como gasto premium).
-  const ironCost = floorBreakIronCost(floor);
+  const ironCostFull = floorBreakIronCost(floor);
   const goldCost = floorBreakGoldCost(floor);
-  if (s.resources.hierro < ironCost) {
+  // Ya pagado (v0.399): si el hierro bajó desde que se pagó
+  // el oro, se descuenta lo que haya (y eso es lo que se
+  // devuelve si se cancela): el piso pagado se rompe sin
+  // volver a cobrar ni quedar bloqueado por el hierro.
+  const ironCost = opts.alreadyPaid
+    ? Math.min(ironCostFull, Math.max(0, Math.floor(s.resources.hierro)))
+    : ironCostFull;
+  if (!opts.alreadyPaid && s.resources.hierro < ironCost) {
     return { ok: false, msg: `Faltan ${ironCost - Math.floor(s.resources.hierro)} de hierro para romper el piso ${floor + 1} (cuesta ${ironCost} de hierro${goldCost > 0 ? ` y ${goldCost} de oro` : ""}).` };
   }
   // Ya pagado (v0.398): el oro salió del Banco al firmar; no se
@@ -7210,6 +7229,13 @@ export function startFloorBreak(
     orc.returnRoom = null;
     orc.onBreak = false;
     orc.breakUntil = null;
+    orc.sleeping = false;
+    orc.defending = false;
+    orc.patrolCell = null;
+    orc.drunkUntil = null;
+    orc.templeVisitUntil = null;
+    orc.rescueTargetId = null;
+    orc.nurseHomeCell = null;
     orc.train = 0;
   });
   const eta = Math.ceil(floorBreakEtaMin(s));

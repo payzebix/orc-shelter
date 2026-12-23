@@ -6493,8 +6493,19 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const now = Date.now();
     const intents = Object.values(db.burnIntents || {})
       .filter((intent) => intent && intent.userId === userId &&
-        intent.status !== "claimed" && intent.status !== "cancelled" &&
-        intent.expiresAt > now)
+        intent.status !== "cancelled" &&
+        ((intent.status !== "claimed" && intent.expiresAt > now) ||
+          // Romper piso reclamado sin entregar (v0.399): el
+          // claim confirmó pero la entrega local falló; si
+          // desaparece de la lista, el piso pagado nunca se
+          // rompe y el siguiente intento cobraría otra vez.
+          // Sigue visible 24 h para entregar sin cobrar; el
+          // cliente marca el id aplicado al entregar.
+          (intent.status === "claimed" &&
+            intent.descriptor &&
+            intent.descriptor.type === "floorBreak" &&
+            now - (intent.claimedAt || intent.createdAt || 0) <=
+              24 * 3600_000)))
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, 20)
       .map(publicBurnIntent);
@@ -7181,22 +7192,38 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         throw new Error(
           "hash_already_credited: esa transacción ya se registró en otra wallet",
         );
-      // Una quema registrada SIN intención nunca paga una
-      // intención posterior (v0.220): antes devolvía
-      // alreadyCredited y el cliente la daba por quemada.
-      if (intentId && priorTx.intentId !== intentId)
-        throw new Error("burn_intent_mismatch: esa quema ya se registró sin esta intención");
-      const priorIntent = intentId
-        ? ownBurnIntent(before, userId, intentId) : null;
-      return {
-        economy: publicEconomy(before.balances[userId]),
-        intent: priorIntent ? publicBurnIntent(priorIntent) : null,
-        kind: priorTx.kind,
-        amount: priorTx.amount,
-        events: priorTx.events || null,
-        alreadyCredited: true,
-        ...clockFields(Date.now()),
-      };
+      // Una quema registrada con OTRA intención nunca paga
+      // esta (v0.220). Pero una registrada SIN intención
+      // (huérfana: la verificación pendiente la registró sin
+      // intentId tras un fallo, p. ej. romper piso antes de
+      // v0.397) SÍ puede enlazarse con la suya si categoría
+      // + refId + importe + ventana coinciden (v0.398): ese
+      // enlace vive en el mutateDb de abajo, así que aquí
+      // no se rechaza ni se devuelve alreadyCredited, se
+      // sigue procesando el recibo. Antes este chequeo
+      // lanzaba burn_intent_mismatch y el enlace de v0.398
+      // era código inalcanzable: la intención quedaba
+      // "issued" para siempre, el piso sin romper y cada
+      // reintento salía «ya está pagado o en curso» (v0.399).
+      if (intentId && priorTx.intentId &&
+          priorTx.intentId !== intentId)
+        throw new Error("burn_intent_mismatch: esa quema ya se registró con otra intención");
+      if (!intentId || priorTx.intentId === intentId) {
+        const priorIntent = intentId
+          ? ownBurnIntent(before, userId, intentId) : null;
+        return {
+          economy: publicEconomy(before.balances[userId]),
+          intent: priorIntent ? publicBurnIntent(priorIntent) : null,
+          kind: priorTx.kind,
+          amount: priorTx.amount,
+          events: priorTx.events || null,
+          alreadyCredited: true,
+          ...clockFields(Date.now()),
+        };
+      }
+      // Huérfana + intentId: cae al procesado del recibo y
+      // al enlace en mutateDb (sin contar la economía otra
+      // vez); si no casa, allí se rechaza por mismatch.
     }
     const [tx, receipt] = await Promise.all([
       rpc("eth_getTransactionByHash", [txHash], deps),
@@ -7358,7 +7385,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         if (intentId && !db.economyTxs[txHash].intentId) {
           const orphanIntent = ownBurnIntent(db, userId, intentId);
           if (orphanIntent && orphanIntent.status === "issued" &&
-              orphanIntent.expiresAt >= now &&
+              // Pagado es pagado (v0.399): si la quema cayó
+              // dentro de la ventana de la intención, se
+              // enlaza aunque la recuperación llegue tras
+              // caducar; el refId ata la tx a esta intención.
               (!blockTs || (blockTs >= orphanIntent.createdAt - 1000 &&
                 blockTs <= orphanIntent.expiresAt)) &&
               (orphanIntent.onChainAmount || 0) > 0.001) {
@@ -7413,7 +7443,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         intent = ownBurnIntent(db, userId, intentId);
         if (!intent || intent.status !== "issued")
           throw new Error("burn_intent_mismatch: intención no válida o ya usada");
-        if (intent.expiresAt < now)
+        if (intent.expiresAt < now &&
+            !(blockTs && blockTs <= intent.expiresAt))
           throw new Error("burn_intent_expired: intención caducada");
         if (blockTs && (blockTs < intent.createdAt - 1000 ||
             blockTs > intent.expiresAt))
