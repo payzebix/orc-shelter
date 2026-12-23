@@ -792,7 +792,14 @@
 // (y los descriptores de quema de /api/gold aceptan celdas
 // 210-215). Es normal: +0,001 => 0.371, anuncio 24 h exacto
 // «v0.371 — Guardado» / «Guardado corregido de verdad.»
-export const GAME_VERSION = "0.371";
+// La ronda de mantenimiento (2026-12-23, orden del usuario
+// «pon en mantenimiento el juego»): al entrar se muestra la
+// pantalla de mantenimiento y no se puede jugar hasta nuevo
+// aviso (MAINTENANCE_MODE en App.tsx; ponerlo en false y
+// subir versión para reabrir). La partida y el oro no se
+// tocan. Es normal: +0,001 => 0.372, anuncio 24 h exacto
+// «v0.372 — Mantenimiento» / «El juego está en mantenimiento.»
+export const GAME_VERSION = "0.372";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

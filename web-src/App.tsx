@@ -893,7 +893,76 @@ function UpdateBanner({
   );
 }
 
+/** Modo mantenimiento (v0.372, orden del usuario 2026-12-23
+ *  «pon en mantenimiento el juego»): al entrar solo se ve la
+ *  pantalla de mantenimiento, sin jugar, hasta nuevo aviso.
+ *  Para reabrir: ponerlo en false y subir la versión. La
+ *  partida y el oro no se tocan mientras tanto. */
+const MAINTENANCE_MODE = true;
+
+function MaintenanceGate() {
+  const [settings, setSettings] = useState<Settings>(
+    () => loadSettings().settings,
+  );
+  const lang = settings.lang;
+  const onLang = (code: Lang) => {
+    const next = { ...settings, lang: code };
+    setSettings(next);
+    saveSettings(next);
+  };
+  return (
+    <div
+      className="flex h-dvh-safe items-start justify-center overflow-y-auto px-4 pb-safe pt-6"
+      style={{
+        background:
+          "radial-gradient(120% 70% at 50% 0%, #2a1e5e 0%, #171233 50%, #0b0820 100%)",
+      }}
+    >
+      <div
+        className="px-frame px-rise my-auto w-full max-w-md bg-[#1e1845] px-4 py-5"
+        style={{ ["--frame" as string]: "#ffcd75" }}
+      >
+        <p
+          className="font-pixel text-center text-[20px] leading-7 text-[#a7f070]"
+          style={{ textShadow: "3px 3px 0 #0b0820, 0 0 18px rgba(56,183,100,0.45)" }}
+        >
+          GHORZUN
+        </p>
+        <div className="mt-3 flex justify-center gap-2" role="group" aria-label={t(lang, "language")}>
+          {([
+            { code: "en" as Lang, label: "ENGLISH" },
+            { code: "es" as Lang, label: "ESPANOL" },
+          ]).map(({ code: c, label }) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => onLang(c)}
+              aria-pressed={lang === c}
+              className={`px-btn font-pixel px-3 py-2 text-[9px] ${lang === c ? "bg-[#ffcd75] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-5 flex justify-center">
+          <PxIcon name="martillo" size={56} />
+        </div>
+        <h1 className="font-pixel mt-4 text-center text-[13px] leading-6 text-[#ffcd75]">
+          {pxText(t(lang, "maintenanceTitle"))}
+        </h1>
+        <p className="mt-2 text-center text-lg leading-5 text-[#cdbcf5]" role="status">
+          {t(lang, "maintenanceBody")}
+        </p>
+        <p className="font-pixel mt-4 text-center text-[8px] leading-4 text-[#8fa3c9]">
+          v{GAME_VERSION}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
+  if (MAINTENANCE_MODE) return <MaintenanceGate />;
   if (typeof window !== "undefined" &&
       /\/migration\/?$/.test(window.location.pathname))
     return <MigrationPage />;
@@ -10498,6 +10567,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "11:53",
+    title: { es: "v0.372 — Mantenimiento", en: "v0.372 — Maintenance" },
+    body: {
+      es: "El juego está en mantenimiento.",
+      en: "The game is under maintenance.",
+    },
+  },
   {
     date: "2026-12-23", time: "11:39",
     title: { es: "v0.371 — Guardado", en: "v0.371 — Saving" },

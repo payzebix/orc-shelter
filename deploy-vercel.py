@@ -88,7 +88,11 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # aviso quedaba pegado en el telefono. 216 valido en todos
 # los validadores + descriptores de quema celdas 210-215 en
 # api/gold.js. Sin SQL nuevo.
-assert json.loads(version_json).get('version') == '0.371', f'version.json no es 0.371: {version_json}'
+# v0.372 (mantenimiento): orden del usuario «pon en
+# mantenimiento el juego»: pantalla de mantenimiento al
+# entrar, sin jugar, hasta nuevo aviso (MAINTENANCE_MODE
+# en App.tsx). Sin SQL nuevo.
+assert json.loads(version_json).get('version') == '0.372', f'version.json no es 0.372: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

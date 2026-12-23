@@ -3837,7 +3837,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.371",
+  "version": "0.372",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 27,
   "enemy_count": 10,
