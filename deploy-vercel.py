@@ -104,7 +104,10 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # 5), hospital premium con rescate, taberna, limites/cargos,
 # salas unicas, compras solo USDC y mantenimiento quitado.
 # api/gold.js acepta hospital y descriptor floorBreak.
-assert json.loads(version_json).get('version') == '0.384', f'version.json no es 0.384: {version_json}'
+# v0.394 (Banco nuevo): GGOLD + BankV5 desplegados y
+# activados (bankV5Active en cliente y api/gold.js), compras
+# en USDC y boton de migrar oro contra BankV5.
+assert json.loads(version_json).get('version') == '0.394', f'version.json no es 0.394: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

@@ -10686,6 +10686,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "12:57",
+    title: { es: "v0.394 — Banco nuevo", en: "v0.394 — New bank" },
+    body: {
+      es: "GGOLD y compras en USDC activas.",
+      en: "GGOLD and USDC purchases live.",
+    },
+  },
+  {
     date: "2026-12-23", time: "12:47",
     title: { es: "v0.384 — Hospital y cargos", en: "v0.384 — Hospital and roles" },
     body: {

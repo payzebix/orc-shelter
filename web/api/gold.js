@@ -434,13 +434,13 @@ const GOLD_CONFIG = {
   // rechaza y manda el Banco actual. Precio base 0,005
   // USDC/oro con curva flotante en USDC; ETH se convierte
   // con el feed ETH/USD.
-  bankV5Deployed: false,
-  bankV5Active: false,
-  bankV5Address: "",
-  bankV5DeployBlock: 0,
-  ggoldTokenDeployed: false,
-  ggoldTokenAddress: "",
-  ggoldTokenDeployBlock: 0,
+  bankV5Deployed: true,
+  bankV5Active: true,
+  bankV5Address: "0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D",
+  bankV5DeployBlock: 75615307,
+  ggoldTokenDeployed: true,
+  ggoldTokenAddress: "0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb",
+  ggoldTokenDeployBlock: 75615281,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,

@@ -1965,12 +1965,20 @@ export async function fetchBankTransactions(
           GOLD_PURCHASE_CONFIG.bankDeployBlock,
         ] as [string, number]]
       : []),
-    ...(bankUsdcActive()
+    // BankV5 activo (v0.394): su historial manda; el Banco
+    // anterior (arriba) queda legacy. Nunca BankV4: nunca se
+    // activó y su bloque 0 escanearía toda la cadena.
+    ...(bankV5Active()
       ? [[
-          GOLD_PURCHASE_CONFIG.bankV4Address,
-          GOLD_PURCHASE_CONFIG.bankV4DeployBlock,
+          GOLD_PURCHASE_CONFIG.bankV5Address,
+          GOLD_PURCHASE_CONFIG.bankV5DeployBlock,
         ] as [string, number]]
-      : []),
+      : bankUsdcActive()
+        ? [[
+            GOLD_PURCHASE_CONFIG.bankV4Address,
+            GOLD_PURCHASE_CONFIG.bankV4DeployBlock,
+          ] as [string, number]]
+        : []),
     [GOLD_PURCHASE_CONFIG.v7EconomyAddress, GOLD_PURCHASE_CONFIG.v7EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v6EconomyAddress, GOLD_PURCHASE_CONFIG.v6EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v5EconomyAddress, GOLD_PURCHASE_CONFIG.v5EconomyDeployBlock],

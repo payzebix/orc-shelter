@@ -839,7 +839,23 @@
 // USDC (ETH desactivado) y mantenimiento quitado. Es grande:
 // +0,01 => 0.384, anuncio 24 h exacto «v0.384 — Hospital y
 // cargos» / «Hospital premium, taberna y límites por sala.»
-export const GAME_VERSION = "0.384";
+// La ronda del Banco nuevo (2026-12-23, órdenes del usuario
+// «desplega todo nuevo y el botón para migrar el oro del
+// contrato nuevo ya usa el bank 4» + «Sí, despliega todo y
+// activa»): token GGOLD nuevo
+// 0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb y BankV5
+// 0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D desplegados
+// (pausado, minter fijado) y activados en el juego
+// (bankV5Active=true en cliente y api/gold.js): compras en
+// USDC contra BankV5 (ETH sigue desactivado), tarjeta GGOLD
+// activa con spot/pools y añadir a la wallet, y el botón de
+// migrar/reclamar oro lee y firma contra BankV5 (el Banco
+// anterior queda legacy en el historial). El principal
+// siembra el pool USDC, registra la migración, despausa,
+// redespliega y sube a GitHub. Es grande: +0,01 => 0.394,
+// anuncio 24 h exacto «v0.394 — Banco nuevo» / «GGOLD y
+// compras en USDC activas.»
+export const GAME_VERSION = "0.394";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

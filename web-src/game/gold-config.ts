@@ -409,10 +409,17 @@ export const GOLD_PURCHASE_CONFIG = {
   bankV4Active: false,
   bankV4Address: "0xA59Cb647632F8d16fF94903cd7e69Ba761b7a19D" as string,
   bankV4DeployBlock: 0,
-  /** Token nuevo Ghorzun Gold (GGOLD) + BankV5 (v0.370, orden
-   *  del usuario 2026-12-23): compilados y testeados, SIN
-   *  desplegar ni firmar; el agente principal firma los
-   *  despliegues. El token lleva nombre, símbolo y logo
+  /** Token nuevo Ghorzun Gold (GGOLD) + BankV5 (v0.394,
+   *  orden del usuario 2026-12-23 «desplega todo nuevo» /
+   *  «Sí, despliega todo y activa»): desplegados por el
+   *  agente principal (GGOLD
+   *  0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb, BankV5
+   *  0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D, pausado y
+   *  con minter fijado al desplegar; el principal siembra
+   *  el pool USDC, registra la migración y despausa). El
+   *  botón de migrar/reclamar oro lee y firma contra este
+   *  BankV5 (activeGoldContract), nunca contra BankV4. El
+   *  token lleva nombre, símbolo y logo
    *  (logoURI/contractURI en cadena); BankV5 es su minter y
    *  respalda 1:1 el saldo del Banco (mint al acreditar,
    *  burn al debitar). Precio base 0,005 USDC/oro con curva
@@ -424,13 +431,13 @@ export const GOLD_PURCHASE_CONFIG = {
    *  pegar aquí direcciones/bloque + bankV5Active=true (y lo
    *  mismo en api/gold.js). Hasta entonces manda el Banco
    *  actual y la UI muestra el token como próximo. */
-  bankV5Deployed: false,
-  bankV5Active: false,
-  bankV5Address: "" as string,
-  bankV5DeployBlock: 0,
-  ggoldTokenDeployed: false,
-  ggoldTokenAddress: "" as string,
-  ggoldTokenDeployBlock: 0,
+  bankV5Deployed: true,
+  bankV5Active: true,
+  bankV5Address: "0xb8F2d5DE48303acab1fCF5a540cf05B25Eb30C7D" as string,
+  bankV5DeployBlock: 75615307,
+  ggoldTokenDeployed: true,
+  ggoldTokenAddress: "0x21159C5B08DF4de4d3dB8A456551aF8753BBfFeb" as string,
+  ggoldTokenDeployBlock: 75615281,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
