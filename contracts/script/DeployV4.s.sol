@@ -37,10 +37,13 @@ contract DeployV4 {
     {
         address treasury = vm.envOr("TREASURY", DEFAULT_TREASURY);
         address founder = vm.envOr("FOUNDER", DEFAULT_FOUNDER);
+        // v0.460 run-7: operator distinto obligatorio (env).
+        address operator = vm.envOr("OPERATOR", address(0));
+        require(operator != address(0), "OPERATOR env required");
         require(block.chainid == 84532, "only Base Sepolia 84532");
         vm.startBroadcast();
         gold = new GhorzunGold();
-        economy = new GhorzunGoldEconomyV4(address(gold), treasury, founder);
+        economy = new GhorzunGoldEconomyV4(address(gold), treasury, founder, operator);
         gold.setMinter(address(economy));
         vm.stopBroadcast();
     }

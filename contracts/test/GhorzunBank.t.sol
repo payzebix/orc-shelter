@@ -59,7 +59,7 @@ contract GhorzunBankTest {
     function _buy(address who, uint8 pkg) internal returns (uint256 cost) {
         (, cost,,,,) = bank.quotePackage(pkg);
         vm.prank(who);
-        bank.buyPackage{value: cost}(pkg, cost, address(0));
+        bank.buyPackage{value: cost}(pkg, cost, address(0), 0);
     }
 
 
@@ -110,7 +110,7 @@ contract GhorzunBankTest {
         _eq(gold, 110 ether, "paquete 110");
         uint256 bankBefore = address(bank).balance;
         vm.prank(PLAYER);
-        bank.buyPackage{value: cost}(1, cost, address(0));
+        bank.buyPackage{value: cost}(1, cost, address(0), 0);
         _eq(bank.goldBalanceOf(PLAYER), 110 ether, "saldo unico 110");
         _eq(bank.totalGoldSupply(), 110 ether, "supply 110");
         _eq(address(bank).balance, bankBefore + liq, "60% liquidez en el Banco");
@@ -127,13 +127,13 @@ contract GhorzunBankTest {
         bank.registerReferral(PLAYER, REFERRER);
         (, uint256 cost,, uint256 tre,,) = bank.quotePackage(0);
         vm.prank(PLAYER);
-        bank.buyPackage{value: cost}(0, cost, REFERRER);
+        bank.buyPackage{value: cost}(0, cost, REFERRER, 0);
         uint256 referral = (cost * 500) / 10_000;
         _eq(REFERRER.balance, referral, "5% referidor");
         _eq(TREASURY.balance, tre - referral, "sale de tesoreria");
         (, uint256 cost2,,,,) = bank.quotePackage(0);
         vm.prank(PLAYER);
-        bank.buyPackage{value: cost2}(0, cost2, PLAYER);
+        bank.buyPackage{value: cost2}(0, cost2, PLAYER, 0);
         _eq(REFERRER.balance, referral, "auto-referido no paga");
     }
 
@@ -142,10 +142,10 @@ contract GhorzunBankTest {
         (, uint256 cost,,,,) = bank.quotePackage(0);
         vm.prank(PLAYER);
         vm.expectRevert(bytes("price moved"));
-        bank.buyPackage{value: cost}(0, cost - 1, address(0));
+        bank.buyPackage{value: cost}(0, cost - 1, address(0), 0);
         vm.prank(PLAYER);
         vm.expectRevert(bytes("underpaid"));
-        bank.buyPackage{value: cost - 1}(0, cost, address(0));
+        bank.buyPackage{value: cost - 1}(0, cost, address(0), 0);
         _eq(bank.goldBalanceOf(PLAYER), 0, "sin credito");
     }
 
@@ -191,7 +191,7 @@ contract GhorzunBankTest {
         vm.deal(TREASURY, 10 ether);
         vm.prank(TREASURY);
         vm.expectRevert(bytes("role wallet cannot trade"));
-        bank.buyPackage{value: cost}(2, cost, address(0));
+        bank.buyPackage{value: cost}(2, cost, address(0), 0);
         uint256 before = PLAYER.balance;
         _buy(PLAYER, 2);
         vm.prank(PLAYER);
@@ -298,7 +298,8 @@ contract GhorzunBankTest {
         vm.expectRevert(bytes("credit already used"));
         bank.creditEarned(ALT, 1 ether, bytes32(uint256(21)));
         // El oro ganado se vende tras desbloqueo (nivel 15).
-        vm.prank(OPERATOR);
+        bank.setSellUnlockAttestor(ALT);
+        vm.prank(ALT);
         bank.setEarnedSellUnlocked(PLAYER, true);
         bank.seedLiquidity{value: 5 ether}();
         uint256 before = PLAYER.balance;
@@ -455,7 +456,7 @@ contract GhorzunBankTest {
         (, uint256 cost,,,,) = bank.quotePackage(0);
         vm.prank(PLAYER);
         vm.expectRevert(bytes("paused"));
-        bank.buyPackage{value: cost}(0, cost, address(0));
+        bank.buyPackage{value: cost}(0, cost, address(0), 0);
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("paused"));
         bank.creditEarned(PLAYER, 1 ether, bytes32(uint256(51)));
@@ -507,7 +508,7 @@ contract GhorzunBankTest {
         bare.setSellPaused(false);
         (, uint256 bareCost,,,,) = bare.quotePackage(2);
         vm.prank(PLAYER);
-        bare.buyPackage{value: bareCost}(2, bareCost, address(0));
+        bare.buyPackage{value: bareCost}(2, bareCost, address(0), 0);
         bare.proposeWithdrawLiquidity(1 ether);
         vm.warp(t0 + 11 days);
         vm.expectRevert(bytes("over 10% of balance"));

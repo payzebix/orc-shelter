@@ -60,7 +60,7 @@ contract GhorzunGoldShopV3Test {
     function testBuyWithoutReferrerPaysTreasuryAll() public {
         uint256 before = TREASURY.balance;
         vm.prank(BUYER);
-        shop.buyGold{value: 0.1 ether}(0, address(0));
+        shop.buyGold{value: 0.1 ether}(0, address(0), 0);
         _eq(TREASURY.balance - before, 0.1 ether, "100% a tesoreria");
         _eq(shop.totalGoldPurchased(BUYER), 20, "20 comprados en total");
         require(shop.canBuy(BUYER, 0), "sin limite: puede repetir");
@@ -70,7 +70,7 @@ contract GhorzunGoldShopV3Test {
         shop.setReferrer(BUYER, REFERRER);
         uint256 treasuryBefore = TREASURY.balance;
         vm.prank(BUYER);
-        shop.buyGold{value: 0.5 ether}(1, REFERRER);
+        shop.buyGold{value: 0.5 ether}(1, REFERRER, 0);
         _eq(REFERRER.balance, 0.025 ether, "5% al referidor");
         _eq(
             TREASURY.balance - treasuryBefore,
@@ -79,25 +79,25 @@ contract GhorzunGoldShopV3Test {
         );
         require(shop.referrerOf(BUYER) == REFERRER, "referidor registrado");
         vm.prank(BUYER);
-        shop.buyGold{value: 1.0 ether}(2, address(0));
+        shop.buyGold{value: 1.0 ether}(2, address(0), 0);
         _eq(REFERRER.balance, 0.025 ether + 0.05 ether, "5% otra vez");
     }
 
     function testSamePackageManyTimesSameDay() public {
         for (uint256 i = 0; i < 5; i++) {
             vm.prank(BUYER);
-            shop.buyGold{value: 0.1 ether}(0, address(0));
+            shop.buyGold{value: 0.1 ether}(0, address(0), 0);
         }
         _eq(shop.totalGoldPurchased(BUYER), 100, "5 x 20 el mismo dia");
     }
 
     function testMoreThan240SameDay() public {
         vm.prank(BUYER);
-        shop.buyGold{value: 1.0 ether}(2, address(0)); // 240
+        shop.buyGold{value: 1.0 ether}(2, address(0), 0); // 240
         vm.prank(BUYER);
-        shop.buyGold{value: 1.0 ether}(2, address(0)); // 480
+        shop.buyGold{value: 1.0 ether}(2, address(0), 0); // 480
         vm.prank(BUYER);
-        shop.buyGold{value: 0.5 ether}(1, address(0)); // 590
+        shop.buyGold{value: 0.5 ether}(1, address(0), 0); // 590
         _eq(shop.totalGoldPurchased(BUYER), 590, "sin tope diario");
         require(shop.canBuy(BUYER, 2), "sigue pudiendo comprar");
     }
@@ -111,7 +111,7 @@ contract GhorzunGoldShopV3Test {
                 uint256(0.09 ether)
             )
         );
-        shop.buyGold{value: 0.09 ether}(0, address(0));
+        shop.buyGold{value: 0.09 ether}(0, address(0), 0);
     }
 
     function testOldPricesRevert() public {
@@ -124,7 +124,7 @@ contract GhorzunGoldShopV3Test {
                 uint256(0.55 ether)
             )
         );
-        shop.buyGold{value: 0.55 ether}(1, address(0));
+        shop.buyGold{value: 0.55 ether}(1, address(0), 0);
         vm.prank(BUYER);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -133,7 +133,7 @@ contract GhorzunGoldShopV3Test {
                 uint256(1.2 ether)
             )
         );
-        shop.buyGold{value: 1.2 ether}(2, address(0));
+        shop.buyGold{value: 1.2 ether}(2, address(0), 0);
     }
 
     function testBadPackageReverts() public {
@@ -144,7 +144,7 @@ contract GhorzunGoldShopV3Test {
                 uint8(3)
             )
         );
-        shop.buyGold{value: 3.25 ether}(3, address(0));
+        shop.buyGold{value: 3.25 ether}(3, address(0), 0);
     }
 
     function testReferrerOnceAndNotSelf() public {
@@ -168,7 +168,7 @@ contract GhorzunGoldShopV3Test {
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShopV3.ShopPaused.selector)
         );
-        shop.buyGold{value: 0.1 ether}(0, address(0));
+        shop.buyGold{value: 0.1 ether}(0, address(0), 0);
         shop.setPaused(false);
         vm.prank(BUYER);
         vm.expectRevert(
@@ -176,13 +176,15 @@ contract GhorzunGoldShopV3Test {
         );
         shop.setPaused(true);
         vm.prank(BUYER);
-        shop.buyGold{value: 0.1 ether}(0, address(0));
+        shop.buyGold{value: 0.1 ether}(0, address(0), 0);
         _eq(shop.totalGoldPurchased(BUYER), 20, "compra tras despausar");
     }
 
     function testOwnerChangesPriceAndBuyAtNewPrice() public {
         // El dueño baja el paquete de 110 a 0,4 ETH sin redesplegar.
-        shop.setPackagePrice(1, 0.4 ether);
+        shop.proposeSetPackage(1, 110, 0.4 ether, true);
+        vm.warp(block.timestamp + 2 days);
+        shop.executeSetPackage(1, 110, 0.4 ether, true);
         _eq(shop.packagePrice(1), 0.4 ether, "precio nuevo en el contrato");
         _eq(shop.packageBonusPct(1), 37, "bonus recalculado: 110/80");
         // Al precio viejo ya no se puede comprar.
@@ -194,15 +196,17 @@ contract GhorzunGoldShopV3Test {
                 uint256(0.5 ether)
             )
         );
-        shop.buyGold{value: 0.5 ether}(1, address(0));
+        shop.buyGold{value: 0.5 ether}(1, address(0), 0);
         // Al precio nuevo sí, y acredita los mismos 110.
         vm.prank(BUYER);
-        shop.buyGold{value: 0.4 ether}(1, address(0));
+        shop.buyGold{value: 0.4 ether}(1, address(0), 0);
         _eq(shop.totalGoldPurchased(BUYER), 110, "110 al precio nuevo");
     }
 
     function testOwnerAddsPackage() public {
-        uint8 id = shop.addPackage(500, 1.8 ether);
+        shop.proposeAddPackage(500, 1.8 ether);
+        vm.warp(block.timestamp + 2 days);
+        uint8 id = shop.executeAddPackage(500, 1.8 ether);
         _eq(id, 3, "nuevo paquete id 3");
         _eq(shop.packageCount(), 4, "4 paquetes configurados");
         _eq(shop.packageGold(3), 500, "500 de oro");
@@ -210,7 +214,7 @@ contract GhorzunGoldShopV3Test {
         require(shop.packageActive(3), "activo al crearlo");
         require(shop.canBuy(BUYER, 3), "se puede comprar");
         vm.prank(BUYER);
-        shop.buyGold{value: 1.8 ether}(3, address(0));
+        shop.buyGold{value: 1.8 ether}(3, address(0), 0);
         _eq(shop.totalGoldPurchased(BUYER), 500, "500 comprados");
         // getPackages devuelve todo para que la tienda lo lea.
         (uint256[] memory golds, uint256[] memory prices, bool[] memory actives) =
@@ -222,14 +226,18 @@ contract GhorzunGoldShopV3Test {
     }
 
     function testOwnerEditsAndDeactivatesPackage() public {
-        shop.setPackage(0, 25, 0.12 ether, true);
+        shop.proposeSetPackage(0, 25, 0.12 ether, true);
+        vm.warp(block.timestamp + 2 days);
+        shop.executeSetPackage(0, 25, 0.12 ether, true);
         _eq(shop.packageGold(0), 25, "oro editado");
         _eq(shop.packagePrice(0), 0.12 ether, "precio editado");
         vm.prank(BUYER);
-        shop.buyGold{value: 0.12 ether}(0, address(0));
+        shop.buyGold{value: 0.12 ether}(0, address(0), 0);
         _eq(shop.totalGoldPurchased(BUYER), 25, "25 comprados editado");
         // Desactivado: no se vende ni canBuy lo permite.
-        shop.setPackageActive(0, false);
+        shop.proposeSetPackage(0, 25, 0.12 ether, false);
+        vm.warp(block.timestamp + 2 days);
+        shop.executeSetPackage(0, 25, 0.12 ether, false);
         require(!shop.packageActive(0), "desactivado");
         require(!shop.canBuy(BUYER, 0), "canBuy false desactivado");
         vm.prank(BUYER);
@@ -239,11 +247,13 @@ contract GhorzunGoldShopV3Test {
                 uint8(0)
             )
         );
-        shop.buyGold{value: 0.12 ether}(0, address(0));
+        shop.buyGold{value: 0.12 ether}(0, address(0), 0);
         // Reactivado vuelve a venderse.
-        shop.setPackageActive(0, true);
+        shop.proposeSetPackage(0, 25, 0.12 ether, true);
+        vm.warp(block.timestamp + 2 days);
+        shop.executeSetPackage(0, 25, 0.12 ether, true);
         vm.prank(BUYER);
-        shop.buyGold{value: 0.12 ether}(0, address(0));
+        shop.buyGold{value: 0.12 ether}(0, address(0), 0);
         _eq(shop.totalGoldPurchased(BUYER), 50, "reactivado vende otra vez");
     }
 
@@ -252,27 +262,27 @@ contract GhorzunGoldShopV3Test {
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShopV3.NotOwner.selector)
         );
-        shop.setPackagePrice(1, 0.01 ether);
+        shop.proposeSetPackage(1, 110, 0.01 ether, true);
         vm.prank(BUYER);
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShopV3.NotOwner.selector)
         );
-        shop.addPackage(9999, 0.01 ether);
+        shop.proposeAddPackage(9999, 0.01 ether);
         vm.prank(BUYER);
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShopV3.NotOwner.selector)
         );
-        shop.setPackageActive(1, false);
+        shop.proposeSetPackage(1, 110, 0.5 ether, false);
         vm.prank(BUYER);
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShopV3.NotOwner.selector)
         );
-        shop.setReferralBps(0);
+        shop.proposeSetReferralBps(0);
         vm.prank(BUYER);
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShopV3.NotOwner.selector)
         );
-        shop.setTreasury(BUYER);
+        shop.proposeSetTreasury(BUYER);
         // Nada cambió.
         _eq(shop.packagePrice(1), 0.5 ether, "precio intacto");
         _eq(shop.packageCount(), 3, "sin paquetes nuevos");
@@ -281,11 +291,13 @@ contract GhorzunGoldShopV3Test {
 
     function testOwnerChangesReferralSplit() public {
         shop.setReferrer(BUYER, REFERRER);
-        shop.setReferralBps(1000); // 10% al referidor
+        shop.proposeSetReferralBps(1000);
+        vm.warp(block.timestamp + 2 days);
+        shop.executeSetReferralBps(1000); // 10% al referidor
         _eq(shop.referralBps(), 1000, "reparto 10%");
         uint256 treasuryBefore = TREASURY.balance;
         vm.prank(BUYER);
-        shop.buyGold{value: 0.5 ether}(1, REFERRER);
+        shop.buyGold{value: 0.5 ether}(1, REFERRER, 0);
         _eq(REFERRER.balance, 0.05 ether, "10% al referidor");
         _eq(
             TREASURY.balance - treasuryBefore,
@@ -299,7 +311,7 @@ contract GhorzunGoldShopV3Test {
                 uint256(5001)
             )
         );
-        shop.setReferralBps(5001);
+        shop.proposeSetReferralBps(5001);
     }
 
     function testBadPackageConfigReverts() public {
@@ -308,20 +320,22 @@ contract GhorzunGoldShopV3Test {
                 GhorzunGoldShopV3.BadPackageConfig.selector
             )
         );
-        shop.addPackage(0, 0.1 ether);
+        shop.proposeAddPackage(0, 0.1 ether);
         vm.expectRevert(
             abi.encodeWithSelector(
                 GhorzunGoldShopV3.BadPackageConfig.selector
             )
         );
-        shop.setPackagePrice(1, 0);
+        shop.proposeSetPackage(1, 110, 0, true);
     }
 
     function testSetTreasuryAndTransferOwnership() public {
         address newTreasury = address(0x7EA5);
-        shop.setTreasury(newTreasury);
+        shop.proposeSetTreasury(newTreasury);
+        vm.warp(block.timestamp + 2 days);
+        shop.executeSetTreasury(newTreasury);
         vm.prank(BUYER);
-        shop.buyGold{value: 0.1 ether}(0, address(0));
+        shop.buyGold{value: 0.1 ether}(0, address(0), 0);
         _eq(newTreasury.balance, 0.1 ether, "cobra la nueva tesoreria");
         shop.transferOwnership(BUYER2);
         require(shop.owner() == BUYER2, "nuevo dueno");

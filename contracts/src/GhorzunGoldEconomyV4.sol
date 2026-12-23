@@ -106,6 +106,15 @@ contract GhorzunGoldEconomyV4 {
     uint256 public constant CONFIG_TIMELOCK = 2 days;
     struct PendingConfig { bytes32 hash; uint256 eta; }
     PendingConfig public pendingConfig;
+    /// v0.460 (run-7 #15/#59): retirada timelock + cooldown.
+    uint256 public constant WITHDRAW_TIMELOCK = 7 days;
+    uint256 public constant WITHDRAW_COOLDOWN = 30 days;
+    uint256 public constant PACKAGE_MAX_GOLD = 1_200 ether;
+    uint256 public pendingWithdrawAmount;
+    uint256 public pendingWithdrawEta;
+    uint256 public lastLiquidityWithdrawAt;
+    address public pendingOwner;
+    uint256 public pendingOwnerEta;
 
     event PackagePurchased(
         address indexed buyer,
@@ -146,13 +155,19 @@ contract GhorzunGoldEconomyV4 {
 
     /// treasury_ y founder_ reciben su parte de cada compra;
     /// la liquidez queda en este contrato (pool) por defecto.
-    constructor(address gold_, address treasury_, address founder_) {
+    constructor(address gold_, address treasury_, address founder_, address operator_) {
         require(gold_ != address(0), "zero gold");
         require(treasury_ != address(0), "zero treasury");
         require(founder_ != address(0), "zero founder");
+        require(operator_ != address(0), "zero operator");
+        // Roles distintos: ninguna clave sola controla todo.
+        require(treasury_ != msg.sender && founder_ != msg.sender
+            && operator_ != msg.sender, "role is owner");
+        require(treasury_ != founder_ && treasury_ != operator_
+            && founder_ != operator_, "roles not distinct");
         gold = GhorzunGold(gold_);
         owner = msg.sender;
-        operator = msg.sender;
+        operator = operator_;
         liquidityWallet = address(this);
         treasuryWallet = treasury_;
         founderWallet = founder_;
@@ -231,12 +246,13 @@ contract GhorzunGoldEconomyV4 {
     /// `maxCostWei` es el tope que el comprador vio en la vista
     /// previa: si el precio se movió por encima, revierte y no
     /// se cobra nada. El exceso sobre el coste se devuelve.
-    function buyPackage(uint8 packageId, uint256 maxCostWei)
+    function buyPackage(uint8 packageId, uint256 maxCostWei, uint256 minGoldOut)
         external
         payable
         nonReentrant
     {
         require(!paused, "paused");
+        require(packages[packageId].gold >= minGoldOut, "package changed");
         (, uint256 costWei, uint256 liquidityWei, uint256 treasuryWei, uint256 founderWei,) =
             quotePackage(packageId);
         require(costWei <= maxCostWei, "price moved");
@@ -321,18 +337,37 @@ contract GhorzunGoldEconomyV4 {
     }
 
     // ------------------------------------------------------------ dueño
-    function addPackage(uint256 goldAmount) external onlyOwner {
+    function _requirePackageBounds(uint256 goldAmount) internal pure {
+        require(goldAmount > 0 && goldAmount <= PACKAGE_MAX_GOLD, "package bounds");
+    }
+
+    function proposeAddPackage(uint256 goldAmount) external onlyOwner {
+        _requirePackageBounds(goldAmount);
         require(packages.length < MAX_PACKAGES, "too many packages");
-        require(goldAmount > 0, "zero gold");
+        _proposeConfig(keccak256(abi.encode("addPackage", goldAmount)));
+    }
+
+    function executeAddPackage(uint256 goldAmount) external onlyOwner {
+        _consumeConfig(keccak256(abi.encode("addPackage", goldAmount)));
+        _requirePackageBounds(goldAmount);
+        require(packages.length < MAX_PACKAGES, "too many packages");
         packages.push(Package({gold: goldAmount, active: true}));
         emit PackageAdded(uint8(packages.length - 1), goldAmount);
     }
 
-    function setPackage(uint8 packageId, uint256 goldAmount, bool active)
-        external
-        onlyOwner
+    function proposeSetPackage(uint8 packageId, uint256 goldAmount, bool active)
+        external onlyOwner
     {
-        require(goldAmount > 0, "zero gold");
+        _requirePackageBounds(goldAmount);
+        _package(packageId);
+        _proposeConfig(keccak256(abi.encode("setPackage", packageId, goldAmount, active)));
+    }
+
+    function executeSetPackage(uint8 packageId, uint256 goldAmount, bool active)
+        external onlyOwner
+    {
+        _consumeConfig(keccak256(abi.encode("setPackage", packageId, goldAmount, active)));
+        _requirePackageBounds(goldAmount);
         Package storage pkg = _package(packageId);
         pkg.gold = goldAmount;
         pkg.active = active;
@@ -424,13 +459,40 @@ contract GhorzunGoldEconomyV4 {
 
     /// Retirar ETH de liquidez acumulado en el contrato (solo si
     /// la liquidez se quedó aquí); baja reserveEth en lo mismo.
-    function withdrawLiquidity(uint256 amountWei) external onlyOwner nonReentrant {
+    function proposeWithdrawLiquidity(uint256 amountWei) external onlyOwner {
         require(amountWei > 0, "zero amount");
-        require(amountWei <= address(this).balance, "insufficient liquidity");
+        pendingWithdrawAmount = amountWei;
+        pendingWithdrawEta = block.timestamp + WITHDRAW_TIMELOCK;
+    }
+
+    function cancelWithdrawLiquidity() external onlyOwner {
+        pendingWithdrawAmount = 0;
+        pendingWithdrawEta = 0;
+    }
+
+    /// v0.460 (run-7 #15): timelock 7d, max 10% del disponible
+    /// (balance menos pendingEth ajeno), suelo de cobertura
+    /// 70% del pasivo teorico, destino tesoreria, cooldown.
+    function executeWithdrawLiquidity() external onlyOwner nonReentrant {
+        require(pendingWithdrawAmount > 0, "no proposal");
+        require(block.timestamp >= pendingWithdrawEta, "timelock");
+        require(block.timestamp <= pendingWithdrawEta + 7 days, "expired");
+        require(lastLiquidityWithdrawAt == 0
+            || block.timestamp >= lastLiquidityWithdrawAt + WITHDRAW_COOLDOWN,
+            "cooldown");
+        uint256 amountWei = pendingWithdrawAmount;
+        pendingWithdrawAmount = 0;
+        pendingWithdrawEta = 0;
+        uint256 available = address(this).balance > totalPendingEth
+            ? address(this).balance - totalPendingEth : 0;
+        require(amountWei <= available / 10, "over 10% available");
         require(amountWei < reserveEth, "would drain pool");
+        uint256 liability = (gold.totalSupply() * spotPriceWei() / 1 ether) * 7_000 / BPS_DENOMINATOR;
+        require(available - amountWei >= liability, "coverage floor");
         reserveEth -= amountWei;
-        _send(owner, amountWei);
-        emit LiquidityWithdrawn(owner, amountWei);
+        lastLiquidityWithdrawAt = block.timestamp;
+        _send(treasuryWallet, amountWei);
+        emit LiquidityWithdrawn(treasuryWallet, amountWei);
     }
 
     function setPaused(bool paused_) external onlyOwner {
@@ -440,8 +502,22 @@ contract GhorzunGoldEconomyV4 {
 
     function transferOwnership(address newOwner) external onlyOwner {
         require(newOwner != address(0), "zero owner");
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
+        require(newOwner != operator && newOwner != treasuryWallet
+            && newOwner != founderWallet, "roles not distinct");
+        pendingOwner = newOwner;
+        pendingOwnerEta = block.timestamp + 7 days;
+    }
+
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner, "not pending owner");
+        require(block.timestamp <= pendingOwnerEta, "pending owner expired");
+        delete pendingConfig;
+        pendingWithdrawAmount = 0;
+        pendingWithdrawEta = 0;
+        pendingOwnerEta = 0;
+        emit OwnershipTransferred(owner, pendingOwner);
+        owner = pendingOwner;
+        pendingOwner = address(0);
     }
 
     function _send(address to, uint256 amountWei) internal {

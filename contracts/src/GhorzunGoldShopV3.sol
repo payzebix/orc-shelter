@@ -77,6 +77,11 @@ contract GhorzunGoldShopV3 {
     mapping(address => uint256) public totalGoldPurchased;
 
     uint256 private _guard;
+    /// v0.460 (run-7 #69): cambios de config con timelock.
+    uint256 public constant CONFIG_TIMELOCK = 2 days;
+    uint256 public constant MAX_PACKAGE_GOLD = 1_200;
+    bytes32 public pendingConfigHash;
+    uint256 public pendingConfigEta;
 
     event GoldPurchased(
         address indexed buyer,
@@ -210,12 +215,36 @@ contract GhorzunGoldShopV3 {
         _setReferrer(user, referrer);
     }
     function claimPendingEth() external nonReentrant {
+        _claimPendingEth(msg.sender);
+    }
+
+    /// v0.460 (run-7 #70): destino alternativo si el owed
+    /// rechaza ETH; autoriza siempre msg.sender.
+    function claimPendingEthTo(address to) external nonReentrant {
+        if (to == address(0)) revert ZeroAddress();
+        _claimPendingEth(to);
+    }
+
+    function _claimPendingEth(address to) internal {
         uint256 amount = pendingEth[msg.sender];
         require(amount > 0, "nothing pending");
         pendingEth[msg.sender] = 0;
         totalPendingEth -= amount;
-        (bool ok,) = payable(msg.sender).call{value: amount}("");
+        (bool ok,) = payable(to).call{value: amount}("");
         require(ok, "send failed");
+    }
+
+    function _proposeConfig(bytes32 hash) internal {
+        pendingConfigHash = hash;
+        pendingConfigEta = block.timestamp + CONFIG_TIMELOCK;
+    }
+
+    function _consumeConfig(bytes32 hash) internal {
+        require(pendingConfigHash == hash, "no such proposal");
+        require(block.timestamp >= pendingConfigEta, "timelock");
+        require(block.timestamp <= pendingConfigEta + 7 days, "expired");
+        pendingConfigHash = bytes32(0);
+        pendingConfigEta = 0;
     }
 
     function _setReferrer(address user, address referrer) internal {
@@ -233,7 +262,7 @@ contract GhorzunGoldShopV3 {
     /// no tienes referidor; address(0) para no registrar ninguno).
     /// El 5% va a tu referidor registrado y el resto a la
     /// tesorería, en esta misma transacción.
-    function buyGold(uint8 packageId, address referrer)
+    function buyGold(uint8 packageId, address referrer, uint256 minGoldOut)
         external
         payable
         nonReentrant
@@ -242,6 +271,7 @@ contract GhorzunGoldShopV3 {
         Package storage pkg = _package(packageId);
         if (!pkg.active) revert PackageInactive(packageId);
         uint256 gold = pkg.gold;
+        require(gold >= minGoldOut, "package changed");
         uint256 price = pkg.priceWei;
         if (msg.value != price) revert WrongAmount(price, msg.value);
 
@@ -286,27 +316,48 @@ contract GhorzunGoldShopV3 {
     // precios, reparto de referidos y tesorería. Todo
     // solo-owner y con evento de cada cambio.
 
-    /// Añade un paquete nuevo activo y devuelve su id.
-    function addPackage(uint256 gold, uint256 priceWei)
-        external
-        onlyOwner
-        returns (uint8 packageId)
+    /// v0.460 (run-7 #69): toda la config (paquetes, precio,
+    /// referralBps, tesoreria) va propuesta + timelock 2d con
+    /// limites duros; buyGold ademas exige minGoldOut.
+    function _requirePackageBounds(uint256 gold, uint256 priceWei) internal pure {
+        if (gold == 0 || gold > MAX_PACKAGE_GOLD || priceWei == 0) {
+            revert BadPackageConfig();
+        }
+        // Precio por oro acotado: ni gratis ni >2x base.
+        if (priceWei < (gold * PRICE_PER_GOLD) / 2) revert BadPackageConfig();
+        if (priceWei > gold * PRICE_PER_GOLD * 2) revert BadPackageConfig();
+    }
+
+    function proposeAddPackage(uint256 gold, uint256 priceWei) external onlyOwner {
+        _requirePackageBounds(gold, priceWei);
+        if (packages.length >= MAX_PACKAGES) revert TooManyPackages();
+        _proposeConfig(keccak256(abi.encode("addPackage", gold, priceWei)));
+    }
+
+    function executeAddPackage(uint256 gold, uint256 priceWei)
+        external onlyOwner returns (uint8 packageId)
     {
-        if (gold == 0 || priceWei == 0) revert BadPackageConfig();
+        _consumeConfig(keccak256(abi.encode("addPackage", gold, priceWei)));
+        _requirePackageBounds(gold, priceWei);
         if (packages.length >= MAX_PACKAGES) revert TooManyPackages();
         packageId = uint8(packages.length);
         packages.push(Package({gold: gold, priceWei: priceWei, active: true}));
         emit PackageAdded(packageId, gold, priceWei);
     }
 
-    /// Edita un paquete entero: oro, precio y activo.
-    function setPackage(
-        uint8 packageId,
-        uint256 gold,
-        uint256 priceWei,
-        bool active
-    ) external onlyOwner {
-        if (gold == 0 || priceWei == 0) revert BadPackageConfig();
+    function proposeSetPackage(uint8 packageId, uint256 gold, uint256 priceWei, bool active)
+        external onlyOwner
+    {
+        _requirePackageBounds(gold, priceWei);
+        _package(packageId);
+        _proposeConfig(keccak256(abi.encode("setPackage", packageId, gold, priceWei, active)));
+    }
+
+    function executeSetPackage(uint8 packageId, uint256 gold, uint256 priceWei, bool active)
+        external onlyOwner
+    {
+        _consumeConfig(keccak256(abi.encode("setPackage", packageId, gold, priceWei, active)));
+        _requirePackageBounds(gold, priceWei);
         Package storage pkg = _package(packageId);
         pkg.gold = gold;
         pkg.priceWei = priceWei;
@@ -314,36 +365,26 @@ contract GhorzunGoldShopV3 {
         emit PackageUpdated(packageId, gold, priceWei, active);
     }
 
-    /// Cambia solo el precio de un paquete.
-    function setPackagePrice(uint8 packageId, uint256 priceWei)
-        external
-        onlyOwner
-    {
-        if (priceWei == 0) revert BadPackageConfig();
-        Package storage pkg = _package(packageId);
-        pkg.priceWei = priceWei;
-        emit PackageUpdated(packageId, pkg.gold, priceWei, pkg.active);
+    function proposeSetReferralBps(uint256 bps) external onlyOwner {
+        if (bps > 1_000) revert BadReferralBps(bps);
+        _proposeConfig(keccak256(abi.encode("referralBps", bps)));
     }
 
-    /// Activa o desactiva un paquete (desactivado no se vende).
-    function setPackageActive(uint8 packageId, bool active)
-        external
-        onlyOwner
-    {
-        Package storage pkg = _package(packageId);
-        pkg.active = active;
-        emit PackageUpdated(packageId, pkg.gold, pkg.priceWei, active);
-    }
-
-    /// Cambia el reparto a referidos (500 = 5%, máx. 50%).
-    function setReferralBps(uint256 bps) external onlyOwner {
-        if (bps > MAX_REFERRAL_BPS) revert BadReferralBps(bps);
+    function executeSetReferralBps(uint256 bps) external onlyOwner {
+        _consumeConfig(keccak256(abi.encode("referralBps", bps)));
+        if (bps > 1_000) revert BadReferralBps(bps);
         emit ReferralBpsUpdated(referralBps, bps);
         referralBps = bps;
     }
 
-    function setTreasury(address treasury_) external onlyOwner {
-        if (treasury_ == address(0)) revert ZeroAddress();
+    function proposeSetTreasury(address treasury_) external onlyOwner {
+        if (treasury_ == address(0) || treasury_ == owner) revert ZeroAddress();
+        _proposeConfig(keccak256(abi.encode("treasury", treasury_)));
+    }
+
+    function executeSetTreasury(address treasury_) external onlyOwner {
+        _consumeConfig(keccak256(abi.encode("treasury", treasury_)));
+        if (treasury_ == address(0) || treasury_ == owner) revert ZeroAddress();
         emit TreasuryUpdated(treasury, treasury_);
         treasury = treasury_;
     }

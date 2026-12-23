@@ -298,10 +298,16 @@ const actions = {
   leaveClan(db, userId, body, now) {
     const clanId = db.members[userId]?.clanId;
     delete db.members[userId];
-    // v0.326 (medio 13): el último que sale borra el clan.
-    if (clanId && !Object.values(db.members)
-        .some((m) => m.clanId === clanId))
-      delete db.clans[clanId];
+    if (clanId) {
+      const remaining = Object.entries(db.members)
+        .filter(([, m]) => m.clanId === clanId)
+        .sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+      if (!remaining.length) delete db.clans[clanId];
+      // v0.460 (run-7 #44): si sale el fundador, el clan no
+      // queda sin líder: hereda el miembro más antiguo.
+      else if (db.clans[clanId]?.founder === userId)
+        db.clans[clanId].founder = remaining[0][0];
+    }
     return publicState(db, userId, now);
   },
   reportKills(db, userId, body, now) {
@@ -731,10 +737,14 @@ async function blobReadRaw(pathname = BLOB_PATHNAME) {
       "cache-control": "no-cache",
       pragma: "no-cache",
     },
+    signal: AbortSignal.timeout(8000), // v0.460 run-7 #84
   });
   if (res.status === 404) return { db: pathname === BLOB_PATHNAME ? emptyDb() : null, etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > 64 * 1024 * 1024) throw new Error("blob_too_large");
   const text = await res.text();
+  if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
   let db;
   try {
     db = JSON.parse(text);
@@ -769,11 +779,13 @@ async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
     method: "PUT",
     headers,
     body: JSON.stringify(db),
+    signal: AbortSignal.timeout(15000),
   });
   if (res.status === 412) return false; // otro escribió antes: reintentar
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`blob_write_${res.status}:${detail.slice(0, 120)}`);
+    console.error("blob_write", res.status, detail.slice(0, 300));
+    throw new Error(`blob_write_${res.status}`); // run-7 #97
   }
   return true;
 }
@@ -798,6 +810,14 @@ let docProbe = { ready: null, at: 0 };
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
+  // perder UNA variable caía en silencio al Blob viejo y
+  // resucitaba estado vendido/revocado. Con el marcador de
+  // migración puesto, perder AMBAS también falla cerrado.
+  if (Boolean(url) !== Boolean(key))
+    throw new Error("supabase_config_partial");
+  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
+    throw new Error("supabase_config_missing");
   return url && key ? { url, key } : null;
 }
 
@@ -812,7 +832,7 @@ function supabaseDocHeaders(cfg, extra = {}) {
 async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
-    { headers: supabaseDocHeaders(cfg) },
+    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
   );
   if (res.status === 404 || res.status === 400) {
     const detail = await res.text().catch(() => "");
@@ -831,6 +851,7 @@ async function supabaseDocInsert(cfg, db) {
       prefer: "return=representation,resolution=ignore-duplicates",
     }),
     body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
   const rows = await res.json().catch(() => []);
@@ -846,6 +867,7 @@ async function supabaseDocWrite(cfg, db, version, key = DOC_KEY) {
         doc: db, version: Number(version) + 1,
         updated_at: new Date().toISOString(),
       }),
+      signal: AbortSignal.timeout(15000),
     },
   );
   if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
@@ -923,7 +945,18 @@ async function storeWrite(db, etag, backend) {
  *  incondicional. Si el etag no casa tras los reintentos se
  *  lanza blob_conflict y el cliente reintenta la acción; nunca
  *  se pisa el saldo de otra petición ni se duplica un reclamo. */
+let mutateQueue = Promise.resolve();
+let mutatePending = 0;
 async function mutateDb(mutator) {
+  // v0.460 (run-7 #96): cola acotada por instancia.
+  if (mutatePending >= 200)
+    throw new Error("rate_limited: demasiadas mutaciones en curso");
+  mutatePending++;
+  const run = mutateQueue.then(() => mutateDbInner(mutator));
+  mutateQueue = run.catch(() => undefined);
+  try { return await run; } finally { mutatePending--; }
+}
+async function mutateDbInner(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
     // v0.314: base cacheada si es reciente (CAS protege) y
     // copia nativa; antes cada mutación releía el documento
@@ -1276,6 +1309,7 @@ async function goldTradeSnapshot() {
         descriptor: { ...d },
         tradeSettledAt: intent.tradeSettledAt || null,
         tradeRefundedAt: intent.tradeRefundedAt || null,
+        createdAt: intent.createdAt || null, // run-7 #102
         tradeSellerGold: intent.tradeSellerGold || null,
         tradeFee: intent.tradeFee || null,
       });
@@ -1368,11 +1402,22 @@ async function addRefundClaim(listingId, buyer, gold, now) {
  *  Una sola lectura del doc gold para todo el pase (A4);
  *  todo idempotente. Corre al abrir el panel (me) y antes
  *  de cada acción de comercio. */
+let reconcileInFlight = null;
 async function reconcileTradeStates(now = Date.now()) {
+  // v0.460 (run-7 #26/#42): un solo pase en vuelo por
+  // instancia; los demás esperan al mismo.
+  if (reconcileInFlight) return reconcileInFlight;
+  reconcileInFlight = reconcileTradeStatesInner(now)
+    .finally(() => { reconcileInFlight = null; });
+  return reconcileInFlight;
+}
+async function reconcileTradeStatesInner(now = Date.now()) {
   let listings = [];
   try {
     const { db } = await blobRead();
-    listings = Object.values(db.listings || {});
+    // v0.460 (run-7 #90): copia propia; mutar la foto local
+    // no contamina la caché compartida del documento.
+    listings = structuredClone(Object.values(db.listings || {}));
   } catch { return; }
   let snap;
   try {
@@ -1471,8 +1516,8 @@ async function reconcileTradeStates(now = Date.now()) {
         // creada tras la cancelación se reembolsa.
         const cancellish = (listing.status === "cancelling" ||
           listing.status === "cancelled") &&
-          (!listing.cancelledAt ||
-            (intent.createdAt || 0) >= listing.cancelledAt);
+          (!listing.cancelledAt || !intent.createdAt ||
+            intent.createdAt >= listing.cancelledAt);
         const settled = cancellish ? { ok: false }
           : await settleTradePayment(listing, buyer, intent.id);
         if (settled.ok) {
@@ -1610,6 +1655,7 @@ function validateTradeActionParams(action, body) {
   return "bad_action";
 }
 let lastTradeActionReconcileAt = 0;
+const absentListingReconciles = new Map();
 async function handleTradeAction(action, userId, body, now) {
   const invalid = validateTradeActionParams(action, body || {});
   if (invalid) return { error: invalid };
@@ -1618,8 +1664,30 @@ async function handleTradeAction(action, userId, body, now) {
   // marca escrow legacy); listar como mucho cada 30 s por
   // instancia. Parámetros inválidos ya salieron arriba sin
   // reconciliar.
-  if (action !== "listItem" ||
-      now - lastTradeActionReconcileAt >= 30_000) {
+  // v0.460 (run-7 #26/#42): un listing inexistente no fuerza
+  // la reconciliación completa en cada petición; el pase
+  // global va como mucho cada 10 s salvo objetivo accionable.
+  let targetExists = action === "listItem";
+  if (!targetExists) {
+    try {
+      const { db } = await blobRead({ cached: true });
+      targetExists = Boolean(db.listings[String(body.listingId || "")]);
+    } catch { targetExists = true; }
+  }
+  // Id ausente nuevo reconcilia (puede ser listing recién
+  // creado en otra instancia); el mismo id repetido o una
+  // ráfaga de ids distintos no fuerza pases sin límite.
+  const absentId = String(body.listingId || "");
+  const absentFresh = !targetExists &&
+    !absentListingReconciles.has(absentId) &&
+    absentListingReconciles.size < 20;
+  if (targetExists || absentFresh ||
+      now - lastTradeActionReconcileAt >= 10_000) {
+    if (!targetExists) {
+      if (now - lastTradeActionReconcileAt >= 10_000)
+        absentListingReconciles.clear();
+      absentListingReconciles.set(absentId, now);
+    }
     lastTradeActionReconcileAt = now;
     await reconcileTradeStates(now);
   }
@@ -1667,8 +1735,14 @@ async function handleTradeAction(action, userId, body, now) {
       // Solo escrow_pending -> open (v0.326, medio 54): un
       // listItem tardío ya no resucita un listing vendido/
       // cancelado ni deja su escrow huérfano.
+      // v0.460 (run-7 #45): si el reconcile ya lo abrió, es
+      // éxito (no liberar el escrow dejando fantasma abierto);
+      // vendido/cancelado tampoco libera aquí.
+      if (l && l.status === "open" && l.escrowed === true)
+        return { listingId: id, ...publicState(db, userId, now) };
       if (!l || l.status !== "escrow_pending")
-        return { error: "listing_gone" };
+        return { error: "listing_gone",
+          listingStatus: l ? l.status : null };
       l.status = "open"; l.escrowed = true;
       // Vender la copia entregada consume su entrega
       // (v0.326, medio 53): aplicarla después no duplica.
@@ -1679,9 +1753,22 @@ async function handleTradeAction(action, userId, body, now) {
       if (delivery) { delivery.applied = true; delivery.appliedAt = now; }
       return { listingId: id, ...publicState(db, userId, now) };
     });
-    if (opened.error) {
-      await releaseTradeEscrow(listing, userId, "returned")
-        .catch(() => undefined);
+    if (opened.error &&
+        (!opened.listingStatus ||
+         opened.listingStatus === "escrow_pending")) {
+      // Solo se libera si sigue sin abrir; si el reconcile lo
+      // abrió/vendió/canceló, su escrow ya tiene dueño.
+      const closed = await mutateDb((db) => {
+        const l = db.listings[id];
+        if (l && l.status === "escrow_pending") {
+          delete db.listings[id];
+          return { closed: true };
+        }
+        return { closed: !l };
+      }).catch(() => ({ closed: false }));
+      if (closed.closed)
+        await releaseTradeEscrow(listing, userId, "returned")
+          .catch(() => undefined);
     }
     return opened;
   }
@@ -1700,7 +1787,7 @@ async function handleTradeAction(action, userId, body, now) {
       if (l.status === "reserved" && l.reservedBy === userId &&
           (l.reservedUntil || 0) > now) {
         return { listing: { id: l.id, itemId: l.itemId,
-          priceGold: l.priceGold, seller: l.seller,
+          priceGold: l.priceGold, seller: maskedId(l.seller),
           reservedUntil: l.reservedUntil },
           ...publicState(db, userId, now) };
       }
@@ -1730,7 +1817,7 @@ async function handleTradeAction(action, userId, body, now) {
       // validar en gold; un id ajeno/inventado bloqueaba la
       // cancelación y el prune para siempre.
       return { listing: { id: l.id, itemId: l.itemId,
-        priceGold: l.priceGold, seller: l.seller,
+        priceGold: l.priceGold, seller: maskedId(l.seller),
         reservedUntil: l.reservedUntil },
         ...publicState(db, userId, now) };
     });
@@ -1894,9 +1981,12 @@ function rateLimited(key, max, nowMs = Date.now()) {
 function clientIp(req) {
   // Cabeceras de plataforma primero (v0.206), como en gold.js.
   const headers = (req && req.headers) || {};
-  const platform = String(
+  // v0.460 (run-7 #101): las cabeceras de plataforma solo se
+  // creen desplegado en Vercel (que las sobrescribe); fuera,
+  // un cliente directo las falsificaría para rotar buckets.
+  const platform = process.env.VERCEL ? String(
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
-  ).split(",")[0].trim();
+  ).split(",")[0].trim() : "";
   if (platform) return platform;
   // v0.336 (bajos 134/144): x-forwarded-for lo puede
   // falsificar el cliente; solo cabeceras de plataforma
@@ -1994,7 +2084,7 @@ async function readGoldDoc() {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
-        { headers: supabaseDocHeaders(cfg) },
+        { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
       );
       if (!res.ok) return null;
       const rows = await res.json().catch(() => []);
@@ -2014,10 +2104,13 @@ async function readGoldDoc() {
       "cache-control": "no-cache",
       pragma: "no-cache",
     },
-  });
-  if (!res.ok) return null;
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => null);
+  if (!res || !res.ok) return null;
   try {
-    const db = JSON.parse(await res.text());
+    const text = await res.text();
+    if (text.length > 64 * 1024 * 1024) return null;
+    const db = JSON.parse(text);
     goldDocCache = { db, at: Date.now() };
     return db;
   } catch {
@@ -2090,8 +2183,7 @@ let lastTradeReconcileAt = 0;
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
-  if (rateLimited(`social-preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
-      rateLimited("social-preauth-global", 5000))
+  if (rateLimited(`social-preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP))
     return send(res, 429, { error: "rate_limited" });
   let body = req.body;
   if (typeof body === "string") {
@@ -2133,7 +2225,8 @@ module.exports = async (req, res) => {
     // entero; una petición sin autenticar ya no fuerza esa
     // lectura fresca. La revocación/challenge se comprueba
     // después, igual de fail-closed.
-    if (rateLimited(`social-preverify-wallet:${userId}`, 120))
+    if ((rateLimited(`social-preverify-wallet-ip:${userId}:${clientIp(req)}`, 120) ||
+        rateLimited(`social-preverify-wallet:${userId}`, 600)))
       return send(res, 429, { error: "rate_limited" });
     let session;
     try { session = verifyParsedWalletToken(parsedSession); }

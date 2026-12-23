@@ -103,11 +103,11 @@ assert.equal(v4PackageIndex("contract:1"), null);
 // Montos exactos en wei por paquete con descuento (v0.161):
 // 20 = 0,1, 110 = 0,5 (+10% extra), 240 = 1,0 ETH (+20%).
 assert.equal(ethWei(packageById("oro_20")), 100000000000000000n);
-assert.equal(ethWei(packageById("oro_110")), 500000000000000000n);
-assert.equal(ethWei(packageById("oro_240")), 1000000000000000000n);
+assert.equal(ethWei(packageById("oro_110")), 524000000000000000n);
+assert.equal(ethWei(packageById("oro_240")), 1091000000000000000n);
 assert.equal(packageById("oro_20").bonusPct, 0);
-assert.equal(packageById("oro_110").bonusPct, 10);
-assert.equal(packageById("oro_240").bonusPct, 20);
+assert.equal(packageById("oro_110").bonusPct, 5);
+assert.equal(packageById("oro_240").bonusPct, 10);
 assert.equal(packageById("oro_650"), null);
 
 const pkg = packageById("oro_110");
@@ -238,11 +238,14 @@ assert.throws(
   assert.throws(() => verifyWalletToken(v1, { headers: {} }), /bad_token/);
   assert.throws(() => verifyWalletToken(""), /no_token/);
   assert.throws(() => verifyWalletToken("basura"), /bad_token/);
-  // IP de plataforma manda sobre x-forwarded-for falsificado.
+  // IP de plataforma manda sobre x-forwarded-for falsificado
+  // (solo en Vercel, run-7 #101).
+  process.env.VERCEL = "1";
   assert.equal(clientIp({ headers: {
     "x-vercel-forwarded-for": "203.0.113.9",
     "x-forwarded-for": "1.2.3.4, 203.0.113.9",
   } }), "203.0.113.9");
+  delete process.env.VERCEL;
   // Rate-limit persistente por minuto en DB.
   const rateDb = {};
   assert.equal(persistentRateLimited(rateDb, "wallet:x", 2, 120_000), false);
@@ -312,6 +315,7 @@ assert.throws(
 // ---- Integración handleAction con fetch simulado (Blob/RPC)
 let db = {
   version: 1,
+  balances: { [USER]: { balance: 10, initial: 10 } },
   purchases: {
     [HASH_OLD]: {
       txHash: HASH_OLD, userId: USER, from: PLAYER, packageId: "oro_20",
@@ -376,12 +380,22 @@ global.fetch = async (url, opts = {}) => {
     db = JSON.parse(opts.body);
     return new Response("{}", { status: 200 });
   }
-  if (u.includes("sepolia.base.org")) {
-    const { method } = JSON.parse(opts.body);
+  if (u.includes("sepolia.base.org") || u.includes("publicnode.com") || u.includes("drpc.org")) {
+    const parsedBody = JSON.parse(opts.body);
+    if (Array.isArray(parsedBody)) {
+      const out = [];
+      for (const call of parsedBody) {
+        const r = await global.fetch(url, { ...opts,
+          body: JSON.stringify(call) });
+        out.push(await r.json());
+      }
+      return new Response(JSON.stringify(out), { status: 200 });
+    }
+    const { method } = parsedBody;
     const result =
       method === "eth_call"
         ? (String(JSON.parse(opts.body).params[0].to || "").toLowerCase() ===
-            GOLD_CONFIG.bankAddress.toLowerCase()
+            GOLD_CONFIG.bankV5Address.toLowerCase()
             ? "0x" + (JSON.parse(opts.body).params[0].data.startsWith(
                 selectorOf("goldBalanceOf(address)"))
                 ? mockBankWei : 0n).toString(16).padStart(64, "0")
@@ -417,7 +431,7 @@ global.fetch = async (url, opts = {}) => {
       : method === "eth_getBlockByNumber"
         ? { timestamp: "0x" + (mockBlockSec ?? Math.floor(Date.now() / 1000)).toString(16) }
       : null;
-    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: parsedBody.id ?? 1, result }), {
       status: 200,
     });
   }
@@ -509,7 +523,7 @@ global.fetch = async (url, opts = {}) => {
       HASH, pkg, USER, LEGACY_CREDIT_CUTOFF_MS - 300_000,
     );
     assert.equal(ok.from, PLAYER);
-    assert.equal(ok.paidEth, 0.5);
+    assert.equal(ok.paidEth, 0.524);
     mockBlockSec = null;
   }
   // Hash ya acreditado de antes sigue idempotente sin re-verificar.
@@ -882,11 +896,11 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(intentRes.intent.status, "issued");
     const HASH_BURN_INTENT = "0x" + "68".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankAddress, value: "0x0", input: "0x90bcfb57" };
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankV5Address, value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.bankAddress, blockNumber: "0x10",
+      status: "0x1", to: GOLD_CONFIG.bankV5Address, blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.bankAddress,
+        address: GOLD_CONFIG.bankV5Address,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
         data: "0x" + word(20n * 10n ** 18n) + word(0n) + word(5n) + intentRes.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
@@ -931,11 +945,11 @@ global.fetch = async (url, opts = {}) => {
       /burn_intent_duplicate/,
     );
     const HASH_ACCEL = "0x" + "6b".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankAddress, value: "0x0", input: "0x90bcfb57" };
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankV5Address, value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.bankAddress, blockNumber: "0x10",
+      status: "0x1", to: GOLD_CONFIG.bankV5Address, blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.bankAddress,
+        address: GOLD_CONFIG.bankV5Address,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
         data: "0x" + word(10n * 10n ** 18n) + word(2n) + word(1n) + accelIntent.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
@@ -975,11 +989,11 @@ global.fetch = async (url, opts = {}) => {
       /burn_intent_duplicate/,
     );
     const HASH_ACCEL_257 = "0x" + "6c".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankAddress, value: "0x0", input: "0x90bcfb57" };
+    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankV5Address, value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.bankAddress, blockNumber: "0x10",
+      status: "0x1", to: GOLD_CONFIG.bankV5Address, blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.bankAddress,
+        address: GOLD_CONFIG.bankV5Address,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
         data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n) + accel257.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
@@ -1091,7 +1105,7 @@ global.fetch = async (url, opts = {}) => {
     mockBlockSec = null;
     // RPC con fallback: el primer RPC falla y responde el segundo.
     const rpcResult = await rpc("eth_blockNumber", [], {
-      rpcUrls: ["https://caido.example", "https://ok.example"],
+      rpcUrls: ["https://caido.example", "https://ok.example", "https://ok2.example"],
       rpcFetch: async (url) => {
         if (url.includes("caido")) throw new Error("down");
         return "0x20";
@@ -1394,7 +1408,18 @@ global.fetch = async (url, opts = {}) => {
         db = JSON.parse(opts.body);
         return new Response("{}", { status: 200 });
       }
-      const { method, params } = JSON.parse(opts.body);
+      const parsedRpc = JSON.parse(opts.body);
+      if (Array.isArray(parsedRpc)) {
+        const out = [];
+        for (const call of parsedRpc) {
+          const r = await blobConflictFetch(url, { ...opts,
+            body: JSON.stringify(call) });
+          const j = await r.json();
+          out.push({ ...j, id: call.id });
+        }
+        return new Response(JSON.stringify(out), { status: 200 });
+      }
+      const { method, params } = parsedRpc;
       const reply = (result) => new Response(
         JSON.stringify({ jsonrpc: "2.0", id: 1, result }),
         { status: 200 },
@@ -1434,7 +1459,7 @@ global.fetch = async (url, opts = {}) => {
           status: "0x1", blockNumber: "0x100",
           transactionHash: MINT_HASH,
           logs: [{
-            address: GOLD_CONFIG.bankAddress,
+            address: GOLD_CONFIG.bankV5Address,
             topics: [
               BANK_EVENT_TOPICS.smelteryCredited,
               topicAddr(lastMintPlayer),
@@ -1661,7 +1686,7 @@ global.fetch = async (url, opts = {}) => {
       };
       const premium = createBurnIntentDb(premiumDb, USER, {
         kind: "burnItem", amount, onChainAmount: 0, descriptor,
-      }, tS, { bankBalance: 15 });
+      }, tS, { bankBalance: 15, variablePriceStrict: false });
       assert.equal(premium.status, "issued", descriptor.type);
       assert.equal(premium.onChainAmount, amount, descriptor.type);
     }
@@ -1675,7 +1700,7 @@ global.fetch = async (url, opts = {}) => {
     const behind = createBurnIntentDb(behindDb, USER, {
       kind: "burnItem", amount: 9, onChainAmount: 0,
       descriptor: { type: "accelerateDig", cell: 4 },
-    }, tS, { bankBalance: 15 });
+    }, tS, { bankBalance: 15, variablePriceStrict: false });
     assert.equal(behind.onChainAmount, 9);
     assert.equal(behindDb.balances[USER].balance, 9);
     // Sin saldo suficiente: error con motivo en claro.
@@ -1715,7 +1740,7 @@ global.fetch = async (url, opts = {}) => {
     const status = bankStatus();
     assert.equal(status.bank.deployed, true);
     assert.equal(status.bank.active, true);
-    assert.equal(status.bank.address, GOLD_CONFIG.bankAddress);
+    assert.equal(status.bank.address, GOLD_CONFIG.bankV5Address);
     assert.equal(status.bank.historyPageSize, 10);
     assert.equal(GOLD_ACTIONS.has("bankStatus"), true);
     assert.equal(GOLD_ACTIONS.has("verifyBankTx"), true);
@@ -1744,14 +1769,14 @@ global.fetch = async (url, opts = {}) => {
     }], USER), []);
     const word = (v) => BigInt(v).toString(16).padStart(64, "0");
     const compra = parseBankLogs([{
-      address: GOLD_CONFIG.bankAddress,
+      address: GOLD_CONFIG.bankV5Address,
       topics: [BANK_EVENT_TOPICS.compra,
         "0x" + USER.slice(2).padStart(64, "0")],
       data: "0x" + word(20n * 10n ** 18n) + word(10n ** 17n),
     }], USER);
     assert.deepEqual(compra, [{ kind: "compra", gold: 20 }]);
     const gasto = parseBankLogs([{
-      address: GOLD_CONFIG.bankAddress,
+      address: GOLD_CONFIG.bankV5Address,
       topics: [BANK_EVENT_TOPICS.gasto,
         "0x" + USER.slice(2).padStart(64, "0")],
       data: "0x" + word(8n * 10n ** 18n) + word(2n),

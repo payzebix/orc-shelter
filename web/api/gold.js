@@ -773,9 +773,12 @@ function clientIp(req) {
   // se prefieren a la primera entrada de x-forwarded-for, que
   // un cliente podría intentar falsificar si llegara directo.
   const headers = (req && req.headers) || {};
-  const platform = String(
+  // v0.460 (run-7 #101): las cabeceras de plataforma solo se
+  // creen desplegado en Vercel (que las sobrescribe); fuera,
+  // un cliente directo las falsificaría para rotar buckets.
+  const platform = process.env.VERCEL ? String(
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
-  ).split(",")[0].trim();
+  ).split(",")[0].trim() : "";
   if (platform) return platform;
   // v0.336 (bajos 134/144): x-forwarded-for lo puede
   // falsificar el cliente; solo cabeceras de plataforma
@@ -1744,6 +1747,29 @@ function verifyBankUsdcTx({ tx, receipt, pkg, buyerAddress }) {
  *  tres RPC públicos con timeout por intento; un RPC caído o
  *  lento ya no tumba la verificación. Lanza solo si todos
  *  fallan. deps.rpcFetch permite probar el fallback. */
+async function readBodyCapped(res, cap) {
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > cap) throw new Error("rpc_response_too_large");
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const text = await res.text();
+    if (text.length > cap) throw new Error("rpc_response_too_large");
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("rpc_response_too_large");
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 async function rpcOnce(url, method, params, timeoutMs = 8000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1754,7 +1780,11 @@ async function rpcOnce(url, method, params, timeoutMs = 8000) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
-    const data = await res.json().catch(() => null);
+    // v0.460 (run-7 #27): cuerpo acotado en streaming; un RPC
+    // comprometido no infla memoria con una respuesta gigante.
+    const text = await readBodyCapped(res, 4 * 1024 * 1024);
+    let data = null;
+    try { data = JSON.parse(text); } catch { data = null; }
     if (!res.ok || !data || data.error)
       throw new Error(
         `rpc_${method}: ${(data && data.error && data.error.message) || res.status}`,
@@ -1775,8 +1805,7 @@ async function rpcBatch(calls, deps = {}) {
   const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
     ? deps.rpcUrls
     : GOLD_CONFIG.rpcUrls;
-  let lastError = null;
-  for (const url of urls) {
+  const batchOn = async (url) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(),
       deps.rpcTimeoutMs ?? 8000);
@@ -1789,13 +1818,11 @@ async function rpcBatch(calls, deps = {}) {
           jsonrpc: "2.0", id: i + 1, method, params,
         }))),
       });
-      const data = await res.json().catch(() => null);
+      const text = await readBodyCapped(res, 4 * 1024 * 1024);
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = null; }
       if (!res.ok) throw new Error(`rpc_batch: ${res.status}`);
-      // Endpoint sin lotes (respuesta no-array): llamadas
-      // individuales como antes, nunca saldo inventado.
-      if (!Array.isArray(data))
-        return Promise.all(calls.map(([method, params]) =>
-          rpc(method, params, deps)));
+      if (!Array.isArray(data)) throw new Error("rpc_batch: no array");
       const byId = new Map(data.map((r) => [r && r.id, r]));
       return calls.map((_, i) => {
         const entry = byId.get(i + 1);
@@ -1804,11 +1831,46 @@ async function rpcBatch(calls, deps = {}) {
             `rpc_batch: ${(entry && entry.error && entry.error.message) || "sin respuesta"}`);
         return entry.result;
       });
-    } catch (err) {
-      lastError = err;
     } finally {
       clearTimeout(timer);
     }
+  };
+  // v0.460 (run-7 #27): lote en 2 endpoints y acuerdo por
+  // llamada (eth_call: par que acuerda o mínimo conservador).
+  if (urls.length >= 2 && !deps.rpcSingle) {
+    let settled = await Promise.allSettled(urls.slice(0, 2).map(batchOn));
+    let oks = settled.filter((r) => r.status === "fulfilled")
+      .map((r) => r.value);
+    if (oks.length < 2 && urls.length > 2) {
+      settled = await Promise.allSettled(urls.slice(2).map(batchOn));
+      oks = oks.concat(settled.filter((r) => r.status === "fulfilled")
+        .map((r) => r.value));
+    }
+    if (oks.length >= 2) {
+      return calls.map((_, i) => {
+        const vals = oks.map((o) => o[i]);
+        const canon = vals.map((v) => JSON.stringify(v ?? null));
+        for (let j = 0; j < canon.length; j++)
+          if (canon.filter((c) => c === canon[j]).length >= 2)
+            return vals[j];
+        if (vals.every((v) =>
+            typeof v === "string" && /^0x[0-9a-fA-F]{1,64}$/.test(v))) {
+          let min = null;
+          for (const v of vals) {
+            const n = BigInt(v);
+            if (min === null || n < min) min = n;
+          }
+          return "0x" + min.toString(16).padStart(64, "0");
+        }
+        throw new Error("rpc_quorum: lote en desacuerdo");
+      });
+    }
+    if (oks.length === 1 && deps.rpcAllowSingleQuorum) return oks[0];
+    throw new Error("rpc_quorum: sin acuerdo de 2 endpoints en lote");
+  }
+  let lastError = null;
+  for (const url of urls) {
+    try { return await batchOn(url); } catch (err) { lastError = err; }
   }
   throw lastError ?? new Error("rpc_unavailable");
 }
@@ -1817,17 +1879,78 @@ async function rpc(method, params, deps = {}) {
   const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
     ? deps.rpcUrls
     : GOLD_CONFIG.rpcUrls;
+  const callOne = async (url) => {
+    const result = deps.rpcFetch
+      ? await deps.rpcFetch(url, method, params)
+      : await rpcOnce(url, method, params, deps.rpcTimeoutMs ?? 8000);
+    if (method === "eth_chainId" &&
+        parseInt(String(result), 16) !== GOLD_CONFIG.chainId)
+      throw new Error(`wrong_chain: RPC en cadena ${result}`);
+    return result;
+  };
+  // v0.460 (run-7 #27): lecturas que acreditan valor exigen
+  // acuerdo de >=2 endpoints independientes; el primer RPC
+  // público que responde ya no manda solo. Bloque concreto,
+  // tx y recibo son inmutables: acuerdo exacto. eth_call en
+  // "latest" puede diferir por cabeza: vale un par que acuerda
+  // o, en uint256 único, el mínimo (conservador). Enviar tx y
+  // lecturas de operator (nonce/gas) siguen primer éxito.
+  const quorumExact = method === "eth_getTransactionByHash" ||
+    method === "eth_getTransactionReceipt" ||
+    method === "eth_getLogs" ||
+    (method === "eth_getBlockByNumber" &&
+      params && params[0] !== "latest" && params[0] !== "pending");
+  const quorumCall = method === "eth_call";
+  if ((quorumExact || quorumCall) && urls.length >= 2 &&
+      !deps.rpcSingle) {
+    let settled = await Promise.allSettled(urls.slice(0, 2).map(callOne));
+    let oks = settled.filter((r) => r.status === "fulfilled")
+      .map((r) => r.value);
+    const hasPair = () => {
+      const canon = oks.map((v) => JSON.stringify(v ?? null));
+      return canon.some((c) => canon.filter((x) => x === c).length >= 2);
+    };
+    if (!hasPair() && urls.length > 2) {
+      settled = await Promise.allSettled(urls.slice(2).map(callOne));
+      oks = oks.concat(settled.filter((r) => r.status === "fulfilled")
+        .map((r) => r.value));
+    }
+    if (oks.length >= 2) {
+      const canon = oks.map((v) => JSON.stringify(v ?? null));
+      for (let i = 0; i < canon.length; i++)
+        if (canon.filter((c) => c === canon[i]).length >= 2)
+          return oks[i];
+      if (quorumCall && oks.every((v) =>
+          typeof v === "string" && /^0x[0-9a-fA-F]{1,64}$/.test(v))) {
+        let min = null;
+        for (const v of oks) {
+          const n = BigInt(v);
+          if (min === null || n < min) min = n;
+        }
+        return "0x" + min.toString(16).padStart(64, "0");
+      }
+      throw new Error(`rpc_quorum: endpoints en desacuerdo en ${method}`);
+    }
+    if (oks.length === 1 && deps.rpcAllowSingleQuorum)
+      return oks[0];
+    throw new Error(`rpc_quorum: sin acuerdo de 2 endpoints en ${method}`);
+  }
+  if (method === "eth_blockNumber" && urls.length >= 2 &&
+      !deps.rpcSingle) {
+    const settled = await Promise.allSettled(urls.map(callOne));
+    const oks = settled.filter((r) => r.status === "fulfilled")
+      .map((r) => parseInt(String(r.value), 16))
+      .filter(Number.isFinite);
+    if (oks.length >= 2)
+      return "0x" + Math.min(...oks).toString(16);
+    if (oks.length === 1 && deps.rpcAllowSingleQuorum)
+      return "0x" + oks[0].toString(16);
+    throw new Error("rpc_quorum: sin acuerdo de 2 endpoints en eth_blockNumber");
+  }
   let lastError = null;
   for (const url of urls) {
     try {
-      const result = deps.rpcFetch
-        ? await deps.rpcFetch(url, method, params)
-        : await rpcOnce(url, method, params, deps.rpcTimeoutMs ?? 8000);
-      if (method === "eth_chainId" &&
-          parseInt(String(result), 16) !== GOLD_CONFIG.chainId) {
-        throw new Error(`wrong_chain: RPC en cadena ${result}`);
-      }
-      return result;
+      return await callOne(url);
     } catch (err) {
       lastError = err;
     }
@@ -2455,13 +2578,6 @@ function allocateOperatorNonce(chainNonce) {
       db.operatorNonceAllocations[nonce] = now;
       return nonce;
     };
-    if (db.operatorAbandonedNonces.length) {
-      db.operatorAbandonedNonces.sort((a, b) => a - b);
-      return claim(db.operatorAbandonedNonces.shift());
-    }
-    // v0.336 (bajo 125): hueco por crash entre asignar y
-    // persistir el vuelo: nonce asignado hace >15 min, sin
-    // vuelo persistido que lo use, se reutiliza el menor.
     const inFlight = new Set();
     for (const c of Object.values(db.smelteryClaims || {}))
       if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
@@ -2472,6 +2588,15 @@ function allocateOperatorNonce(chainNonce) {
         inFlight.add(eco.earnedCreditInFlight.nonce);
       for (const f of Object.values(eco.consumptionInFlight || {}))
         if (f && typeof f.nonce === "number") inFlight.add(f.nonce);
+    }
+    // v0.460 (run-7 #86): el pool abandonado pasa el mismo
+    // filtro in-flight y de cadena que el resto; un nonce
+    // consumido/en vuelo no se reasigna bloqueando vuelos.
+    db.operatorAbandonedNonces = db.operatorAbandonedNonces
+      .filter((n) => Number(n) >= chain && !inFlight.has(Number(n)));
+    if (db.operatorAbandonedNonces.length) {
+      db.operatorAbandonedNonces.sort((a, b) => a - b);
+      return claim(db.operatorAbandonedNonces.shift());
     }
     const nextKnown = Number(db.operatorNextNonce) || 0;
     for (let n = chain; n < nextKnown; n++) {
@@ -2487,6 +2612,20 @@ function allocateOperatorNonce(chainNonce) {
 async function abandonOperatorNonce(nonce) {
   if (typeof nonce !== "number" || !Number.isInteger(nonce)) return;
   await mutateDb((db) => {
+    // v0.460 (run-7 #86): nunca abandonar un nonce con vuelo
+    // persistido (emitido o por emitir): reutilizarlo atasca.
+    const inFlight = new Set();
+    for (const c of Object.values(db.smelteryClaims || {}))
+      if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
+    for (const ledger of Object.values(db.balances || {})) {
+      const eco = ledger && ledger.economy;
+      if (!eco) continue;
+      if (typeof eco.earnedCreditInFlight?.nonce === "number")
+        inFlight.add(eco.earnedCreditInFlight.nonce);
+      for (const f of Object.values(eco.consumptionInFlight || {}))
+        if (f && typeof f.nonce === "number") inFlight.add(f.nonce);
+    }
+    if (inFlight.has(nonce)) return { abandoned: null };
     db.operatorAbandonedNonces = Array.isArray(db.operatorAbandonedNonces)
       ? db.operatorAbandonedNonces : [];
     if (!db.operatorAbandonedNonces.includes(nonce))
@@ -2569,8 +2708,16 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
 /** Emite una tx del operator ya firmada y persistida y
  *  espera su recibo verificando el evento esperado.
  *  Reemitir la misma rawTx es idempotente. */
+async function assertSessionAliveFresh() {
+  const session = sessionContext.getStore();
+  if (!session) return;
+  const { db } = await blobRead();
+  if (sessionRevoked(db, session))
+    throw new MintError("session_revoked", { sent: false });
+}
 async function broadcastBankOperatorTx(prepared, verifyReceipt, deps = {}) {
   const { txHash, rawTx } = prepared;
+  await assertSessionAliveFresh(); // v0.460 run-7 #36
   try {
     const sentHash = await rpc("eth_sendRawTransaction", [rawTx], deps);
     if (isHash(sentHash) && lower(sentHash) !== lower(txHash))
@@ -2693,6 +2840,7 @@ async function prepareSmelteryMint(
  *  claim. */
 async function broadcastSmelteryMint(prepared, player, deps = {}) {
   const { amount, txHash, rawTx } = prepared;
+  await assertSessionAliveFresh(); // v0.460 run-7 #36
   try {
     const sentHash = await rpc("eth_sendRawTransaction", [rawTx], deps);
     if (isHash(sentHash) && lower(sentHash) !== lower(txHash))
@@ -3340,9 +3488,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         p.applied = true;
       }
     }
+    const tomb = db.prunedLedgers && db.prunedLedgers[userId];
     ledger = {
       balance: round2(START_GOLD + unapplied),
-      initialAt: nowMs,
+      initialAt: tomb && tomb.initialAt ? tomb.initialAt : nowMs,
       lastSyncAt: nowMs,
       totalEarned: 0,
       totalSpent: 0,
@@ -3464,8 +3613,38 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // comercio comparten el mismo cupo diario de 15; antes cada
   // uno tenía el suyo y entre los dos entraban 30/día como
   // derecho minteable.
+  // v0.460 (run-7 #35): respaldo de actividad monotónico.
+  // El contador lifetime goldEarned (snapshot del cliente,
+  // validado por plausibilidad al guardar partida) alimenta
+  // un respaldo que el crédito y el neteo consumen. Sin
+  // snapshot de actividad (cliente viejo) el crédito diario
+  // sin verificar baja a 3.
+  const act = snapshot.activity && typeof snapshot.activity === "object"
+    ? snapshot.activity : null;
+  const actLifetime = act && Number.isFinite(Number(act.goldEarnedLifetime))
+    ? Math.max(0, Number(act.goldEarnedLifetime)) : null;
+  const saveLifetime = opts.serverSave && opts.serverSave.counters &&
+    Number.isFinite(Number(opts.serverSave.counters.goldEarned))
+    ? Math.max(0, Number(opts.serverSave.counters.goldEarned)) : null;
+  const lifetime = Math.max(actLifetime ?? 0, saveLifetime ?? 0);
+  const hasActivity = actLifetime !== null || saveLifetime !== null;
+  if (hasActivity) {
+    if (typeof eco.activityGoldEarnedSeen !== "number") {
+      eco.activityGoldEarnedSeen = Math.max(0, lifetime - pendingEarned);
+      eco.activityBacking = round2(Math.min(pendingEarned, 30));
+    } else if (lifetime > eco.activityGoldEarnedSeen) {
+      eco.activityBacking = round2(Math.min(60,
+        (eco.activityBacking || 0) +
+          (lifetime - eco.activityGoldEarnedSeen)));
+      eco.activityGoldEarnedSeen = lifetime;
+    }
+  }
+  const activityCap = hasActivity
+    ? Math.max(0, eco.activityBacking || 0)
+    : Math.max(0, 3 - (eco.earnedCreditedToday || 0));
   const creditedEarned = round2(Math.min(
     pendingEarned,
+    activityCap,
     Math.max(0, 15 - (eco.earnedCreditedToday || 0) -
       (eco.tradeEarnedDay === earnDayKey
         ? (eco.tradeEarnedToday || 0) : 0)),
@@ -3505,6 +3684,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     (eco.earnedCreditedToday || 0) + creditedEarned,
   );
   ledger.earnAllowance = round2((ledger.earnAllowance || 0) - creditedEarned);
+  if (hasActivity)
+    eco.activityBacking = round2(
+      Math.max(0, (eco.activityBacking || 0) - creditedEarned));
   ledger.balance = round2(ledger.balance + creditedEarned);
   ledger.totalEarned = round2((ledger.totalEarned || 0) + creditedEarned);
   eco.earnedEntitlement = round2((eco.earnedEntitlement || 0) + creditedEarned);
@@ -4059,10 +4241,23 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       ? Math.max(0, EARN_UNVERIFIED_GLOBAL_DAILY_CAP -
           (db.globalCaps.earnedUnverifiedByDay[earnDayKey] || 0))
       : Infinity;
+    // v0.460 (run-7 #30): el neteo también consume allowance
+    // y respaldo de actividad; ya no cancela gasto gratis.
+    const netActivityCap = hasActivity
+      ? Math.max(0, eco.activityBacking || 0)
+      : Math.max(0, 3 - (eco.earnedCreditedToday || 0));
     nettedPendingEarned = round2(Math.min(
       Math.max(0, burnLeftNow - flightLeft),
       uncredited, dailyLeft, globalLeft, newLeft, unverifiedLeft,
+      Math.max(0, ledger.earnAllowance || 0), netActivityCap,
     ));
+    if (nettedPendingEarned > 0) {
+      ledger.earnAllowance = round2(
+        Math.max(0, (ledger.earnAllowance || 0) - nettedPendingEarned));
+      if (hasActivity)
+        eco.activityBacking = round2(Math.max(0,
+          (eco.activityBacking || 0) - nettedPendingEarned));
+    }
     if (nettedPendingEarned > 0) {
       let clear = nettedPendingEarned;
       const ci = Math.min(clear, eco.pendingBurnItem || 0);
@@ -4292,12 +4487,15 @@ async function blobReadRaw(pathname = BLOB_PATHNAME) {
       "cache-control": "no-cache",
       pragma: "no-cache",
     },
+    signal: AbortSignal.timeout(8000),
   });
   if (res.status === 404) return { db: pathname === BLOB_PATHNAME ? emptyDb() : null, etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
   let db;
   try {
-    db = JSON.parse(await res.text());
+    const text = await res.text();
+    if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
+    db = JSON.parse(text);
   } catch {
     throw new Error("blob_corrupt");
   }
@@ -4329,11 +4527,13 @@ async function blobWrite(db, etag) {
     method: "PUT",
     headers,
     body: JSON.stringify(db),
+    signal: AbortSignal.timeout(15000),
   });
   if (res.status === 412) return false;
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`blob_write_${res.status}:${detail.slice(0, 120)}`);
+    console.error("blob_write", res.status, detail.slice(0, 300));
+    throw new Error(`blob_write_${res.status}`); // run-7 #97
   }
   return true;
 }
@@ -4358,6 +4558,14 @@ let docProbe = { ready: null, at: 0 };
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
+  // perder UNA variable caía en silencio al Blob viejo y
+  // resucitaba estado vendido/revocado. Con el marcador de
+  // migración puesto, perder AMBAS también falla cerrado.
+  if (Boolean(url) !== Boolean(key))
+    throw new Error("supabase_config_partial");
+  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
+    throw new Error("supabase_config_missing");
   return url && key ? { url, key } : null;
 }
 
@@ -4372,7 +4580,7 @@ function supabaseDocHeaders(cfg, extra = {}) {
 async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
-    { headers: supabaseDocHeaders(cfg) },
+    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
   );
   if (res.status === 404 || res.status === 400) {
     const detail = await res.text().catch(() => "");
@@ -4391,6 +4599,7 @@ async function supabaseDocInsert(cfg, db) {
       prefer: "return=representation,resolution=ignore-duplicates",
     }),
     body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
   const rows = await res.json().catch(() => []);
@@ -4406,6 +4615,7 @@ async function supabaseDocWrite(cfg, db, version) {
         doc: db, version: Number(version) + 1,
         updated_at: new Date().toISOString(),
       }),
+      signal: AbortSignal.timeout(15000),
     },
   );
   if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
@@ -4523,6 +4733,8 @@ function ledgerHasProgress(ledger) {
  *  desaloja las vacías más antiguas hasta hacer hueco. Una
  *  cuenta vacía desalojada se recrea sin perder nada. */
 function pruneZeroProgressLedgers(db, nowMs = Date.now(), force = false) {
+  db.prunedLedgers = db.prunedLedgers &&
+    typeof db.prunedLedgers === "object" ? db.prunedLedgers : {};
   const balances = db.balances && typeof db.balances === "object"
     ? db.balances : {};
   const DAY = 86_400_000;
@@ -4538,6 +4750,10 @@ function pruneZeroProgressLedgers(db, nowMs = Date.now(), force = false) {
     if (inactiveMs > 7 * DAY || (force && atCap && inactiveMs > 3600_000) ||
         (force && atCap && deleted < 100 &&
          candidates.length > 1000)) {
+      // v0.460 (run-7 #38): tombstone con la edad original.
+      if (Object.keys(db.prunedLedgers).length < 50000)
+        db.prunedLedgers[userId] = {
+          initialAt: ledger.initialAt || nowMs };
       delete balances[userId];
       deleted++;
     }
@@ -4550,9 +4766,17 @@ function pruneGoldDb(db, nowMs = Date.now()) {
   db.prunedAt = nowMs;
   const DAY = 86_400_000;
   pruneZeroProgressLedgers(db, nowMs, false);
+  db.economyTxTombstones = db.economyTxTombstones &&
+    typeof db.economyTxTombstones === "object"
+    ? db.economyTxTombstones : {};
   for (const [hash, tx] of Object.entries(db.economyTxs || {})) {
-    if (!tx || nowMs - (tx.at || 0) > 90 * DAY)
+    if (!tx || nowMs - (tx.at || 0) > 90 * DAY) {
+      // v0.460 (run-7 #87): tombstone del hash podado; un
+      // replay viejo no vuelve a limpiar quema pendiente.
+      if (Object.keys(db.economyTxTombstones).length < 100000)
+        db.economyTxTombstones[hash] = nowMs;
       delete db.economyTxs[hash];
+    }
   }
   for (const [key, intent] of Object.entries(db.intents || {})) {
     if (!intent || nowMs - (intent.at || 0) > DAY)
@@ -4629,16 +4853,30 @@ function pruneGoldDb(db, nowMs = Date.now()) {
 
 let mutateQueue = Promise.resolve();
 let mutatePending = 0;
+const mutatePendingByWallet = new Map();
 async function mutateDb(mutator) {
-  // v0.336 (bajo 123): cola por instancia con tope; las
-  // mutaciones no se pisan en CAS ni clonan el documento
-  // entero en paralelo sin límite.
-  if (mutatePending >= 500)
+  // v0.460 (run-7 #96): tope global y por wallet; una wallet
+  // no bloquea la cola de documento entero para las demás.
+  const session = sessionContext.getStore();
+  const wallet = session && session.userId ? session.userId : null;
+  if (mutatePending >= 200)
+    throw new Error("rate_limited: demasiadas mutaciones en curso");
+  if (wallet && (mutatePendingByWallet.get(wallet) || 0) >= 4)
     throw new Error("rate_limited: demasiadas mutaciones en curso");
   mutatePending++;
+  if (wallet)
+    mutatePendingByWallet.set(wallet,
+      (mutatePendingByWallet.get(wallet) || 0) + 1);
   const run = mutateQueue.then(() => mutateDbInner(mutator));
   mutateQueue = run.catch(() => undefined);
-  try { return await run; } finally { mutatePending--; }
+  try { return await run; } finally {
+    mutatePending--;
+    if (wallet) {
+      const left = (mutatePendingByWallet.get(wallet) || 1) - 1;
+      if (left <= 0) mutatePendingByWallet.delete(wallet);
+      else mutatePendingByWallet.set(wallet, left);
+    }
+  }
 }
 async function mutateDbInner(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -4661,6 +4899,10 @@ async function mutateDbInner(mutator) {
       throw new Error("session_revoked");
     const result = mutator(db);
     if (result && result.__noWrite) return result.value;
+    // v0.460 (run-7 #36): re-chequeo de revocación en el
+    // commit final, no solo al empezar la mutación.
+    if (activeSession && sessionRevoked(db, activeSession))
+      throw new Error("session_revoked");
     // Solo se escribe si cambió de verdad (v0.243).
     if (JSON.stringify(db) === before) return result;
     if (await storeWrite(db, etag, backend)) return result;
@@ -5383,7 +5625,7 @@ function cleanItemCounts(raw) {
 /** Acredita en el inventario servidor el déficit de la
  *  mochila local (v0.289). Devuelve lo acreditado y el
  *  inventario resultante; idempotente si no hay déficit. */
-function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
+function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const ledger = db.balances[userId];
   if (!ledger)
     throw new Error(
@@ -5399,6 +5641,33 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
   for (const itemId of TRADEABLE_ITEMS) {
     const n = (bag[itemId] || 0) + (worn[itemId] || 0);
     if (n > 0) localTotal[itemId] = n;
+  }
+  // v0.460 (run-7 #34): lo declarado no supera lo que la
+  // partida guardada en servidor contiene (mochila + equipo).
+  // Sin partida servidor (con Supabase) no se acredita nada.
+  if (opts.requireServerSave && !opts.serverSave) {
+    return {
+      inventory: { ...inv }, equipped: { ...eco.tradeEquipped },
+      credited: {}, creditedItems: 0, migrated: false,
+      migrationDone: Boolean(eco.tradeInventoryMigratedAt),
+      progressRequired: true,
+    };
+  }
+  if (opts.serverSave) {
+    const saveCounts = {};
+    const inv0 = opts.serverSave.inventory &&
+      typeof opts.serverSave.inventory === "object"
+      ? opts.serverSave.inventory : {};
+    for (const [itemId, qty] of Object.entries(inv0))
+      saveCounts[itemId] = (saveCounts[itemId] || 0) +
+        Math.max(0, Math.floor(Number(qty) || 0));
+    for (const orc of opts.serverSave.orcs || []) {
+      for (const itemId of Object.values(orc?.equip || {}))
+        if (itemId) saveCounts[itemId] = (saveCounts[itemId] || 0) + 1;
+    }
+    for (const itemId of Object.keys(localTotal))
+      localTotal[itemId] = Math.min(
+        localTotal[itemId], saveCounts[itemId] || 0);
   }
   const escrowed = {};
   for (const rec of Object.values(eco.tradeEscrows)) {
@@ -5583,6 +5852,44 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now()) {
   };
 }
 
+/** Partida guardada en servidor (v0.460, run-7 #31/#32/#34):
+ *  ledger de actividad validado por plausibilidad en save.js.
+ *  Null si no hay Supabase/fila o no se puede leer. */
+async function fetchListingSeller(listingId, deps = {}) {
+  if (!/^lst_[0-9a-f]{16}$/.test(listingId)) return null;
+  const cfg = supabaseConfig();
+  try {
+    let doc = null;
+    if (cfg) {
+      const { row, missing } = await supabaseDocRead(cfg, "social");
+      if (missing || !row) return null;
+      doc = row.doc;
+    } else {
+      doc = (await blobReadRaw("ghorzun/social.json")).db;
+    }
+    const listing = doc && doc.listings && doc.listings[listingId];
+    return listing && /^0x[0-9a-f]{40}$/.test(listing.seller || "")
+      ? listing.seller : null;
+  } catch { return null; }
+}
+async function fetchServerSave(userId, deps = {}) {
+  if (deps.serverSave !== undefined) return deps.serverSave;
+  const cfg = supabaseConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(
+      `${cfg.url}/rest/v1/ghorzun_saves?wallet=ilike.${encodeURIComponent(userId)}&select=state,version,updated_at`,
+      { headers: supabaseDocHeaders(cfg),
+        signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const rows = await res.json().catch(() => []);
+    const row = (Array.isArray(rows) ? rows : [])
+      .sort((a, b) => (Number(b.version) || 0) - (Number(a.version) || 0))[0];
+    if (!row || typeof row.state !== "string") return null;
+    const parsed = JSON.parse(row.state);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch { return null; }
+}
 function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const kind = String(body.kind || "");
   const amount = round2(Math.max(0, Number(body.amount) || 0));
@@ -5623,27 +5930,86 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       if (exact === null || Math.abs(amount - exact) > 0.001)
         throw new Error("bad_burn_intent_price");
     } else {
-      // Primera compra tras la actualización: se siembra el
-      // contador desde el importe si casa con un nivel exacto.
+      // v0.460 (run-7 #32): sin contador servidor no se siembra
+      // desde el importe declarado (reset a precio base). Solo
+      // cuentas nacidas tras el tracking (initialAt reciente y
+      // sin compras de tienda previas) empiezan en 0; el resto
+      // se siembra conservadoramente en el nivel que casa con
+      // el importe SOLO si es el máximo posible, o se rechaza
+      // pidiendo sync. En la práctica: semilla = nivel exacto
+      // más alto compatible, nunca el más bajo.
       const maxStacks = SHOP_GROWTH_ITEMS[descriptor.itemId][2];
-      for (let owned = 0; owned + descriptor.qty <= maxStacks; owned++) {
-        if (shopGrowthExactTotal(descriptor.itemId, owned,
-            descriptor.qty) === amount) { shopOwnedSeed = owned; break; }
+      const saveOwned = opts.serverSave &&
+        opts.serverSave.upgrades &&
+        typeof opts.serverSave.upgrades[descriptor.itemId] === "number"
+        ? Math.floor(opts.serverSave.upgrades[descriptor.itemId]) : null;
+      if (saveOwned !== null) {
+        const exact = shopGrowthExactTotal(
+          descriptor.itemId, saveOwned, descriptor.qty);
+        if (exact === null || Math.abs(amount - exact) > 0.001)
+          throw new Error("bad_burn_intent_price");
+        shopOwnedSeed = saveOwned;
       }
-      if (shopOwnedSeed === null)
+      const matches = [];
+      for (let owned = 0; owned + descriptor.qty <= maxStacks; owned++)
+        if (shopGrowthExactTotal(descriptor.itemId, owned,
+            descriptor.qty) === amount) matches.push(owned);
+      if (saveOwned === null && !matches.length)
+        throw new Error("bad_burn_intent_price");
+      // El importe exacto de un nivel no puede ser también el
+      // de otro con qty fija salvo colisión de redondeo: se
+      // toma el mayor (conservador).
+      if (saveOwned === null) shopOwnedSeed = Math.max(...matches);
+      // Cuenta pre-tracking con progreso: el primer precio
+      // base no se acepta como semilla 0 si ya compró tienda.
+      const boughtShop = eco0.shopPurchases &&
+        Object.keys(eco0.shopPurchases).length > 0;
+      if (shopOwnedSeed === 0 && boughtShop)
         throw new Error("bad_burn_intent_price");
     }
+    // v0.460 (run-7 #37): intenciones vivas del mismo ítem
+    // cuentan como poseídas para el precio siguiente.
+    {
+      const liveQty = Object.values(db.burnIntents || {})
+        .filter((i) => i && i.userId === userId &&
+          (i.status === "issued" || i.status === "no_burn_required" ||
+           i.status === "burned") &&
+          i.descriptor && i.descriptor.type === "buyItem" &&
+          i.descriptor.itemId === descriptor.itemId)
+        .reduce((a, i) => a + (i.descriptor.qty || 1), 0);
+      if (liveQty > 0) {
+        const baseOwned = (known !== null ? known : shopOwnedSeed) || 0;
+        const exact = shopGrowthExactTotal(
+          descriptor.itemId, baseOwned + liveQty, descriptor.qty);
+        if (exact === null || Math.abs(amount - exact) > 0.001)
+          throw new Error("bad_burn_intent_price");
+        shopOwnedSeed = baseOwned + liveQty;
+      }
+    }
   }
+  // v0.460 (run-7 #31): precio variable verificado contra la
+  // partida del servidor; sin verificación se cobra el máximo
+  // del rango, nunca lo declarado por el cliente.
   if (descriptor.type === "buyItem" &&
-      descriptor.itemId === "festin_tribu" &&
-      typeof descriptor.orcs === "number") {
-    const exact = (4 + Math.ceil(descriptor.orcs / 8)) * descriptor.qty;
+      descriptor.itemId === "festin_tribu") {
+    const saveOrcs = opts.serverSave &&
+      Array.isArray(opts.serverSave.orcs)
+      ? opts.serverSave.orcs.length : null;
+    const exact = saveOrcs !== null
+      ? (4 + Math.ceil(saveOrcs / 8)) * descriptor.qty
+      : opts.variablePriceStrict === false ? amount : 68 * descriptor.qty;
     if (Math.abs(amount - exact) > 0.001)
       throw new Error("bad_burn_intent_price");
   }
-  if (descriptor.type === "accelerateDig" &&
-      typeof descriptor.remaining === "number") {
-    const exact = Math.max(1, Math.ceil(descriptor.remaining * 10));
+  if (descriptor.type === "accelerateDig") {
+    const dig = opts.serverSave && Array.isArray(opts.serverSave.digs)
+      ? opts.serverSave.digs.find((d) => d && d.cell === descriptor.cell)
+      : null;
+    const exact = dig
+      ? Math.max(1, Math.ceil(
+          Math.max(0, 1 - (Number(dig.progress) || 0) /
+            Math.max(1, Number(dig.total) || 1)) * 10))
+      : opts.variablePriceStrict === false ? amount : 10;
     if (Math.abs(amount - exact) > 0.001)
       throw new Error("bad_burn_intent_price");
   }
@@ -6505,8 +6871,20 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // ledger off-chain ni de la lectura del cliente.
     const bankState = await fetchBankState(userId, deps);
     const bankBalance = bankState.ok ? bankState.balance : null;
+    const serverSave = await fetchServerSave(userId, deps);
+    // v0.460 (run-7 #85): el vendedor de comercio lo resuelve
+    // el servidor desde el listing; la respuesta reserve ya
+    // no divulga la wallet completa y el cliente no la manda.
+    if (body.descriptor && body.descriptor.type === "trade") {
+      const seller = await fetchListingSeller(
+        String(body.descriptor.listingId || ""), deps);
+      if (!seller) throw new Error("listing_gone");
+      body = { ...body, descriptor: { ...body.descriptor, seller } };
+    }
     return mutateDb((db) => ({
-      intent: createBurnIntentDb(db, userId, body, now, { bankBalance }),
+      intent: createBurnIntentDb(db, userId, body, now,
+        { bankBalance, serverSave,
+          variablePriceStrict: Boolean(supabaseConfig()) }),
       bankBalance,
       ...clockFields(now),
     }));
@@ -6633,8 +7011,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // Sincroniza mochila + equipo con el servidor (v0.289):
     // migración legacy una vez y ganancias nuevas con topes.
     const now = Date.now();
+    const serverSave = await fetchServerSave(userId, deps);
     return mutateDb((db) => ({
-      ...syncTradeInventoryDb(db, userId, body, now),
+      ...syncTradeInventoryDb(db, userId, body, now, {
+        serverSave,
+        requireServerSave: Boolean(supabaseConfig()),
+      }),
       ...clockFields(now),
     }));
   }
@@ -6687,7 +7069,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       );
     const bankIndex = bankPackageIndex(body.packageId);
     const bankUsdcIndex = bankUsdcPackageIndex(body.packageId);
-    if (bankIndex === null && bankUsdcIndex === null)
+    // v0.460 (run-7 #33): solo índices de paquetes activos
+    // (5 del Banco); 256 índices inventados ya no llenan el mapa.
+    if ((bankIndex !== null && bankIndex > 4) ||
+        (bankUsdcIndex !== null && bankUsdcIndex > 4) ||
+        (bankIndex === null && bankUsdcIndex === null))
       throw new Error("bad_package");
     if (bankUsdcIndex !== null && !bankUsdcActive())
       throw new Error("usdc_not_active: USDC aún no está activo");
@@ -6695,8 +7081,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       ? `bank-usdc:${bankUsdcIndex}` : `bank:${bankIndex}`;
     const now = Date.now();
     return mutateDb((db) => {
-      // v0.336 (bajo 128): sin ledger no hay intención y el
-      // mapa global tiene tope con desalojo de viejas.
+      if (!db.balances[userId]) throw new Error("sync_required");
+      const mine = Object.keys(db.intents || {})
+        .filter((k) => k.startsWith(userId + ":")).length;
+      if (mine >= 10) throw new Error("rate_limited: demasiadas intenciones");
       const keys = Object.keys(db.intents || {});
       if (keys.length >= 60000) {
         keys.sort((a, b) =>
@@ -6718,9 +7106,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         fetchBankState(userId, deps),
       ]);
     if (body.smelteryClaim !== true) {
+      const serverSave = await fetchServerSave(userId, deps);
       const result = await mutateDb((db) =>
         syncBalanceDb(db, userId, body, now, {
           ggoldBalance, legacyGgoldBalance, migrationOnChain, bankState,
+          serverSave,
         }),
       );
       // Ganar/consumir contra el saldo del Banco (v0.232):
@@ -7214,6 +7604,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         intent: null, alreadyCredited: true,
         ...clockFields(Date.now()),
       };
+    // v0.460 (run-7 #87): hash podado = ya registrado.
+    if (!before.economyTxs[txHash] &&
+        before.economyTxTombstones &&
+        before.economyTxTombstones[txHash])
+      return {
+        economy: publicEconomy(before.balances[userId]),
+        intent: null, alreadyCredited: true,
+        ...clockFields(Date.now()),
+      };
     const priorTx = before.economyTxs[txHash];
     if (priorTx) {
       if (priorTx.userId !== userId)
@@ -7358,7 +7757,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // no se registra (la recuperación legítima es en días;
     // las intenciones caducan a los 7). Esto permite podar
     // economyTxs a los 90 días sin reabrir replay de quemas.
-    if (blockTs !== null && Date.now() - blockTs > 30 * 86_400_000)
+    // v0.460 (run-7 #87): sin timestamp de bloque no se
+    // registra (reintentable); null ya no salta la antigüedad.
+    if (blockTs === null)
+      throw new Error("tx_pending: no se pudo leer el bloque de la transacción");
+    if (Date.now() - blockTs > 30 * 86_400_000)
       throw new Error(
         "tx_too_old: esa transacción es de hace más de 30 días y ya no se puede registrar",
       );
@@ -7701,8 +8104,7 @@ module.exports = async (req, res) => {
   // Global primero (v0.220): una IP nueva no crea bucket si
   // el global ya está saturado.
   if (
-    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
-    rateLimited("preauth-global", 5000)
+    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP)
   ) {
     return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
   }
@@ -7792,7 +8194,8 @@ module.exports = async (req, res) => {
     // Presupuesto pre-verificación por wallet reclamada
     // (v0.326, medio 37): firmas inválidas variando el nonce
     // tampoco queman ECDSA sin límite contra una wallet.
-    if (rateLimited(`preverify-wallet:${userId}`, 120))
+    if ((rateLimited(`preverify-wallet-ip:${userId}:${clientIp(req)}`, 120) ||
+        rateLimited(`preverify-wallet:${userId}`, 600)))
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let session;
     try {
@@ -7888,6 +8291,8 @@ module.exports._test = {
   rpc,
   receiptConfirmed,
   clientIp,
+  rpc,
+  supabaseConfig,
   persistentRateLimited,
   sessionRevoked,
   revokeSessionDb, consumeBurnIntentCoverageDb, createBurnIntentDb,

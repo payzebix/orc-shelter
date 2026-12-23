@@ -32,6 +32,7 @@ contract GhorzunGoldEconomyV4Test {
     address internal constant BUYER = address(0xB0B);
     address internal constant BUYER2 = address(0xB0C);
     address internal constant STRANGER = address(0xBAD);
+    address internal constant OPERATOR = address(0x09E7);
 
     GhorzunGold internal gold;
     GhorzunGoldEconomyV4 internal economy;
@@ -39,7 +40,7 @@ contract GhorzunGoldEconomyV4Test {
     function setUp() public {
         vm.warp(1_796_000_000);
         gold = new GhorzunGold();
-        economy = new GhorzunGoldEconomyV4(address(gold), TREASURY, FOUNDER);
+        economy = new GhorzunGoldEconomyV4(address(gold), TREASURY, FOUNDER, OPERATOR);
         gold.setMinter(address(economy));
         vm.deal(BUYER, 100 ether);
         vm.deal(BUYER2, 100 ether);
@@ -54,7 +55,7 @@ contract GhorzunGoldEconomyV4Test {
     function _buy(address buyer, uint8 packageId) internal returns (uint256 cost) {
         (, cost,,,,) = economy.quotePackage(packageId);
         vm.prank(buyer);
-        economy.buyPackage{value: cost}(packageId, cost);
+        economy.buyPackage{value: cost}(packageId, cost, 0);
     }
 
     function testInitialPriceAndPackages() public view {
@@ -114,13 +115,13 @@ contract GhorzunGoldEconomyV4Test {
         (, uint256 cost,,,,) = economy.quotePackage(0);
         uint256 before = BUYER.balance;
         vm.prank(BUYER);
-        economy.buyPackage{value: cost + 1 ether}(0, cost + 1 ether);
+        economy.buyPackage{value: cost + 1 ether}(0, cost + 1 ether, 0);
         _eq(before - BUYER.balance, cost, "exceso devuelto, solo paga el coste");
 
         (, uint256 costNow,,,,) = economy.quotePackage(0);
         vm.prank(BUYER);
         vm.expectRevert(bytes("price moved"));
-        economy.buyPackage{value: costNow}(0, costNow - 1);
+        economy.buyPackage{value: costNow}(0, costNow - 1, 0);
     }
 
     function testBurnForItemAndUpgrade() public {
@@ -150,16 +151,20 @@ contract GhorzunGoldEconomyV4Test {
 
     function testSmelteryMintWithDailyCap() public {
         uint256 spotBefore = economy.spotPriceWei();
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 3 ether, 3 ether, bytes32(uint256(1001))); // nivel 1: tope 3/dia
         _eq(gold.balanceOf(BUYER), 3 ether, "fundicion mintea al jugador");
         require(economy.spotPriceWei() < spotBefore, "mintear fundicion abarata un poco");
         vm.expectRevert(bytes("daily cap"));
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 1 ether, 3 ether, bytes32(uint256(1002)));
         // Al dia siguiente el tope se reinicia.
         vm.warp(block.timestamp + 1 days);
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 12 ether, 12 ether, bytes32(uint256(1003))); // nivel 5
         _eq(gold.balanceOf(BUYER), 15 ether, "nuevo dia, nuevo tope");
         vm.expectRevert(bytes("bad cap"));
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 1 ether, 13 ether, bytes32(uint256(1004))); // sobre el maximo duro
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not operator"));
@@ -187,10 +192,10 @@ contract GhorzunGoldEconomyV4Test {
         economy.proposeWallets(STRANGER, STRANGER, STRANGER);
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not owner"));
-        economy.addPackage(500 ether);
+        economy.proposeAddPackage(500 ether);
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not owner"));
-        economy.setPackage(0, 25 ether, true);
+        economy.proposeSetPackage(0, 25 ether, true);
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not owner"));
         economy.setPaused(true);
@@ -200,9 +205,13 @@ contract GhorzunGoldEconomyV4Test {
         economy.executeSplit(6_000, 3_000, 1_000);
         vm.expectRevert(bytes("split must sum 100%"));
         economy.proposeSplit(6_000, 3_000, 500);
-        economy.addPackage(500 ether);
+        economy.proposeAddPackage(500 ether);
+        vm.warp(block.timestamp + 2 days);
+        economy.executeAddPackage(500 ether);
         _eq(economy.packageCount(), 4, "paquete anadido");
-        economy.setPackage(3, 500 ether, false);
+        economy.proposeSetPackage(3, 500 ether, false);
+        vm.warp(block.timestamp + 2 days);
+        economy.executeSetPackage(3, 500 ether, false);
         vm.expectRevert(bytes("package inactive"));
         economy.quotePackage(3);
         economy.proposeWallets(address(economy), TREASURY, FOUNDER);
@@ -236,8 +245,9 @@ contract GhorzunGoldEconomyV4Test {
         (, uint256 cost,,,,) = economy.quotePackage(0);
         vm.prank(BUYER);
         vm.expectRevert(bytes("paused"));
-        economy.buyPackage{value: cost}(0, cost);
+        economy.buyPackage{value: cost}(0, cost, 0);
         vm.expectRevert(bytes("paused"));
+        vm.prank(OPERATOR);
         economy.mintSmeltery(BUYER, 1 ether, 3 ether, bytes32(uint256(1006)));
     }
 }

@@ -33,6 +33,19 @@ export const DEFAULT_SETTINGS: Settings = {
 
 const SETTINGS_KEY = "orc-shelter-settings-v1";
 
+/** v0.460 (run-7 #78): ajustes de partida guardada validados
+ *  igual que los de localStorage; un save envenenado no rompe
+ *  idioma ni pone volumen máximo. */
+export function sanitizeSettings(raw: unknown): Settings {
+  const parsed = (raw && typeof raw === "object" ? raw : {}) as Partial<Settings>;
+  return {
+    lang: parsed.lang === "es" ? "es" : "en",
+    music: clampVol(parsed.music, DEFAULT_SETTINGS.music),
+    sfx: clampVol(parsed.sfx, DEFAULT_SETTINGS.sfx),
+    muted: parsed.muted === true,
+    hudHidden: parsed.hudHidden === true,
+  };
+}
 export function loadSettings(): { settings: Settings; stored: boolean } {
   try {
     const raw = window.localStorage.getItem(SETTINGS_KEY);

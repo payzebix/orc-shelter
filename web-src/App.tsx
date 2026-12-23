@@ -478,7 +478,7 @@ import {
   Shelter, type Burst, type PerfInfo, type Walker,
 } from "./game/Shelter";
 import {
-  enemyAttackName, engineText, goldConceptLabel, incidentName, loadSettings, missionText, objectiveText, resourceName,
+  enemyAttackName, engineText, goldConceptLabel, incidentName, loadSettings, missionText, objectiveText, resourceName, sanitizeSettings,
   roomDesc, roomName, roomShortDesc, saveSettings, shopDesc, shopName, statCode, statName, t,
   rarityName, RARITY_COLORS, roomRole,
   type Lang, type Settings,
@@ -489,7 +489,7 @@ import { MigrationPage } from "./game/MigrationPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
   currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
-  addTokenToWallet, isMobileBrowser, legacyClaim, shortAddress, startWallet,
+  addTokenToWallet, confirmLegacyClaim, isMobileBrowser, legacyClaim, pendingLegacyClaim, shortAddress, startWallet,
   subscribeWallet, walletErrorDetail, type WalletState
 } from "./game/wallet";
 import {
@@ -1060,6 +1060,12 @@ export function App() {
   const [logBanner, setLogBanner] = useState("");
   const [logFading, setLogFading] = useState(false);
   const [offline, setOffline] = useState<OfflineSummary | null>(null);
+  // v0.460 (run-7 #76/#82): adoptar partida sin dueño/legacy
+  // exige confirmación explícita mostrando el progreso.
+  const [pendingAdoption, setPendingAdoption] = useState<{
+    key: string; level: number; orcs: number; legacy: boolean;
+  } | null>(null);
+  const adoptionDecisionRef = useRef<Map<string, boolean>>(new Map());
   const [frame, setFrame] = useState(0);
   const [paused, setPaused] = useState(false);
   const [walkers, setWalkers] = useState<Walker[]>([]);
@@ -1500,7 +1506,7 @@ export function App() {
       // reclamado, __legacy__ o una clave cuyo dueño guardado
       // sea esta dirección. Si la de su clave es vacía y otra
       // tiene progreso, gana la de progreso y se avisa.
-      const claim = legacyClaim();
+      const claim = legacyClaim() ?? pendingLegacyClaim();
       const ownerOf = (rawSave: string): string => {
         try {
           const parsed = JSON.parse(rawSave) as {
@@ -1555,7 +1561,35 @@ export function App() {
             (b.progress?.lastSeen ?? 0) - (a.progress?.lastSeen ?? 0);
         });
       const best = candidates[0];
-      if (best && (!rawProgress || best.progress!.score > rawProgress.score)) {
+      if (best && (!rawProgress || best.progress!.score > rawProgress.score) &&
+          ownerOf(best.value) !== currentUserId) {
+        const decisionKey = `${currentUserId}:${best.key}:${saveHash(best.value)}`;
+        const decision = adoptionDecisionRef.current.get(decisionKey);
+        if (decision === undefined) {
+          setPendingAdoption({
+            key: decisionKey,
+            level: best.progress!.level,
+            orcs: best.progress!.orcs,
+            legacy: Boolean(claim && best.key === claim.userId),
+          });
+          return;
+        }
+        if (!decision) {
+          // Rechazada: no se adopta ni se borra; partida nueva.
+        } else {
+          raw = best.value;
+          claimedLegacy = true;
+          recovered = !!rawProgress?.fresh && !best.progress!.fresh;
+          delete saves[best.key];
+          try {
+            adoptedHashes.add(saveHash(best.value));
+            window.localStorage.setItem(
+              "ghorzun-adopted-saves-v1",
+              JSON.stringify([...adoptedHashes].slice(-50)),
+            );
+          } catch { /* sin almacenamiento */ }
+        }
+      } else if (best && (!rawProgress || best.progress!.score > rawProgress.score)) {
         raw = best.value;
         claimedLegacy = true;
         recovered = !!rawProgress?.fresh && !best.progress!.fresh;
@@ -1604,7 +1638,7 @@ export function App() {
     state.ownerUserId = currentUserId;
     state.walletAddress = currentUserId;
     if (!initialSettingsRef.current?.stored && state.settings) {
-      const merged: Settings = { hudHidden: false, ...state.settings };
+      const merged: Settings = sanitizeSettings(state.settings);
       setSettingsState(merged);
       settingsRef.current = merged;
     }
@@ -1618,6 +1652,22 @@ export function App() {
     setAssigning(null);
     dirtyRef.current = true;
   }, [bookLoaded, bookVersion, loadedFor, authenticated, currentUserId, showToast]);
+
+  // v0.460 (run-7 #82): migración legacy sin partida candidata
+  // también pide confirmación explícita antes de ligarse.
+  useEffect(() => {
+    if (!authenticated || !currentUserId || pendingAdoption) return;
+    const pending = pendingLegacyClaim();
+    if (!pending) return;
+    const key = `${currentUserId}:legacy:${pending.userId}`;
+    if (adoptionDecisionRef.current.has(key)) return;
+    const g = gameRef.current;
+    setPendingAdoption({
+      key, legacy: true,
+      level: g ? playerLevel(g) : 1,
+      orcs: g ? g.orcs.length : 0,
+    });
+  }, [authenticated, currentUserId, pendingAdoption, bookVersion]);
 
   // Puerta de wallet: se descubren las extensiones (EIP-6963 +
   // window.ethereum) y se restaura la sesión firmada si la
@@ -1984,6 +2034,12 @@ export function App() {
         smelteryClaimId: claimSmeltery ? smelteryClaimId : undefined,
         snapshot: {
           ...g.resources,
+          activity: {
+            goldEarnedLifetime: g.counters.goldEarned ?? 0,
+            level: playerLevel(g),
+            orcs: g.orcs.length,
+            rooms: g.cells.filter(Boolean).length,
+          },
           // Validación de Fundición en servidor (A4): sala,
           // nivel de jugador y orcos cualificados/trabajando.
           fundicion: (() => {
@@ -2163,7 +2219,8 @@ export function App() {
     // Id idempotente persistente: si la respuesta se pierde o
     // el mint queda sin confirmar, reintentar con el mismo id
     // finaliza ese mint, nunca mintea dos veces.
-    const CLAIM_ID_KEY = "ghorzun-smeltery-claim-id";
+    const CLAIM_ID_KEY =
+      `ghorzun-smeltery-claim-id:${currentWalletAddress() ?? "local"}`;
     let claimId = "";
     try {
       claimId = window.localStorage.getItem(CLAIM_ID_KEY) ?? "";
@@ -2783,7 +2840,7 @@ export function App() {
       // registrada huérfana y la recuperación la rechazaba
       // por no coincidir con la intención pagada.
       const pendingIntent = loadPendingBurnDeliveries()
-        .find((p) => p.txHash === hash);
+        .find((p) => p.txHash === hash && p.wallet === userId);
       void verifyEconomyTx(hash,
         pendingIntent ? { intentId: pendingIntent.intentId } : undefined)
         .then((economy) => {
@@ -3971,6 +4028,31 @@ export function App() {
         </div>
       )}
 
+      {pendingAdoption && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0b0820]/85 px-3 py-3">
+          <div className="px-frame px-rise w-full max-w-md bg-[#1e1845] p-4" role="dialog" aria-modal="true">
+            <h2 className="font-pixel text-center text-[11px] leading-5 text-[#ffcd75]">
+              {lang === "es" ? "¿Adoptar esta partida?" : "Adopt this save?"}
+            </h2>
+            <p className="mt-2 text-center text-lg leading-5 text-[#cdbcf5]">
+              {lang === "es"
+                ? `Hay una partida ${pendingAdoption.legacy ? "de la cuenta anterior " : "sin dueño "}en este navegador: nivel ${pendingAdoption.level}, ${pendingAdoption.orcs} orcos. Se vinculará a esta wallet.`
+                : `There is a ${pendingAdoption.legacy ? "previous-account " : "ownerless "}save in this browser: level ${pendingAdoption.level}, ${pendingAdoption.orcs} orcs. It will be linked to this wallet.`}
+            </p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" className="px-btn flex-1 bg-[#38b764] px-3 py-2 font-pixel text-[10px] text-[#0b0820]"
+                onClick={() => { adoptionDecisionRef.current.set(pendingAdoption.key, true); if (pendingAdoption.legacy) confirmLegacyClaim(); setPendingAdoption(null); setBookVersion((v) => v + 1); }}>
+                {lang === "es" ? "Adoptar" : "Adopt"}
+              </button>
+              <button type="button" className="px-btn flex-1 bg-[#566c9e] px-3 py-2 font-pixel text-[10px] text-white"
+                onClick={() => { adoptionDecisionRef.current.set(pendingAdoption.key, false); setPendingAdoption(null); setBookVersion((v) => v + 1); }}>
+                {lang === "es" ? "Partida nueva" : "New game"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {offline && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0820]/80 px-3 py-3">
           {/* Anuncio offline compacto (v0.184, captura del
@@ -4355,7 +4437,8 @@ export function App() {
                   // o en curso») sin que nadie pique. Se avisa
                   // y la recuperación lo entrega sin cobrar.
                   const pendingLocal = loadPendingBurnDeliveries()
-                    .some((x) => x.descriptor.type === "floorBreak" &&
+                    .some((x) => x.wallet === currentWalletAddress() &&
+                      x.descriptor.type === "floorBreak" &&
                       x.descriptor.floor === floor && !!x.txHash);
                   let paidPending = pendingLocal;
                   if (!paidPending) {
@@ -9013,10 +9096,10 @@ function BankActionsPanel({
     setBurnMsg(null);
     try {
       const sold = sellCurrency === "usdc"
-        ? await sellGoldUsdcOnChain(amount).then((r) => ({
+        ? await sellGoldUsdcOnChain(amount, quote.net).then((r) => ({
             hash: r.hash, out: r.usdcOut,
           }))
-        : await sellGoldOnChain(amount, walletAddress).then((r) => ({
+        : await sellGoldOnChain(amount, walletAddress, quote.net).then((r) => ({
             hash: r.hash, out: r.ethOut,
           }));
       await waitForReceipt(sold.hash);
@@ -10019,9 +10102,13 @@ function GoldShopSheet({
       const quoted = fresh?.find(
         (p) => p.contractIndex === pkg.contractIndex,
       );
-      if (quoted && (payCurrency === "usdc"
-        ? quoted.priceUsdc !== pkg.priceUsdc
-        : quoted.priceWei !== pkg.priceWei)) {
+      // v0.460 (run-7 #94): menos oro o bonus distinto al
+      // mismo precio también exige reconfirmar.
+      if (quoted && (quoted.gold !== pkg.gold ||
+          quoted.bonusPct !== pkg.bonusPct ||
+          (payCurrency === "usdc"
+            ? quoted.priceUsdc !== pkg.priceUsdc
+            : quoted.priceWei !== pkg.priceWei))) {
         setChainPackages(fresh);
         setSelected(quoted);
         setPhase("preview");
@@ -11130,6 +11217,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "19:07",
+    title: { es: "v0.460 — Auditoría", en: "v0.460 — Audit" },
+    body: {
+      es: "Hallazgos corregidos.",
+      en: "Findings fixed.",
+    },
+  },
   {
     date: "2026-12-23", time: "17:31",
     title: { es: "v0.450 — Banco", en: "v0.450 — Bank" },

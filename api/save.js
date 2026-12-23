@@ -375,7 +375,7 @@ function saveProgress(raw) {
  *  rango y, si hay guardado previo con progreso, deltas de
  *  progresión/recursos acotados por el tiempo transcurrido.
  *  El cliente ya no es autoritativo sin límites. */
-function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = Date.now()) {
+function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = Date.now(), opts = {}) {
   let parsed;
   try {
     parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -451,25 +451,104 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
         if (!finiteIn(v, 0, 100))
           return { ok: false, error: "implausible_save: stats" };
   }
+  // v0.460 (run-7 #100): subarrays acotados; una sesión
+  // revocada ya no congela el cliente con expediciones sin fin.
+  for (const [field, cap] of [["expeditions", 32], ["candidates", 32],
+      ["digs", 216], ["log", 500], ["objectivesClaimed", 500],
+      ["appliedBurnIntentIds", 500], ["equippedItemIds", 200]]) {
+    if (parsed[field] !== undefined &&
+        (!Array.isArray(parsed[field]) || parsed[field].length > cap))
+      return { ok: false, error: `implausible_save: ${field}` };
+  }
+  for (const orc of parsed.orcs) {
+    for (const v of Object.values(orc || {}))
+      if (Array.isArray(v) && v.length > 64)
+        return { ok: false, error: "implausible_save: orco subarray" };
+  }
   const counts = (obj, cap) => {
     if (!obj || typeof obj !== "object") return true;
-    const leaf = (v) => {
+    // v0.460 (run-7 #83): profundidad y nodos acotados; un
+    // objeto anidado ya no revienta la pila del servidor.
+    let nodes = 0;
+    const leaf = (v, depth = 0) => {
+      if (++nodes > 20000 || depth > 8) return false;
       if (typeof v === "number") return finiteIn(v, 0, cap);
       if (typeof v === "string" || typeof v === "boolean" || v === null)
         return true;
-      if (Array.isArray(v)) return v.length <= 1000 && v.every(leaf);
-      if (typeof v === "object") return Object.values(v).every(leaf);
+      if (Array.isArray(v))
+        return v.length <= 1000 && v.every((x) => leaf(x, depth + 1));
+      if (typeof v === "object")
+        return Object.values(v).every((x) => leaf(x, depth + 1));
       return false;
     };
-    return Object.values(obj).every(leaf);
+    return Object.values(obj).every((v) => leaf(v, 0));
   };
   if (!counts(parsed.inventory, 9999) ||
       !counts(parsed.upgrades, 100) ||
       !counts(parsed.counters, 1_000_000_000))
     return { ok: false, error: "implausible_save: contadores" };
+  // Métricas agregadas para baseline/deltas (v0.460).
+  const metrics = (g) => {
+    if (!g || typeof g !== "object") return null;
+    const rooms = (g.cells || []).filter(Boolean);
+    const sumObj = (o) => o && typeof o === "object"
+      ? Object.values(o).reduce((a, v) =>
+          a + (typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0), 0)
+      : 0;
+    return {
+      level: Math.max(1, Math.floor(Number(g.levelFloor) || 1)),
+      orcs: (g.orcs || []).length, rooms: rooms.length,
+      roomLevelSum: rooms.reduce((a, r) => a + (Number(r?.level) || 1), 0),
+      inventoryTotal: sumObj(g.inventory),
+      upgradesSum: sumObj(g.upgrades),
+      orcLevelSum: (g.orcs || []).reduce((a, o) => a + (Number(o?.level) || 1), 0),
+      statsSum: (g.orcs || []).reduce((a, o) => a + sumObj(o?.stats), 0),
+      levelPointsCredit: Number(g.levelPointsCredit) || 0,
+      counters: g.counters && typeof g.counters === "object" ? g.counters : {},
+      resources: g.resources && typeof g.resources === "object" ? g.resources : {},
+    };
+  };
+  const nextM = metrics(parsed);
+  // Baseline primera partida / fresh (v0.460, run-7 #4/#24):
+  // sin guardado previo con progreso ya no entra una partida
+  // máxima forjada; el tope crece con la edad declarada
+  // (startedAt, máx. 30 días) para no bloquear migraciones
+  // locales legítimas. La restauración v0.244 va exenta.
+  const prevProgress = existingRaw ? saveProgress(existingRaw) : null;
+  if (!opts.schemaOnly && !opts.skipBaseline &&
+      (!existingRaw || (prevProgress && prevProgress.fresh))) {
+    const startedAt = Number(parsed.startedAt) || 0;
+    const ageDays = startedAt > 0 && startedAt <= nowMs
+      ? Math.min(30, (nowMs - startedAt) / 86_400_000) : 0;
+    const caps = [
+      [nextM.level, 10 + ageDays, "nivel inicial"],
+      [nextM.orcs, 24 + 4 * ageDays, "orcos iniciales"],
+      [nextM.rooms, 20 + 3 * ageDays, "salas iniciales"],
+      [nextM.roomLevelSum, 40 + 6 * ageDays, "niveles de sala iniciales"],
+      [nextM.inventoryTotal, 200 + 50 * ageDays, "inventario inicial"],
+      [nextM.upgradesSum, 20 + 2 * ageDays, "mejoras iniciales"],
+      [nextM.orcLevelSum, 200 + 50 * ageDays, "nivel de orcos inicial"],
+      [nextM.statsSum, 2000 + 500 * ageDays, "stats iniciales"],
+      [nextM.levelPointsCredit, 2000 + 1000 * ageDays, "crédito inicial"],
+      [Number(resources.hierro) || 0, 20000 + 20000 * ageDays, "hierro inicial"],
+      [Number(resources.oro) || 0, 200 + 50 * ageDays, "oro inicial"],
+    ];
+    for (const r of ["comida", "agua", "energia", "minerales"])
+      caps.push([Number(resources[r]) || 0,
+        10000 + 5000 * ageDays, `${r} inicial`]);
+    for (const [value, cap, label] of caps)
+      if (value > cap)
+        return { ok: false, error: `implausible_save: ${label}` };
+    for (const [k, v] of Object.entries(nextM.counters)) {
+      const cap = k === "goldEarned" ? 100 + 15 * ageDays
+        : 10000 + 10000 * ageDays;
+      if (typeof v === "number" && v > cap)
+        return { ok: false, error: `implausible_save: contador ${k}` };
+    }
+  }
   // Delta frente al guardado previo con progreso.
   if (existingRaw) {
-    const prev = saveProgress(existingRaw);
+    const prev = prevProgress;
     const next = saveProgress(raw);
     if (prev && next && !prev.fresh) {
       const updatedMs = existingUpdatedAt
@@ -477,11 +556,6 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
       const elapsedHours = Number.isFinite(updatedMs)
         ? Math.max(0, (nowMs - updatedMs) / 3600_000) : 24;
       const elapsedDays = elapsedHours / 24;
-      // Deltas generosos (v0.350): con la puerta anterior una
-      // partida legítima que jugó con el guardado caído (o que
-      // construyó/reclutó mucho en un día) quedaba rechazada
-      // para siempre y el delta solo crecía. El oro autoritativo
-      // vive en el ledger/Banco, no en este save.
       if (next.level - prev.level > 5 + elapsedDays * 5)
         return { ok: false, error: "implausible_save: salto de nivel" };
       if (next.orcs - prev.orcs > 30 + elapsedDays * 30)
@@ -490,10 +564,45 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
         return { ok: false, error: "implausible_save: salto de salas" };
       let prevParsed = null;
       try { prevParsed = JSON.parse(existingRaw); } catch { /* */ }
-      const ironGain = (resources.hierro || 0) -
-        (prevParsed?.resources?.hierro || 0);
-      if (ironGain > 100_000 + elapsedHours * 20_000)
-        return { ok: false, error: "implausible_save: salto de hierro" };
+      const prevM = metrics(prevParsed);
+      if (prevM) {
+        // v0.460 (run-7 #24): deltas de TODO lo demás, no solo
+        // nivel/orcos/salas/hierro. Generosos por día para no
+        // bloquear juego legítimo con guardado caído.
+        const gains = [
+          [(Number(resources.hierro) || 0) - (Number(prevM.resources.hierro) || 0),
+            100_000 + elapsedHours * 20_000, "hierro"],
+          [(Number(resources.oro) || 0) - (Number(prevM.resources.oro) || 0),
+            500 + elapsedDays * 500, "oro"],
+          [nextM.roomLevelSum - prevM.roomLevelSum,
+            40 + elapsedDays * 40, "niveles de sala"],
+          [nextM.inventoryTotal - prevM.inventoryTotal,
+            100 + elapsedDays * 100, "inventario"],
+          [nextM.upgradesSum - prevM.upgradesSum,
+            10 + elapsedDays * 10, "mejoras"],
+          [nextM.orcLevelSum - prevM.orcLevelSum,
+            100 + elapsedDays * 100, "nivel de orcos"],
+          [nextM.statsSum - prevM.statsSum,
+            500 + elapsedDays * 500, "stats"],
+          [nextM.levelPointsCredit - prevM.levelPointsCredit,
+            5000 + elapsedDays * 5000, "crédito de nivel"],
+        ];
+        for (const r of ["comida", "agua", "energia", "minerales"])
+          gains.push([(Number(resources[r]) || 0) -
+            (Number(prevM.resources[r]) || 0),
+            50000 + elapsedHours * 20000, r]);
+        for (const [gain, cap, label] of gains)
+          if (gain > cap)
+            return { ok: false, error: `implausible_save: salto de ${label}` };
+        for (const [k, v] of Object.entries(nextM.counters)) {
+          if (typeof v !== "number") continue;
+          const gain = v - (Number(prevM.counters[k]) || 0);
+          const cap = k === "goldEarned" ? 100 + elapsedDays * 100
+            : 100_000 + elapsedDays * 100_000;
+          if (gain > cap)
+            return { ok: false, error: `implausible_save: contador ${k}` };
+        }
+      }
     }
   }
   return { ok: true };
@@ -546,7 +655,7 @@ async function maybeRestoreSave(wallet, storedState) {
     return null;
   const restored = restoreStateNow();
   const progress = saveProgress(restored);
-  const result = await storeSave(wallet, restored, progress);
+  const result = await storeSave(wallet, restored, progress, null, { skipBaseline: true });
   if (result.blocked) return null;
   return { state: restored, backend: result.backend };
 }
@@ -592,9 +701,12 @@ function rateLimited(key, max, nowMs = Date.now()) {
 
 function clientIp(req) {
   const headers = (req && req.headers) || {};
-  const platform = String(
+  // v0.460 (run-7 #101): las cabeceras de plataforma solo se
+  // creen desplegado en Vercel (que las sobrescribe); fuera,
+  // un cliente directo las falsificaría para rotar buckets.
+  const platform = process.env.VERCEL ? String(
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
-  ).split(",")[0].trim();
+  ).split(",")[0].trim() : "";
   if (platform) return platform;
   // v0.336 (bajos 134/144): x-forwarded-for lo puede
   // falsificar el cliente; solo cabeceras de plataforma
@@ -608,6 +720,14 @@ function clientIp(req) {
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
+  // perder UNA variable caía en silencio al Blob viejo y
+  // resucitaba estado vendido/revocado. Con el marcador de
+  // migración puesto, perder AMBAS también falla cerrado.
+  if (Boolean(url) !== Boolean(key))
+    throw new Error("supabase_config_partial");
+  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
+    throw new Error("supabase_config_missing");
   return url && key ? { url, key } : null;
 }
 function supabaseHeaders(cfg, extra = {}) {
@@ -649,7 +769,7 @@ async function supabaseSaveRow(cfg, wallet) {
   const key = String(wallet).toLowerCase();
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_saves?wallet=ilike.${encodeURIComponent(key)}&select=wallet,state,level,orcs,rooms,fresh,version,updated_at`,
-    { headers: supabaseHeaders(cfg) },
+    { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000) },
   );
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -659,8 +779,17 @@ async function supabaseSaveRow(cfg, wallet) {
   const all = await res.json().catch(() => []);
   const rows = (Array.isArray(all) ? all : [])
     .filter((r) => r && String(r.wallet || "").toLowerCase() === key)
-    .sort((a, b) => saveRowScore(b) - saveRowScore(a) ||
-      (String(a.wallet) === key ? -1 : 1));
+    // v0.460 (run-7 #88): manda versión y luego updated_at;
+    // el score solo desempata (salvo diferencia enorme: la
+    // fila restaurada v0.244 frente a una fresca recreada).
+    .sort((a, b) => {
+      const scoreDiff = saveRowScore(b) - saveRowScore(a);
+      if (Math.abs(scoreDiff) > 50_000) return scoreDiff;
+      return (Number(b.version) || 1) - (Number(a.version) || 1) ||
+        String(b.updated_at || "").localeCompare(String(a.updated_at || "")) ||
+        scoreDiff ||
+        (String(a.wallet) === key ? -1 : 1);
+    });
   return { row: rows[0] || null, rows };
 }
 async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existing, duplicates) {
@@ -679,24 +808,37 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
     // la fila buena tal como esté guardada y el payload la
     // renombra a minúsculas: queda una sola fila.
     const storedKey = existing && existing.wallet ? String(existing.wallet) : key;
-    for (const dup of duplicates || []) {
-      if (!dup || !dup.wallet || String(dup.wallet) === storedKey) continue;
-      await fetch(
-        `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(String(dup.wallet))}`,
-        { method: "DELETE", headers: supabaseHeaders(cfg) },
-      ).catch(() => undefined);
-    }
+    // v0.460 (run-7 #88): primero PATCH versionado SIN
+    // renombrar; las duplicadas se borran solo si el PATCH
+    // ganó, y el renombre a minúsculas va después. Antes se
+    // borraba la fila nueva y luego el PATCH podía fallar.
+    const patchPayload = { ...payload, wallet: storedKey };
     const res = await fetch(
       `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(storedKey)}&version=eq.${version - 1}&select=version`,
       {
         method: "PATCH",
         headers: supabaseHeaders(cfg, { prefer: "return=representation" }),
-        body: JSON.stringify(payload),
+        body: JSON.stringify(patchPayload),
       },
     );
     if (!res.ok) throw new Error(`supabase_save_write_${res.status}`);
     const rows = await res.json().catch(() => []);
-    return Array.isArray(rows) && rows.length > 0;
+    if (!(Array.isArray(rows) && rows.length > 0)) return false;
+    for (const dup of duplicates || []) {
+      if (!dup || !dup.wallet || String(dup.wallet) === storedKey) continue;
+      await fetch(
+        `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(String(dup.wallet))}`,
+        { method: "DELETE", headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000) },
+      ).catch(() => undefined);
+    }
+    if (storedKey !== key) {
+      await fetch(
+        `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(storedKey)}&version=eq.${version}`,
+        { method: "PATCH", headers: supabaseHeaders(cfg),
+          body: JSON.stringify({ wallet: key }) },
+      ).catch(() => undefined);
+    }
+    return true;
   }
   const res = await fetch(`${cfg.url}/rest/v1/ghorzun_saves?select=version`, {
     method: "POST",
@@ -791,7 +933,7 @@ async function readGoldDoc() {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
-        { headers: supabaseHeaders(cfg) },
+        { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000) },
       );
       if (res.ok) {
         const rows = await res.json().catch(() => []);
@@ -801,11 +943,12 @@ async function readGoldDoc() {
         }
       }
     } catch { /* cae al respaldo de abajo */ }
-    // v0.350: un fallo transitorio de Supabase ya no devuelve
-    // null (401 y guardado caído): caché reciente si la hay y,
-    // si no, el respaldo Blob del documento gold.
-    if (goldDocCache.db && Date.now() - goldDocCache.at < 5 * 60_000)
-      return goldDocCache.db;
+    // v0.460 (run-7 #25/#28): con Supabase configurado, un
+    // fallo NO cae a caché vieja ni al Blob legacy: la
+    // revocación falla cerrada (null -> 401) hasta que
+    // Supabase responda. La caché de 15 s de arriba acota la
+    // ventana de una revocación reciente.
+    return null;
   }
   try {
     const { db } = await blobDocRead("ghorzun/gold-purchases.json");
@@ -916,7 +1059,7 @@ async function loadSave(wallet) {
     updatedAt: entry ? entry.updatedAt || null : null };
 }
 
-async function storeSave(wallet, state, progress, expectedVersion = null) {
+async function storeSave(wallet, state, progress, expectedVersion = null, opts = {}) {
   const cfg = supabaseConfig();
   if (cfg) {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -951,6 +1094,14 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
             state: row.state, version: currentVersion,
             backend: "supabase" };
       }
+      // v0.460 (run-7 #4): primera fila = baseline; una
+      // partida máxima forjada no nace en servidor.
+      if (!row && !opts.skipBaseline) {
+        const base = validateSavePlausibility(state, null, null);
+        if (!base.ok)
+          return { implausible: true, error: base.error,
+            state: null, version: 0, backend: "supabase" };
+      }
       const duplicates = (rows || []).slice(1);
       const needsHeal = !!row &&
         (String(row.wallet || "") !== wallet || duplicates.length > 0);
@@ -963,7 +1114,7 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
         try {
           const res = await fetch(
             `${cfg.url}/rest/v1/ghorzun_saves?select=wallet&limit=1`,
-            { headers: { ...supabaseHeaders(cfg),
+            { signal: AbortSignal.timeout(8000), headers: { ...supabaseHeaders(cfg),
               prefer: "count=exact", range: "0-0" } });
           const total = Number(
             (res.headers.get("content-range") || "").split("/")[1]);
@@ -997,6 +1148,12 @@ async function storeSave(wallet, state, progress, expectedVersion = null) {
         return { implausible: true, error: plausible.error,
           state: entry.state, version: currentVersion, backend: "blob" };
     }
+    if (!entry && !opts.skipBaseline) {
+      const base = validateSavePlausibility(state, null, null);
+      if (!base.ok)
+        return { implausible: true, error: base.error,
+          state: null, version: 0, backend: "blob" };
+    }
     if (entry && entry.state === state)
       return { unchanged: true, version: currentVersion, backend: "blob" };
     for (const k of Object.keys(doc.saves)) {
@@ -1028,8 +1185,7 @@ function send(res, status, obj) {
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method !== "POST") return send(res, 405, { error: "method" });
-  if (rateLimited(`save-preauth-ip:${clientIp(req)}`, 180) ||
-      rateLimited("save-preauth-global", 5000))
+  if (rateLimited(`save-preauth-ip:${clientIp(req)}`, 180))
     return send(res, 429, { error: "rate_limited" });
   let body = req.body;
   if (typeof body === "string") {
@@ -1071,7 +1227,8 @@ module.exports = async (req, res) => {
   try {
     // v0.326 (medios 51/58): presupuesto por wallet reclamada
     // y firma verificada ANTES de leer el documento gold.
-    if (rateLimited(`save-preverify-wallet:${wallet}`, 120))
+    if ((rateLimited(`save-preverify-wallet-ip:${wallet}:${clientIp(req)}`, 120) ||
+        rateLimited(`save-preverify-wallet:${wallet}`, 600)))
       return send(res, 429, { error: "rate_limited" });
     let session;
     try { session = verifyParsedWalletToken(parsedSession); }
@@ -1105,7 +1262,7 @@ module.exports = async (req, res) => {
       return send(res, 400, { error: "bad_state" });
     const progress = saveProgress(state);
     if (!progress) return send(res, 400, { error: "bad_state" });
-    const schemaOk = validateSavePlausibility(state, null, null);
+    const schemaOk = validateSavePlausibility(state, null, null, Date.now(), { schemaOnly: true });
     if (!schemaOk.ok) return send(res, 400, { error: schemaOk.error });
     if (progress.owner !== wallet && !progress.fresh)
       return send(res, 400, { error: "owner_mismatch" });

@@ -13,3 +13,5 @@ optimizer = true
 # a compilaciones futuras (BankV2 sin desplegar).
 optimizer_runs = 1
 via_ir = true
+bytecode_hash = "none"
+cbor_metadata = false

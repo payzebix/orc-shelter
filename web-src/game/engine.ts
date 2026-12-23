@@ -2305,6 +2305,27 @@ export function healOrc(s: GameState, orc: Orc, amount: number): number {
 const ensuredStates = new WeakSet<object>();
 
 export function ensureState(s: GameState): GameState {
+  // v0.460 (run-7 #100): una partida abusiva no congela la
+  // carga; arrays acotados a lo que el juego puede tener.
+  const capArr = (v: unknown, n: number) =>
+    Array.isArray(v) ? v.slice(0, n) : v;
+  s.expeditions = capArr(s.expeditions, 32) as typeof s.expeditions;
+  s.candidates = capArr(s.candidates, 32) as typeof s.candidates;
+  s.digs = capArr(s.digs, 216) as typeof s.digs;
+  s.log = capArr(s.log, 500) as typeof s.log;
+  s.objectivesClaimed = capArr(s.objectivesClaimed, 500) as typeof s.objectivesClaimed;
+  s.appliedBurnIntentIds = capArr(s.appliedBurnIntentIds, 500) as typeof s.appliedBurnIntentIds;
+  if (Array.isArray(s.orcs)) {
+    s.orcs = s.orcs.slice(0, 512);
+    for (const orc of s.orcs) {
+      if (!orc || typeof orc !== "object") continue;
+      for (const k of Object.keys(orc)) {
+        const v = (orc as unknown as Record<string, unknown>)[k];
+        if (Array.isArray(v) && v.length > 64)
+          (orc as unknown as Record<string, unknown>)[k] = v.slice(0, 64);
+      }
+    }
+  }
   // Ascensor eliminado (v0.258, orden del usuario: «es
   // realmente inútil»): ya no existe como sala. Si una partida
   // guardada lo tiene construido se demuele aquí, al cargar,

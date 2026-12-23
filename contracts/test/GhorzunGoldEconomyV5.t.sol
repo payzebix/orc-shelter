@@ -187,6 +187,10 @@ contract GhorzunGoldEconomyV5Test {
         );
         gold2.setMinter(address(eco2));
         _registerOn(eco2, BUYER, 240 ether);
+        vm.prank(address(eco2));
+        gold2.mint(BUYER, 240 ether, 0);
+        vm.prank(BUYER);
+        gold2.approve(address(eco2), 240 ether);
         vm.prank(BUYER);
         eco2.claimMigration(240 ether);
         vm.prank(BUYER);
@@ -225,11 +229,15 @@ contract GhorzunGoldEconomyV5Test {
     // C4: migración acotada al derecho registrado, una vez.
     function testMigrationBoundedEntitlement() public {
         _register(BUYER, 500 ether);
+        vm.prank(address(economy));
+        gold.mint(BUYER, 500 ether, 0);
+        vm.prank(BUYER);
+        gold.approve(address(economy), 500 ether);
         _registerExpect(BUYER, 1 ether, bytes("already registered"));
         _registerExpect(STRANGER, 10_001 ether, bytes("migration cap"));
         vm.prank(BUYER);
         economy.claimMigration(200 ether);
-        _eq(gold.balanceOf(BUYER), 200 ether, "reclamo parcial");
+        _eq(gold.balanceOf(BUYER), 500 ether, "reclamo parcial entrega+mint");
         vm.prank(BUYER);
         vm.expectRevert(bytes("over entitlement"));
         economy.claimMigration(301 ether);
@@ -343,7 +351,7 @@ contract GhorzunGoldEconomyV5Test {
         uint256 out = economy.quoteSell(10 ether);
         vm.prank(BUYER);
         economy.sellGold(10 ether, out);
-        _eq(gold.balanceOf(BUYER), 15 ether, "salida al reabrir");
+        _eq(gold.balanceOf(BUYER), 5 ether, "salida al reabrir");
     }
 
     receive() external payable {}

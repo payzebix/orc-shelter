@@ -154,6 +154,10 @@ contract GhorzunGoldEconomyV6Test {
         // (supply ~319 respaldado por la siembra).
         address holder = address(0x401D);
         _register(holder, 319 ether);
+        vm.prank(address(economy));
+        gold.mint(holder, 319 ether, 0);
+        vm.prank(holder);
+        gold.approve(address(economy), 319 ether);
         vm.prank(holder);
         economy.claimMigration(319 ether);
         address[4] memory alts = [BUYER, ALT, address(0xA12), address(0xA13)];

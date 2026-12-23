@@ -62,6 +62,12 @@
 -- migración legacy atómica/idempotente al final del archivo;
 -- api/referrals.js falla cerrado si faltan esas funciones.
 --
+-- v0.460 (auditoría run-7, #23/#38/#40/#74/#75):
+-- RE-PEGAR ESTE ARCHIVO ENTERO ES OBLIGATORIO tras desplegar.
+-- Ligadura legacy (bound) separada de migración (migrated),
+-- allowance de reporte bancado sin perder accrual, merge sin
+-- auto-referido y poda con tombstone sin borrar referidores.
+--
 -- Seguridad: RLS activado en las tres tablas y SIN políticas
 -- públicas: nadie puede leer ni escribir con la clave anon. Solo
 -- el servidor (función /api/referrals de Vercel) accede, con la
@@ -331,8 +337,10 @@ begin
       exit when not exists (
         select 1 from public.ghorzun_users where code = new_code);
     end loop;
-    insert into public.ghorzun_users (user_id, code, name)
-    values (p_user_id, new_code, left(coalesce(p_body->>'name', ''), 24))
+    insert into public.ghorzun_users (user_id, code, name, created_at)
+    values (p_user_id, new_code, left(coalesce(p_body->>'name', ''), 24),
+      coalesce((select created_at from public.ghorzun_pruned_users
+                where user_id = p_user_id), now()))
     on conflict (user_id) do nothing;
     select * into u from public.ghorzun_users
       where user_id = p_user_id for update;
@@ -431,8 +439,13 @@ begin
       delta := total - u.gold_reported;
       hours := greatest(0,
         extract(epoch from (now() - coalesce(u.gold_reported_at, now()))) / 3600.0);
+      -- v0.460 (run-7 #74): el allowance se banca en el mismo
+      -- update que avanza el reloj; reportar sin acreditar ya
+      -- no descarta el accrual acumulado.
       update public.ghorzun_users
-        set gold_reported = total, gold_reported_at = now()
+        set gold_reported = total, gold_reported_at = now(),
+            generated_allowance = least(14000,
+              coalesce(generated_allowance, 0) + 7000 * hours)
         where user_id = p_user_id;
       -- v0.336 (bajo 107): referidor colgante/propio no
       -- consume allowance ni caps.
@@ -475,8 +488,8 @@ begin
                           greatest(0, 50000 - credited_global_all));
         update public.ghorzun_users
           set credited_today = credited_today + credited,
-              generated_allowance = greatest(0, least(14000,
-                coalesce(generated_allowance, 0) + 7000 * hours) - credited)
+              generated_allowance = greatest(0,
+                coalesce(generated_allowance, 0) - credited)
           where user_id = p_user_id;
         earn := credited * 0.05;
         update public.ghorzun_users set
@@ -599,8 +612,12 @@ grant execute on function public.ghorzun_referral_state(text)
 create table if not exists public.ghorzun_migrated_legacy (
   legacy_id text primary key,
   user_id text not null,
-  migrated_at timestamptz not null default now()
+  migrated_at timestamptz not null default now(),
+  status text not null default 'migrated'
 );
+-- v0.460 (run-7 #23): bound != migrated.
+alter table public.ghorzun_migrated_legacy
+  add column if not exists status text not null default 'migrated';
 alter table public.ghorzun_migrated_legacy enable row level security;
 -- Sin políticas: solo la service role (servidor) entra.
 
@@ -623,19 +640,25 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtext('ghorzun-migrate:' || p_legacy_id));
   select user_id into claimed_by from public.ghorzun_migrated_legacy
-    where legacy_id = p_legacy_id;
+    where legacy_id = p_legacy_id and status = 'migrated';
   if claimed_by is not null then
     return jsonb_build_object(
       'migrated', claimed_by = p_user_id, 'found', true);
+  end if;
+  -- Ligadura previa (bound) a otra wallet: no migrar.
+  if exists (select 1 from public.ghorzun_migrated_legacy
+             where legacy_id = p_legacy_id and user_id <> p_user_id) then
+    return jsonb_build_object('migrated', false, 'found', true);
   end if;
   select * into legacy from public.ghorzun_users
     where user_id = p_legacy_id for update;
   if not found then
     return jsonb_build_object('migrated', false, 'found', false);
   end if;
-  insert into public.ghorzun_migrated_legacy (legacy_id, user_id)
-    values (p_legacy_id, p_user_id)
-    on conflict (legacy_id) do nothing;
+  insert into public.ghorzun_migrated_legacy (legacy_id, user_id, status)
+    values (p_legacy_id, p_user_id, 'migrated')
+    on conflict (legacy_id) do update
+      set status = 'migrated', migrated_at = now();
   select * into dest from public.ghorzun_users
     where user_id = p_user_id for update;
   if not found then
@@ -690,7 +713,7 @@ begin
     credited_global_today = greatest(dest.credited_global_today,
       legacy.credited_global_today),
     referred_by = case
-      when dest.referred_by = p_user_id then null
+      when dest.referred_by in (p_user_id, p_legacy_id) then null
       when dest.referred_by is not null then dest.referred_by
       when legacy.referred_by in (p_user_id, p_legacy_id) then null
       else legacy.referred_by end
@@ -705,7 +728,7 @@ begin
   update public.ghorzun_claims set user_id = p_user_id
     where user_id = p_legacy_id;
   update public.ghorzun_users set referred_by = p_user_id
-    where referred_by = p_legacy_id;
+    where referred_by = p_legacy_id and user_id <> p_user_id;
   delete from public.ghorzun_users where user_id = p_legacy_id;
   return jsonb_build_object('migrated', true, 'found', true);
 end;
@@ -732,14 +755,19 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtext('ghorzun-migrate:' || p_legacy_id));
   select user_id into claimed_by from public.ghorzun_migrated_legacy
-    where legacy_id = p_legacy_id;
+    where legacy_id = p_legacy_id and status = 'migrated';
   if claimed_by is not null then
     return jsonb_build_object(
       'migrated', claimed_by = p_user_id, 'found', true);
   end if;
-  insert into public.ghorzun_migrated_legacy (legacy_id, user_id)
-    values (p_legacy_id, p_user_id)
-    on conflict (legacy_id) do nothing;
+  if exists (select 1 from public.ghorzun_migrated_legacy
+             where legacy_id = p_legacy_id and user_id <> p_user_id) then
+    return jsonb_build_object('migrated', false, 'found', true);
+  end if;
+  insert into public.ghorzun_migrated_legacy (legacy_id, user_id, status)
+    values (p_legacy_id, p_user_id, 'migrated')
+    on conflict (legacy_id) do update
+      set status = 'migrated', migrated_at = now();
   select * into dest from public.ghorzun_users
     where user_id = p_user_id for update;
   if not found then
@@ -1001,8 +1029,8 @@ begin
   -- La prueba legacy ya la verificó el servidor; esta fila solo
   -- liga el destino (no confirma migración alguna: sin registro
   -- legacy las funciones de migración siguen devolviendo false).
-  insert into public.ghorzun_migrated_legacy (legacy_id, user_id)
-    values (p_legacy_id, p_user_id)
+  insert into public.ghorzun_migrated_legacy (legacy_id, user_id, status)
+    values (p_legacy_id, p_user_id, 'bound')
     on conflict (legacy_id) do nothing;
   select user_id into claimed_by from public.ghorzun_migrated_legacy
     where legacy_id = p_legacy_id;
@@ -1073,3 +1101,56 @@ $$;
 revoke all on function public.ghorzun_prune_saves()
   from public, anon, authenticated;
 grant execute on function public.ghorzun_prune_saves() to service_role;
+
+-- =====================================================================
+-- v0.460 (run-7 #38/#40): poda de cuentas vacías con tombstone.
+-- Quien tiene referidos nunca se poda; re-registrarse conserva
+-- la edad original y no reabre la ventana de bienvenida.
+-- =====================================================================
+create table if not exists public.ghorzun_pruned_users (
+  user_id text primary key,
+  created_at timestamptz not null,
+  pruned_at timestamptz not null default now()
+);
+alter table public.ghorzun_pruned_users enable row level security;
+revoke all on table public.ghorzun_pruned_users
+  from public, anon, authenticated;
+grant all on table public.ghorzun_pruned_users to service_role;
+
+create or replace function public.ghorzun_prune_users()
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare n integer;
+begin
+  insert into public.ghorzun_pruned_users (user_id, created_at)
+  select u.user_id, u.created_at from public.ghorzun_users u
+  where u.created_at < now() - interval '7 days'
+    and u.referred_by is null
+    and u.pending = 0 and u.total_earned = 0 and u.total_claimed = 0
+    and u.generated_credited = 0
+    and not exists (select 1 from public.ghorzun_users r
+                    where r.referred_by = u.user_id)
+    and not exists (select 1 from public.ghorzun_welcome w
+                    where w.user_id = u.user_id)
+    and not exists (select 1 from public.ghorzun_claims c
+                    where c.user_id = u.user_id)
+  on conflict (user_id) do nothing;
+  delete from public.ghorzun_users u
+  where u.created_at < now() - interval '7 days'
+    and u.referred_by is null
+    and u.pending = 0 and u.total_earned = 0 and u.total_claimed = 0
+    and u.generated_credited = 0
+    and not exists (select 1 from public.ghorzun_users r
+                    where r.referred_by = u.user_id)
+    and not exists (select 1 from public.ghorzun_welcome w
+                    where w.user_id = u.user_id)
+    and not exists (select 1 from public.ghorzun_claims c
+                    where c.user_id = u.user_id);
+  get diagnostics n = row_count;
+  return n;
+end;
+$$;
+revoke all on function public.ghorzun_prune_users()
+  from public, anon, authenticated;
+grant execute on function public.ghorzun_prune_users() to service_role;

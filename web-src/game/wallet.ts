@@ -387,21 +387,32 @@ export function legacyClaim(forWallet?: string): LegacyClaim | null {
   const claim = readStoredLegacyClaim();
   if (!claim) return null;
   const wallet = (forWallet || currentWalletAddress()).toLowerCase();
-  if (claim.boundWallet && wallet && claim.boundWallet !== wallet)
+  // v0.460 (run-7 #82): sin confirmación explícita del jugador
+  // la cuenta anterior no se liga a la primera wallet que
+  // conecte en este navegador.
+  if (!claim.boundWallet || (wallet && claim.boundWallet !== wallet))
     return null;
-  if (wallet && !claim.boundWallet) {
-    claim.boundWallet = wallet;
-    try {
-      window.localStorage.setItem(LEGACY_CLAIM_KEY, JSON.stringify(claim));
-    } catch {
-      // La ligadura vive en memoria esta vez.
-    }
-  }
   return {
     userId: claim.userId,
     wallet: claim.wallet,
     proof: legacyProof(claim.userId),
   };
+}
+/** Cuenta anterior pendiente de confirmación explícita. */
+export function pendingLegacyClaim(): { userId: string } | null {
+  const claim = readStoredLegacyClaim();
+  return claim && !claim.boundWallet ? { userId: claim.userId } : null;
+}
+export function confirmLegacyClaim(forWallet?: string) {
+  const claim = readStoredLegacyClaim();
+  if (!claim) return;
+  const wallet = (forWallet || currentWalletAddress()).toLowerCase();
+  if (!wallet) return;
+  if (claim.boundWallet && claim.boundWallet !== wallet) return;
+  claim.boundWallet = wallet;
+  try {
+    window.localStorage.setItem(LEGACY_CLAIM_KEY, JSON.stringify(claim));
+  } catch { /* en memoria */ }
 }
 
 export function clearLegacyClaim() {

@@ -588,10 +588,12 @@ async function blobReadRaw() {
       "cache-control": "no-cache",
       pragma: "no-cache",
     },
+    signal: AbortSignal.timeout(8000), // v0.460 run-7 #98
   });
   if (res.status === 404) return { db: emptyDb(), etag: null };
   if (!res.ok) throw new Error(`blob_read_${res.status}`);
   const text = await res.text();
+  if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
   let db;
   try {
     db = JSON.parse(text);
@@ -626,11 +628,13 @@ async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
     method: "PUT",
     headers,
     body: JSON.stringify(db),
+    signal: AbortSignal.timeout(15000),
   });
   if (res.status === 412) return false; // otro escribió antes: reintentar
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`blob_write_${res.status}:${detail.slice(0, 120)}`);
+    console.error("blob_write", res.status, detail.slice(0, 300));
+    throw new Error(`blob_write_${res.status}`); // run-7 #97
   }
   return true;
 }
@@ -663,7 +667,7 @@ function supabaseDocHeaders(cfg, extra = {}) {
 async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
-    { headers: supabaseDocHeaders(cfg) },
+    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
   );
   if (res.status === 404 || res.status === 400) {
     const detail = await res.text().catch(() => "");
@@ -682,6 +686,7 @@ async function supabaseDocInsert(cfg, db) {
       prefer: "return=representation,resolution=ignore-duplicates",
     }),
     body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
   const rows = await res.json().catch(() => []);
@@ -697,6 +702,7 @@ async function supabaseDocWrite(cfg, db, version, key = DOC_KEY) {
         doc: db, version: Number(version) + 1,
         updated_at: new Date().toISOString(),
       }),
+      signal: AbortSignal.timeout(15000),
     },
   );
   if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
@@ -774,7 +780,17 @@ async function storeWrite(db, etag, backend) {
  *  incondicional. Si el etag no casa tras los reintentos se
  *  lanza blob_conflict y el cliente reintenta la acción; nunca
  *  se pisa el saldo de otra petición ni se duplica un reclamo. */
+let mutateQueue = Promise.resolve();
+let mutatePending = 0;
 async function mutateDb(mutator) {
+  if (mutatePending >= 200)
+    throw new Error("rate_limited: demasiadas mutaciones en curso");
+  mutatePending++;
+  const run = mutateQueue.then(() => mutateDbInner(mutator));
+  mutateQueue = run.catch(() => undefined);
+  try { return await run; } finally { mutatePending--; }
+}
+async function mutateDbInner(mutator) {
   for (let attempt = 0; attempt < 20; attempt++) {
     // v0.314: base cacheada si es reciente (CAS protege) y
     // copia nativa; antes cada mutación releía el documento
@@ -810,6 +826,14 @@ let supabaseProbe = { ready: null, at: 0 };
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
+  // perder UNA variable caía en silencio al Blob viejo y
+  // resucitaba estado vendido/revocado. Con el marcador de
+  // migración puesto, perder AMBAS también falla cerrado.
+  if (Boolean(url) !== Boolean(key))
+    throw new Error("supabase_config_partial");
+  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
+    throw new Error("supabase_config_missing");
   return url && key ? { url, key } : null;
 }
 
@@ -822,6 +846,7 @@ async function supabaseRpc(cfg, userId, action, body) {
       "content-type": "application/json",
     },
     body: JSON.stringify({ p_user_id: userId, p_action: action, p_body: body }),
+    signal: AbortSignal.timeout(8000),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -839,6 +864,7 @@ async function supabaseRpc(cfg, userId, action, body) {
 async function supabaseGet(cfg, path) {
   const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
     headers: { apikey: cfg.key, authorization: `Bearer ${cfg.key}` },
+    signal: AbortSignal.timeout(8000),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -894,6 +920,7 @@ async function supabaseWrite(cfg, method, path, payload) {
       prefer: "return=minimal",
     },
     body: payload ? JSON.stringify(payload) : undefined,
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
@@ -916,6 +943,7 @@ async function supabaseRpcFn(cfg, fn, args) {
       "content-type": "application/json",
     },
     body: JSON.stringify(args),
+    signal: AbortSignal.timeout(8000),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -984,7 +1012,11 @@ async function migrateLegacy(userId, body) {
   // v0.336 (bajos 63/71): sin leer el documento gold no se
   // migra, también en Blob (antes fallaba abierto).
   if (!goldDb) return false;
-  const bound = goldDb?.migrated?.[legacyUserId];
+  // v0.460 (run-7 #23): ligadura y migración son marcas
+  // distintas; reclamar la ligadura ya no finge la migración
+  // gold ni deja el ledger varado.
+  const bound = goldDb?.legacyBinding?.[legacyUserId] ||
+    goldDb?.migrated?.[legacyUserId];
   if (bound && bound !== userId) return false;
   // Reclamo atómico compartido gold/referrals (bajo 63).
   if (supabaseConfig()) {
@@ -1000,13 +1032,12 @@ async function migrateLegacy(userId, body) {
     // migrar referidos; si otro ganó, no se migra.
     try {
       const won = await mutateGoldDoc((db) => {
-        db.migrated = db.migrated && typeof db.migrated === "object"
-          ? db.migrated : {};
-        if (db.migrated[legacyUserId])
-          return db.migrated[legacyUserId] === userId;
-        // Sin registro legacy en gold ni en referidos no se
-        // deja tombstone (bajo 67): se comprueba fuera.
-        db.migrated[legacyUserId] = userId;
+        db.legacyBinding = db.legacyBinding &&
+          typeof db.legacyBinding === "object" ? db.legacyBinding : {};
+        const existing = db.legacyBinding[legacyUserId] ||
+          (db.migrated && db.migrated[legacyUserId]);
+        if (existing) return existing === userId;
+        db.legacyBinding[legacyUserId] = userId;
         return true;
       });
       if (!won) return false;
@@ -1261,7 +1292,7 @@ function maskedId(userId) {
 
 function emptyDb() {
   return {
-    version: 1, users: {}, codes: {}, migrated: {},
+    version: 1, users: {}, codes: {}, migrated: {}, prunedUsers: {},
     sessionRevocations: {}, sessionEpochs: {}, rateLimits: {},
     sessionFirstSeen: {},
   };
@@ -1273,6 +1304,8 @@ function normalizeDb(db) {
   db.codes = db.codes && typeof db.codes === "object" ? db.codes : {};
   db.migrated =
     db.migrated && typeof db.migrated === "object" ? db.migrated : {};
+  db.prunedUsers = db.prunedUsers &&
+    typeof db.prunedUsers === "object" ? db.prunedUsers : {};
   // Registro de seguridad v0.206 (revocación + rate-limit
   // persistente) aunque los datos de referidos vivan en
   // Supabase: un solo sitio para matar sesiones.
@@ -1399,8 +1432,13 @@ function newCode(db) {
 function pruneZeroProgressUsers(db, now, force = false) {
   const DAY = 86_400_000;
   let deleted = 0;
+  // v0.460 (run-7 #40): quien tiene referidos nunca se poda;
+  // su código y los referredBy ajenos no quedan colgando.
+  const referenced = new Set(Object.values(db.users || {})
+    .map((u) => u && u.referredBy).filter(Boolean));
   const candidates = Object.entries(db.users || {})
-    .filter(([, u]) => u && !u.referredBy && !u.welcome &&
+    .filter(([id, u]) => u && !referenced.has(id) &&
+      !u.referredBy && !u.welcome &&
       !(u.pending > 0) && !(u.totalEarned > 0) &&
       !(u.totalClaimed > 0) && !(u.generatedCredited > 0) &&
       !(Array.isArray(u.claims) && u.claims.length))
@@ -1410,6 +1448,12 @@ function pruneZeroProgressUsers(db, now, force = false) {
     if (now - (u.createdAt || 0) > 7 * DAY || (force && atCap)) {
       if (u.code && db.codes && db.codes[u.code] === userId)
         delete db.codes[u.code];
+      // v0.460 (run-7 #38): tombstone con la edad original;
+      // re-registrarse no reabre la ventana de bienvenida.
+      db.prunedUsers = db.prunedUsers &&
+        typeof db.prunedUsers === "object" ? db.prunedUsers : {};
+      if (Object.keys(db.prunedUsers).length < 50000)
+        db.prunedUsers[userId] = { createdAt: u.createdAt || now };
       delete db.users[userId];
       deleted++;
     }
@@ -1429,10 +1473,12 @@ function ensureUser(db, userId, profile, now) {
     if (Object.keys(db.users).length >= 20000)
       throw new Error("account_cap: registro temporalmente cerrado");
     const code = newCode(db);
+    const tomb = db.prunedUsers && db.prunedUsers[userId];
     user = {
       code,
       name: profile.name || "",
-      createdAt: now,
+      createdAt: tomb && tomb.createdAt ? tomb.createdAt : now,
+      welcomeIneligible: Boolean(tomb),
       referredBy: null, // userId de quien lo refirió
       welcome: null, // { id, gold, itemId, claimed }
       pending: 0, // saldo reclamable (5% acumulado)
@@ -1653,7 +1699,8 @@ const actions = {
           ? db.codes[refCode] : null;
       if (!referrerId) refError = "ref_not_found";
       else if (referrerId === userId) refError = "ref_self";
-      else if (now - (user.createdAt || 0) > WELCOME_GRACE_MS) {
+      else if (user.welcomeIneligible ||
+          now - (user.createdAt || 0) > WELCOME_GRACE_MS) {
         // Wallet vieja: la caja es solo para wallets recién
         // registradas que fijan el código al registrarse.
         refError = "ref_existing_account";
@@ -1899,9 +1946,12 @@ function rateLimited(key, max, nowMs = Date.now()) {
 function clientIp(req) {
   // Cabeceras de plataforma primero (v0.206), como en gold.js.
   const headers = (req && req.headers) || {};
-  const platform = String(
+  // v0.460 (run-7 #101): las cabeceras de plataforma solo se
+  // creen desplegado en Vercel (que las sobrescribe); fuera,
+  // un cliente directo las falsificaría para rotar buckets.
+  const platform = process.env.VERCEL ? String(
     headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || "",
-  ).split(",")[0].trim();
+  ).split(",")[0].trim() : "";
   if (platform) return platform;
   // v0.336 (bajos 134/144): x-forwarded-for lo puede
   // falsificar el cliente; solo cabeceras de plataforma
@@ -2031,7 +2081,7 @@ async function readGoldDoc() {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
-        { headers: supabaseDocHeaders(cfg) },
+        { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
       );
       if (!res.ok) return null;
       const rows = await res.json().catch(() => []);
@@ -2121,8 +2171,7 @@ module.exports = async (req, res) => {
   // Rate-limit ANTES de verificar la firma; global primero
   // (v0.220).
   if (
-    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP) ||
-    rateLimited("preauth-global", 5000)
+    rateLimited(`preauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP)
   ) {
     return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
   }
@@ -2191,7 +2240,8 @@ module.exports = async (req, res) => {
     // v0.326 (medios 37/43): presupuesto por wallet reclamada
     // y firma verificada ANTES de leer el documento gold
     // entero; sin autenticar ya no se fuerza esa lectura.
-    if (rateLimited(`preverify-wallet:${userId}`, 120))
+    if ((rateLimited(`preverify-wallet-ip:${userId}:${clientIp(req)}`, 120) ||
+        rateLimited(`preverify-wallet:${userId}`, 600)))
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let session;
     try {

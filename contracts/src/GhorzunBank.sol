@@ -113,6 +113,10 @@ contract GhorzunBank {
     uint256 public immutable migrationSnapshotCap;
     address public owner;
     address public pendingOwner;
+    uint256 public pendingOwnerExpiresAt;
+    mapping(address => uint256) public pendingEth;
+    uint256 public totalPendingEth;
+    uint256 public lastLiquidityWithdrawAt;
     address public operator;
     address public treasuryWallet;
     address public founderWallet;
@@ -221,6 +225,15 @@ contract GhorzunBank {
     WalletsProposal public pendingWallets;
     OperatorProposal public pendingOperator;
     WithdrawProposal public pendingWithdraw;
+    /// v0.460 (run-7): correccion de migracion con timelock,
+    /// sellPaused que no consume la ventana y atestador de
+    /// desbloqueo de ganado distinto del operator.
+    address internal pendingCorrectionPlayer;
+    uint256 internal pendingCorrectionAmount;
+    uint256 internal pendingCorrectionEta;
+    uint256 internal sellPausedSince;
+    uint256 internal totalSellPausedDuration;
+    address public sellUnlockAttestor;
     PackageProposal public pendingPackage;
 
     /// Compra: misma firma que PackagePurchased de la V7 para
@@ -418,17 +431,30 @@ contract GhorzunBank {
     }
 
     function effectiveMigrationDeadline() public view returns (uint256) {
-        uint256 extra = totalPausedDuration;
+        uint256 extra = totalPausedDuration + totalSellPausedDuration;
         if (paused && pausedSince > 0 && block.timestamp > pausedSince)
             extra += block.timestamp - pausedSince;
+        if (sellPaused && sellPausedSince > 0 && block.timestamp > sellPausedSince)
+            extra += block.timestamp - sellPausedSince;
         return migrationDeadline + extra;
     }
 
     /// Operator atesta nivel >=15 (verificado en servidor):
     /// desbloquea la venta del oro ganado presente y futuro.
+    function setSellUnlockAttestor(address attestor) external onlyOwner {
+        require(attestor != address(0), "zero attestor");
+        require(attestor != owner && attestor != operator
+            && attestor != treasuryWallet && attestor != founderWallet,
+            "attestor must be distinct");
+        sellUnlockAttestor = attestor;
+    }
+
     function setEarnedSellUnlocked(address player, bool unlocked)
-        external onlyOperatorActive
+        external
     {
+        // v0.460 (run-7 #12): atesta una clave distinta del
+        // operator que acredita; sin atestador fijado, nadie.
+        require(sellUnlockAttestor != address(0) && msg.sender == sellUnlockAttestor, "not attestor");
         earnedSellUnlocked[player] = unlocked;
         if (unlocked) earnedLockedBalance[player] = 0;
     }
@@ -489,6 +515,7 @@ contract GhorzunBank {
     /// Migración registrada sin reclamar (v0.326, run-6
     /// #19/#20): pasivo igual que el supply reclamado.
     function unclaimedMigration() public view returns (uint256) {
+        if (block.timestamp > effectiveMigrationDeadline() + 90 days) return 0;
         return totalMigrationRegistered > totalMigrationClaimed
             ? totalMigrationRegistered - totalMigrationClaimed
             : 0;
@@ -505,7 +532,7 @@ contract GhorzunBank {
     function coverageBps() public view returns (uint256) {
         uint256 liability = redeemableLiabilityWei();
         if (liability == 0) return BPS;
-        return (address(this).balance * BPS) / liability;
+        return (availableLiquidityWei() * BPS) / liability;
     }
 
     function quotePackage(uint8 packageId)
@@ -561,7 +588,7 @@ contract GhorzunBank {
         uint256 denominator = totalGoldSupply + unclaimedMigration();
         uint256 proRata = denominator == 0
             ? 0
-            : (address(this).balance * goldAmount) / denominator;
+            : (availableLiquidityWei() * goldAmount) / denominator;
         uint256 curveCap = curveGross / 2;
         grossWei = curveCap < proRata ? curveCap : proRata;
         feeWei = (grossWei * WITHDRAW_FEE_BPS) / BPS;
@@ -601,7 +628,7 @@ contract GhorzunBank {
     /// referidor válido, 5% del coste sale de tesorería.
     /// `maxCostWei` es el tope de la vista previa; el exceso se
     /// devuelve. Sin approve ni token en wallet.
-    function buyPackage(uint8 packageId, uint256 maxCostWei, address referrer)
+    function buyPackage(uint8 packageId, uint256 maxCostWei, address referrer, uint256 minGoldOut)
         external
         payable
         nonReentrant
@@ -613,6 +640,7 @@ contract GhorzunBank {
         require(costWei <= maxCostWei, "price moved");
         require(msg.value >= costWei, "underpaid");
         uint256 goldAmount = packages[packageId].gold;
+        require(goldAmount >= minGoldOut, "package changed");
 
         uint256 referralWei = 0;
         address validReferrer = address(0);
@@ -874,18 +902,51 @@ contract GhorzunBank {
     }
 
     /// Corrección pre-reclamo en pausa total (v0.326).
+    function _checkEta(uint256 eta) internal view {
+        require(eta > 0 && block.timestamp >= eta, "timelock");
+        require(block.timestamp <= eta + 7 days, "expired");
+    }
+
     function correctMigration(address player, uint256 newAmount)
-        external
-        onlyOwner
+        external onlyOwner
     {
-        require(paused && sellPaused, "correct only while paused");
-        require(block.timestamp <= effectiveMigrationDeadline(), "migration window closed");
+        require(paused && sellPaused, "paused");
+        require(block.timestamp <= effectiveMigrationDeadline(), "expired");
+        require(newAmount <= migrationEntitlement[player], "increase needs timelock");
+        _applyCorrection(player, newAmount);
+    }
+
+    /// v0.460 (run-7): subir un derecho exige propuesta +
+    /// timelock como el registro; bajar es instantaneo.
+    function proposeMigrationCorrection(address player, uint256 newAmount)
+        external onlyOwner
+    {
+        _requireNotRoleWallet(player);
+        require(migrationRegistered[player] && migrationClaimed[player] == 0, "bad state");
+        require(newAmount <= MIGRATION_CAP_PER_PLAYER, "cap");
+        pendingCorrectionPlayer = player;
+        pendingCorrectionAmount = newAmount;
+        pendingCorrectionEta = block.timestamp + CONFIG_TIMELOCK;
+    }
+
+    function executeMigrationCorrection() external onlyOwner {
+        _checkEta(pendingCorrectionEta);
+        require(paused && sellPaused, "paused");
+        require(block.timestamp <= effectiveMigrationDeadline(), "expired");
+        address player = pendingCorrectionPlayer;
+        uint256 newAmount = pendingCorrectionAmount;
+        pendingCorrectionPlayer = address(0);
+        pendingCorrectionEta = 0;
+        _applyCorrection(player, newAmount);
+    }
+
+    function _applyCorrection(address player, uint256 newAmount) internal {
         require(migrationRegistered[player], "not registered");
         require(migrationClaimed[player] == 0, "already claimed");
-        require(newAmount <= MIGRATION_CAP_PER_PLAYER, "migration cap");
+        require(newAmount <= MIGRATION_CAP_PER_PLAYER, "cap");
         uint256 oldAmount = migrationEntitlement[player];
         uint256 newTotal = totalMigrationRegistered - oldAmount + newAmount;
-        require(newTotal <= migrationSnapshotCap, "migration snapshot cap");
+        require(newTotal <= migrationSnapshotCap, "snapshot cap");
         totalMigrationRegistered = newTotal;
         migrationEntitlement[player] = newAmount;
         emit MigrationCorrected(player, oldAmount, newAmount);
@@ -956,6 +1017,7 @@ contract GhorzunBank {
     /// revierte (sin derecho restante).
     function claimMigration() external nonReentrant returns (uint256 amount) {
         require(!paused && !sellPaused, "paused");
+        require(block.timestamp <= effectiveMigrationDeadline() + 90 days, "migration expired");
         _requireNotRoleWallet(msg.sender);
         amount = migrationRemaining(msg.sender);
         require(amount > 0, "nothing to claim");
@@ -984,6 +1046,15 @@ contract GhorzunBank {
             walletGoldToken.transferFrom(msg.sender, address(this), amount),
             "wallet gold transfer failed"
         );
+        // v0.460 (run-7 #29): lo migrado desde wallet se
+        // descuenta del derecho sin reclamar para que el
+        // mismo oro no se acredite dos veces.
+        uint256 remainingEntitlement = migrationRemaining(msg.sender);
+        if (remainingEntitlement > 0) {
+            uint256 deduct = amount < remainingEntitlement ? amount : remainingEntitlement;
+            migrationEntitlement[msg.sender] -= deduct;
+            totalMigrationRegistered -= deduct;
+        }
         _credit(msg.sender, amount);
         emit WalletGoldMigrated(
             msg.sender, amount, walletGoldLocked[msg.sender]
@@ -1010,17 +1081,19 @@ contract GhorzunBank {
 
     function executeWithdrawLiquidity() external onlyOwner nonReentrant {
         require(pendingWithdraw.amountWei > 0, "no proposal");
-        require(block.timestamp >= pendingWithdraw.eta, "timelock");
+        _checkEta(pendingWithdraw.eta);
         uint256 amountWei = pendingWithdraw.amountWei;
         delete pendingWithdraw;
-        require(amountWei <= address(this).balance / 10, "over 10% of balance");
+        require(amountWei <= availableLiquidityWei() / 10, "over 10% of balance");
+        require(lastLiquidityWithdrawAt == 0 || block.timestamp >= lastLiquidityWithdrawAt + 30 days, "withdraw cooldown");
         require(amountWei < pricingReserveEth, "would drain anchor");
-        uint256 remaining = address(this).balance - amountWei;
+        uint256 remaining = availableLiquidityWei() - amountWei;
         require(
             remaining >= redeemableLiabilityWei(),
             "coverage floor 100% net"
         );
         pricingReserveEth -= amountWei;
+        lastLiquidityWithdrawAt = block.timestamp;
         _send(treasuryWallet, amountWei);
         emit LiquidityWithdrawn(treasuryWallet, amountWei);
     }
@@ -1053,8 +1126,7 @@ contract GhorzunBank {
     }
 
     function executeSplit() external onlyOwner {
-        require(pendingSplit.eta > 0, "no proposal");
-        require(block.timestamp >= pendingSplit.eta, "timelock");
+        _checkEta(pendingSplit.eta);
         liquidityBps = pendingSplit.liquidityBps;
         treasuryBps = pendingSplit.treasuryBps;
         founderBps = pendingSplit.founderBps;
@@ -1076,8 +1148,7 @@ contract GhorzunBank {
     }
 
     function executeWallets() external onlyOwner {
-        require(pendingWallets.eta > 0, "no proposal");
-        require(block.timestamp >= pendingWallets.eta, "timelock");
+        _checkEta(pendingWallets.eta);
         _requireDistinctRoles(
             owner, operator, pendingWallets.treasury, pendingWallets.founder
         );
@@ -1099,8 +1170,7 @@ contract GhorzunBank {
     }
 
     function executeOperator() external onlyOwner {
-        require(pendingOperator.eta > 0, "no proposal");
-        require(block.timestamp >= pendingOperator.eta, "timelock");
+        _checkEta(pendingOperator.eta);
         _requireDistinctRoles(
             owner, pendingOperator.operator, treasuryWallet, founderWallet
         );
@@ -1153,8 +1223,7 @@ contract GhorzunBank {
     }
 
     function executePackage() external onlyOwner {
-        require(pendingPackage.eta > 0, "no proposal");
-        require(block.timestamp >= pendingPackage.eta, "timelock");
+        _checkEta(pendingPackage.eta);
         PackageProposal memory proposal = pendingPackage;
         delete pendingPackage;
         _requirePackageBounds(proposal.gold, proposal.discountBps);
@@ -1214,11 +1283,22 @@ contract GhorzunBank {
 
     /// Pausa comprar, ganar, consumir y migrar (v0.326: el
     /// consumo del operator ya no sigue abierto en pausa).
+    function _bankSellPause() internal {
+        if (sellPausedSince > 0) {
+            totalSellPausedDuration += block.timestamp - sellPausedSince;
+            sellPausedSince = 0;
+        }
+    }
+
     function setPaused(bool paused_) external onlyOwner {
         if (paused_ && !paused) pausedSince = block.timestamp;
         if (!paused_ && paused && pausedSince > 0) {
             totalPausedDuration += block.timestamp - pausedSince;
             pausedSince = 0;
+        }
+        if (paused_ && !paused && sellPaused) _bankSellPause();
+        if (!paused_ && paused && sellPaused && sellPausedSince == 0) {
+            sellPausedSince = block.timestamp;
         }
         paused = paused_;
         emit PausedChanged(paused_);
@@ -1226,6 +1306,8 @@ contract GhorzunBank {
 
     /// Pausa de emergencia de la venta y la migración.
     function setSellPaused(bool sellPaused_) external onlyOwner {
+        if (sellPaused_ && !sellPaused && !paused) sellPausedSince = block.timestamp;
+        if (!sellPaused_ && sellPaused) _bankSellPause();
         sellPaused = sellPaused_;
         emit SellPausedChanged(sellPaused_);
     }
@@ -1233,21 +1315,63 @@ contract GhorzunBank {
     function transferOwnership(address newOwner) external onlyOwner {
         _requireDistinctRoles(newOwner, operator, treasuryWallet, founderWallet);
         pendingOwner = newOwner;
+        pendingOwnerExpiresAt = block.timestamp + 7 days;
         emit OwnershipTransferStarted(owner, newOwner);
     }
 
     function acceptOwnership() external {
         require(msg.sender == pendingOwner, "not pending owner");
+        require(block.timestamp <= pendingOwnerExpiresAt, "pending owner expired");
         _requireDistinctRoles(pendingOwner, operator, treasuryWallet, founderWallet);
         require(goldBalance[pendingOwner] == 0 && migrationRemaining(pendingOwner) == 0, "role wallet has gold");
+        // v0.460 (run-7): las propuestas del owner anterior
+        // no sobreviven al cambio de owner.
+        pendingCorrectionPlayer = address(0);
+        pendingCorrectionAmount = 0;
+        pendingCorrectionEta = 0;
+        delete pendingSplit;
+        delete pendingWallets;
+        delete pendingOperator;
+        delete pendingPackage;
+        delete pendingWithdraw;
+        pendingMigrationHash = bytes32(0);
+        pendingMigrationEta = 0;
         emit OwnershipTransferred(owner, pendingOwner);
         owner = pendingOwner;
         pendingOwner = address(0);
     }
 
+    function availableLiquidityWei() public view returns (uint256) {
+        uint256 balance = address(this).balance;
+        return balance > totalPendingEth ? balance - totalPendingEth : 0;
+    }
+
+    function withdrawPendingEth() external nonReentrant {
+        _withdrawPendingEth(msg.sender);
+    }
+
+    function withdrawPendingEthTo(address to) external nonReentrant {
+        require(to != address(0), "zero to");
+        _withdrawPendingEth(to);
+    }
+
+    function _withdrawPendingEth(address to) internal {
+        uint256 amount = pendingEth[msg.sender];
+        require(amount > 0, "nothing pending");
+        pendingEth[msg.sender] = 0;
+        totalPendingEth -= amount;
+        (bool ok,) = payable(to).call{value: amount}("");
+        require(ok, "send failed");
+    }
+
+    /// v0.460 (run-7 #49): un destino que rechaza ETH ya no
+    /// bloquea compras/ventas; queda en escrow reclamable.
     function _send(address to, uint256 amountWei) internal {
         (bool ok,) = payable(to).call{value: amountWei}("");
-        require(ok, "send failed");
+        if (!ok) {
+            pendingEth[to] += amountWei;
+            totalPendingEth += amountWei;
+        }
     }
 
     receive() external payable {}

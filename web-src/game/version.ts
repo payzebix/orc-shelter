@@ -1080,7 +1080,13 @@
 // refId único, progreso parcial y explicación de para qué
 // sirve). Es GRANDE: +0,01 => 0.450, anuncio 24 h exacto
 // «v0.450 — Banco» / «Confirmaciones y Banco limpios.»
-export const GAME_VERSION = "0.450";
+// La ronda de corrección completa de la auditoría run-7
+// (2026-12-23: 102 hallazgos, 0 críticos, 2 altos legacy,
+// 27 medios, 73 bajos; contratos, servidor, SQL y cliente
+// corregidos en código, lo on-chain en plan sin firmar) es
+// GRANDE: +0,01 => 0.460, anuncio 24 h exacto
+// «v0.460 — Auditoría» / «Hallazgos corregidos.»
+export const GAME_VERSION = "0.460";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

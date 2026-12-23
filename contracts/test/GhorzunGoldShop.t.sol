@@ -62,6 +62,7 @@ contract GhorzunGoldShopTest {
     }
 
     function testBuyWithReferrerSplits95_5() public {
+        shop.setReferrer(BUYER, REFERRER);
         uint256 treasuryBefore = TREASURY.balance;
         vm.prank(BUYER);
         shop.buyGold{value: 0.55 ether}(1, REFERRER);
@@ -152,20 +153,17 @@ contract GhorzunGoldShopTest {
     }
 
     function testReferrerOnceAndNotSelf() public {
-        vm.prank(BUYER);
-        shop.setReferrer(REFERRER);
-        vm.prank(BUYER);
+        shop.setReferrer(BUYER, REFERRER);
         vm.expectRevert(
             abi.encodeWithSelector(
                 GhorzunGoldShop.ReferrerAlreadySet.selector
             )
         );
-        shop.setReferrer(BUYER2);
-        vm.prank(BUYER2);
+        shop.setReferrer(BUYER, BUYER2);
         vm.expectRevert(
             abi.encodeWithSelector(GhorzunGoldShop.BadReferrer.selector)
         );
-        shop.setReferrer(BUYER2);
+        shop.setReferrer(BUYER2, BUYER2);
     }
 
     function testPauseAndOwnerOnly() public {

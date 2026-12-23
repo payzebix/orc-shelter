@@ -99,8 +99,8 @@
 // reclama con claimMigration, nunca por encima del derecho.
 
 import {
-  confirmLegacyMigration, expireWalletSession, getWalletToken,
-  legacyClaim, sendWalletTransaction, walletErrorDetail,
+  confirmLegacyMigration, currentWalletAddress, expireWalletSession,
+  getWalletToken, legacyClaim, sendWalletTransaction, walletErrorDetail,
 } from "./wallet";
 import {
   BANK_SELECTORS, BANK_SPEND_CATEGORY, BANK_V4_SELECTORS,
@@ -246,38 +246,53 @@ export interface PendingGoldPurchase {
   txHash: string;
   packageId: string;
   at: number;
+  wallet?: string;
 }
 
 /** Pago firmado aún sin acreditar: se guarda para reintentar la
  *  verificación al volver (cerrar el juego tras firmar no pierde
  *  el oro: el servidor verifica el hash cuando sea). */
+// v0.460 (run-7 #95): lista acotada por wallet; una segunda
+// compra ya no pisa la recuperación de la primera.
 export function savePendingGoldPurchase(p: PendingGoldPurchase) {
   try {
-    window.localStorage.setItem(PENDING_KEY, JSON.stringify(p));
+    const list = loadPendingGoldPurchases()
+      .filter((x) => x.txHash !== p.txHash);
+    window.localStorage.setItem(PENDING_KEY, JSON.stringify(
+      [...list, { ...p, wallet: p.wallet ?? currentWalletAddress() ?? "" }]
+        .slice(-10)));
   } catch {
     // Sin almacenamiento: el historial del servidor lo recupera.
   }
 }
-
-export function loadPendingGoldPurchase(): PendingGoldPurchase | null {
+export function loadPendingGoldPurchases(): PendingGoldPurchase[] {
   try {
     const raw = window.localStorage.getItem(PENDING_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PendingGoldPurchase>;
-    return typeof parsed.txHash === "string" &&
-      typeof parsed.packageId === "string"
-      ? { txHash: parsed.txHash, packageId: parsed.packageId, at: parsed.at ?? 0 }
-      : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    return arr.filter((x): x is PendingGoldPurchase =>
+      !!x && typeof x === "object" &&
+      typeof (x as PendingGoldPurchase).txHash === "string" &&
+      typeof (x as PendingGoldPurchase).packageId === "string");
   } catch {
-    return null;
+    return [];
   }
 }
-
+export function loadPendingGoldPurchase(): PendingGoldPurchase | null {
+  const wallet = currentWalletAddress();
+  const list = loadPendingGoldPurchases()
+    .filter((x) => !x.wallet || x.wallet === wallet);
+  return list[list.length - 1] ?? null;
+}
 export function clearPendingGoldPurchase(txHash?: string) {
   try {
-    const current = loadPendingGoldPurchase();
-    if (!txHash || current?.txHash === txHash)
-      window.localStorage.removeItem(PENDING_KEY);
+    const list = txHash
+      ? loadPendingGoldPurchases().filter((x) => x.txHash !== txHash)
+      : [];
+    if (list.length)
+      window.localStorage.setItem(PENDING_KEY, JSON.stringify(list));
+    else window.localStorage.removeItem(PENDING_KEY);
   } catch {
     // Nada que limpiar.
   }
@@ -1129,12 +1144,20 @@ async function signEconomyTx(to: string, data: string): Promise<string> {
 export async function sellGoldOnChain(
   goldAmount: number,
   walletAddress: string,
+  confirmedNetEth?: number,
 ): Promise<{ hash: string; ethOut: number; grossEth: number; feeEth: number }> {
   void walletAddress;
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_sell_amount");
   const quote = await quoteSellDetailedGold(goldAmount);
-  const minNetOutWei = BigInt(Math.round(quote.netEth * 1e18));
+  // v0.460 (run-7 #93): mínimo = neto confirmado -1%; si la
+  // cotización fresca cae más, no se firma a otro precio.
+  if (confirmedNetEth && quote.netEth < confirmedNetEth * 0.99)
+    throw new Error("sell_price_moved");
+  const minNet = confirmedNetEth
+    ? Math.max(quote.netEth * 0.999, confirmedNetEth * 0.99)
+    : quote.netEth;
+  const minNetOutWei = BigInt(Math.round(minNet * 1e18));
   if (minNetOutWei <= 0n) throw new Error("bad_sell_quote");
   const hash = await signEconomyTx(
     requireBankActive(),
@@ -1219,14 +1242,20 @@ export async function quoteSellDetailedUsdcGold(
  *  tesorería y topes compartidos con la venta ETH. */
 export async function sellGoldUsdcOnChain(
   goldAmount: number,
+  confirmedNetUsdc?: number,
 ): Promise<{ hash: string; usdcOut: number; grossUsdc: number; feeUsdc: number }> {
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_sell_amount");
   const quote = await quoteSellDetailedUsdcGold(goldAmount);
   if (quote.netUnits <= 0n) throw new Error("bad_sell_quote");
+  if (confirmedNetUsdc && quote.netUsdc < confirmedNetUsdc * 0.99)
+    throw new Error("sell_price_moved");
+  const minUnits = confirmedNetUsdc
+    ? BigInt(Math.floor(confirmedNetUsdc * 0.99 * 1e6))
+    : quote.netUnits;
   const hash = await signEconomyTx(
     requireBankActive(),
-    sellGoldUsdcCalldata(amountWei, quote.netUnits),
+    sellGoldUsdcCalldata(amountWei, minUnits > quote.netUnits ? quote.netUnits : minUnits),
   );
   return {
     hash, usdcOut: quote.netUsdc,
@@ -1385,7 +1414,7 @@ async function callGoldApi(
   extra: Record<string, unknown> = {},
 ): Promise<Record<string, unknown>> {
   if (GOLD_READ_ACTIONS.has(action)) {
-    const key = `${action}:${JSON.stringify(extra)}`;
+    const key = `${currentWalletAddress() ?? ""}:${action}:${JSON.stringify(extra)}`;
     const pending = goldReadInFlight.get(key);
     if (pending) return pending;
     const promise = callGoldApiOnce(action, extra)
@@ -1402,6 +1431,7 @@ async function callGoldApiOnce(
 ): Promise<Record<string, unknown>> {
   const token = getWalletToken();
   if (!token) throw new Error("no_session");
+  const walletAtCall = currentWalletAddress();
   // Migración de la cuenta anterior (login por correo): se
   // reclama una vez y el servidor mueve saldo/compras a esta
   // wallet; al confirmarlo se borra el rastro local.
@@ -1438,11 +1468,15 @@ async function callGoldApiOnce(
   if (!res.ok || !data || data.ok !== true) {
     // Sesión caducada/revocada (v0.350): cerrar la local para
     // que la UI pida reconectar en vez de fallar en silencio.
-    if (res.status === 401) expireWalletSession();
+    if (res.status === 401 &&
+        currentWalletAddress() === walletAtCall) expireWalletSession();
     throw new Error(
       typeof data?.error === "string" ? data.error : `http_${res.status}`,
     );
   }
+  // v0.460 (run-7 #81): respuesta de otra wallet no se aplica.
+  if (currentWalletAddress() !== walletAtCall)
+    throw new Error("stale_session");
   if (data.legacyMigrated === true) confirmLegacyMigration("gold");
   return data;
 }
@@ -2144,7 +2178,8 @@ export async function fetchBankTransactions(
   const txs: BankTransaction[] = [];
   for (const log of logs) {
     let kind = BANK_TOPICS[(log.topics?.[0] ?? "").toLowerCase()];
-    if (!kind || !log.transactionHash) continue;
+    if (!kind || !log.transactionHash ||
+        !/^0x[0-9a-fA-F]{64}$/.test(log.transactionHash)) continue;
     const words = String(log.data ?? "0x").replace(/^0x/, "");
     const word = (i: number) =>
       BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));

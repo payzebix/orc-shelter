@@ -40,6 +40,12 @@ contract GhorzunGoldV5 {
     address public minter;
     address public pendingMinter;
     uint256 public pendingMinterEta;
+    /// v0.460 (run-7 #71/#72): propuestas con caducidad.
+    uint256 public pendingOwnerEta;
+    /// v0.460 (run-7 #17/#20): oro ganado/fundicion bloqueado
+    /// para venta/transferencia hasta atestacion del owner
+    /// (la economia lo fija via setLockedBalance, onlyMinter).
+    mapping(address => uint256) public lockedBalance;
 
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
@@ -98,6 +104,7 @@ contract GhorzunGoldV5 {
     function executeMinter() external onlyOwner {
         require(pendingMinter != address(0), "no proposal");
         require(block.timestamp >= pendingMinterEta, "timelock");
+        require(block.timestamp <= pendingMinterEta + 7 days, "proposal expired");
         minter = pendingMinter;
         pendingMinter = address(0);
         pendingMinterEta = 0;
@@ -114,11 +121,17 @@ contract GhorzunGoldV5 {
     function transferOwnership(address newOwner) external onlyOwner {
         require(newOwner != address(0), "zero owner");
         pendingOwner = newOwner;
+        pendingOwnerEta = block.timestamp + 7 days;
         emit OwnershipTransferStarted(owner, newOwner);
     }
 
     function acceptOwnership() external {
         require(msg.sender == pendingOwner, "not pending owner");
+        require(block.timestamp <= pendingOwnerEta, "pending owner expired");
+        // La propuesta de minter del owner anterior no sobrevive.
+        pendingMinter = address(0);
+        pendingMinterEta = 0;
+        pendingOwnerEta = 0;
         emit OwnershipTransferred(owner, pendingOwner);
         owner = pendingOwner;
         pendingOwner = address(0);
@@ -148,9 +161,18 @@ contract GhorzunGoldV5 {
         return true;
     }
 
+    /// Solo la economia (minter) fija el bloqueo de ganado.
+    function setLockedBalance(address player, uint256 amount)
+        external onlyMinter
+    {
+        require(amount <= balanceOf[player], "lock over balance");
+        lockedBalance[player] = amount;
+    }
+
     function _transfer(address from, address to, uint256 value) internal {
         require(to != address(0), "zero to");
         require(balanceOf[from] >= value, "balance");
+        require(balanceOf[from] - lockedBalance[from] >= value, "locked gold");
         balanceOf[from] -= value;
         balanceOf[to] += value;
         emit Transfer(from, to, value);
@@ -182,6 +204,12 @@ contract GhorzunGoldV5 {
             allowance[from][msg.sender] = allowed - amount;
         }
         require(balanceOf[from] >= amount, "balance");
+        if (reason == 4) {
+            require(balanceOf[from] - lockedBalance[from] >= amount, "locked gold");
+        } else if (lockedBalance[from] > 0) {
+            lockedBalance[from] = lockedBalance[from] > amount
+                ? lockedBalance[from] - amount : 0;
+        }
         balanceOf[from] -= amount;
         totalSupply -= amount;
         totalBurned += amount;

@@ -33,6 +33,9 @@ contract GhorzunGoldShopV2 {
 
     /// Referidor registrado de cada wallet (una sola vez).
     mapping(address => address) public referrerOf;
+    /// v0.460 (run-7): pagos fallidos en escrow reclamable.
+    mapping(address => uint256) public pendingEth;
+    uint256 public totalPendingEth;
 
     /// Oro total comprado por cada wallet (solo informativo).
     mapping(address => uint256) public totalGoldPurchased;
@@ -104,8 +107,30 @@ contract GhorzunGoldShopV2 {
     /// Registra quién te refirió, una sola vez y nunca a ti
     /// mismo. También puede fijarse en la primera compra
     /// pasando el referidor a buyGold.
-    function setReferrer(address referrer) external {
-        _setReferrer(msg.sender, referrer);
+    /// v0.460 (run-7): solo el owner registra el par tras
+    /// validar en servidor; un alt no se auto-refiere.
+    function setReferrer(address user, address referrer) external onlyOwner {
+        if (referrer == treasury || referrer == owner) revert BadReferrer();
+        _setReferrer(user, referrer);
+    }
+
+    function claimPendingEth() external nonReentrant {
+        uint256 amount = pendingEth[msg.sender];
+        require(amount > 0, "nothing pending");
+        pendingEth[msg.sender] = 0;
+        totalPendingEth -= amount;
+        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        if (!ok) revert TransferFailed(msg.sender, amount);
+    }
+
+    function claimPendingEthTo(address to) external nonReentrant {
+        require(to != address(0), "zero to");
+        uint256 amount = pendingEth[msg.sender];
+        require(amount > 0, "nothing pending");
+        pendingEth[msg.sender] = 0;
+        totalPendingEth -= amount;
+        (bool ok, ) = payable(to).call{value: amount}("");
+        if (!ok) revert TransferFailed(to, amount);
     }
 
     function _setReferrer(address user, address referrer) internal {
@@ -131,9 +156,9 @@ contract GhorzunGoldShopV2 {
         uint256 price = gold * PRICE_PER_GOLD;
         if (msg.value != price) revert WrongAmount(price, msg.value);
 
-        if (referrer != address(0) && referrerOf[msg.sender] == address(0)) {
-            _setReferrer(msg.sender, referrer);
-        }
+        // El parametro no registra: cobra solo el registrado
+        // por el owner; un alt pasado aqui se ignora.
+        referrer;
 
         totalGoldPurchased[msg.sender] += gold;
 
@@ -159,7 +184,10 @@ contract GhorzunGoldShopV2 {
 
     function _send(address to, uint256 amountWei) internal {
         (bool ok, ) = payable(to).call{value: amountWei}("");
-        if (!ok) revert TransferFailed(to, amountWei);
+        if (!ok) {
+            pendingEth[to] += amountWei;
+            totalPendingEth += amountWei;
+        }
     }
 
     // ------------------------------------------------------ dueño

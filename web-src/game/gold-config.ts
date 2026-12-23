@@ -530,7 +530,11 @@ export function goldPackageById(id: string): GoldPackage | undefined {
 
 /** Enlace a la transacción en el explorador de la red. */
 export function explorerTxUrl(txHash: string): string {
-  return `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`;
+  // v0.460 (run-7 #80): hash artesanal de un RPC comprometido
+  // no se convierte en enlace a destino del atacante.
+  return /^0x[0-9a-fA-F]{64}$/.test(txHash)
+    ? `${GOLD_PURCHASE_CONFIG.explorerUrl}/tx/${txHash}`
+    : GOLD_PURCHASE_CONFIG.explorerUrl;
 }
 
 /** Contrato activo: el Banco GhorzunBank (v0.232), un solo

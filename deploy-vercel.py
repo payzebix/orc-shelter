@@ -182,7 +182,15 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # + ultima actualizacion + boton wallet, paquetes sin
 # precio por oro y liquidar funcionando (refId unico,
 # trozos de 1.000, tope diario 2.000 con parcial). Sin SQL.
-assert json.loads(version_json).get('version') == '0.450', f'version.json no es 0.450: {version_json}'
+# v0.460 (Auditoria run-7, grande +0,01): 102 hallazgos
+# corregidos en codigo (contratos, servidor, SQL, cliente);
+# lo on-chain queda en contracts/RUN7-ONCHAIN-PLAN.md sin
+# firmar. OBLIGATORIO tras desplegar: volver a pegar
+# supabase-referrals.sql ENTERO en Supabase y poner
+# GHORZUN_SUPABASE_MIGRATED=1 en Vercel (config parcial de
+# Supabase falla cerrado). Anuncio 24 h exacto
+# v0.460 Auditoria / Hallazgos corregidos.
+assert json.loads(version_json).get('version') == '0.460', f'version.json no es 0.460: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -353,6 +361,10 @@ for i in range(40):
 else:
     raise SystemExit('despliegue sin estado final tras 40 sondeos')
 assert d.get('readyState') == 'READY', f"despliegue no READY: {d.get('readyState')}"
-s, _ = api('PATCH', f'/v9/projects/{pid}', {'ssoProtection': None})
-assert s == 200, f'no se pudo desactivar ssoProtection: {s}'
-print('ssoProtection disabled')
+# v0.460 (run-7 #73): ya no se desactiva la proteccion de
+# todo el proyecto en cada despliegue. Proteccion estandar:
+# dominio de produccion publico, previews y URLs generadas
+# protegidas (despliegues viejos no quedan publicos).
+s, _ = api('PATCH', f'/v9/projects/{pid}', {'ssoProtection': {'deploymentType': 'prod_deployment_urls_and_all_previews'}})
+assert s == 200, f'no se pudo fijar ssoProtection estandar: {s}'
+print('ssoProtection standard (prod domain public)')

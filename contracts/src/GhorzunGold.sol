@@ -32,8 +32,16 @@ contract GhorzunGold {
     uint256 public totalBurned;
 
     address public owner;
+    address public pendingOwner;
+    uint256 public pendingOwnerEta;
     /// Único autorizado a mintear/quemar: el contrato de economía.
     address public minter;
+    address public pendingMinter;
+    uint256 public pendingMinterEta;
+    /// v0.460 (run-7 #58): cap duro y minter con timelock,
+    /// como el token sucesor; nada instantaneo sin limite.
+    uint256 public constant MAX_SUPPLY = 10_000_000 ether;
+    uint256 public constant MINTER_TIMELOCK = 7 days;
 
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
@@ -68,17 +76,52 @@ contract GhorzunGold {
         emit OwnershipTransferred(address(0), msg.sender);
     }
 
-    /// El dueño autoriza el contrato de economía (tienda/fundición).
+    /// Primera fijacion del minter, una sola vez; despues
+    /// solo con timelock de 7 dias y caducidad de propuesta.
     function setMinter(address minter_) external onlyOwner {
+        require(minter == address(0), "minter already set");
         require(minter_ != address(0), "zero minter");
         emit MinterUpdated(minter, minter_);
         minter = minter_;
     }
 
+    function proposeMinter(address minter_) external onlyOwner {
+        require(minter != address(0), "set minter first");
+        require(minter_ != address(0), "zero minter");
+        pendingMinter = minter_;
+        pendingMinterEta = block.timestamp + MINTER_TIMELOCK;
+    }
+
+    function executeMinter() external onlyOwner {
+        require(pendingMinter != address(0), "no proposal");
+        require(block.timestamp >= pendingMinterEta, "timelock");
+        require(block.timestamp <= pendingMinterEta + 7 days, "proposal expired");
+        emit MinterUpdated(minter, pendingMinter);
+        minter = pendingMinter;
+        pendingMinter = address(0);
+        pendingMinterEta = 0;
+    }
+
+    function cancelMinterProposal() external onlyOwner {
+        pendingMinter = address(0);
+        pendingMinterEta = 0;
+    }
+
     function transferOwnership(address newOwner) external onlyOwner {
         require(newOwner != address(0), "zero owner");
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
+        pendingOwner = newOwner;
+        pendingOwnerEta = block.timestamp + 7 days;
+    }
+
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner, "not pending owner");
+        require(block.timestamp <= pendingOwnerEta, "pending owner expired");
+        pendingMinter = address(0);
+        pendingMinterEta = 0;
+        pendingOwnerEta = 0;
+        emit OwnershipTransferred(owner, pendingOwner);
+        owner = pendingOwner;
+        pendingOwner = address(0);
     }
 
     function transfer(address to, uint256 value) external returns (bool) {
@@ -118,6 +161,7 @@ contract GhorzunGold {
     function mint(address to, uint256 amount, uint8 reason) external onlyMinter {
         require(to != address(0), "zero to");
         require(amount > 0, "zero amount");
+        require(totalSupply + amount <= MAX_SUPPLY, "supply cap");
         totalSupply += amount;
         totalMinted += amount;
         balanceOf[to] += amount;
