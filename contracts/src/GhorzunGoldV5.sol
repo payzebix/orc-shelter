@@ -148,6 +148,28 @@ contract GhorzunGoldV5 {
         return true;
     }
 
+    /// v0.593 (run-8): ajuste atómico de allowance (sin la
+    /// carrera clásica de approve).
+    function increaseAllowance(address spender, uint256 added)
+        external returns (bool)
+    {
+        uint256 value = allowance[msg.sender][spender] + added;
+        allowance[msg.sender][spender] = value;
+        emit Approval(msg.sender, spender, value);
+        return true;
+    }
+
+    function decreaseAllowance(address spender, uint256 subtracted)
+        external returns (bool)
+    {
+        uint256 current = allowance[msg.sender][spender];
+        require(current >= subtracted, "allowance below zero");
+        uint256 value = current - subtracted;
+        allowance[msg.sender][spender] = value;
+        emit Approval(msg.sender, spender, value);
+        return true;
+    }
+
     function transferFrom(address from, address to, uint256 value)
         external
         returns (bool)

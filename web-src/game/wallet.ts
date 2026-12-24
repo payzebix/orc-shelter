@@ -786,6 +786,18 @@ export async function connectWallet(optionId?: string): Promise<WalletSession> {
   };
   currentSession = { ...base, token: sessionToken(base) };
   saveSession(currentSession);
+  // v0.593 (run-8): registrar la firma dentro de los 10 min
+  // del challenge; sin esto la sesión stateless caduca.
+  try {
+    await fetch(GOLD_API_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${currentSession.token}`,
+      },
+      body: JSON.stringify({ action: "sessionSeen" }),
+    });
+  } catch { /* la primera sync dentro de 10 min la registra */ }
   armSessionExpiry();
   checking = false;
   emit();

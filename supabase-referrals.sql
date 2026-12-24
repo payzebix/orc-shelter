@@ -534,7 +534,10 @@ begin
         where user_id = p_user_id;
       if (select count(*) from public.ghorzun_claims
           where user_id = p_user_id and not applied) >= 50 then
-        update public.ghorzun_claims set amount = amount + claim_amount
+        -- v0.593 (run-8): fusionar con id NUEVO; reutilizar
+        -- uno ya aplicado en local perdía el importe.
+        update public.ghorzun_claims
+          set amount = amount + claim_amount, id = gen_random_uuid()
           where id = (select id from public.ghorzun_claims
             where user_id = p_user_id and not applied
             order by created_at limit 1);
@@ -1048,6 +1051,9 @@ create table if not exists public.ghorzun_rate_limits (
   hits integer not null default 0
 );
 alter table public.ghorzun_rate_limits enable row level security;
+-- v0.593 (run-8): la poda por window_start usa índice.
+create index if not exists ghorzun_rate_limits_window_idx
+  on public.ghorzun_rate_limits (window_start);
 create or replace function public.ghorzun_rate_limit(
   p_key text, p_max integer, p_window_secs integer)
 returns boolean
@@ -1058,8 +1064,11 @@ begin
   if p_key is null or length(p_key) > 200 or p_max <= 0 then
     return false;
   end if;
-  delete from public.ghorzun_rate_limits
-    where window_start < now() - interval '10 minutes';
+  -- Poda amortizada: solo ~1 de cada 100 llamadas.
+  if random() < 0.01 then
+    delete from public.ghorzun_rate_limits
+      where window_start < now() - interval '10 minutes';
+  end if;
   insert into public.ghorzun_rate_limits (key, window_start, hits)
     values (left(p_key, 200), now(), 1)
   on conflict (key) do update set

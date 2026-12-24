@@ -2127,6 +2127,7 @@ export function App() {
     const sentConsumptionUpkeep = g.goldPendingConsumptionUpkeep ?? 0;
     const sentConsumptionSteal = g.goldPendingConsumptionSteal ?? 0;
     const sentSmeltery = g.goldPendingSmelteryMint ?? 0;
+    const sentRestitution = g.goldPendingRestitution ?? 0;
     try {
       const result = await syncGoldBalance({
         clientBalance: displayGold(g),
@@ -2138,6 +2139,7 @@ export function App() {
         // lo debita del saldo del Banco vía operator.
         pendingConsumptionUpkeep: sentConsumptionUpkeep,
         pendingConsumptionSteal: sentConsumptionSteal,
+        pendingRestitution: sentRestitution,
         // Sin reclamo no se reporta producción (v0.209): se
         // acumula en la partida hasta reclamar desde 1 oro.
         pendingSmelteryMint: claimSmeltery ? sentSmeltery : 0,
@@ -2203,6 +2205,11 @@ export function App() {
         state.goldPendingSpent = Math.max(
           0,
           sentSpent - result.appliedSpent + spentDuring,
+        );
+        state.goldPendingRestitution = Math.max(
+          0,
+          (state.goldPendingRestitution ?? 0) -
+            result.restitutionCredited,
         );
         // Quema pendiente autoritativa del servidor (tras
         // netear contra derecho sin mintear) + lo acumulado
@@ -2440,6 +2447,9 @@ export function App() {
         confirmTitle?: string;
         /** La tienda ya confirmó en su ventana con cantidad. */
         skipConfirm?: boolean;
+        /** Importe on-chain mostrado al confirmar (tienda):
+         *  si la intención quema más, se reconfirma. */
+        shownOnChain?: number;
         /** Descriptor serializable de entrega (v0.206): la
          *  intención del servidor lo guarda para recuperar la
          *  compra si el juego se cierra tras quemar. */
@@ -2608,7 +2618,9 @@ export function App() {
         // v0.473: con resto diferido por el tope diario se
         // confirma también desde la tienda: se firma menos
         // hoy y el resto queda pendiente en el Banco.
-        if (!opts?.skipConfirm || intent.deferredBurn > 0.000001) {
+        if (!opts?.skipConfirm || intent.deferredBurn > 0.000001 ||
+            (opts.shownOnChain !== undefined &&
+              onChain > opts.shownOnChain + 0.000001)) {
           const remainder = price - onChain;
           const netted = Math.max(0, remainder - intent.deferredBurn);
           const ok = await requestTxConfirm({
@@ -4958,7 +4970,11 @@ export function App() {
                 return spendWithBurn(
                   "item", item ? shopPriceTotal(game, item, qty) : 0,
                   (s, paid) => buyItem(s, id, paid, qty),
-                  { sfx: "buy", skipConfirm: true, descriptor: { type: "buyItem", itemId: id, qty, orcs: game.orcs.length } },
+                  { sfx: "buy", skipConfirm: true,
+                    shownOnChain: Math.min(
+                      item ? shopPriceTotal(game, item, qty) : 0,
+                      Math.max(0, game.ggoldBalance ?? 0)),
+                    descriptor: { type: "buyItem", itemId: id, qty, orcs: game.orcs.length } },
                 );
               }}
               onUse={(id) => void (async () => {
@@ -6096,10 +6112,10 @@ function SocialSheet({
                         {m.name || m.wallet}{m.me ? (es ? " (tú)" : " (you)") : ""}
                       </span>
                       <span className="shrink-0">{m.weekKills} {es ? "esta semana" : "this week"}</span>
-                      {state.clan?.isFounder && !m.me && m.memberWallet && (
+                      {state.clan?.isFounder && !m.me && m.memberHandle && (
                         <button type="button" disabled={busy}
                           aria-label={es ? `Expulsar a ${m.name || m.wallet}` : `Kick ${m.name || m.wallet}`}
-                          onClick={() => void run(() => kickClanMember(m.memberWallet ?? ""))}
+                          onClick={() => void run(() => kickClanMember(m.memberHandle ?? ""))}
                           className="px-btn font-pixel shrink-0 bg-[#b13e53] px-2 py-1 text-[8px] text-white">
                           {es ? "EXPULSAR" : "KICK"}
                         </button>
@@ -12362,6 +12378,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "19:41",
+    title: { es: "v0.593 — Auditoría", en: "v0.593 — Audit" },
+    body: {
+      es: "Hallazgos corregidos.",
+      en: "Findings fixed.",
+    },
+  },
   {
     date: "2026-12-24", time: "18:05",
     title: { es: "v0.583 — Combate", en: "v0.583 — Combat" },

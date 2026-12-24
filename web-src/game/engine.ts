@@ -2046,6 +2046,10 @@ export interface GameState {
    *  con topes duros). Ausentes en partidas anteriores = 0. */
   goldPendingConsumptionUpkeep?: number;
   goldPendingConsumptionSteal?: number;
+  /** Restitución pendiente (v0.593): robo recuperado y
+   *  reembolsos; el servidor la acredita solo hasta lo
+   *  debitado, nunca como ganado nuevo. */
+  goldPendingRestitution?: number;
   /** Oro de Fundición acumulado sin reclamar (v0.209): la
    *  producción se acumula aquí y NO entra en el saldo; desde
    *  1 oro se puede reclamar y el servidor lo valida con sus
@@ -2816,6 +2820,9 @@ export function refundGold(
   const pendingSpent = s.goldPendingSpent ?? 0;
   const cancel = Math.min(pendingSpent, amount);
   s.goldPendingSpent = pendingSpent - cancel;
+  if (left > 0)
+    s.goldPendingRestitution =
+      (s.goldPendingRestitution ?? 0) + left;
   // v0.206: el exceso de un reembolso (p. ej. demoler la
   // Fundición tras quemar su oro en cadena) NO crea derecho de
   // mint nuevo: el oro quemado salió de circulación y
@@ -3840,18 +3847,21 @@ export function levelStepRequired(level: number): number {
 }
 
 export function levelPointsRequired(level: number): number {
-  if (level <= 1) return LEVEL_POINTS_BASE;
-  let total = LEVEL_POINTS_BASE;
-  for (let l = 2; l <= level; l++) total += levelStepRequired(l);
-  return total;
+  // v0.593: forma cerrada; un save envenenado ya no hace
+  // bucle cuadrático. Suma l=2..L de MULT*(12+l-2).
+  const L = Math.min(10000, Math.max(1, Math.floor(level) || 1));
+  if (L <= 1) return LEVEL_POINTS_BASE;
+  const n = L - 1;
+  return LEVEL_POINTS_BASE +
+    LEVEL_XP_MULT * (12 * n + (n * (n - 1)) / 2);
 }
 
 /** Curva anterior a v0.337, solo para migrar partidas guardadas. */
 function levelPointsRequiredPre337(level: number): number {
-  if (level <= 1) return LEVEL_POINTS_BASE;
-  let total = LEVEL_POINTS_BASE;
-  for (let l = 2; l <= level; l++) total += 12 + (l - 2);
-  return total;
+  const L = Math.min(10000, Math.max(1, Math.floor(level) || 1));
+  if (L <= 1) return LEVEL_POINTS_BASE;
+  const n = L - 1;
+  return LEVEL_POINTS_BASE + 12 * n + (n * (n - 1)) / 2;
 }
 
 /** Puntos efectivos de nivel: los ganados jugando más el
@@ -3876,7 +3886,8 @@ function migrateLevelCurve337(s: GameState): void {
   }
   const points = playerPoints(s);
   let level = 1;
-  while (points >= levelPointsRequiredPre337(level + 1)) level++;
+  while (level < 1000 &&
+      points >= levelPointsRequiredPre337(level + 1)) level++;
   if (s.levelFloor === undefined)
     level = Math.max(level, legacyPlayerLevel(s));
   level = Math.max(level, Math.floor(s.levelFloor ?? 1), 1);
@@ -3894,7 +3905,8 @@ function migrateLevelCurve337(s: GameState): void {
 function pointsLevel(s: GameState): number {
   const points = effectivePlayerPoints(s);
   let level = 1;
-  while (points >= levelPointsRequired(level + 1)) level++;
+  while (level < 1000 &&
+      points >= levelPointsRequired(level + 1)) level++;
   return level;
 }
 
@@ -7831,7 +7843,7 @@ export function tick(s: GameState, dt: number, now: number) {
           Math.random() * 20,
       );
       // Oro robado por el goblin NV2: vuelve entero al vencerlo.
-      if ((inc.stolenGold ?? 0) > 0) addGold(s, inc.stolenGold ?? 0, "earned", "recovered", enemy, now);
+      if ((inc.stolenGold ?? 0) > 0) refundGold(s, inc.stolenGold ?? 0, "recovered", enemy, now);
       addIron(s, reward, `Botín: enemigo derrotado (${ENEMIES[enemy].name.replace(/[¡!]/g, "")})`, now);
       addGeneratedIron(s, reward);
       addEarnedIron(s, reward);
@@ -8221,7 +8233,7 @@ function resolveOfflineAttack(
 
   if (enemyHp <= 0) {
     acc.won++;
-    if (stolenGoldThis > 0) addGold(s, stolenGoldThis, "earned", "recovered", spec.type, simNow);
+    if (stolenGoldThis > 0) refundGold(s, stolenGoldThis, "recovered", spec.type, simNow);
     const luck = attackers.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
     const loot = Math.round(
       (spec.reward + luckLootBonus(luck) + rand() * 20) * OFFLINE_RATE,
@@ -10988,7 +11000,7 @@ export function finishTrainingWithGold(
   if (!result.ok) {
     // Sin habilidad elegible: se devuelve el hierro de la sesión
     // (resolveTrainingHour) y también el oro premium.
-    addGold(s, FINISH_TRAIN_GOLD_COST, "earned", "refund", orc.name, now);
+    refundGold(s, FINISH_TRAIN_GOLD_COST, "refund", orc.name, now);
     return { ok: false, msg: `${orc.name} no podía subir ninguna habilidad: se devuelve el oro y el hierro.` };
   }
   logEvent(s, `${orc.name} termina su sesión al instante (-${FINISH_TRAIN_GOLD_COST} de oro).`);

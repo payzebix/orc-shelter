@@ -551,6 +551,7 @@ const ethCallWord = async (
   return BigInt("0x" + (hex.slice(wordIndex * 64, wordIndex * 64 + 64) || "0"));
 };
 const uintArg = (n: number): string => n.toString(16).padStart(64, "0");
+const uintArgBig = (n: bigint): string => n.toString(16).padStart(64, "0");
 const addressArg = (address: string): string =>
   address.replace(/^0x/, "").toLowerCase().padStart(64, "0");
 
@@ -580,7 +581,8 @@ export function curveCostUsdcUnits(
   discountBps: number,
 ): bigint {
   if (reserveUsdRaw <= 0n || goldWei <= 0n ||
-      reserveGoldWei <= goldWei) return 0n;
+      reserveGoldWei <= goldWei ||
+      !(discountBps >= 0 && discountBps <= 5000)) return 0n;
   const denominator = reserveGoldWei - goldWei;
   const curve = (reserveUsdRaw * goldWei + denominator - 1n) /
     denominator;
@@ -633,9 +635,13 @@ export async function fetchContractPackages(
       const pkgWord = (i: number) =>
         BigInt("0x" + (pkgWords.slice(i * 64, i * 64 + 64) || "0"));
       if (pkgWord(2) !== 1n) return;
-      active.push({
-        index, goldWei: pkgWord(0), discountBps: Number(pkgWord(1)),
-      });
+      // v0.593 (run-8): un RPC mintiendo no vende paquetes
+      // imposibles; descuento y oro dentro de rango.
+      const goldWei = pkgWord(0);
+      const discountBps = Number(pkgWord(1));
+      if (!(discountBps >= 0 && discountBps <= 5000) ||
+          goldWei <= 0n || goldWei > 100_000n * 10n ** 18n) return;
+      active.push({ index, goldWei, discountBps });
     });
     const quoteHexes = await rpcBatch(active.map(({ index }) => ({
       method: "eth_call",
@@ -706,9 +712,15 @@ export async function fetchContractPackages(
             reserveUsdRaw, reserveGoldWei, goldWei, discountBps,
           )
         : 0n;
-      const usdcCost = curveCost > 0n
+      let usdcCost = curveCost > 0n
         ? curveCost
         : (uHex ? uWord(1) : 0n);
+      // Precio por oro plausible (base 0,005 USDC): fuera de
+      // [0,0001, 2] USDC/oro no se ofrece USDC.
+      if (usdcCost > 0n) {
+        const perGold = Number(usdcCost) / 1e6 / weiToGold(goldWei);
+        if (!(perGold >= 0.0001 && perGold <= 2)) usdcCost = 0n;
+      }
       // Reparto 60/30/10 sobre el coste corregido (espejo de
       // _split: liquidez y fundador truncan, tesorería resto).
       const liquidityUsdc = curveCost > 0n
@@ -1362,9 +1374,14 @@ export async function payGoldPackageUsdc(
       addressArg(walletAddress) + addressArg(activeGoldContract()),
   );
   if (allowance < cost) {
+    // v0.593: allowance no cero se sube con
+    // increaseAllowance (sin approve race).
     const approveHash = await signEconomyTx(
       GOLD_PURCHASE_CONFIG.usdcAddress,
-      approveUsdcCalldata(cost),
+      allowance > 0n
+        ? "0x39509351" + addressArg(activeGoldContract()) +
+          uintArgBig(cost - allowance)
+        : approveUsdcCalldata(cost),
     );
     await waitForReceipt(approveHash, 120_000, 1);
   }
@@ -2097,6 +2114,7 @@ export interface GoldSyncResult {
   /** Consumo automático liquidado en esta sync (neteado o
    *  debitado del Banco por el operator). */
   consumptionSettled: number;
+  restitutionCredited: number;
   /** Oro ganado acreditado aún sin entrar al Banco (v0.313):
    *  parte del saldo visible; sin sumarlo la cifra bajaba
    *  sola en cada sync al acreditarse en fracciones. */
@@ -2129,6 +2147,7 @@ export async function syncGoldBalance(args: {
    *  robo, para debitarlo del Banco vía operator. */
   pendingConsumptionUpkeep?: number;
   pendingConsumptionSteal?: number;
+  pendingRestitution?: number;
   pendingSmelteryMint: number;
   /** Reclamo de Fundición (v0.209): solo con claim explícito y
    *  >= 1 oro el servidor acepta/mintea; sin claim, la
@@ -2174,6 +2193,7 @@ export async function syncGoldBalance(args: {
     bankBalance:
       typeof data.bankBalance === "number" ? data.bankBalance : null,
     consumptionSettled: Number(data.consumptionSettled) || 0,
+    restitutionCredited: Number(data.restitutionCredited) || 0,
     earnedUncredited: Number(data.earnedUncredited) || 0,
     startCreditAvailable: Number(data.startCreditAvailable) || 0,
     movements: parseGoldMovements(data.goldMovements),

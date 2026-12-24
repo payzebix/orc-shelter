@@ -299,6 +299,8 @@ contract GhorzunBankTest {
         bank.creditEarned(ALT, 1 ether, bytes32(uint256(21)));
         // El oro ganado se vende tras desbloqueo (nivel 15).
         bank.setSellUnlockAttestor(ALT);
+        vm.warp(block.timestamp + 2 days + 1);
+        bank.executeSellUnlockAttestor();
         vm.prank(ALT);
         bank.setEarnedSellUnlocked(PLAYER, true);
         bank.seedLiquidity{value: 5 ether}();

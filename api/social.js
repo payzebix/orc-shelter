@@ -137,7 +137,15 @@ function weekKey(now) {
   return new Date(monday).toISOString().slice(0, 10);
 }
 function cleanName(v, max) {
-  return String(v || "").replace(/[<>&"']/g, "").trim().slice(0, max);
+  // v0.593 (run-8): fuera controles, bidi y zero-width.
+  return String(v || "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>&"']/g, "")
+    .replace(/\s+/g, " ").trim().slice(0, max);
+}
+function memberHandle(clanId, userId) {
+  return crypto.createHash("sha256")
+    .update(`ghorzun-member:${clanId}:${userId}`).digest("hex")
+    .slice(0, 24);
 }
 function publicState(db, userId, now) {
   const listings = Object.values(db.listings)
@@ -173,7 +181,8 @@ function publicState(db, userId, now) {
       .filter(([, m]) => m.clanId === myClanId)
       .map(([id, m]) => ({
         wallet: maskedId(id),
-        memberWallet: c.founder === userId ? id : undefined,
+        memberHandle: c.founder === userId
+          ? memberHandle(myClanId, id) : undefined,
         name: m.name || "", me: id === userId,
         joinedAt: m.joinedAt, weekKills: m.weekKey === weekKey(now) ? (m.weekKills || 0) : 0,
       }))
@@ -287,7 +296,12 @@ const actions = {
     const clanId = db.members[userId]?.clanId;
     const clan = clanId && db.clans[clanId];
     if (!clan || clan.founder !== userId) return { error: "not_yours" };
-    const target = String(body.memberWallet || "").toLowerCase();
+    // v0.593: handle opaco; memberWallet solo compatibilidad.
+    let target = String(body.memberWallet || "").toLowerCase();
+    if (!target && body.memberHandle)
+      target = Object.keys(db.members).find((id) =>
+        db.members[id]?.clanId === clanId &&
+        memberHandle(clanId, id) === String(body.memberHandle)) || "";
     if (!target || target === userId ||
         db.members[target]?.clanId !== clanId)
       return { error: "clan_gone" };
@@ -741,6 +755,9 @@ function supabaseConfig() {
   if (Boolean(url) !== Boolean(key))
     throw new Error("supabase_config_partial");
   if (!url) throw new Error("supabase_config_missing");
+  if (!/^https:\/\//.test(url) &&
+      !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(url))
+    throw new Error("supabase_config_insecure");
   return { url, key };
 }
 
@@ -755,7 +772,7 @@ function supabaseDocHeaders(cfg, extra = {}) {
 async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
-    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
+    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
   );
   if (res.status === 404 || res.status === 400) {
     const detail = await res.text().catch(() => "");
@@ -774,7 +791,7 @@ async function supabaseDocInsert(cfg, db) {
       prefer: "return=representation,resolution=ignore-duplicates",
     }),
     body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(15000), redirect: "error",
   });
   if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
   const rows = await res.json().catch(() => []);
@@ -790,7 +807,7 @@ async function supabaseDocWrite(cfg, db, version, key = DOC_KEY) {
         doc: db, version: Number(version) + 1,
         updated_at: new Date().toISOString(),
       }),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(15000), redirect: "error",
     },
   );
   if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
@@ -893,12 +910,22 @@ function pruneSocialDb(db, now) {
     if ((l.status === "sold" || l.status === "cancelled") &&
         now - (l.soldAt || l.cancelledAt || l.createdAt || 0) > 7 * DAY)
       delete db.listings[id];
-    else if (l.status === "escrow_pending" && !l.escrowed &&
-        now - (l.createdAt || 0) > 3600_000)
-      delete db.listings[id];
+    // v0.593 (run-8): escrow_pending no se poda sin
+    // reconciliar contra gold (el ítem puede estar ya
+    // escrowed con la bandera a false); reconcile lo abre,
+    // lo devuelve o lo borra si no hay escrow.
     else if (l.status === "reserved" &&
         (l.reservedUntil || 0) <= now && !l.paymentIntentId) {
       l.status = "open"; delete l.reservedBy; delete l.reservedUntil;
+    }
+  }
+  for (const l of Object.values(db.listings || {})) {
+    if (l && l.reserveHistory &&
+        typeof l.reserveHistory === "object") {
+      const entries = Object.entries(l.reserveHistory)
+        .filter(([, h]) => h && now - (Number(h.until) || 0) < DAY)
+        .slice(-100);
+      l.reserveHistory = Object.fromEntries(entries);
     }
   }
   const counts = {};
@@ -922,7 +949,10 @@ function pruneSocialDb(db, now) {
     // v0.336 (bajo 83): backfill createdAt desde la semana.
     if (!c.createdAt && c.week)
       c.createdAt = Date.parse(`${c.week}T00:00:00Z`) || now;
-    if (c.applied && (!c.appliedAt || now - c.appliedAt > 7 * DAY))
+    // v0.593: tombstone de ítem aplicado 180 días; podarlo
+    // a los 7 permitía recuperar el huérfano dos veces.
+    if (c.applied && (!c.appliedAt ||
+        now - c.appliedAt > (c.kind === "item" ? 180 : 7) * DAY))
       delete db.claims[id];
     // Sin aplicar >30 días (v0.326, medio 17): el ítem/oro ya
     // está en el inventario/derecho servidor; la entrega a la
@@ -1426,7 +1456,11 @@ async function reconcileTradeStatesInner(now = Date.now()) {
         if (reservedByOther) continue;
         // Pagado ANTES de cancelar sí liquida; intención
         // creada tras la cancelación se reembolsa.
-        const cancellish = (listing.status === "cancelling" ||
+        const expiredBuy = listing.createdAt &&
+          intent.createdAt &&
+          intent.createdAt > listing.createdAt + 14 * 24 * 3600_000;
+        const cancellish = expiredBuy ||
+          (listing.status === "cancelling" ||
           listing.status === "cancelled") &&
           (!listing.cancelledAt || !intent.createdAt ||
             intent.createdAt >= listing.cancelledAt);
@@ -1561,7 +1595,8 @@ function validateTradeActionParams(action, body) {
   if (action === "buyListing") {
     if (!/^lst_[0-9a-f]{16}$/.test(String(body.listingId || "")))
       return "listing_gone";
-    if (!String(body.paymentIntentId || "")) return "payment_required";
+    if (!/^[A-Za-z0-9:_-]{8,128}$/.test(String(body.paymentIntentId || "")))
+      return "payment_required";
     return null;
   }
   return "bad_action";
@@ -1593,7 +1628,11 @@ async function handleTradeAction(action, userId, body, now) {
   const absentFresh = !targetExists &&
     !absentListingReconciles.has(absentId) &&
     absentListingReconciles.size < 20;
-  if (targetExists || absentFresh ||
+  // v0.593 (run-8): ni siquiera un listing existente fuerza
+  // el pase completo en cada acción; 5 s entre pases (la
+  // validación de pago y los checks de estado siguen).
+  if ((targetExists && now - lastTradeActionReconcileAt >= 5_000) ||
+      absentFresh ||
       now - lastTradeActionReconcileAt >= 10_000) {
     if (!targetExists) {
       if (now - lastTradeActionReconcileAt >= 10_000)
@@ -1693,6 +1732,8 @@ async function handleTradeAction(action, userId, body, now) {
           (l.reservedUntil || 0) > now) return { error: "listing_reserved" };
       if (l.status !== "open" && l.status !== "reserved")
         return { error: "listing_gone" };
+      if (now - (l.createdAt || 0) > 14 * 24 * 3600_000)
+        return { error: "listing_expired" };
       // Reserva propia vigente: se devuelve tal cual, sin
       // renovar el plazo (v0.311: renovar en bucle bloqueaba
       // el listing para siempre sin pagar).
@@ -1810,6 +1851,8 @@ async function handleTradeAction(action, userId, body, now) {
           (l.reservedUntil || 0) > now) return { error: "listing_reserved" };
       if (!["open", "reserved"].includes(l.status))
         return { error: "listing_gone" };
+      if (now - (l.createdAt || 0) > 14 * 24 * 3600_000)
+        return { error: "listing_expired" };
       if (Object.values(db.listings).some((x) =>
           x.paymentIntentId === paymentIntentId && x.id !== listingId))
         return { error: "payment_already_used" };
@@ -1995,7 +2038,7 @@ async function readGoldDoc() {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
-        { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
+        { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
       );
       if (!res.ok) return null;
       const rows = await res.json().catch(() => []);
@@ -2033,7 +2076,13 @@ async function verifySessionChallenge(db, session) {
   void db;
   const goldDb = await readGoldDoc();
   if (!goldDb || goldSessionRevoked(goldDb, session)) return null;
-  if (statelessChallengeOk(session)) return "ok";
+  if (statelessChallengeOk(session)) {
+    const hash = sessionNonceHash(session.nonce, session.userId);
+    if ((goldDb.sessionSeen || {})[hash]) return "ok";
+    if (session.issuedAt <= Date.parse("2026-12-25T02:00:00Z"))
+      return "ok";
+    return Date.now() - session.issuedAt <= 10 * 60_000 ? "ok" : null;
+  }
   const hash = sessionNonceHash(session.nonce, session.userId);
   const challenges =
     goldDb.sessionChallenges &&
@@ -2114,8 +2163,7 @@ module.exports = async (req, res) => {
     // entero; una petición sin autenticar ya no fuerza esa
     // lectura fresca. La revocación/challenge se comprueba
     // después, igual de fail-closed.
-    if ((rateLimited(`social-preverify-wallet-ip:${userId}:${clientIp(req)}`, 120) ||
-        rateLimited(`social-preverify-wallet:${userId}`, 600)))
+    if (rateLimited(`social-preverify-wallet-ip:${userId}:${clientIp(req)}`, 120))
       return send(res, 429, { error: "rate_limited" });
     let session;
     try { session = verifyParsedWalletToken(parsedSession); }

@@ -503,7 +503,7 @@ async function verifyLegacyProof(legacyUserId, proof) {
         legacyJwksLastFetchAt = Date.now();
         const res = await fetch(
           `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
-          { signal: AbortSignal.timeout(8000) },
+          { signal: AbortSignal.timeout(8000), redirect: "error" },
         );
         if (!res.ok) return null;
         const data = await res.json().catch(() => null);
@@ -550,7 +550,7 @@ async function verifyLegacyProof(legacyUserId, proof) {
         "privy-app-id": LEGACY_APP_ID,
       },
       body: JSON.stringify({ refresh_token: proof }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(8000), redirect: "error",
     });
     if (!res.ok) return false;
     const data = await res.json().catch(() => null);
@@ -594,7 +594,7 @@ function supabaseDocHeaders(cfg, extra = {}) {
 async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
-    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
+    { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
   );
   if (res.status === 404 || res.status === 400) {
     const detail = await res.text().catch(() => "");
@@ -613,7 +613,7 @@ async function supabaseDocInsert(cfg, db) {
       prefer: "return=representation,resolution=ignore-duplicates",
     }),
     body: JSON.stringify({ key: DOC_KEY, doc: db, version: 1 }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(15000), redirect: "error",
   });
   if (!res.ok) throw new Error(`supabase_doc_insert_${res.status}`);
   const rows = await res.json().catch(() => []);
@@ -629,7 +629,7 @@ async function supabaseDocWrite(cfg, db, version, key = DOC_KEY) {
         doc: db, version: Number(version) + 1,
         updated_at: new Date().toISOString(),
       }),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(15000), redirect: "error",
     },
   );
   if (!res.ok) throw new Error(`supabase_doc_write_${res.status}`);
@@ -735,6 +735,9 @@ function supabaseConfig() {
   if (Boolean(url) !== Boolean(key))
     throw new Error("supabase_config_partial");
   if (!url) throw new Error("supabase_config_missing");
+  if (!/^https:\/\//.test(url) &&
+      !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(url))
+    throw new Error("supabase_config_insecure");
   return { url, key };
 }
 
@@ -747,7 +750,7 @@ async function supabaseRpc(cfg, userId, action, body) {
       "content-type": "application/json",
     },
     body: JSON.stringify({ p_user_id: userId, p_action: action, p_body: body }),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(8000), redirect: "error",
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -765,7 +768,7 @@ async function supabaseRpc(cfg, userId, action, body) {
 async function supabaseGet(cfg, path) {
   const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
     headers: { apikey: cfg.key, authorization: `Bearer ${cfg.key}` },
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(8000), redirect: "error",
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -821,7 +824,7 @@ async function supabaseWrite(cfg, method, path, payload) {
       prefer: "return=minimal",
     },
     body: payload ? JSON.stringify(payload) : undefined,
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(8000), redirect: "error",
   });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
@@ -844,7 +847,7 @@ async function supabaseRpcFn(cfg, fn, args) {
       "content-type": "application/json",
     },
     body: JSON.stringify(args),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(8000), redirect: "error",
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -906,10 +909,18 @@ async function migrateLegacySupabase(userId, legacyUserId) {
 async function migrateLegacy(userId, body) {
   const legacyUserId = String(body.legacyUserId || "");
   if (!legacyUserId || legacyUserId === userId) return false;
-  if (!(await verifyLegacyProof(legacyUserId, String(body.legacyProof || ""))))
-    return false;
-  // Ligadura gold/referrals (v0.255): misma wallet destino.
   const goldDb = await readGoldDoc();
+  // v0.593 (run-8): ya ligado a esta wallet = no reverificar
+  // contra Privy en cada petición.
+  const preBound = goldDb?.legacyBinding?.[legacyUserId] ||
+    goldDb?.migrated?.[legacyUserId];
+  if (preBound && preBound !== userId) return false;
+  if (!preBound) {
+    if (rateLimited(`legacy-proof:${userId}`, 30)) return false;
+    if (!(await verifyLegacyProof(legacyUserId,
+        String(body.legacyProof || ""))))
+      return false;
+  }
   // v0.336 (bajos 63/71): sin leer el documento gold no se
   // migra, también en Blob (antes fallaba abierto).
   if (!goldDb) return false;
@@ -1789,7 +1800,9 @@ function pruneClaims(user) {
   if (kept.length > 50) {
     const extra = kept.slice(0, kept.length - 49);
     const merged = {
-      id: extra[0].id,
+      // v0.593 (run-8): id nuevo; reutilizar uno ya aplicado
+      // en local perdía el importe fusionado.
+      id: crypto.randomUUID(),
       amount: round2(extra.reduce((a, c) => a + (c.amount || 0), 0)),
       applied: false,
     };
@@ -1957,10 +1970,14 @@ async function readGoldDoc() {
   // cae al Blob viejo ni a caché de 30 s.
   const cfg = supabaseConfig();
   if (cfg) {
+    // v0.593 (run-8): caché corta de 3 s; sin caché fresca
+    // sigue fail-closed.
+    if (goldDocCache.db && Date.now() - goldDocCache.at < 3_000)
+      return goldDocCache.db;
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
-        { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000) },
+        { headers: supabaseDocHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
       );
       if (!res.ok) return null;
       const rows = await res.json().catch(() => []);
@@ -1998,7 +2015,13 @@ async function verifySessionChallenge(db, session) {
   void db;
   const goldDb = await readGoldDoc();
   if (!goldDb || goldSessionRevoked(goldDb, session)) return null;
-  if (statelessChallengeOk(session)) return "ok";
+  if (statelessChallengeOk(session)) {
+    const hash = sessionNonceHash(session.nonce, session.userId);
+    if ((goldDb.sessionSeen || {})[hash]) return "ok";
+    if (session.issuedAt <= Date.parse("2026-12-25T02:00:00Z"))
+      return "ok";
+    return Date.now() - session.issuedAt <= 10 * 60_000 ? "ok" : null;
+  }
   const hash = sessionNonceHash(session.nonce, session.userId);
   const challenges =
     goldDb.sessionChallenges &&
@@ -2092,16 +2115,10 @@ module.exports = async (req, res) => {
     // registro de seguridad Blob no se acepta la sesión (una
     // revocada no resucita por falta de configuración), y la
     // petición normal ya no reescribe el Blob entero.
-    if (
-      rateLimited(`postauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP * 2) ||
-      rateLimited("postauth-global", 5000)
-    )
-      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     // v0.326 (medios 37/43): presupuesto por wallet reclamada
     // y firma verificada ANTES de leer el documento gold
     // entero; sin autenticar ya no se fuerza esa lectura.
-    if ((rateLimited(`preverify-wallet-ip:${userId}:${clientIp(req)}`, 120) ||
-        rateLimited(`preverify-wallet:${userId}`, 600)))
+    if (rateLimited(`preverify-wallet-ip:${userId}:${clientIp(req)}`, 120))
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     let session;
     try {
@@ -2120,6 +2137,10 @@ module.exports = async (req, res) => {
     const challengeState = await verifySessionChallenge(gateDb, parsedSession);
     if (!challengeState)
       return send(res, 401, { error: "bad_session_challenge" });
+    // v0.593 (run-8): bucket global solo tras verificar.
+    if (rateLimited(`postauth-ip:${clientIp(req)}`, RATE_MAX_PER_IP * 2) ||
+        rateLimited("postauth-global", 5000))
+      return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     if (rateLimited(`wallet:${userId}`, RATE_MAX_PER_WALLET * 2))
       return send(res, 429, { error: "rate_limited: demasiadas peticiones, espera un minuto" });
     if (isRevoke) {

@@ -428,14 +428,121 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   if (parsed.goldJournal350 !== undefined &&
       typeof parsed.goldJournal350 !== "boolean")
     return { ok: false, error: "implausible_save: diario de oro" };
+  // v0.593 (run-8): tipos de sala del motor (+ ascensor
+  // legacy que el motor migra) e invested capado al coste
+  // plausible por tipo/nivel: demoler ya no convierte
+  // inversión inflada en hierro.
+  const ROOM_COST = { cocina:100, destileria:100, generador:120,
+    granja:80, forja:170, taller:150, dormitorio:90,
+    entrenamiento:150, biblioteca:150, enfermeria:160,
+    hospital:260, radio:200, almacen:70, mina:250, fundicion:400,
+    estar:110, torre:140, armeria:180, invernadero:130,
+    laboratorio:200, tesoreria:220, guarderia:160, templo:170,
+    prision:150, cerveceria:140, clanes:160, expedicion:150,
+    mercado:130, mayordomo:500, ascensor:190 };
+  const roomCount = parsed.cells.filter(Boolean).length;
   for (const cell of parsed.cells) {
     if (!cell) continue;
     if (typeof cell !== "object" ||
+        !Object.prototype.hasOwnProperty.call(ROOM_COST, cell.type) ||
         (cell.level !== undefined && !finiteIn(cell.level, 1, 5)) ||
-        (cell.invested !== undefined &&
-          !finiteIn(cell.invested, 0, 10_000_000)) ||
         (cell.hp !== undefined && !finiteIn(cell.hp, 0, 100_000)))
       return { ok: false, error: "implausible_save: sala" };
+    if (cell.invested !== undefined) {
+      const lvl = Math.max(1, Math.min(5, Math.floor(cell.level) || 1));
+      let series = 0;
+      for (let i = 0; i < lvl; i++) series += Math.pow(1.9, i);
+      const cap = cell.type === "mayordomo" ? 20_000
+        : ROOM_COST[cell.type] * 1.3 *
+          Math.pow(1.045, Math.max(0, roomCount)) * series * 2 + 100;
+      if (!finiteIn(cell.invested, 0, cap))
+        return { ok: false, error: "implausible_save: invested" };
+    }
+    if (cell.investedGold !== undefined &&
+        !finiteIn(cell.investedGold, 0, 10_000))
+      return { ok: false, error: "implausible_save: investedGold" };
+  }
+  // Tesorería, picos y equipo equipado coherentes (#14).
+  if (parsed.treasuryIron !== undefined &&
+      !finiteIn(parsed.treasuryIron, 0, 10_000_000))
+    return { ok: false, error: "implausible_save: treasuryIron" };
+  if (parsed.treasuryIronAcc !== undefined &&
+      !finiteIn(parsed.treasuryIronAcc, 0, 10_000_000))
+    return { ok: false, error: "implausible_save: treasuryIronAcc" };
+  const roomLevelSumNow = parsed.cells.filter(Boolean)
+    .reduce((a, r) => a + (Number(r.level) || 1), 0);
+  if (parsed.peakOrcs !== undefined &&
+      (!finiteIn(parsed.peakOrcs, 0, 512) ||
+        parsed.peakOrcs < parsed.orcs.length))
+    return { ok: false, error: "implausible_save: peakOrcs" };
+  if (parsed.peakRooms !== undefined &&
+      (!finiteIn(parsed.peakRooms, 0, 216) ||
+        parsed.peakRooms < roomCount))
+    return { ok: false, error: "implausible_save: peakRooms" };
+  if (parsed.peakRoomLevelSum !== undefined &&
+      (!finiteIn(parsed.peakRoomLevelSum, 0, 216 * 5) ||
+        parsed.peakRoomLevelSum < roomLevelSumNow))
+    return { ok: false, error: "implausible_save: peakRoomLevelSum" };
+  {
+    const equippedCount = {};
+    for (const orc of parsed.orcs) {
+      if (orc && orc.equip && typeof orc.equip === "object")
+        for (const itemId of Object.values(orc.equip)) {
+          if (typeof itemId !== "string" || itemId.length > 64)
+            return { ok: false, error: "implausible_save: equipo" };
+          equippedCount[itemId] = (equippedCount[itemId] || 0) + 1;
+        }
+      if (orc && ((orc.skin !== undefined &&
+            !finiteIn(orc.skin, 0, 15)) ||
+          (orc.hair !== undefined && !finiteIn(orc.hair, 0, 15))))
+        return { ok: false, error: "implausible_save: aspecto" };
+    }
+    if (Object.values(equippedCount).reduce((a, v) => a + v, 0) >
+        parsed.orcs.length * 6)
+      return { ok: false, error: "implausible_save: equipo" };
+  }
+  // Digs y pisos coherentes (#16): sin salas premium ni
+  // pisos gratis declarando estructuras.
+  if (parsed.digs !== undefined) {
+    if (!Array.isArray(parsed.digs)) return { ok: false, error: "implausible_save: digs" };
+    for (const dig of parsed.digs) {
+      if (!dig || typeof dig !== "object" ||
+          !finiteIn(dig.cell, 0, parsed.cells.length - 1) ||
+          parsed.cells[Math.floor(dig.cell)] ||
+          (dig.type !== undefined && dig.type !== null &&
+            !Object.prototype.hasOwnProperty.call(ROOM_COST, dig.type)) ||
+          (dig.progress !== undefined &&
+            !finiteIn(dig.progress, 0, 100_000)) ||
+          (dig.total !== undefined && !finiteIn(dig.total, 0, 100_000)) ||
+          (Number(dig.progress) || 0) > (Number(dig.total) || 0) + 1)
+        return { ok: false, error: "implausible_save: digs" };
+    }
+  }
+  for (const field of ["brokenFloors", "floorsCleared"]) {
+    if (parsed[field] !== undefined &&
+        (!Array.isArray(parsed[field]) || parsed[field].length > 24 ||
+          parsed[field].some((v) => !finiteIn(v, 0, 24))))
+      return { ok: false, error: `implausible_save: ${field}` };
+  }
+  if (parsed.pendingFloorRoom !== undefined &&
+      parsed.pendingFloorRoom !== null) {
+    const pf = parsed.pendingFloorRoom;
+    if (typeof pf !== "object" ||
+        (pf.type !== undefined &&
+          !Object.prototype.hasOwnProperty.call(ROOM_COST, pf.type)))
+      return { ok: false, error: "implausible_save: pendingFloorRoom" };
+  }
+  if (parsed.pendingFloorRooms !== undefined &&
+      (!Array.isArray(parsed.pendingFloorRooms) ||
+        parsed.pendingFloorRooms.length > 24))
+    return { ok: false, error: "implausible_save: pendingFloorRooms" };
+  if (parsed.floorBossCooldownUntil !== undefined &&
+      !finiteIn(parsed.floorBossCooldownUntil, 0, 4102444800000))
+    return { ok: false, error: "implausible_save: floorBoss" };
+  if (Array.isArray(parsed.log)) {
+    for (const entry of parsed.log)
+      if (typeof entry !== "string" || entry.length > 500)
+        return { ok: false, error: "implausible_save: log" };
   }
   for (const orc of parsed.orcs) {
     if (!orc || typeof orc !== "object" ||
@@ -503,6 +610,16 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
       orcLevelSum: (g.orcs || []).reduce((a, o) => a + (Number(o?.level) || 1), 0),
       statsSum: (g.orcs || []).reduce((a, o) => a + sumObj(o?.stats), 0),
       levelPointsCredit: Number(g.levelPointsCredit) || 0,
+      investedTotal: rooms.reduce(
+        (a, r) => a + Math.max(0, Number(r?.invested) || 0), 0),
+      treasuryIron: Math.max(0, Number(g.treasuryIron) || 0),
+      equippedTotal: (g.orcs || []).reduce((a, o) =>
+        a + (o && o.equip && typeof o.equip === "object"
+          ? Object.keys(o.equip).length : 0), 0),
+      floorsCleared: Array.isArray(g.floorsCleared)
+        ? g.floorsCleared.length : 0,
+      brokenFloors: Array.isArray(g.brokenFloors)
+        ? g.brokenFloors.length : 0,
       counters: g.counters && typeof g.counters === "object" ? g.counters : {},
       resources: g.resources && typeof g.resources === "object" ? g.resources : {},
     };
@@ -516,8 +633,12 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   const prevProgress = existingRaw ? saveProgress(existingRaw) : null;
   if (!opts.schemaOnly && !opts.skipBaseline &&
       (!existingRaw || (prevProgress && prevProgress.fresh))) {
+    // v0.593 (run-8): la edad declarada solo escala para
+    // partidas empezadas antes del corte; una cuenta nueva
+    // no se declara vieja para nacer máxima.
     const startedAt = Number(parsed.startedAt) || 0;
-    const ageDays = startedAt > 0 && startedAt <= nowMs
+    const ageDays = startedAt > 0 && startedAt <= nowMs &&
+        startedAt < Date.parse("2026-12-25T02:00:00Z")
       ? Math.min(30, (nowMs - startedAt) / 86_400_000) : 0;
     const caps = [
       [nextM.level, 10 + ageDays, "nivel inicial"],
@@ -530,6 +651,11 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
       [nextM.statsSum, 2000 + 500 * ageDays, "stats iniciales"],
       [nextM.levelPointsCredit, 2000 + 1000 * ageDays, "crédito inicial"],
       [Number(resources.hierro) || 0, 20000 + 20000 * ageDays, "hierro inicial"],
+      [nextM.investedTotal, 20000 + 20000 * ageDays, "invested inicial"],
+      [nextM.treasuryIron, 20000 + 20000 * ageDays, "tesorería inicial"],
+      [nextM.equippedTotal, 50 + 10 * ageDays, "equipo inicial"],
+      [nextM.floorsCleared, 2 + ageDays / 7, "pisos iniciales"],
+      [nextM.brokenFloors, 2 + ageDays / 7, "pisos rotos iniciales"],
       [Number(resources.oro) || 0, 200 + 50 * ageDays, "oro inicial"],
     ];
     for (const r of ["comida", "agua", "energia", "minerales"])
@@ -585,6 +711,16 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
             500 + elapsedDays * 500, "stats"],
           [nextM.levelPointsCredit - prevM.levelPointsCredit,
             5000 + elapsedDays * 5000, "crédito de nivel"],
+          [nextM.investedTotal - prevM.investedTotal,
+            100_000 + elapsedHours * 20_000, "invested"],
+          [nextM.treasuryIron - prevM.treasuryIron,
+            100_000 + elapsedHours * 20_000, "tesorería"],
+          [nextM.equippedTotal - prevM.equippedTotal,
+            50 + elapsedDays * 50, "equipo"],
+          [nextM.floorsCleared - prevM.floorsCleared,
+            2 + elapsedDays, "pisos"],
+          [nextM.brokenFloors - prevM.brokenFloors,
+            2 + elapsedDays, "pisos rotos"],
         ];
         for (const r of ["comida", "agua", "energia", "minerales"])
           gains.push([(Number(resources[r]) || 0) -
@@ -655,7 +791,9 @@ async function maybeRestoreSave(wallet, storedState) {
   const restored = restoreStateNow();
   const progress = saveProgress(restored);
   const result = await storeSave(wallet, restored, progress, null, { skipBaseline: true });
-  if (result.blocked) return null;
+  if (result.blocked || result.conflict || result.implausible ||
+      result.error)
+    return null;
   return { state: restored, backend: result.backend };
 }
 
@@ -725,6 +863,9 @@ function supabaseConfig() {
   if (Boolean(url) !== Boolean(key))
     throw new Error("supabase_config_partial");
   if (!url) throw new Error("supabase_config_missing");
+  if (!/^https:\/\//.test(url) &&
+      !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(url))
+    throw new Error("supabase_config_insecure");
   return { url, key };
 }
 function supabaseHeaders(cfg, extra = {}) {
@@ -766,7 +907,7 @@ async function supabaseSaveRow(cfg, wallet) {
   const key = String(wallet).toLowerCase();
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_saves?wallet=ilike.${encodeURIComponent(key)}&select=wallet,state,level,orcs,rooms,fresh,version,updated_at`,
-    { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000) },
+    { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
   );
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -816,6 +957,7 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
         method: "PATCH",
         headers: supabaseHeaders(cfg, { prefer: "return=representation" }),
         body: JSON.stringify(patchPayload),
+        signal: AbortSignal.timeout(8000), redirect: "error",
       },
     );
     if (!res.ok) throw new Error(`supabase_save_write_${res.status}`);
@@ -825,14 +967,15 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
       if (!dup || !dup.wallet || String(dup.wallet) === storedKey) continue;
       await fetch(
         `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(String(dup.wallet))}`,
-        { method: "DELETE", headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000) },
+        { method: "DELETE", headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
       ).catch(() => undefined);
     }
     if (storedKey !== key) {
       await fetch(
         `${cfg.url}/rest/v1/ghorzun_saves?wallet=eq.${encodeURIComponent(storedKey)}&version=eq.${version}`,
         { method: "PATCH", headers: supabaseHeaders(cfg),
-          body: JSON.stringify({ wallet: key }) },
+          body: JSON.stringify({ wallet: key }),
+          signal: AbortSignal.timeout(8000), redirect: "error" },
       ).catch(() => undefined);
     }
     return true;
@@ -843,6 +986,7 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
       prefer: "return=representation,resolution=ignore-duplicates",
     }),
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(8000), redirect: "error",
   });
   if (!res.ok) throw new Error(`supabase_save_write_${res.status}`);
   const rows = await res.json().catch(() => []);
@@ -856,14 +1000,14 @@ async function readGoldDoc() {
   // v0.314: caché de instancia 15 s (la revocación tarda
   // como mucho eso en verse aquí; antes se leía el documento
   // de oro entero en cada guardado pese a existir la caché).
-  if (goldDocCache.db && Date.now() - goldDocCache.at < 15_000)
+  if (goldDocCache.db && Date.now() - goldDocCache.at < 1_000)
     return goldDocCache.db;
   const cfg = supabaseConfig();
   if (cfg) {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/ghorzun_docs?key=eq.gold&select=doc`,
-        { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000) },
+        { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(8000), redirect: "error" },
       );
       if (res.ok) {
         const rows = await res.json().catch(() => []);
@@ -908,7 +1052,14 @@ function sessionGateOk(goldDb, session) {
   if (revoked[hash] || revoked[legacyHash]) return false;
   const epoch = Number((goldDb.sessionEpochs || {})[session.userId]) || 0;
   if (epoch > 0 && session.issuedAt <= epoch) return false;
-  if (statelessChallengeOk(session)) return true;
+  if (statelessChallengeOk(session)) {
+    // v0.593 (run-8): sign-by de 10 min o seen registrado.
+    const seen = (goldDb.sessionSeen || {})[hash];
+    if (seen) return true;
+    if (session.issuedAt <= Date.parse("2026-12-25T02:00:00Z"))
+      return true;
+    return Date.now() - session.issuedAt <= 10 * 60_000;
+  }
   const rec = (goldDb.sessionChallenges || {})[hash];
   if (!rec || rec.userId !== session.userId ||
       rec.issuedAt !== session.issuedAt ||
@@ -991,7 +1142,7 @@ async function storeSave(wallet, state, progress, expectedVersion = null, opts =
         try {
           const res = await fetch(
             `${cfg.url}/rest/v1/ghorzun_saves?select=wallet&limit=1`,
-            { signal: AbortSignal.timeout(8000), headers: { ...supabaseHeaders(cfg),
+            { signal: AbortSignal.timeout(8000), redirect: "error", headers: { ...supabaseHeaders(cfg),
               prefer: "count=exact", range: "0-0" } });
           const total = Number(
             (res.headers.get("content-range") || "").split("/")[1]);
@@ -1060,8 +1211,7 @@ module.exports = async (req, res) => {
   try {
     // v0.326 (medios 51/58): presupuesto por wallet reclamada
     // y firma verificada ANTES de leer el documento gold.
-    if ((rateLimited(`save-preverify-wallet-ip:${wallet}:${clientIp(req)}`, 120) ||
-        rateLimited(`save-preverify-wallet:${wallet}`, 600)))
+    if (rateLimited(`save-preverify-wallet-ip:${wallet}:${clientIp(req)}`, 120))
       return send(res, 429, { error: "rate_limited" });
     let session;
     try { session = verifyParsedWalletToken(parsedSession); }

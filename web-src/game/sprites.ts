@@ -23,6 +23,11 @@ function cachedCanvas(
 ): HTMLCanvasElement {
   const hit = canvasCache.get(key);
   if (hit) return hit;
+  // v0.593: caché acotada (claves de save envenenado).
+  if (canvasCache.size >= 600) {
+    const oldest = canvasCache.keys().next().value;
+    if (oldest !== undefined) canvasCache.delete(oldest);
+  }
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -40,6 +45,10 @@ function cached(
 ): string {
   const hit = cache.get(key);
   if (hit) return hit;
+  if (cache.size >= 600) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
   const url = cachedCanvas(key, w, h, draw).toDataURL("image/png");
   cache.set(key, url);
   return url;

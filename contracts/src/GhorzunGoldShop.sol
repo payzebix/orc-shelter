@@ -29,6 +29,9 @@ contract GhorzunGoldShop {
     address public treasury;
     /// Dueño: puede pausar compras y cambiar la tesorería.
     address public owner;
+    /// v0.593 (run-8): ownership en dos pasos.
+    address public pendingOwner;
+    uint256 public pendingOwnerEta;
     bool public paused;
 
     /// Referidor registrado de cada wallet (una sola vez).
@@ -238,8 +241,17 @@ contract GhorzunGoldShop {
 
     function transferOwnership(address newOwner) external onlyOwner {
         if (newOwner == address(0)) revert ZeroAddress();
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
+        pendingOwner = newOwner;
+        pendingOwnerEta = block.timestamp + 7 days;
+    }
+
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner, "not pending owner");
+        require(block.timestamp <= pendingOwnerEta, "pending owner expired");
+        emit OwnershipTransferred(owner, pendingOwner);
+        owner = pendingOwner;
+        pendingOwner = address(0);
+        pendingOwnerEta = 0;
     }
 
     /// Sin compras por transferencia plana: el ETH solo entra

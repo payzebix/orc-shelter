@@ -431,11 +431,22 @@ contract GhorzunGoldEconomyV4 {
         operator = operator_;
     }
     function claimPendingEth() external nonReentrant {
+        _claimPendingEth(msg.sender);
+    }
+
+    /// v0.593 (run-8): retirar a otra wallet si la propia
+    /// rechaza ETH.
+    function claimPendingEthTo(address to) external nonReentrant {
+        require(to != address(0), "zero to");
+        _claimPendingEth(to);
+    }
+
+    function _claimPendingEth(address to) internal {
         uint256 amount = pendingEth[msg.sender];
         require(amount > 0, "nothing pending");
         pendingEth[msg.sender] = 0;
         totalPendingEth -= amount;
-        (bool ok,) = payable(msg.sender).call{value: amount}("");
+        (bool ok,) = payable(to).call{value: amount}("");
         require(ok, "send failed");
     }
 

@@ -1481,7 +1481,18 @@
 // viento; ya no vuela una bota sola despegada del orco. Es
 // normal: +0,001 => 0.583, anuncio 24 h exacto
 // «v0.583 — Combate» / «Patadas y defensores.»
-export const GAME_VERSION = "0.583";
+// La ronda de auditoría run-8 (2026-12-24, orden del
+// usuario «Corrige todo»: 105 hallazgos, 6 altos, 37
+// medios, 62 bajos) es GRANDE: +0,01 => 0.593. Fundición
+// capada también verificada, resto diferido registrado en
+// servidor, doble crédito de migración cerrado en Banks,
+// sesiones con sign-by de 10 min, plausibilidad de save
+// completa, statistics/social/referrals endurecidos y
+// contratos sucesores bajo EIP-170. Anuncio 24 h exacto
+// «v0.593 — Auditoría» / «Hallazgos corregidos.» SQL:
+// re-pegar supabase-referrals.sql entero (índice de
+// rate-limit y fusión de claims con id nuevo).
+export const GAME_VERSION = "0.593";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

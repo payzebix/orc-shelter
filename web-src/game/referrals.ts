@@ -64,15 +64,24 @@ const CODE_RE = /^[A-Za-z0-9]{6}$/;
  *  que el jugador inicia sesión (se aplica una sola vez). */
 export function capturePendingRef(): string | null {
   try {
-    // v0.336 (bajo 113): se conserva el PRIMER código, caduca
-    // a los 7 días y un enlace posterior no lo sobrescribe.
+    // v0.593 (run-8): un código nuevo en la URL reemplaza al
+    // guardado sin confirmar y caduca a las 24 h; el primero
+    // ya no gana una semana en silencio.
+    const urlRef = new URLSearchParams(window.location.search)
+      .get("ref");
+    if (urlRef && CODE_RE.test(urlRef.trim())) {
+      const code = urlRef.trim().toUpperCase();
+      window.localStorage.setItem(
+        PENDING_REF_KEY, JSON.stringify({ code, at: Date.now() }));
+      return code;
+    }
     const raw = window.localStorage.getItem(PENDING_REF_KEY);
     let kept: { code: string; at: number } | null = null;
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as { code?: string; at?: number };
         if (parsed.code && CODE_RE.test(parsed.code) &&
-            Date.now() - (parsed.at || 0) < 7 * 24 * 3600_000)
+            Date.now() - (parsed.at || 0) < 24 * 3600_000)
           kept = { code: parsed.code.toUpperCase(), at: parsed.at || Date.now() };
       } catch {
         if (CODE_RE.test(raw)) kept = { code: raw.toUpperCase(), at: Date.now() };

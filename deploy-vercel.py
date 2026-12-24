@@ -471,7 +471,20 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # Sin SQL nuevo ni variables nuevas. Web regenerada
 # version.json 0.583.
 # Anuncio 24 h exacto v0.583 Combate / Patadas y defensores.
-assert json.loads(version_json).get('version') == '0.583', f'version.json no es 0.583: {version_json}'
+# v0.593 (Auditoria, GRANDE +0,01): orden del usuario
+# «Corrige todo» sobre la auditoria run-8 (105 hallazgos:
+# 6 altos, 37 medios, 62 bajos). Fundicion capada tambien
+# verificada, resto diferido registrado en servidor,
+# doble credito de migracion cerrado en Banks V1-V7,
+# sesiones con sign-by 10 min, save/statistics/social/
+# referrals endurecidos, contratos sucesores bajo
+# EIP-170 (sin desplegar: plan on-chain pendiente de
+# firma). SQL: re-pegar supabase-referrals.sql ENTERO
+# (indice window_start, poda amortizada, fusion de
+# claims con id nuevo). Web regenerada version.json
+# 0.593. Anuncio 24 h exacto v0.593 Auditoria /
+# Hallazgos corregidos.
+assert json.loads(version_json).get('version') == '0.593', f'version.json no es 0.593: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

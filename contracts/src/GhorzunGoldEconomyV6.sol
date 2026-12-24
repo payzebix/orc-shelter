@@ -170,6 +170,10 @@ contract GhorzunGoldEconomyV6 {
     uint256 internal totalPausedDuration;
     uint256 public pendingOwnerExpiresAt;
     mapping(address => bool) public earnedSellUnlocked;
+    /// v0.593 (run-8): ganado desbloqueado re-bloqueable e
+    /// idempotencia de mints del operator.
+    mapping(address => uint256) internal earnedUnlockedAmount;
+    mapping(bytes32 => bool) internal usedMintIds;
     PackageProposal public pendingPackage;
 
     event PackagePurchased(
@@ -402,7 +406,7 @@ contract GhorzunGoldEconomyV6 {
         uint256 supply = gold.totalSupply() + unclaimedMigration();
         uint256 proRata = supply == 0
             ? 0
-            : (address(this).balance * goldAmount) / supply;
+            : (availableLiquidityWei() * goldAmount) / supply;
         grossWei = curveGross < proRata ? curveGross : proRata;
         feeWei = (grossWei * WITHDRAW_FEE_BPS) / BPS;
         netWei = grossWei - feeWei;
@@ -465,11 +469,18 @@ contract GhorzunGoldEconomyV6 {
         require(ok, "send failed");
     }
 
+    function _requireNotRoleWallet(address who) internal view {
+        require(who != owner && who != operator
+            && who != treasuryWallet && who != founderWallet,
+            "role wallet cannot trade");
+    }
+
     function buyPackage(uint8 packageId, uint256 maxCostWei, address referrer, uint256 minGoldOut)
         external
         payable
         nonReentrant
     {
+        _requireNotRoleWallet(msg.sender);
         require(!paused, "paused");
         (, uint256 costWei, uint256 liquidityWei, uint256 treasuryWei, uint256 founderWei,) =
             quotePackage(packageId);
@@ -521,6 +532,7 @@ contract GhorzunGoldEconomyV6 {
         external
         nonReentrant
     {
+        _requireNotRoleWallet(msg.sender);
         require(!sellPaused, "sell paused");
         require(goldAmount > 0, "zero gold");
         uint256 day = block.timestamp / 1 days;
@@ -586,19 +598,43 @@ contract GhorzunGoldEconomyV6 {
         external onlyOwner
     {
         earnedSellUnlocked[player] = unlocked;
-        if (unlocked) gold.setLockedBalance(player, 0);
+        if (unlocked) {
+            earnedUnlockedAmount[player] += gold.lockedBalance(player);
+            gold.setLockedBalance(player, 0);
+        } else {
+            uint256 relock = earnedUnlockedAmount[player];
+            uint256 bal = gold.balanceOf(player);
+            gold.setLockedBalance(player, relock < bal ? relock : bal);
+        }
     }
 
     function _lockEarned(address player, uint256 amount) internal {
         if (!earnedSellUnlocked[player]) {
             gold.setLockedBalance(player, gold.lockedBalance(player) + amount);
+        } else {
+            earnedUnlockedAmount[player] += amount;
         }
+    }
+
+    function mintSmelteryWithId(
+        address player, uint256 amount, uint256 dailyCap, bytes32 creditId
+    ) external nonReentrant {
+        require(creditId != bytes32(0) && !usedMintIds[creditId], "mint id used");
+        usedMintIds[creditId] = true;
+        _mintSmeltery(player, amount, dailyCap);
     }
 
     function mintSmeltery(address player, uint256 amount, uint256 dailyCap)
         external
         nonReentrant
     {
+        _mintSmeltery(player, amount, dailyCap);
+    }
+
+    function _mintSmeltery(address player, uint256 amount, uint256 dailyCap)
+        internal
+    {
+        _requireNotRoleWallet(player);
         require(msg.sender == operator, "not operator");
         require(!operatorSuspended, "operator suspended");
         require(!paused && !sellPaused, "paused");
@@ -620,7 +656,20 @@ contract GhorzunGoldEconomyV6 {
 
     /// Oro ganado validado en servidor: topes por jugador y
     /// global por día, acordes al ingreso real.
+    function mintEarnedWithId(address player, uint256 amount, bytes32 creditId)
+        external nonReentrant
+    {
+        require(creditId != bytes32(0) && !usedMintIds[creditId], "mint id used");
+        usedMintIds[creditId] = true;
+        _mintEarned(player, amount);
+    }
+
     function mintEarned(address player, uint256 amount) external nonReentrant {
+        _mintEarned(player, amount);
+    }
+
+    function _mintEarned(address player, uint256 amount) internal {
+        _requireNotRoleWallet(player);
         require(msg.sender == operator, "not operator");
         require(!operatorSuspended, "operator suspended");
         require(!paused && !sellPaused, "paused");
@@ -774,8 +823,11 @@ contract GhorzunGoldEconomyV6 {
         totalMigrationGoldMinted += amount;
         // v0.460 (run-7): entregar el oro snapshoteado (queda
         // bloqueado aqui) antes de mintear: sin doble gasto.
+        uint256 lockedBefore = gold.lockedBalance(msg.sender);
         gold.burnFrom(msg.sender, amount, 2); // entrega quemada: supply neutro
         gold.mint(msg.sender, amount, 2);
+        // v0.593 (run-8): el bloqueado sigue bloqueado.
+        gold.setLockedBalance(msg.sender, lockedBefore);
         emit MigrationClaimed(msg.sender, amount, claimed);
     }
 

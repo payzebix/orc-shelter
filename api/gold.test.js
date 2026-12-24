@@ -415,6 +415,9 @@ global.fetch = async (url, opts = {}) => {
                 selectorOf("goldBalanceOf(address)"))
                 ? mockBankWei : 0n).toString(16).padStart(64, "0")
             : (JSON.parse(opts.body).params[0].data.startsWith(selectorOf("migrationEntitlement(address)")) ||
+            JSON.parse(opts.body).params[0].data.startsWith(selectorOf("migrationRemaining(address)")) ||
+            JSON.parse(opts.body).params[0].data.startsWith(selectorOf("walletGoldLocked(address)")) ||
+            JSON.parse(opts.body).params[0].data.startsWith(selectorOf("goldBalanceOf(address)")) ||
             JSON.parse(opts.body).params[0].data.startsWith(selectorOf("migrationClaimed(address)")))
             ? "0x" + "0".repeat(64)
             : JSON.parse(opts.body).params[0].data.startsWith("0x70a08231")

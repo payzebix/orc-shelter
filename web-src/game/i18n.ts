@@ -1583,7 +1583,12 @@ export function t(
   key: string,
   params?: Record<string, string | number>,
 ): string {
-  let s = STR[lang][key] ?? STR.en[key] ?? key;
+  const dict = Object.prototype.hasOwnProperty.call(STR, lang)
+    ? STR[lang] : STR.en;
+  let s = (Object.prototype.hasOwnProperty.call(dict, key)
+    ? dict[key] : undefined) ??
+    (Object.prototype.hasOwnProperty.call(STR.en, key)
+      ? STR.en[key] : undefined) ?? key;
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       s = s.split(`{${k}}`).join(String(v));
@@ -1639,10 +1644,18 @@ const ROOM_SHORT_ES: Record<RoomType, string> = {
 };
 
 export function roomName(lang: Lang, type: RoomType): string {
-  return lang === "en" ? ROOM_EN[type].name : ROOMS[type].name;
+  if (lang === "en")
+    return Object.prototype.hasOwnProperty.call(ROOM_EN, type)
+      ? ROOM_EN[type].name : String(type);
+  return Object.prototype.hasOwnProperty.call(ROOMS, type)
+    ? ROOMS[type].name : String(type);
 }
 export function roomDesc(lang: Lang, type: RoomType): string {
-  return lang === "en" ? ROOM_EN[type].desc : ROOMS[type].desc;
+  if (lang === "en")
+    return Object.prototype.hasOwnProperty.call(ROOM_EN, type)
+      ? ROOM_EN[type].desc : "";
+  return Object.prototype.hasOwnProperty.call(ROOMS, type)
+    ? ROOMS[type].desc : "";
 }
 
 // Una línea corta por sala (v0.256): las tarjetas de EXCAVAR y
@@ -1680,10 +1693,15 @@ const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
   mayordomo: { es: "Premium · auto-asigna y cuida · 1 oro/día", en: "Premium · auto-assigns and cares · 1 gold/day" },
 };
 export function roomShortDesc(lang: Lang, type: RoomType): string {
-  return ROOM_SHORT_DESC[type][lang];
+  return Object.prototype.hasOwnProperty.call(ROOM_SHORT_DESC, type)
+    ? ROOM_SHORT_DESC[type][lang] : "";
 }
 export function roomShort(lang: Lang, type: RoomType): string {
-  return lang === "en" ? ROOM_EN[type].short : ROOM_SHORT_ES[type];
+  if (lang === "en")
+    return Object.prototype.hasOwnProperty.call(ROOM_EN, type)
+      ? ROOM_EN[type].short : String(type).toUpperCase();
+  return Object.prototype.hasOwnProperty.call(ROOM_SHORT_ES, type)
+    ? ROOM_SHORT_ES[type] : String(type).toUpperCase();
 }
 
 /** Cargo del trabajador de la sala (v0.384), si tiene uno. */
@@ -2811,7 +2829,10 @@ const RULES_EN: Rule[] = [
 /** Traduce un texto del motor (toast, registro, aviso) al idioma dado. */
 export function engineText(lang: Lang, text: string): string {
   if (lang === "es") return text;
-  const exact = EXACT_EN[text];
+  // v0.593: log envenenado no corre ~340 regex por render.
+  if (typeof text !== "string" || text.length > 500) return text;
+  const exact = Object.prototype.hasOwnProperty.call(EXACT_EN, text)
+    ? EXACT_EN[text] : undefined;
   if (exact) return exact;
   for (const [re, fn] of RULES_EN) {
     const m = text.match(re);
