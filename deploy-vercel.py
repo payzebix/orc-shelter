@@ -384,7 +384,26 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # minutos simulados (tope 3 h). Web regenerada
 # version.json 0.541.
 # Anuncio 24 h exacto v0.541 Salas / Logs de uso por sala.
-assert json.loads(version_json).get('version') == '0.541', f'version.json no es 0.541: {version_json}'
+# v0.551 (Orcos usando salas, grande +0,01): orden del usuario
+# con captura del log (Dormitorio, Entrenamiento, Prision,
+# Sala de clanes, Sala de estar y Taberna SIN USO). IA
+# corregida: break a cansancio 48-68 (+0,35/min) y sueno a
+# 70-85 por orco (+0,45/min) en vez de >6 h/4 h sin descansar;
+# descanso repartido por ocupacion entre dormitorios, salas
+# de estar y taberna (antes primera sala y taberna solo si
+# estar llena); IA de orcos sin sala cada 15 s: ocupan
+# tabernero/Heraldo/policias libres, se apuntan solos a
+# Entrenamiento si sobra hierro (reserva 500, coste x4
+# cubierto, max. 220, 1 sesion automatica por orco/6 h) y
+# van de break o a dormir; Mayordomo con cuidados antes,
+# puestos de servicio aunque falte energia, entrenamiento
+# sin exigir prioridad si sobra hierro y sin histeresis hacia
+# salas vacias de servicio/entrenamiento; el unico
+# tabernero/Heraldo/policia no abandona su puesto hasta estar
+# al limite. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.551.
+# Anuncio 24 h exacto v0.551 Salas / Orcos usando salas.
+assert json.loads(version_json).get('version') == '0.551', f'version.json no es 0.551: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

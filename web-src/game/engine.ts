@@ -55,8 +55,8 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   granja:        { name: "Granja de hongos",stat: "AGI", prod: "comida",  base: 1.0, cost: 80,  energy: 1, wall: "#2d5a1e", frame: "#a7f070", desc: "Hongos comestibles. Rinde con AGI." },
   forja:         { name: "Forja",           stat: "FUE", prod: "hierro",     base: 1.6, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana monedas de hierro. Rinde con FUE. Requiere una mina construida y consume minerales por orco según su nivel (nv1: 0,4/min; nv2: 0,6; nv3: 0,8; nv4: 1,0; nv5: 1,2)." },
   taller:        { name: "Taller",          stat: "INT", prod: "hierro",     base: 1.5, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden por monedas de hierro. Rinde con INT." },
-  dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Descansar cura y alegra." },
-  entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto)." },
+  dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Los orcos con sueño vienen solos a dormir (se reparten entre todos los dormitorios); descansar cura y alegra." },
+  entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto). Los orcos sin sala también se apuntan solos si sobra hierro." },
   biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: INT, CAR o SUE (+1 exacto)." },
   enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos heridos que llegan a sus camillas. Rinde con CAR. Los enfermeros del hospital pueden venir a atender aquí." },
   // Hospital (v0.384, orden del usuario): sala premium que
@@ -84,7 +84,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // break caminan aquí, se sientan, dialogan y recuperan
   // cansancio/felicidad más rápido; al terminar vuelven a su
   // puesto anterior o quedan sin trabajo si ya no está.
-  estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "No es un trabajo y no se asignan orcos: los de break vienen solos aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
+  estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "No es un trabajo y no se asignan orcos: los de break y los sin sala vienen solos aquí a sentarse y dialogar (se reparten con la taberna): recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
   torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro." },
@@ -94,17 +94,17 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel). Solo trabaja 1 orco: el banquero. Solo puede haber 1 tesorería Sala premium: construirla y mejorarla cuesta hierro y oro." },
   guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Solo trabajan 2 niñeras Sala premium: construirla y mejorarla cuesta hierro y oro." },
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos. Solo trabaja 1 orco: el padre Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Solo trabajan 2 policías Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Solo trabajan 2 policías y los orcos sin sala ocupan los puestos libres solos. Sala premium: construirla y mejorarla cuesta hierro y oro." },
   // v0.384: la cervecería ahora es la Taberna (mismo id
   // interno «cerveceria» para no romper partidas): 1
   // tabernero y hasta 3 orcos de break tomando y
   // divirtiéndose; si toman mucho se emborrachan y se caen
   // unos segundos.
-  cerveceria:    { name: "Taberna",         stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Solo trabaja 1 tabernero y caben 3 orcos de break tomando y divirtiéndose; si toman mucho se emborrachan y se caen unos segundos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  cerveceria:    { name: "Taberna",         stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#4a3414", frame: "#ff9e64", desc: "Cerveza de cueva: felicidad para todos y breaks más cortos. Solo trabaja 1 tabernero (un orco sin sala ocupa el puesto si está libre) y caben 3 orcos de break tomando y divirtiéndose; si toman mucho se emborrachan y se caen unos segundos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro." },
   // Salas v0.349 (orden del usuario): clanes, expedición y
   // mercado viven en salas propias; los botones CLAN y MERCADO
   // salen de la barra (el botón queda solo para comercio).
-  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Solo trabaja 1 orco: el Heraldo del clan. Solo puede haber 1 sala de clanes." },
+  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Solo trabaja 1 orco: el Heraldo del clan (un orco sin sala ocupa el puesto si está libre). Solo puede haber 1 sala de clanes." },
   expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición." },
   mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
@@ -1197,6 +1197,12 @@ export interface Orc {
    *  salas (v0.541): «celda:actividad». Sirve para contar
    *  entradas una sola vez y no repetirlas al recargar. */
   roomUseKey?: string | null;
+  /** Break de ocio de un orco sin sala (v0.551): al terminar
+   *  queda sin sala sin aviso de «puesto no disponible». */
+  leisureBreak?: boolean;
+  /** Enfriamiento del entrenamiento automático (v0.551): una
+   *  sesión automática por orco cada 6 h como mucho. */
+  autoTrainCooldownUntil?: number | null;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -2131,6 +2137,8 @@ export interface GameState {
   roomUseByCell?: Record<string, RoomUseStat>;
   roomUseLog?: RoomUseEntry[];
   roomUseSince?: number;
+  /** Próxima revisión de la IA de orcos sin sala (v0.551). */
+  nextIdleAiAt?: number;
   /** Cap diario de prisión (v0.311): capturas y ventas por día UTC. */
   prisonerDay?: string;
   prisonersCapturedToday?: number;
@@ -3939,11 +3947,13 @@ export function efficiencyFactor(orc: Orc): number {
 //     (0 = 1,00 · 50 = 0,83 · 100 = 0,65)
 //   producción del orco = base x 1,4^(nivel-1) x habilidad x
 //     Eficiencia x vida x cansancio. Fresco y sano = como antes.
-// El cansancio (0-100) sube trabajando (+0,22/min: a las 3 h va
-// por ~40, a las 6 h por ~79) y baja descansando: dormitorio
+// El cansancio (0-100) sube trabajando (+0,35/min: a las 2 h va
+// por ~42) y baja descansando: dormitorio
 // -2,0/min, break -2,5/min, sin sala -0,6/min, paciente
-// -1,0/min. Al llegar a su umbral (80-94 según el orco, -15 si
-// está muy infeliz) el orco se toma un BREAK solo: deja de
+// -1,0/min. Al llegar a su umbral (48-68 según el orco, -8 si
+// está muy infeliz; v0.551: antes 80-94 a +0,22/min eran más
+// de 6 h sin break y la sala de estar y la taberna salían
+// SIN USO en el log) el orco se toma un BREAK solo: deja de
 // producir, recupera cansancio hasta ~25 y felicidad
 // (+0,6/min y objetivo +10) durante 8-25 min. El jugador puede
 // tocarlo para mandarlo a trabajar otra vez, pero eso le baja
@@ -3954,7 +3964,7 @@ export function efficiencyFactor(orc: Orc): number {
 // a cada uno y +5 de felicidad objetivo durante 10 min.
 /** Cansancio que suma por minuto trabajando (sala de producción
  *  o servicio, presente y con energía). */
-export const FATIGUE_GAIN_PER_MIN = 0.22;
+export const FATIGUE_GAIN_PER_MIN = 0.35;
 /** Cansancio por minuto entrenando (esfuerzo físico) y
  *  estudiando (esfuerzo mental, menor). */
 export const FATIGUE_TRAIN_PER_MIN = 0.35;
@@ -4031,10 +4041,11 @@ export function workCycleSec(orc: Orc, roomType: RoomType): number {
 }
 
 /** Umbral de cansancio al que este orco se toma un break solo
- *  (80-94 según el orco; -15 si su felicidad es muy baja). */
+ *  (48-68 según el orco, escalonado para que no salgan todos a
+ *  la vez; -8 si su felicidad es muy baja). v0.551. */
 export function breakThreshold(orc: Orc): number {
-  const base = 80 + ((orc.id * 7) % 15);
-  return orc.happiness < 35 ? base - 15 : base;
+  const base = 48 + ((orc.id * 7) % 21);
+  return orc.happiness < 35 ? base - 8 : base;
 }
 
 /** ¿Está el orco de break ahora mismo? */
@@ -5802,8 +5813,26 @@ const BUTLER_ESSENTIAL: Partial<Record<RoomType, number>> = {
   generador: 90, cocina: 85, destileria: 85, granja: 70,
   invernadero: 70, enfermeria: 65, hospital: 65, mina: 60,
   forja: 55, taller: 55, torre: 50, radio: 45, fundicion: 40,
-  prision: 40, armeria: 35,
+  // v0.551: clanes/prisión/tabernero/entrenamiento salían SIN
+  // USO: el Mayordomo los puntúa como puestos de verdad.
+  prision: 45, clanes: 45, cerveceria: 45, armeria: 35,
+  entrenamiento: 35, biblioteca: 30,
 };
+/** Puestos de servicio que se ocupan aunque la sala esté sin
+ *  energía (v0.551): sin tabernero la taberna no abre y sin
+ *  Heraldo/policías esas salas no hacen nada; el orco espera
+ *  en su puesto a que vuelva la energía. */
+const SERVICE_POST_ROOMS: RoomType[] = ["clanes", "prision", "cerveceria"];
+/** ¿Es el único personal de un puesto de servicio (tabernero,
+ *  Heraldo, policía solo)? v0.551: no abandona su puesto por
+ *  break/sueño hasta estar al límite, o la taberna se cierra
+ *  y clanes/prisión vuelven a quedar sin uso. */
+export function soleServicePost(s: GameState, orc: Orc): boolean {
+  if (orc.room === null) return false;
+  const room = s.cells[orc.room];
+  if (!room || !SERVICE_POST_ROOMS.includes(room.type)) return false;
+  return roomStaff(s, orc.room).length <= 1;
+}
 
 /** Puntuación de una sala para recibir personal ahora. */
 function butlerRoomScore(
@@ -6001,8 +6030,8 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
         }
       }
     }
-    const sleepAt = settings.priority === "salud" ? 65 : 72;
-    const fatigueAt = settings.priority === "salud" ? 70 : 78;
+    const sleepAt = settings.priority === "salud" ? 55 : 65;
+    const fatigueAt = settings.priority === "salud" ? 42 : 48;
     let rested = 0;
     for (const orc of managed) {
       if (rested >= 2) break;
@@ -6012,11 +6041,13 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
         ["generador", "cocina", "destileria"].includes(from.type) &&
         roomStaff(s, orc.room).length <= 1;
       if ((orc.sleepiness ?? 0) >= sleepAt &&
-          !(soleEssential && (orc.sleepiness ?? 0) < 90)) {
+          !(soleEssential && (orc.sleepiness ?? 0) < 90) &&
+          !(soleServicePost(s, orc) && (orc.sleepiness ?? 0) < 92)) {
         goToSleep(s, orc, now);
         butlerLog(s, now, `${orc.name} a dormir (sueño ${Math.round(orc.sleepiness ?? 0)}).`);
         rested++;
-      } else if ((orc.fatigue ?? 0) >= fatigueAt && !soleEssential) {
+      } else if ((orc.fatigue ?? 0) >= fatigueAt && !soleEssential &&
+          !(soleServicePost(s, orc) && (orc.fatigue ?? 0) < 85)) {
         if (startBreak(s, orc, now).ok) {
           butlerLog(s, now, `${orc.name} de break (cansancio ${Math.round(orc.fatigue ?? 0)}).`);
           rested++;
@@ -6031,7 +6062,8 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
     .map((room, cell) => ({ room, cell }))
     .filter(({ room, cell }) => room && !room.ruined &&
       !BUTLER_SKIP_ROOMS.includes(room.type) &&
-      d.powered.has(cell) && !d.attacked.has(cell) &&
+      (d.powered.has(cell) || SERVICE_POST_ROOMS.includes(room.type)) &&
+      !d.attacked.has(cell) &&
       roomStaff(s, cell).length < roomWorkerCap(room.type))
     .sort((a, b) =>
       butlerRoomScore(s, b.cell, d, settings.priority) -
@@ -6043,11 +6075,23 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
     if (roomRequirementMsg(room.type, orc)) return false;
     if (room.type === "fundicion" &&
         (!fundicionOrcCheck(orc).ok || s.resources.hierro < 200)) return false;
-    if (isTrainingRoom(room.type) &&
-        (settings.priority !== "entrenamiento" ||
-          s.resources.hierro < 300)) return false;
+    // v0.551: entrenar/estudiar ya no exige la prioridad
+    // «entrenamiento» (sin ella la sala salía SIN USO): basta
+    // que sobre hierro de verdad para no dejar la tribu sin
+    // construir. Con esa prioridad el listón baja.
+    if (isTrainingRoom(room.type)) {
+      const cost = trainCostFor(orc, room.type, room.level);
+      const reserve = settings.priority === "entrenamiento" ? 300 : 500;
+      const mult = settings.priority === "entrenamiento" ? 2 : 4;
+      if (now < (orc.autoTrainCooldownUntil ?? 0) ||
+          !canTrain(orc, room.type, room.level) || cost <= 0 ||
+          cost > 220 || s.resources.hierro < reserve ||
+          s.resources.hierro < cost * mult) return false;
+    }
     const res = assignOrc(s, orc.id, cell, now);
     if (!res.ok) return false;
+    if (isTrainingRoom(room.type))
+      orc.autoTrainCooldownUntil = now + 6 * 3600_000;
     orc.butlerMovedAt = now;
     butlerLog(s, now, `${orc.name} → ${ROOMS[room.type].name}.`);
     return true;
@@ -6093,13 +6137,19 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
     const current = butlerRoomScore(s, orc.room, d, settings.priority) +
       butlerOrcScore(orc, from);
     let bestCell = -1;
-    let bestScore = current + 45; // histéresis anti-traslados
+    let bestScore = -Infinity;
     for (const { room, cell } of vacancies) {
       if (!room || cell === orc.room) continue;
       if (roomStaff(s, cell).length >= roomWorkerCap(room.type)) continue;
+      // Histéresis anti-traslados, salvo sala de servicio o de
+      // entrenamiento VACÍA (v0.551): con +45 nadie se movía a
+      // clanes/prisión/tabernero y quedaban SIN USO para siempre.
+      const emptyPost = roomStaff(s, cell).length === 0 &&
+        (SERVICE_POST_ROOMS.includes(room.type) || isTrainingRoom(room.type));
+      const threshold = current + (emptyPost ? 0 : 45);
       const score = butlerRoomScore(s, cell, d, settings.priority) +
         butlerOrcScore(orc, room);
-      if (score > bestScore) {
+      if (score > threshold && score > bestScore) {
         bestScore = score;
         bestCell = cell;
       }
@@ -6139,6 +6189,9 @@ export function tick(s: GameState, dt: number, now: number) {
   hospitalTick(s, now, d.powered);
   // Mayordomo (v0.470): defensa inmediata + revisión periódica.
   butlerTick(s, now, d);
+  // IA de orcos sin sala (v0.551): puestos de servicio,
+  // entrenamiento y ocio, para que ninguna sala quede sin uso.
+  idleRoomAi(s, now);
   // Tesorería: interés lento con TOPE DIARIO REAL (v0.255,
   // auditoría: antes el acumulador crecía sin cap y componía
   // hasta 0,25%/min). Máximo 1 oro/día UTC por nivel de sala;
@@ -6545,6 +6598,7 @@ export function tick(s: GameState, dt: number, now: number) {
       room.type !== "dormitorio" && room.type !== "estar" &&
       orc.digCell == null && orc.expeditionId == null &&
       (orc.fatigue ?? 0) >= breakThreshold(orc) &&
+      !(soleServicePost(s, orc) && (orc.fatigue ?? 0) < 85) &&
       now >= (orc.breakCooldownUntil ?? 0)
     ) {
       startBreak(s, orc, now);
@@ -6579,9 +6633,10 @@ export function tick(s: GameState, dt: number, now: number) {
         orc.sleepiness = clamp((orc.sleepiness ?? 0) - 0.8 * min, 0, 100);
       }
       if (
-        (orc.sleepiness ?? 0) >= SLEEP_THRESHOLD && room && arrived &&
+        (orc.sleepiness ?? 0) >= sleepThreshold(orc) && room && arrived &&
         !underAttack && !orcLocked(orc, now) && orc.digCell == null &&
         room.type !== "dormitorio" &&
+        !(soleServicePost(s, orc) && (orc.sleepiness ?? 0) < 92) &&
         now >= (orc.sleepCooldownUntil ?? 0)
       ) {
         goToSleep(s, orc, now);
@@ -9379,7 +9434,13 @@ export function assignOrc(
 // no está, queda sin trabajo). Tocarlo mientras duerme lo
 // despierta y va a su puesto, pero pierde felicidad como al
 // interrumpir el break (-8). Con sueño alto trabaja más lento.
-export const SLEEP_GAIN_PER_MIN = 0.35;
+export const SLEEP_GAIN_PER_MIN = 0.45;
+/** Umbral de sueño de cada orco (70-85, escalonado; v0.551:
+ *  antes 85 fijo a +0,35/min eran 4 h sin pisar un dormitorio
+ *  y el dormitorio que no era el primero salía SIN USO). */
+export function sleepThreshold(orc: Orc): number {
+  return 70 + ((orc.id * 11) % 16);
+}
 export const SLEEP_THRESHOLD = 85;
 export const SLEEP_RECOVER_DORM = 3;
 export const SLEEP_RECOVER_OTHER = 2;
@@ -9446,13 +9507,36 @@ export function restOccupants(s: GameState, cell: number, excludeOrcId?: number)
     o.room === cell && o.id !== excludeOrcId && !o.down &&
     (orcSleeping(o) || orcOnBreak(o))).length;
 }
-export function findDormToSleep(s: GameState, excludeOrcId?: number): number | null {
+/** Sala de descanso con sitio más vacía (v0.551): antes se
+ *  devolvía SIEMPRE la primera con sitio, así que con dos
+ *  dormitorios (o dos salas de estar) el segundo no se usaba
+ *  nunca y salía SIN USO en el log. Ahora se reparte por
+ *  fracción ocupada; empate: menos ocupantes y celda menor. */
+function emptiestRestRoom(
+  s: GameState, type: RoomType, capacity: (cell: number) => number,
+  occupants: (cell: number) => number,
+): number | null {
+  let best: number | null = null;
+  let bestFrac = Infinity;
+  let bestOcc = Infinity;
   for (let i = 0; i < s.cells.length; i++) {
     const room = s.cells[i];
-    if (!room || room.type !== "dormitorio" || room.ruined) continue;
-    if (restOccupants(s, i, excludeOrcId) < dormSleepSpots(s, i)) return i;
+    if (!room || room.type !== type || room.ruined) continue;
+    const cap = capacity(i);
+    if (cap <= 0) continue;
+    const occ = occupants(i);
+    if (occ >= cap) continue;
+    const frac = occ / cap;
+    if (frac < bestFrac || (frac === bestFrac && occ < bestOcc)) {
+      best = i; bestFrac = frac; bestOcc = occ;
+    }
   }
-  return null;
+  return best;
+}
+export function findDormToSleep(s: GameState, excludeOrcId?: number): number | null {
+  return emptiestRestRoom(s, "dormitorio",
+    (i) => dormSleepSpots(s, i),
+    (i) => restOccupants(s, i, excludeOrcId));
 }
 /** Clientes de la taberna (v0.384): orcos de break tomando;
  *  caben 3 por taberna y hace falta el tabernero presente. */
@@ -9467,25 +9551,35 @@ export function tavernHasKeeper(s: GameState, cell: number, now: number): boolea
     !orcSleeping(o) && !orcMothering(o) && orcArrived(o, now));
 }
 export function findTavern(s: GameState, now: number, excludeOrcId?: number): number | null {
-  for (let i = 0; i < s.cells.length; i++) {
-    const room = s.cells[i];
-    if (!room || room.type !== "cerveceria" || room.ruined) continue;
-    if (!tavernHasKeeper(s, i, now)) continue;
-    if (tavernGuests(s, i, excludeOrcId) < TAVERN_GUESTS) return i;
-  }
-  return null;
+  return emptiestRestRoom(s, "cerveceria",
+    (i) => tavernHasKeeper(s, i, now) ? TAVERN_GUESTS : 0,
+    (i) => tavernGuests(s, i, excludeOrcId));
 }
-/** Sitio para descansar (v0.384): de break, primero la sala
- *  de estar, luego la taberna (a tomar y divertirse) y por
- *  último un dormitorio con cama libre; para dormir,
- *  dormitorio y si no la sala de estar. Null = sin sitio:
- *  el orco se molesta cada vez más (ver tick). */
+/** Sitio para descansar (v0.384, reparto v0.551): de break se
+ *  reparte entre la sala de estar y la taberna según lo llena
+ *  que esté cada una (antes la sala de estar iba primero y la
+ *  taberna solo recibía clientes si aquella estaba llena:
+ *  con capacidad 10-12 no pasaba nunca y la taberna salía
+ *  SIN USO); por último, un dormitorio con cama libre. Para
+ *  dormir, el dormitorio más vacío y si no la sala de estar.
+ *  Null = sin sitio: el orco se molesta cada vez más. */
 export function findRestSpot(
   s: GameState, orc: Orc, now: number, forSleep: boolean,
 ): number | null {
   if (forSleep) return findDormToSleep(s, orc.id) ?? findLounge(s, orc.id);
-  return findLounge(s, orc.id) ?? findTavern(s, now, orc.id) ??
-    findDormToSleep(s, orc.id);
+  const lounge = findLounge(s, orc.id);
+  const tavern = findTavern(s, now, orc.id);
+  if (lounge !== null && tavern !== null) {
+    const loungeRoom = s.cells[lounge];
+    const loungeFrac = restOccupants(s, lounge, orc.id) /
+      Math.max(1, loungeCapacity(loungeRoom?.level ?? 1));
+    const tavernFrac = tavernGuests(s, tavern, orc.id) / TAVERN_GUESTS;
+    if (tavernFrac < loungeFrac) return tavern;
+    if (loungeFrac < tavernFrac) return lounge;
+    // Empate (ambas vacías): mitad a cada una según el orco.
+    return orc.id % 2 === 0 ? lounge : tavern;
+  }
+  return lounge ?? tavern ?? findDormToSleep(s, orc.id);
 }
 /** El orco se va a dormir: dormitorio si hay sitio; si no,
  *  sala de estar si hay sitio; si no, en su propio puesto. */
@@ -9535,10 +9629,18 @@ export function wakeFromSleep(
     orc.onBreak = wasBreak;
   } else {
     orc.returnRoom = null;
+    // v0.551: durmió sin puesto anterior (orco sin sala): al
+    // despertar queda sin sala, no asignado al dormitorio.
+    if (room && (room.type === "dormitorio" || room.type === "estar")) {
+      orc.room = null;
+      orc.arrivesAt = null;
+    }
   }
   logEvent(s, forced
     ? `${orc.name} se despierta de golpe y vuelve a su puesto (-${SLEEP_WAKE_PENALTY} de felicidad).`
-    : `${orc.name} despierta descansado y vuelve a su puesto.`);
+    : orc.room === null
+      ? `${orc.name} despierta descansado.`
+      : `${orc.name} despierta descansado y vuelve a su puesto.`);
 }
 
 /** Capacidad de la sala de estar según nivel (v0.242). */
@@ -9555,12 +9657,9 @@ export function loungeCapacity(level: number): number {
 }
 /** Sala de estar con sitio libre para un orco de break. */
 export function findLounge(s: GameState, excludeOrcId?: number): number | null {
-  for (let i = 0; i < s.cells.length; i++) {
-    const room = s.cells[i];
-    if (!room || room.type !== "estar" || room.ruined) continue;
-    if (restOccupants(s, i, excludeOrcId) < loungeCapacity(room.level)) return i;
-  }
-  return null;
+  return emptiestRestRoom(s, "estar",
+    (i) => loungeCapacity(s.cells[i]?.level ?? 1),
+    (i) => restOccupants(s, i, excludeOrcId));
 }
 /** Fin del break (v0.242): si estaba en la sala de estar,
  *  vuelve caminando a su puesto anterior; si ese puesto ya no
@@ -9598,8 +9697,10 @@ export function returnFromBreak(
   } else {
     orc.room = null;
     orc.arrivesAt = null;
-    logEvent(s, `${orc.name} queda sin trabajo: su puesto anterior ya no está disponible.`);
+    if (!orc.leisureBreak)
+      logEvent(s, `${orc.name} queda sin trabajo: su puesto anterior ya no está disponible.`);
   }
+  orc.leisureBreak = false;
 }
 
 export function startBreak(
@@ -9683,6 +9784,141 @@ export function startBreak(
     `${orc.name} quiere descansar ${minutes} min pero no hay sitio en la sala de estar, la taberna ni los dormitorios: descansa en su puesto, molesto. Construye o mejora salas de estar y dormitorios.`,
   );
   return { ok: true, msg: `${orc.name} de break ${minutes} min sin sitio para descansar: está molesto.` };
+}
+
+/** IA de orcos sin sala (v0.551, orden del usuario con captura
+ *  del log: Dormitorio, Entrenamiento, Prisión, Sala de
+ *  clanes, Sala de estar y Taberna SIN USO). Causas: el break
+ *  exigía >6 h de trabajo y la taberna solo recibía clientes
+ *  si la sala de estar estaba llena; entrenar era solo manual
+ *  (y el Mayordomo lo bloqueaba sin prioridad); clanes,
+ *  prisión y tabernero solo se ocupaban a mano o si el
+ *  Mayordomo encontraba un orco sin sala; y los orcos sin sala
+ *  no hacían nada. Ahora, cada 15 s y como mucho 4 traslados:
+ *  1) los puestos libres de tabernero, Heraldo del clan y
+ *     policías los ocupa el orco sin sala que mejor encaja;
+ *  2) un orco sin sala que puede entrenar se apunta solo a
+ *     Entrenamiento si sobra hierro (reserva 500 y coste
+ *     cubierto x4, máx. 220: nunca deja la tribu sin construir);
+ *  3) los demás sin sala cansados, con sueño o infelices van
+ *     de break a la sala de estar o la taberna (repartidos) o
+ *     a dormir a un dormitorio, y al terminar quedan sin sala.
+ *  Quien acabó una sesión y quedó libre en Entrenamiento
+ *  también entra en este reparto en vez de quedarse allí. */
+export const IDLE_AI_INTERVAL_MS = 15_000;
+export const AUTO_TRAIN_IRON_RESERVE = 500;
+export const AUTO_TRAIN_MAX_COST = 220;
+export function idleRoomAi(s: GameState, now: number) {
+  if (s.incident) return;
+  if (now < (s.nextIdleAiAt ?? 0)) return;
+  s.nextIdleAiAt = now + IDLE_AI_INTERVAL_MS;
+  let moves = 0;
+  const maxMoves = 4;
+  const freeInGym = (o: Orc) => o.room !== null &&
+    s.cells[o.room]?.type === "entrenamiento" &&
+    !orcLocked(o, now) && o.trainEndsAt == null;
+  const candidates = () => s.orcs.filter((o) =>
+    (o.room === null || freeInGym(o)) &&
+    !orcBusyReason(s, o, now) && orcArrived(o, now) &&
+    o.health > o.maxHealth * 0.35);
+  const fresh = (o: Orc) =>
+    (o.fatigue ?? 0) < 70 && (o.sleepiness ?? 0) < 75;
+
+  // 1) Puestos de servicio libres: tabernero, Heraldo, policías.
+  for (const type of SERVICE_POST_ROOMS) {
+    if (moves >= maxMoves) return;
+    for (let cell = 0; cell < s.cells.length && moves < maxMoves; cell++) {
+      const room = s.cells[cell];
+      if (!room || room.type !== type || room.ruined) continue;
+      while (roomStaff(s, cell).length < roomWorkerCap(type) &&
+          moves < maxMoves) {
+        const stat = ROOMS[type].stat;
+        const pool = candidates().filter(fresh)
+          .sort((a, b) =>
+            ((stat ? effectiveStat(b, stat) : 0) + b.level * 0.5) -
+            ((stat ? effectiveStat(a, stat) : 0) + a.level * 0.5) ||
+            a.id - b.id);
+        const orc = pool[0];
+        if (!orc) break;
+        const fromGym = freeInGym(orc);
+        if (fromGym) { orc.room = null; orc.arrivesAt = null; }
+        const res = assignOrc(s, orc.id, cell, now);
+        if (!res.ok) break;
+        moves++;
+        logEvent(s, `${orc.name} ocupa solo el puesto libre de ${ROOM_ROLE[type] ?? ROOMS[type].name} en ${ROOMS[type].name}.`);
+      }
+    }
+  }
+
+  // 2) Entrenamiento: un orco sin sala se apunta solo si sobra
+  // hierro. Una sesión por revisión para no vaciar la reserva.
+  if (moves < maxMoves) {
+    outer: for (let cell = 0; cell < s.cells.length; cell++) {
+      const room = s.cells[cell];
+      if (!room || room.type !== "entrenamiento" || room.ruined) continue;
+      if (roomStaff(s, cell).length >= roomWorkerCap("entrenamiento"))
+        continue;
+      const pool = candidates().filter((o) => fresh(o) &&
+        now >= (o.autoTrainCooldownUntil ?? 0) &&
+        canTrain(o, "entrenamiento", room.level))
+        .sort((a, b) => a.id - b.id);
+      for (const orc of pool) {
+        const cost = trainCostFor(orc, "entrenamiento", room.level);
+        if (cost <= 0 || cost > AUTO_TRAIN_MAX_COST ||
+            s.resources.hierro < AUTO_TRAIN_IRON_RESERVE ||
+            s.resources.hierro < cost * 4) continue;
+        if (freeInGym(orc)) { orc.room = null; orc.arrivesAt = null; }
+        const res = startTraining(s, orc, cell, now);
+        if (res.ok) {
+          orc.autoTrainCooldownUntil = now + 6 * 3600_000;
+          moves++;
+          logEvent(s, `${orc.name} se apunta solo a entrenar (-${cost} hierro).`);
+          break outer;
+        }
+      }
+    }
+  }
+
+  // 3) Ocio y sueño de los sin sala: sala de estar, taberna o
+  // dormitorio, repartidos por ocupación (findRestSpot).
+  for (const orc of candidates()) {
+    if (moves >= maxMoves) return;
+    const tired = (orc.fatigue ?? 0) >= 20 ||
+      (orc.sleepiness ?? 0) >= 25 || orc.happiness <= 75;
+    if (!tired) continue;
+    if ((orc.sleepiness ?? 0) >= 50) {
+      const spot = findRestSpot(s, orc, now, true);
+      if (spot !== null) {
+        orc.sleeping = true;
+        orc.onBreak = false;
+        orc.breakUntil = null;
+        orc.noRestSpot = false;
+        orc.restlessMin = 0;
+        orc.returnRoom = null;
+        orc.arrivesAt = now + travelMs(orc.room, spot);
+        orc.room = spot;
+        moves++;
+        logEvent(s, `${orc.name} sin sala se va a dormir ${s.cells[spot]?.type === "dormitorio" ? "al dormitorio" : "a la sala de estar"}.`);
+        continue;
+      }
+    }
+    const spot = findRestSpot(s, orc, now, false);
+    if (spot === null) continue;
+    const minutes = Math.max(10, Math.min(18,
+      Math.ceil(Math.max(0, (orc.fatigue ?? 0) - 20) /
+        FATIGUE_RECOVER.break) + 8));
+    orc.onBreak = true;
+    orc.leisureBreak = true;
+    orc.breakUntil = now + minutes * 60_000;
+    orc.noRestSpot = false;
+    orc.restlessMin = 0;
+    orc.returnRoom = null;
+    orc.arrivesAt = now + travelMs(orc.room, spot);
+    orc.room = spot;
+    moves++;
+    const spotType = s.cells[spot]?.type;
+    logEvent(s, `${orc.name} sin sala se toma un break de ${minutes} min ${spotType === "cerveceria" ? "en la taberna, a tomar y divertirse" : spotType === "dormitorio" ? "en un dormitorio" : "en la sala de estar"}.`);
+  }
 }
 
 /**

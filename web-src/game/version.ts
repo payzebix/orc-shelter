@@ -1353,7 +1353,34 @@
 // conexión suma los minutos simulados (tope 3 h). Es grande:
 // +0,01 => 0.541, anuncio 24 h exacto «v0.541 — Salas» /
 // «Logs de uso por sala.»
-export const GAME_VERSION = "0.541";
+// Orcos usando salas (2026-12-24, orden del usuario con
+// captura del log: Dormitorio, Entrenamiento, Prisión, Sala
+// de clanes, Sala de estar y Taberna SIN USO «todo este
+// tiempo»). Causas: el break exigía cansancio 80-94 a
+// +0,22/min (>6 h trabajando) y el sueño 85 a +0,35/min
+// (4 h), así que en una sesión nadie descansaba; el descanso
+// elegía siempre la primera sala con sitio (el segundo
+// dormitorio no se usaba nunca) y la taberna solo recibía
+// clientes si la sala de estar estaba llena; entrenar era
+// solo manual y el Mayordomo lo bloqueaba sin prioridad
+// «entrenamiento»; clanes/prisión/tabernero solo se ocupaban
+// a mano o con un orco sin sala que el Mayordomo moviera
+// (su histéresis de +45 impedía mover colocados a esas salas
+// vacías y exigía energía); y los orcos sin sala no hacían
+// nada. Corrección de IA: cansancio +0,35/min con break a
+// 48-68 y sueño +0,45/min con umbral 70-85 por orco;
+// descanso repartido por ocupación entre dormitorios, salas
+// de estar y taberna; IA de orcos sin sala cada 15 s que
+// ocupa tabernero/Heraldo/policías libres, se apunta sola a
+// Entrenamiento si sobra hierro (reserva 500, coste x4
+// cubierto, máx. 220) y manda a los cansados de break o a
+// dormir; Mayordomo con cuidados antes, puestos de servicio
+// aunque falte energía, entrenamiento sin exigir prioridad
+// si sobra hierro y sin histéresis hacia salas vacías de
+// servicio/entrenamiento. Es grande:
+// +0,01 => 0.551, anuncio 24 h exacto «v0.551 — Salas» /
+// «Orcos usando salas.»
+export const GAME_VERSION = "0.551";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

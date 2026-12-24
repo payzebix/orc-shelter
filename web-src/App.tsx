@@ -12165,6 +12165,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "16:25",
+    title: { es: "v0.551 — Salas", en: "v0.551 — Rooms" },
+    body: {
+      es: "Orcos usando salas.",
+      en: "Orcs using rooms.",
+    },
+  },
+  {
     date: "2026-12-24", time: "14:35",
     title: { es: "v0.541 — Salas", en: "v0.541 — Rooms" },
     body: {
