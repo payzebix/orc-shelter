@@ -310,7 +310,7 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # autorizacion contra lo firmado y errores claros.
 # Anuncio 24 h exacto v0.507 Tienda / Compras seguidas
 # corregidas.
-# v0.508 (Tienda, normal +0,001): capturas del usuario,
+# v0.509 (Tienda, normal +0,001): capturas del usuario,
 # «todavia no se puede» comprando Hacha de guerra 18 con
 # error generico. Compra real simulada onchain (solo
 # lectura): Banco 6.115,5, autorizado 1.067, tope diario
@@ -324,8 +324,8 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # spendGoldFor. Orden del usuario: al llegar al tope de
 # la autorizacion se pide firma para aumentarlo (2.000)
 # y la compra sigue sola con 1 solo clic.
-# Anuncio 24 h exacto v0.508 Tienda / Compra corregida.
-assert json.loads(version_json).get('version') == '0.508', f'version.json no es 0.508: {version_json}'
+# Anuncio 24 h exacto v0.509 Tienda / Compra corregida.
+assert json.loads(version_json).get('version') == '0.509', f'version.json no es 0.509: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
