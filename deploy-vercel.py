@@ -25,6 +25,8 @@ html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encodi
 docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
 migration = open(os.path.expanduser('~/workspace/orc-shelter/web/migration.html'), encoding='utf-8').read()
 statistics = open(os.path.expanduser('~/workspace/orc-shelter/web/statistics.html'), encoding='utf-8').read()
+# v0.582: demostracion de movimientos /demo (demo.html).
+demo = open(os.path.expanduser('~/workspace/orc-shelter/web/demo.html'), encoding='utf-8').read()
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
@@ -447,7 +449,15 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # dormir). Sin SQL nuevo ni variables nuevas. Web
 # regenerada version.json 0.581.
 # Anuncio 24 h exacto v0.581 Salas / Salas ajustadas.
-assert json.loads(version_json).get('version') == '0.581', f'version.json no es 0.581: {version_json}'
+# v0.582 (Demo, normal +0,001): orden del usuario «hazlo y con
+# varios escenarios y nombre, ms y direccion de cada uno».
+# Nueva pagina /demo (demo.html): 7 escenarios animados de
+# movimientos de orcos y enemigos con nombre, ms en vivo y
+# direccion, tiempos reales del motor (travelMs,
+# enemyArriveMs). Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.582.
+# Anuncio 24 h exacto v0.582 Demo / Movimientos con demostracion.
+assert json.loads(version_json).get('version') == '0.582', f'version.json no es 0.582: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -587,6 +597,10 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
     ]}, {
+    'source': '/demo',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-cache'},
+    ]}, {
     'source': '/docs.js',
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
@@ -609,6 +623,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'docs.html', 'data': docs},
               {'file': 'migration.html', 'data': migration},
               {'file': 'statistics.html', 'data': statistics},
+              {'file': 'demo.html', 'data': demo},
               {'file': 'docs.js', 'data': docs_js},
               {'file': 'version.json', 'data': version_json},
               {'file': 'api/referrals.js', 'data': referrals_fn},

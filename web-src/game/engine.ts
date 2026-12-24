@@ -1420,6 +1420,29 @@ export function enemyOf(inc: Incident): EnemyType {
   return inc.type === "invasion" ? "goblin" : inc.type;
 }
 
+/** Ritmo al caminar de cada enemigo (v0.289; exportado en
+ *  v0.582 para la demostración /demo: una sola fuente, la demo
+ *  enseña los mismos ms que usa el juego). Voladores y
+ *  escurridizos corren; los pesados avanzan lento. */
+export const ENEMY_WALK_SPEED: Record<EnemyType, number> = {
+  incendio: 1.15, aranas: 1.35, rata: 1.5, goblin: 1.3,
+  saqueador: 1.1, murcielago: 1.7, troll: 0.8,
+  escorpion: 1.25, babosa: 0.75, espectro: 1.6,
+};
+
+/** Ms que tarda un enemigo en entrar caminando hasta la sala
+ *  destino (fila/columna de la celda): base 700 + 240/fila +
+ *  70/columna + 3.000/nivel de torre (aviso anticipado),
+ *  dividido por su ritmo; mínimo 600 ms. */
+export function enemyArriveMs(
+  type: EnemyType, row: number, col: number, torreLevel: number,
+): number {
+  return Math.max(600, Math.round(
+    (700 + row * 240 + col * 70 + torreLevel * 3000) /
+      ENEMY_WALK_SPEED[type],
+  ));
+}
+
 /** ¿Ya empezó la cuenta de combate? (v0.290) Solo tras el
  *  primer ataque a los orcos o a la sala; caminando no hay
  *  cuenta. Partidas anteriores sin combatStartedAt pero con
@@ -7141,15 +7164,10 @@ export function tick(s: GameState, dt: number, now: number) {
       // corren, los pesados avanzan lento pero sin arrastrarse.
       // La torre sigue dando aviso anticipado. El daño y el
       // plazo de combate no cambian: solo llega antes.
-      const walkSpeed: Record<EnemyType, number> = {
-        incendio: 1.15, aranas: 1.35, rata: 1.5, goblin: 1.3,
-        saqueador: 1.1, murcielago: 1.7, troll: 0.8,
-        escorpion: 1.25, babosa: 0.75, espectro: 1.6,
-      };
-      const arriveMs = Math.max(600, Math.round(
-        (700 + Math.floor(cell / GRID_COLS) * 240 + (cell % GRID_COLS) * 70 +
-          roomLevelOf(s, "torre") * 3000) / walkSpeed[type],
-      ));
+      const arriveMs = enemyArriveMs(
+        type, Math.floor(cell / GRID_COLS), cell % GRID_COLS,
+        roomLevelOf(s, "torre"),
+      );
       const combatMs = def.deadlineSec * lvl.deadlineMult * 1000;
       s.incident = {
         type, cell, hp, maxHp: hp, level,

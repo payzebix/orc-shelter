@@ -18,6 +18,41 @@ del contrato y cobra con `buyGold` sin límite diario
 
 **Jugar:** https://orc-shelter.vercel.app (en teléfono, orientación horizontal)
 
+## Demostración de movimientos
+
+**Demo animada:** https://orc-shelter.vercel.app/demo — 7 escenarios con los
+sprites reales del juego; cada orco y enemigo lleva su **nombre**, los **ms**
+de su tramo en vivo y su **dirección**. Los tiempos salen del motor
+(`travelMs`, `enemyArriveMs` en el cliente), no están escritos a mano.
+
+| Movimiento | Nombre | ms | Dirección |
+|---|---|---|---|
+| Orco entre salas, misma fila (5 columnas) | Brakk / Urzog | 5.263 | → derecha / ← izquierda |
+| Orco a otra fila por la escalera derecha | Mokna / Thokk | 12.337 | → · ↓/↑ 800 ms/fila · ← |
+| Sala pegada, paso directo | Zarga / Grubnak | 850 | → ← ↓ ↑ |
+| Huida a enfermería (x1,6) | Shagra | 2.632 | → derecha |
+| Defensor corriendo (/1,8, mín. 900) | Varguk | 2.339 | ← izquierda |
+| Patrulla del vigía (ida/búsqueda/vuelta) | Nazgrel | 6.738 / 7.000–12.000 / 6.738 | → · ◎ buscando · ← |
+| JEFE NV3 entre salas atacadas | Troll NV3 | 700 (tope 700–2.600) | ← → entre vecinas |
+| Cuerpo a cuerpo persiguiendo al JEFE (/1,8) | Bolgash | 1.169 | ← → tras el jefe |
+
+Cada enemigo entrando a una sala de la fila 4, columna 3, sin torre
+(ms = (700 + 240·fila + 70·columna + 3.000·nivel de torre) / ritmo, mín. 600;
+dirección ↓ escalera y ← hasta la sala):
+
+| Enemigo | Ritmo | ms | Dirección |
+|---|---|---|---|
+| Incendio | x1,15 | 1.626 | ↓ · ← |
+| Arañas de cueva | x1,35 | 1.385 | ↓ · ← |
+| Rata de cueva | x1,5 | 1.247 | ↓ · ← |
+| Goblin saqueador | x1,3 | 1.438 | ↓ · ← |
+| Orco saqueador | x1,1 | 1.700 | ↓ · ← |
+| Murciélago gigante | x1,7 | 1.100 | ↓ · ← |
+| Troll de las cavernas | x0,8 | 2.338 | ↓ · ← |
+| Escorpión de cristal | x1,25 | 1.496 | ↓ · ← |
+| Babosa ácida | x0,75 | 2.493 | ↓ · ← |
+| Espectro de la mina | x1,6 | 1.169 | ↓ · ← |
+
 ## Qué es
 
 Gestiona una colonia subterránea de orcos en corte transversal: excava salas,

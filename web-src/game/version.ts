@@ -1438,7 +1438,23 @@
 // sin sala). Es grande:
 // +0,01 => 0.581, anuncio 24 h exacto «v0.581 — Salas» /
 // «Salas ajustadas.»
-export const GAME_VERSION = "0.581";
+// Demostración de movimientos (2026-12-24, orden del usuario
+// «hazlo y con varios escenarios y nombre, ms y dirección de
+// cada uno» tras preguntar si en GitHub estaba cada movimiento
+// de orcos y enemigos con demostración). Nueva página /demo
+// con 7 escenarios animados con los sprites reales: misma
+// fila, escalera derecha, sala pegada (850 ms), huida x1,6 y
+// defensor /1,8, patrulla ida-busca-vuelta, los 10 enemigos
+// entrando y el JEFE NV3 entre salas atacadas; cada actor con
+// nombre, ms en vivo (tramo/total) y dirección, más tabla
+// resumen. Los tiempos salen del motor (travelMs,
+// FLEE_SPEED_MULT y el nuevo enemyArriveMs/ENEMY_WALK_SPEED
+// exportados, misma fórmula que al aparecer el enemigo).
+// README de GitHub con la tabla de movimientos y enlace a
+// /demo. Sin cambios de jugabilidad. Es normal:
+// +0,001 => 0.582, anuncio 24 h exacto «v0.582 — Demo» /
+// «Movimientos con demostración.»
+export const GAME_VERSION = "0.582";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

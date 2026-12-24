@@ -132,7 +132,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "fxPixelfx.ts", "social.ts", "MigrationPage.tsx", "StatisticsPage.tsx"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "fxPixelfx.ts", "social.ts", "MigrationPage.tsx", "StatisticsPage.tsx", "DemoPage.tsx"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // v0.420: efectos pixelfx (núcleo + collect-burst/torch).
@@ -871,6 +871,12 @@ createRoot(rootEl).render(
   await writeFile(statisticsPath,
     html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Statistics</title>"));
   console.log(`OK ${statisticsPath}: página /statistics`);
+  // /demo (v0.582): misma app, ruta /demo (demostración de
+  // movimientos con nombre, ms y dirección de cada actor).
+  const demoPath = join(OUT_DIR, "demo.html");
+  await writeFile(demoPath,
+    html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Demo</title>"));
+  console.log(`OK ${demoPath}: página /demo`);
   const docs = buildDocsHtml(fontsCss, favicon);
   const docsPath = join(OUT_DIR, "docs.html");
   await writeFile(docsPath, docs.html);

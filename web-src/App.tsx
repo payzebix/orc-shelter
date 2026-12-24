@@ -496,6 +496,7 @@ import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
 import { MigrationPage } from "./game/MigrationPage";
 import { StatisticsPage } from "./game/StatisticsPage";
+import { DemoPage } from "./game/DemoPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
   currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
@@ -1063,13 +1064,18 @@ function MaintenanceGate() {
 export function App() {
   if (MAINTENANCE_MODE) return <MaintenanceGate />;
   if (typeof window !== "undefined" &&
-      /\/migration\/?$/.test(window.location.pathname))
+      /\/migration(\.html)?\/?$/.test(window.location.pathname))
     return <MigrationPage />;
   // /statistics (v0.529): estadísticas de todos los jugadores
   // y del oro, actualizadas cada 10 min.
   if (typeof window !== "undefined" &&
-      /\/statistics\/?$/.test(window.location.pathname))
+      /\/statistics(\.html)?\/?$/.test(window.location.pathname))
     return <StatisticsPage />;
+  // /demo (v0.582): demostración de movimientos de orcos y
+  // enemigos con nombre, ms y dirección de cada uno.
+  if (typeof window !== "undefined" &&
+      /\/demo(\.html)?\/?$/.test(window.location.pathname))
+    return <DemoPage />;
 
   const [game, setGame] = useState<GameState | null>(null);
   // v0.312 (rendimiento): el tick muta la partida en sitio (sin
@@ -12357,6 +12363,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "17:45",
+    title: { es: "v0.582 — Demo", en: "v0.582 — Demo" },
+    body: {
+      es: "Movimientos con demostración.",
+      en: "Movements with a demo.",
+    },
+  },
+  {
     date: "2026-12-24", time: "16:54",
     title: { es: "v0.581 — Salas", en: "v0.581 — Rooms" },
     body: {
@@ -13607,6 +13621,18 @@ function DocsLink({ lang }: { lang: Lang }) {
       >
         <PxIcon name="pergamino" size={20} />
         {t(lang, "statsBtn")}
+      </a>
+      {/* /demo (v0.582): demostración de movimientos con
+          nombre, ms y dirección; pestaña nueva como /docs. */}
+      <a
+        href="/demo"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={t(lang, "demoBtn")}
+        className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#b97e1e] py-3 text-[10px] text-white"
+      >
+        <PxIcon name="pergamino" size={20} />
+        {t(lang, "demoBtn")}
       </a>
     </div>
   );
