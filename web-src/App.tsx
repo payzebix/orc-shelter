@@ -437,7 +437,7 @@ import {
   FUNDICION_PLAYER_LEVEL, FUNDICION_SKILL_MIN, FUNDICION_SKILLS_NEEDED, FUNDICION_IRON_PER_GOLD, FUNDICION_MINERALS_PER_GOLD, FUNDICION_WATER_PER_GOLD, FLEE_SPEED_MULT, MAX_CANDIDATES, OBJECTIVES, RADIO_THRESHOLD,
   REROLL_CANDIDATES_GOLD_COST, REROLL_MISSIONS_GOLD_COST, REVIVE_GOLD_COST, SELL_GOLD_MIN_PLAYER_LEVEL,
   RECOVER_HEALTH_FRAC, REVIVE_GREATER_FRAC, REVIVE_HEALTH_FRAC, ROOMS, STORAGE_PER_LEVEL,
-  SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, assignOrcPurpose, dualPurposeOptions, recordIron, buildCost, canTrain,
+  SHOP, STATS, acceptCandidate, banishOrc, activeMissions, applyOffline, assignOrc, assignOrcPurpose, dualPurposeOptions, addIron, ironLedgerSnap, settleIronLedger, buildCost, canTrain,
   buyItem, claimMission, claimObjective, claimableMissions, cocinaWaterPerWorker, finishTrainingWithGold,
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
@@ -770,6 +770,28 @@ function clearErrorText(lang: Lang, error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/signing_rejected|user rejected|rejected the request/i.test(message))
     return t(lang, "buyGoldSigningRejected");
+  // Reclamo de Fundición (v0.471): códigos del mint en
+  // lenguaje simple, nunca el error crudo del RPC.
+  if (/mint_bank_paused|bank_paused/i.test(message))
+    return es
+      ? "El Banco está en pausa para reclamos ahora mismo. Inténtalo más tarde."
+      : "The Bank is paused for claims right now. Try again later.";
+  if (/mint_cap_reached/i.test(message))
+    return es
+      ? "Hoy ya casi cubriste el tope diario de la Fundición. Mañana podrás reclamar el resto."
+      : "You have almost reached today's Smeltery cap. You can claim the rest tomorrow.";
+  if (/mint_in_progress|mint_pending/i.test(message))
+    return es
+      ? "Tu reclamo ya está en curso. Espera unos segundos y vuelve a tocar reclamar."
+      : "Your claim is already in progress. Wait a few seconds and tap claim again.";
+  if (/mint_not_configured|mint_operator_mismatch/i.test(message))
+    return es
+      ? "El reclamo no está disponible ahora mismo en el servidor. Inténtalo más tarde."
+      : "Claims are not available on the server right now. Try again later.";
+  if (/mint_failed|mint_reverted|mint_wrong_event|mint_replaced|execution reverted/i.test(message))
+    return es
+      ? "El Banco rechazó el reclamo en cadena y no se movió nada. Inténtalo de nuevo en un rato."
+      : "The Bank rejected the claim on-chain and nothing moved. Try again in a bit.";
   if (/insufficient|not enough|exceeds balance/i.test(message))
     return t(lang, "burnInsufficient");
   if (/wrong chain|chain.*mismatch|switch.*chain|unsupported chain/i.test(message))
@@ -1353,6 +1375,7 @@ export function App() {
       if (!prev) return;
       const before = { ...prev.resources };
       const s = structuredClone(prev);
+      const ironSnap = ironLedgerSnap(s);
       const result = fn(s);
       if (result) {
         showToast(engineText(settingsRef.current.lang, result.msg));
@@ -1361,13 +1384,16 @@ export function App() {
       } else if (opts?.sfx) {
         gameAudio.play(opts.sfx);
       }
+      // Historial de hierro (v0.471): cada fuente asienta su
+      // movimiento con su motivo (addIron en el motor); esta
+      // red asienta cualquier resto que una acción mueva sin
+      // asentar, también si la acción falló a mitad (el saldo
+      // ya cambió y el historial debe decirlo).
+      settleIronLedger(
+        s, ironSnap,
+        result?.msg ? result.msg : "Acción del jugador",
+      );
       if (!result || result.ok) {
-        // Historial de hierro (v0.440): cada acción que mueve
-        // hierro queda asentada con su motivo.
-        const ironDelta = s.resources.hierro - before.hierro;
-        if (Math.abs(ironDelta) >= 1) {
-          recordIron(s, ironDelta, result?.msg ?? "Acción del jugador");
-        }
         spawnFloaters(before, s.resources);
         if (opts?.burstCell !== undefined) {
           const burst: Burst = {
@@ -1725,7 +1751,7 @@ export function App() {
           // gratis desde v0.206 (anti-alt).
           const goldBonus = 0;
           update((s) => {
-            s.resources.hierro += ironDelta;
+            addIron(s, ironDelta, "Caja de bienvenida de referidos");
             if (first && welcome.itemId)
               s.inventory[welcome.itemId] =
                 (s.inventory[welcome.itemId] ?? 0) + 1;
@@ -1761,7 +1787,7 @@ export function App() {
         update((s) => {
           // Saldo de referidos: se reclama en hierro 1:1 (los
           // saldos ya ganados conservan su valor nominal).
-          s.resources.hierro += total;
+          addIron(s, total, "Referidos: hierro reclamado");
           s.referralClaimIds = [
             ...new Set([
               ...(s.referralClaimIds ?? []),
@@ -2179,7 +2205,14 @@ export function App() {
         state.goldLedgerSynced = true;
         for (const [resource, cap] of Object.entries(result.clamp)) {
           const key = resource as Resource;
-          if (state.resources[key] > cap) state.resources[key] = cap;
+          if (state.resources[key] > cap) {
+            if (key === "hierro") {
+              addIron(state, cap - state.resources[key],
+                "Ajuste de saldo (tope del servidor)");
+            } else {
+              state.resources[key] = cap;
+            }
+          }
         }
       });
       return {
@@ -2263,7 +2296,7 @@ export function App() {
         // Sin respuesta definitiva se conserva el id.
         if (result.definitive) clearClaimId();
         showToast(t(lang, "fundicionClaimFailed", {
-          error: result.mintError,
+          error: clearErrorText(lang, new Error(result.mintError)),
         }));
         gameAudio.play("error");
       } else if (result.accepted === 0) {
@@ -2271,7 +2304,11 @@ export function App() {
         showToast(t(lang, "fundicionClaimWait"));
         gameAudio.play("error");
       } else {
-        showToast(t(lang, "fundicionClaimFailed", { error: "sync" }));
+        showToast(t(lang, "fundicionClaimFailed", {
+          error: lang === "es"
+            ? "No se pudo sincronizar con el servidor. Inténtalo de nuevo."
+            : "Could not sync with the server. Try again.",
+        }));
         gameAudio.play("error");
       }
     } finally {
@@ -5274,7 +5311,7 @@ function SocialSheet({
         } else if (d.kind === "gold" && d.gold > 0) {
           addGold(s, d.gold, "earned", "socialGold", d.kind);
         } else if (d.kind === "iron" && d.iron > 0) {
-          s.resources.hierro += d.iron;
+          addIron(s, d.iron, "Comercio entre jugadores");
         }
       }
       s.socialAppliedIds = [...applied].slice(-500);
@@ -11324,6 +11361,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-23", time: "23:42",
+    title: { es: "v0.471 — Historial", en: "v0.471 — History" },
+    body: {
+      es: "Historial de hierro completo.",
+      en: "Complete iron history.",
+    },
+  },
+  {
     date: "2026-12-23", time: "22:39",
     title: { es: "v0.470 — Mayordomo", en: "v0.470 — Butler" },
     body: {
@@ -12252,13 +12297,28 @@ function IronHistorySheet({
   netPerMin: number;
 }) {
   const es = lang === "es";
-  const entries = [...(game.ironLedger ?? [])].reverse();
+  // Bloque en curso (v0.471): producción/consumo aún sin
+  // asentar se ve arriba del todo, no se espera al bloque.
+  const pending: { at: number; delta: number; reason: string }[] = [];
+  if ((game.ironProdAcc ?? 0) >= 0.05) {
+    pending.push({
+      at: Date.now(), delta: game.ironProdAcc ?? 0,
+      reason: "Producción de salas en curso (forja/taller y excedentes)",
+    });
+  }
+  if ((game.ironUseAcc ?? 0) >= 0.05) {
+    pending.push({
+      at: Date.now(), delta: -(game.ironUseAcc ?? 0),
+      reason: "Consumo de salas en curso (fundición)",
+    });
+  }
+  const entries = [...pending, ...[...(game.ironLedger ?? [])].reverse()];
   const gained = entries.filter((e) => e.delta > 0)
     .reduce((a, e) => a + e.delta, 0);
   const spent = entries.filter((e) => e.delta < 0)
     .reduce((a, e) => a - e.delta, 0);
   const fmtDelta = (n: number) =>
-    `${n > 0 ? "+" : "−"}${Math.abs(n).toLocaleString(es ? "es-ES" : "en-US", { maximumFractionDigits: 1 })}`;
+    `${n > 0 ? "+" : "−"}${Math.abs(n).toLocaleString(es ? "es-ES" : "en-US", { maximumFractionDigits: 2 })}`;
   return (
     <div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xl leading-6 text-[#cdbcf5]">
@@ -12301,7 +12361,12 @@ function IronHistorySheet({
               <span className="min-w-0 flex-1 text-lg leading-5 text-[#e6defc]">
                 {engineText(lang, e.reason)}
               </span>
-              <span className="shrink-0 text-base leading-4 text-[#8fa3c9]">
+              <span className="shrink-0 text-right text-base leading-4 text-[#8fa3c9]">
+                {new Date(e.at).toLocaleDateString(
+                  es ? "es-ES" : "en-US",
+                  { day: "numeric", month: "short" },
+                )}
+                {" "}
                 {new Date(e.at).toLocaleTimeString(
                   es ? "es-ES" : "en-US",
                   { hour: "2-digit", minute: "2-digit" },

@@ -1094,7 +1094,23 @@
 // elegida, con prioridades del jugador en su panel. Es
 // GRANDE: +0,01 => 0.470, anuncio 24 h exacto
 // «v0.470 — Mayordomo» / «Nueva sala premium.»
-export const GAME_VERSION = "0.470";
+// Historial de hierro completo (2026-12-23, orden del
+// usuario «no se está agrega al historial todos los
+// movimientos de hierro»): cada fuente asienta su movimiento
+// con su motivo en el momento (addIron), producción y
+// consumo brutos por separado con bloque «en curso», red de
+// seguridad en tick/offline/acciones para cualquier resto,
+// 300 movimientos guardados y la venta de prisioneros por
+// fin suma su hierro. Incluye el reclamo de Fundición de la
+// captura (mint_failed/execution reverted): el Banco activo
+// quedó con sellPaused al activarse y creditSmeltery exige
+// !sellPaused; el servidor lee la pausa antes de firmar y
+// responde en lenguaje simple (falta que el owner despause
+// ventas en cadena para que el reclamo minte). Es normal:
+// +0,001 => 0.471, anuncio
+// 24 h exacto «v0.471 — Historial» / «Historial de hierro
+// completo.»
+export const GAME_VERSION = "0.471";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

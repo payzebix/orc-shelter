@@ -2654,10 +2654,29 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
       "mint_operator_mismatch: la clave configurada no es la del operator del Banco",
     );
   const chainHex = await rpc("eth_chainId", [], deps).catch((e) => {
-    throw new MintError(`mint_rpc: ${e.message}`);
+    throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
   });
   if (parseInt(chainHex, 16) !== GOLD_CONFIG.chainId)
     throw new MintError(`mint_rpc: RPC en cadena ${chainHex}`);
+  // v0.471 (captura del usuario: reclamo de Fundición con
+  // «execution reverted» crudo): el Banco nace con sellPaused
+  // y creditSmeltery/creditEarned/debitConsumption exigen
+  // !paused && !sellPaused. Sin despausar ventas al activar,
+  // todo reclamo revierte en estimateGas. Se lee la pausa
+  // ANTES y se responde en lenguaje simple, sin firmar nada.
+  try {
+    const [pausedWord, sellPausedWord] = await Promise.all([
+      economyUint(selectorOf("paused()"), deps),
+      economyUint(selectorOf("sellPaused()"), deps),
+    ]);
+    if (pausedWord !== 0n || sellPausedWord !== 0n)
+      throw new MintError(
+        "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
+      );
+  } catch (error) {
+    if (error instanceof MintError) throw error;
+    throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
+  }
   try {
     const [nonceHex, gasPriceHex, gasHex] = await Promise.all([
       rpc("eth_getTransactionCount", [operator, "pending"], deps),
@@ -2701,7 +2720,10 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
     if (allocatedNonce !== null && allocateNonce)
       await abandonOperatorNonce(allocatedNonce);
     if (error instanceof MintError) throw error;
-    throw new MintError(`mint_failed: ${error.message}`);
+    // v0.471: nunca el error crudo del RPC al jugador.
+    throw new MintError(
+      "mint_failed: el Banco rechazó el movimiento en cadena; no se movió nada, inténtalo de nuevo en un rato",
+    );
   }
 }
 
@@ -2729,7 +2751,7 @@ async function broadcastBankOperatorTx(prepared, verifyReceipt, deps = {}) {
     if (error instanceof MintError) throw error;
     const msg = String(error && error.message || error).toLowerCase();
     if (!/already known|nonce too low|already imported/.test(msg))
-      throw new MintError(`mint_pending: ${error.message}`, {
+      throw new MintError("mint_pending: el movimiento se envió pero aún no se confirma; reintenta para finalizarlo sin duplicar", {
         txHash: lower(txHash), sent: true,
       });
   }
@@ -2811,11 +2833,14 @@ async function prepareSmelteryMint(
     )));
   } catch (error) {
     if (error instanceof MintError) throw error;
-    throw new MintError(`mint_rpc: ${error.message}`);
+    throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
   }
-  if (!(mintable > 0))
+  if (!(mintable >= 1))
+    // v0.471: con menos de 1 minteable hoy el contrato
+    // revierte (mínimo 1 oro por reclamo); se dice simple
+    // en vez de dejar que estimateGas revierta.
     throw new MintError(
-      "mint_cap_reached: el tope diario de mint de la Fundición ya está cubierto hoy en cadena; el oro sigue reclamable mañana",
+      "mint_cap_reached: hoy ya casi cubriste el tope diario de la Fundición y queda menos de 1 de oro por reclamar; tu oro sigue acumulado y mañana podrás reclamarlo",
     );
   // v0.326 (medio 8): nunca copiar el claimId crudo a
   // calldata (un id no hex revertía el mint y el claim
@@ -2852,7 +2877,7 @@ async function broadcastSmelteryMint(prepared, player, deps = {}) {
     if (error instanceof MintError) throw error;
     const msg = String(error && error.message || error).toLowerCase();
     if (!/already known|nonce too low|already imported/.test(msg))
-      throw new MintError(`mint_pending: ${error.message}`, {
+      throw new MintError("mint_pending: el movimiento se envió pero aún no se confirma; reintenta para finalizarlo sin duplicar", {
         txHash: lower(txHash), sent: true, amount,
       });
   }
@@ -7354,7 +7379,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       minted = await broadcastSmelteryMint(prepared, userId, deps);
     } catch (error) {
       const mintError = error instanceof MintError
-        ? error : new MintError(`mint_failed: ${error.message}`);
+        ? error : new MintError("mint_failed: el Banco rechazó el reclamo en cadena; no se movió nada, inténtalo de nuevo en un rato");
       if (mintError.sent && mintError.txHash) {
         // Enviado sin confirmar: la reserva se mantiene y el
         // reintento con el mismo claimId finaliza este mint.

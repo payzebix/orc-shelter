@@ -1996,9 +1996,20 @@ export interface GameState {
   /** Historial de hierro (v0.440): ganancias y gastos con su
    *  motivo, últimos 120. Se ve tocando el hierro del HUD. */
   ironLedger?: { at: number; delta: number; reason: string }[];
-  /** Producción neta de hierro acumulada sin asentar aún en
-   *  el historial (se asienta en bloques, no cada segundo). */
+  /** Producción bruta de hierro acumulada sin asentar aún en
+   *  el historial (se asienta en bloques, no cada segundo;
+   *  mientras tanto se ve como «en curso» en el historial). */
   ironProdAcc?: number;
+  /** Consumo bruto de hierro de las salas (fundición) sin
+   *  asentar aún; separado de la producción para que el
+   *  historial enseñe ganancias y gastos, no solo el neto. */
+  ironUseAcc?: number;
+  /** Cuándo empezó a acumularse el bloque en curso. */
+  ironAccSince?: number;
+  /** Suma de todo lo asentado en el historial: la red de
+   *  seguridad compara el saldo real contra lo asentado y
+   *  asienta cualquier resto que se le escape a una fuente. */
+  ironLedgerTotal?: number;
   /** Cap diario de prisión (v0.311): capturas y ventas por día UTC. */
   prisonerDay?: string;
   prisonersCapturedToday?: number;
@@ -2380,6 +2391,69 @@ export function newGame(now: number): GameState {
   };
 }
 
+/** Asienta un movimiento de hierro en el historial (v0.440,
+ *  completo desde v0.471): TODAS las fuentes pasan por aquí
+ *  (addIron) o por los acumuladores de producción/consumo, y
+ *  una red de seguridad en tick/offline/acciones asienta
+ *  cualquier resto. Últimos 300 movimientos. */
+export function recordIron(
+  s: GameState, delta: number, reason: string, now: number = Date.now(),
+) {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.005) return;
+  const entry = {
+    at: now,
+    delta: Math.round(delta * 100) / 100,
+    reason: reason.slice(0, 140),
+  };
+  if (entry.delta === 0) return;
+  const prevTotal = Number.isFinite(s.ironLedgerTotal)
+    ? (s.ironLedgerTotal ?? 0)
+    : (s.ironLedger ?? []).reduce((a, e) => a + (e.delta || 0), 0);
+  s.ironLedger = [...(s.ironLedger ?? []), entry].slice(-300);
+  s.ironLedgerTotal = prevTotal + entry.delta;
+}
+
+/** Mueve el hierro suelto Y lo asienta en el historial con su
+ *  motivo, de una vez: así ninguna fuente se queda fuera.
+ *  Nunca baja de 0; asienta lo realmente movido. */
+export function addIron(
+  s: GameState, delta: number, reason: string, now: number = Date.now(),
+): number {
+  if (!Number.isFinite(delta) || delta === 0) return 0;
+  const before = s.resources.hierro ?? 0;
+  s.resources.hierro = Math.max(0, before + delta);
+  const actual = s.resources.hierro - before;
+  recordIron(s, actual, reason, now);
+  return actual;
+}
+
+/** Red de seguridad del historial (v0.471): si el hierro
+ *  cambió más de lo asentado (+ lo acumulado en curso) desde
+ *  la foto inicial, el resto se asienta con el motivo dado.
+ *  Garantiza que ningún movimiento quede fuera aunque una
+ *  fuente futura olvide llamar a addIron. */
+export function settleIronLedger(
+  s: GameState,
+  snap: { hierro: number; total: number; accNet: number },
+  reason: string,
+  now: number = Date.now(),
+) {
+  const accNet = (s.ironProdAcc ?? 0) - (s.ironUseAcc ?? 0);
+  const residual = (s.resources.hierro - snap.hierro) -
+    ((s.ironLedgerTotal ?? 0) - snap.total) - (accNet - snap.accNet);
+  if (Math.abs(residual) >= 0.05) recordIron(s, residual, reason, now);
+}
+
+export function ironLedgerSnap(s: GameState) {
+  return {
+    hierro: s.resources.hierro ?? 0,
+    total: Number.isFinite(s.ironLedgerTotal)
+      ? (s.ironLedgerTotal ?? 0)
+      : (s.ironLedger ?? []).reduce((a, e) => a + (e.delta || 0), 0),
+    accNet: (s.ironProdAcc ?? 0) - (s.ironUseAcc ?? 0),
+  };
+}
+
 /** Suma HIERRO generado al contador de referidos (solo
  *  ganancias reales: producción de forja/taller, ventas,
  *  recompensas de misiones/objetivos en hierro y botín). El
@@ -2527,7 +2601,7 @@ export function ensureState(s: GameState): GameState {
       );
     }
     if (removed > 0) {
-      s.resources.hierro = (s.resources.hierro ?? 0) + refundTotal;
+      addIron(s, refundTotal, "Ascensor demolido automáticamente (75% de lo invertido)");
       logEvent(
         s,
         removed === 1
@@ -2582,7 +2656,7 @@ export function ensureState(s: GameState): GameState {
         logEvent(s, `${ROOMS[room.type].name} reubicada al estrechar el refugio.`);
       } else {
         const refund = roomInvested(room);
-        s.resources.hierro += refund;
+        addIron(s, refund, `${ROOMS[room.type].name} no cabía en el refugio estrechado (100% de lo invertido)`);
         logEvent(s, `${ROOMS[room.type].name} no cabía en el refugio estrechado: +${refund} de hierro (100% de lo invertido).`);
       }
     }
@@ -2685,7 +2759,8 @@ export function ensureState(s: GameState): GameState {
     const before = Math.max(0, s.resources.oro ?? 0);
     const split = coinMigrationSplit(before);
     s.resources.oro = split.gold + (before - Math.floor(before));
-    s.resources.hierro = split.iron;
+    s.resources.hierro = 0;
+    addIron(s, split.iron, "Migración de monedas (oro convertido en hierro)");
     if (before > 10) {
       s.coinMigrationNotice = {
         goldBefore: Math.floor(before),
@@ -2747,6 +2822,24 @@ export function ensureState(s: GameState): GameState {
       logEvent(s, `${orc.name} no cumple los requisitos del Mayordomo (nivel ${MAYORDOMO_ORC_LEVEL}+ con INT y CAR mínimo ${MAYORDOMO_SKILL_MIN}) y queda sin sala.`);
     }
   }
+  // Historial de hierro (v0.471): entradas válidas y
+  // acumuladores finitos, venga la partida de donde venga.
+  if (!Array.isArray(s.ironLedger)) s.ironLedger = [];
+  else s.ironLedger = s.ironLedger
+    .filter((e) => e && Number.isFinite(e.at) &&
+      Number.isFinite(e.delta) && e.delta !== 0 &&
+      typeof e.reason === "string")
+    .slice(-300);
+  if (!Number.isFinite(s.ironProdAcc)) s.ironProdAcc = 0;
+  if (!Number.isFinite(s.ironUseAcc)) s.ironUseAcc = 0;
+  if ((s.ironProdAcc ?? 0) < 0) {
+    // Acumulador neto de v0.440: lo negativo era consumo.
+    s.ironUseAcc = (s.ironUseAcc ?? 0) - (s.ironProdAcc ?? 0);
+    s.ironProdAcc = 0;
+  }
+  if (!Number.isFinite(s.ironLedgerTotal)) {
+    s.ironLedgerTotal = s.ironLedger.reduce((a, e) => a + e.delta, 0);
+  }
   s.combatFx ??= [];
   s.enemyFx ??= [];
   s.roomFx ??= [];
@@ -2804,7 +2897,7 @@ export function ensureState(s: GameState): GameState {
   const tonicos = s.inventory?.["tonico_xp"] ?? 0;
   if (tonicos > 0) {
     delete s.inventory["tonico_xp"];
-    s.resources.hierro += 180 * tonicos;
+    addIron(s, 180 * tonicos, "Tónico de experiencia retirado, convertido en hierro");
     logEvent(
       s,
       `Tónico de experiencia retirado: ${tonicos} en inventario convertido${tonicos > 1 ? "s" : ""} en ${180 * tonicos} de hierro (la XP solo se gana trabajando).`,
@@ -4097,7 +4190,7 @@ export function claimEmergencySalvage(
     return { ok: false, msg: "La tribu no está en la ruina: no hay salvamento que reclamar." };
   }
   s.emergencySalvageAt = now;
-  s.resources.hierro += EMERGENCY_SALVAGE.hierro;
+  addIron(s, EMERGENCY_SALVAGE.hierro, "Salvamento de emergencia", now);
   s.resources.comida += EMERGENCY_SALVAGE.comida;
   s.resources.agua += EMERGENCY_SALVAGE.agua;
   s.resources.energia += EMERGENCY_SALVAGE.energia;
@@ -4582,7 +4675,7 @@ export function resolveTrainingHour(
   const rolled = rollTraining(roomType, level, rng, eligible);
   if (!rolled) {
     const first = gate.slice().sort((a, b) => a.requiredLevel - b.requiredLevel)[0]!;
-    if (paid > 0) s.resources.hierro += paid;
+    if (paid > 0) addIron(s, paid, `Devolución: ${orc.name} no pudo ${studying ? "estudiar" : "entrenar"}`, now);
     logEvent(
       s,
       `${orc.name} necesita nivel ${first.requiredLevel} para subir ${first.stat} (nivel ${orc.level}, ${first.stat} en ${first.current}): no gana nada${paid > 0 ? ` y se le devuelven los ${paid} de hierro pagados` : ""}. Sube de nivel trabajando primero.`,
@@ -4674,7 +4767,7 @@ export function startTraining(
         : `Sin hierro para entrenar a ${orc.name}: cuesta ${cost} de hierro por adelantado.`,
     };
   }
-  s.resources.hierro -= cost;
+  addIron(s, -cost, room.type === "biblioteca" ? `Estudio de ${orc.name}` : `Entrenamiento de ${orc.name}`, now);
   orc.onBreak = false;
   orc.breakUntil = null;
   orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
@@ -5041,7 +5134,7 @@ export function hospitalTick(s: GameState, now: number, powered: Set<number>) {
 export function knockDownOrc(s: GameState, orc: Orc, cell: number | null) {
   if (orc.down) return;
   if (orc.trainEndsAt != null && (orc.trainPaid ?? 0) > 0) {
-    s.resources.hierro += orc.trainPaid ?? 0;
+    addIron(s, orc.trainPaid ?? 0, `Devolución: ${orc.name} cayó entrenando/estudiando`);
   }
   orc.down = true;
   orc.health = 0;
@@ -5482,6 +5575,7 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
 
 /** Avanza la simulación dt segundos (mutando el estado). */
 export function tick(s: GameState, dt: number, now: number) {
+  const ironSnap = ironLedgerSnap(s);
   ensureMissions(s, now);
   advanceDigs(s, dt / 60, now);
   advanceFloorBreak(s, dt / 60, now);
@@ -5594,11 +5688,13 @@ export function tick(s: GameState, dt: number, now: number) {
     }
     s.resources[r] = clamp(raw, 0, d.storage[r]);
   }
+  const ironBeforeProd = s.resources.hierro;
   s.resources.hierro = Math.max(
     0,
     s.resources.hierro + d.net.hierro * min + overflowGold +
       fundicionCut * FUNDICION_IRON_PER_GOLD,
   );
+  const ironProdDelta = s.resources.hierro - ironBeforeProd;
   if (fundicionCut > 0) {
     s.resources.minerales = Math.min(
       d.storage.minerales,
@@ -5625,20 +5721,45 @@ export function tick(s: GameState, dt: number, now: number) {
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
-  // Historial de hierro (v0.440): la producción/consumo neto
-  // de las salas se asienta en bloques de ~10, no cada tick.
-  s.ironProdAcc = (s.ironProdAcc ?? 0) +
-    d.net.hierro * min + overflowGold +
+  // Historial de hierro (v0.471): producción y consumo
+  // BRUTOS por separado (antes solo el neto en bloques de 10:
+  // el consumo quedaba escondido y los bloques expulsaban los
+  // gastos del historial). Se asientan en bloques de 25 o
+  // cada 5 min; mientras tanto se ven «en curso».
+  const ironGain = d.prod.hierro * min + overflowGold +
     fundicionCut * FUNDICION_IRON_PER_GOLD;
-  if (Math.abs(s.ironProdAcc) >= 10) {
-    recordIron(
-      s, s.ironProdAcc,
-      s.ironProdAcc > 0
-        ? "Producción de salas (forja/taller y excedentes)"
-        : "Consumo de salas (fundición y producción)",
-      now,
-    );
-    s.ironProdAcc = 0;
+  const ironUse = Math.max(0, ironGain - ironProdDelta);
+  if (ironGain > 0 || ironUse > 0) {
+    if (!s.ironAccSince) s.ironAccSince = now;
+    s.ironProdAcc = (s.ironProdAcc ?? 0) + ironGain;
+    s.ironUseAcc = (s.ironUseAcc ?? 0) + ironUse;
+    const accAge = now - s.ironAccSince;
+    if (s.ironProdAcc >= 25 || (accAge >= 5 * 60_000 && s.ironProdAcc >= 1)) {
+      recordIron(s, s.ironProdAcc,
+        "Producción de salas (forja/taller y excedentes)", now);
+      s.ironProdAcc = 0;
+    }
+    if (s.ironUseAcc >= 25 || (accAge >= 5 * 60_000 && s.ironUseAcc >= 1)) {
+      recordIron(s, -s.ironUseAcc, "Consumo de salas (fundición)", now);
+      s.ironUseAcc = 0;
+    }
+    if ((s.ironProdAcc ?? 0) < 1 && (s.ironUseAcc ?? 0) < 1 &&
+        accAge >= 5 * 60_000) {
+      // Restos menores de 1 tras 5 min: se asientan igual,
+      // ningún movimiento se pierde por pequeño.
+      if ((s.ironProdAcc ?? 0) > 0) {
+        recordIron(s, s.ironProdAcc,
+          "Producción de salas (forja/taller y excedentes)", now);
+        s.ironProdAcc = 0;
+      }
+      if ((s.ironUseAcc ?? 0) > 0) {
+        recordIron(s, -s.ironUseAcc, "Consumo de salas (fundición)", now);
+        s.ironUseAcc = 0;
+      }
+    }
+    if ((s.ironProdAcc ?? 0) === 0 && (s.ironUseAcc ?? 0) === 0) {
+      s.ironAccSince = undefined;
+    }
   }
   s.overflowGoldPending = (s.overflowGoldPending ?? 0) + overflowGold;
   if (s.overflowGoldPending >= 1 && now - (s.lastOverflowLogAt ?? 0) > 10 * 60_000) {
@@ -6278,7 +6399,8 @@ export function tick(s: GameState, dt: number, now: number) {
       for (const o of roomOrcs(s, cell)) {
         if (o.down) continue;
         if (o.trainEndsAt != null && (o.trainPaid ?? 0) > 0) {
-          s.resources.hierro += o.trainPaid ?? 0;
+          addIron(s, o.trainPaid ?? 0,
+            `Devolución: ${ROOMS[target.type].name} arruinada con ${o.name} entrenando/estudiando`, now);
         }
         o.room = null;
         o.arrivesAt = null;
@@ -6536,7 +6658,7 @@ export function tick(s: GameState, dt: number, now: number) {
       );
       // Oro robado por el goblin NV2: vuelve entero al vencerlo.
       if ((inc.stolenGold ?? 0) > 0) addGold(s, inc.stolenGold ?? 0, "earned", "recovered", enemy, now);
-      s.resources.hierro += reward;
+      addIron(s, reward, `Botín: enemigo derrotado (${ENEMIES[enemy].name.replace(/[¡!]/g, "")})`, now);
       addGeneratedIron(s, reward);
       addEarnedIron(s, reward);
       // Botín de oro raro: élite NV2 10% de 1-3, JEFE NV3 30%
@@ -6616,7 +6738,7 @@ export function tick(s: GameState, dt: number, now: number) {
       const stolenFood = Math.round(s.resources.comida * 0.15);
       const stolenGold = Math.round(s.resources.hierro * 0.1);
       s.resources.comida -= stolenFood;
-      s.resources.hierro -= stolenGold;
+      addIron(s, -stolenGold, "Robo: el enemigo venció el plazo y saqueó", now);
       for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 8);
       logEvent(s, `El incidente causó daños: -${stolenFood} comida, -${stolenGold} hierro.`);
       s.incident = null;
@@ -6633,6 +6755,7 @@ export function tick(s: GameState, dt: number, now: number) {
   // prisioneros, excavaciones, caídos…); el render posterior
   // ya no repite ensureState vía derived().
   ensureState(s);
+  settleIronLedger(s, ironSnap, "Evento de la tribu", now);
 }
 
 function clamp(v: number, lo: number, hi: number) {
@@ -6917,7 +7040,7 @@ function resolveOfflineAttack(
       (spec.reward + luckLootBonus(luck) + rand() * 20) * OFFLINE_RATE,
     );
     if (loot > 0) {
-      s.resources.hierro += loot;
+      addIron(s, loot, `Botín sin conexión: enemigo repelido (${ENEMIES[spec.type].name.replace(/[¡!]/g, "")})`, simNow);
       addGeneratedIron(s, loot);
       addEarnedIron(s, loot);
       acc.lootIron += loot;
@@ -6961,7 +7084,7 @@ function resolveOfflineAttack(
       Math.floor(s.resources.hierro),
     );
     s.resources.comida -= stolenFood;
-    s.resources.hierro -= stolenIron;
+    addIron(s, -stolenIron, "Robo sin conexión: el enemigo saqueó", simNow);
     acc.stolenFood += stolenFood;
     acc.stolenIron += stolenIron;
     if (acc.happinessLost < 12) {
@@ -7000,6 +7123,7 @@ export function applyOffline(
     s.lastSeen = Math.max(s.lastSeen || 0, now);
     return null;
   }
+  const ironSnap = ironLedgerSnap(s);
   ensureState(s);
   const slept = awayMin > OFFLINE_CAP_MIN;
   const minutes = Math.min(awayMin, OFFLINE_CAP_MIN);
@@ -7007,6 +7131,8 @@ export function applyOffline(
   const levelBefore = new Map(s.orcs.map((o) => [o.id, o.level]));
   let xpGained = 0;
   let overflowGold = 0;
+  let offlineIronGain = 0;
+  let offlineIronUse = 0;
   const notes: string[] = [];
   const noted = new Set<string>();
   const note = (key: string, msg: string) => {
@@ -7122,7 +7248,11 @@ export function applyOffline(
       }
       s.resources[r] = clamp(raw, 0, d.storage[r]);
     }
+    const ironBeforeStep = s.resources.hierro;
     s.resources.hierro = Math.max(0, s.resources.hierro + d.net.hierro * step * OFFLINE_RATE);
+    const stepGain = d.prod.hierro * step * OFFLINE_RATE;
+    offlineIronGain += stepGain;
+    offlineIronUse += Math.max(0, stepGain - (s.resources.hierro - ironBeforeStep));
     if (fundicionGoldStep > 0) {
       // Offline igual: se acumula sin reclamar (v0.209).
       recordFundicionGold(s, fundicionGoldStep, simStart);
@@ -7325,8 +7455,17 @@ export function applyOffline(
   if (!s.romance && (s.nextRomanceAt ?? 0) < now)
     s.nextRomanceAt = now + (2 + Math.random() * 4) * 60 * 60_000;
   if (s.labNextAt != null && s.labNextAt < now) s.labNextAt = now;
+  if (offlineIronGain > 0) {
+    recordIron(s, offlineIronGain,
+      "Producción de salas sin conexión (forja/taller)", now);
+  }
+  if (offlineIronUse > 0) {
+    recordIron(s, -offlineIronUse,
+      "Consumo de salas sin conexión (fundición)", now);
+  }
   if (overflowGold > 0) {
-    s.resources.hierro += overflowGold;
+    addIron(s, overflowGold,
+      "Excedente sin conexión convertido en hierro", now);
     addGeneratedIron(s, overflowGold);
     addEarnedIron(s, overflowGold);
     note("excedente", `Excedente sobre el almacén convertido en +${Math.floor(overflowGold)} de hierro (25% del precio base).`);
@@ -7442,6 +7581,7 @@ export function applyOffline(
       (OFFLINE_ATTACK_MIN_MIN +
         rand() * (OFFLINE_ATTACK_MAX_MIN - OFFLINE_ATTACK_MIN_MIN)) * 60_000;
   }
+  settleIronLedger(s, ironSnap, "Movimiento sin conexión", now);
   return {
     minutes, awayMinutes: awayMin, slept, reassigned, gains, trained,
     xpGained: Math.round(xpGained), levelUps,
@@ -7511,7 +7651,7 @@ export function buildRoom(
   if (displayGold(s) < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para ${ROOMS[type].name} (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
-  s.resources.hierro -= cost;
+  addIron(s, -cost, `Construir ${ROOMS[type].name}`);
   if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "build", type); // construir la Fundición quema oro de una vez (v0.186)
   s.cells[cell] = {
     type, level: 1, invested: cost, hp: roomMaxHp(1),
@@ -7632,7 +7772,7 @@ export function startDig(
   if (displayGold(s) < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para ${ROOMS[type].name} (cuesta ${cost} de hierro y ${goldCost} de oro).` };
   }
-  s.resources.hierro -= cost;
+  addIron(s, -cost, `Excavar ${ROOMS[type].name}`, now);
   if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "build", type, now);
   const job: DigJob = {
     cell, type, progress: 0, total: digTotalWork(s, cell, type),
@@ -7784,7 +7924,7 @@ export function cancelDig(s: GameState, cell: number): ActionResult {
     }
   }
   const refund = Math.floor(job.ironCost / 2);
-  s.resources.hierro += refund;
+  addIron(s, refund, `Excavación de ${ROOMS[job.type].name} cancelada (mitad de lo pagado)`);
   if (job.goldCost > 0) refundGold(s, Math.floor(job.goldCost / 2), "cancelDig", job.type);
   logEvent(s, job.goldCost > 0
     ? `Excavación de ${ROOMS[job.type].name} cancelada: +${refund} de hierro y +${Math.floor(job.goldCost / 2)} de oro (mitad de lo pagado).`
@@ -7901,7 +8041,7 @@ export function startFloorBreak(
   if (!opts.alreadyPaid && displayGold(s) < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para romper el piso ${floor + 1} (cuesta ${ironCost} de hierro y ${goldCost} de oro).` };
   }
-  s.resources.hierro -= ironCost;
+  addIron(s, -ironCost, `Romper el piso ${floor + 1}`, now);
   if (goldCost > 0) burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "floorBreak", undefined, now);
   s.floorBreak = {
     floor, progress: 0, total: floorBreakTotalWork(floor),
@@ -7977,7 +8117,7 @@ export function cancelFloorBreak(s: GameState): ActionResult {
   const goldRefund = Math.floor((s.floorBreak.goldCost ?? 0) / 2);
   freeFloorBreakers(s);
   s.floorBreak = null;
-  s.resources.hierro += ironRefund;
+  addIron(s, ironRefund, `Rotura del piso ${floor + 1} cancelada (mitad de lo pagado)`);
   if (goldRefund > 0) refundGold(s, goldRefund, "cancelFloorBreak");
   logEvent(s, ironRefund > 0
     ? `Rotura del piso ${floor + 1} cancelada: +${ironRefund} de hierro${goldRefund > 0 ? ` y +${goldRefund} de oro` : ""} (mitad de lo pagado).`
@@ -8139,7 +8279,7 @@ export function resolveExpeditions(s: GameState, now: number, lootFactor = 1) {
     const iron = Math.round(def.iron * mult * luck);
     const minerals = Math.round(def.minerals * mult * luck);
     const food = Math.round(def.food * luck * Math.max(0, Math.min(1, lootFactor)));
-    s.resources.hierro += iron;
+    addIron(s, iron, `Botín de expedición nivel ${exp.tier}`, now);
     addGeneratedIron(s, iron);
     addEarnedIron(s, iron);
     const d = derived(s, now);
@@ -8185,7 +8325,7 @@ export function upgradeRoom(
   if (displayGold(s) < goldCost) {
     return { ok: false, msg: `Faltan ${goldCost - Math.floor(displayGold(s))} de oro para subir ${ROOMS[room.type].name} a nivel ${room.level + 1} (cuesta ${cost} de hierro y ${goldCost} de oro, que se quema al instante).` };
   }
-  s.resources.hierro -= cost;
+  addIron(s, -cost, `${ROOMS[room.type].name} nivel ${room.level + 1}`);
   if (goldCost > 0) {
     burnGold(s, goldCost, "upgrade", paidOnChain, undefined, "upgrade", `${room.type}:${room.level + 1}`); // mejorar quema el oro de una vez (v0.186; nivel 5 de cualquier sala desde v0.209)
     room.investedGold = roomInvestedGold(room) + goldCost;
@@ -8212,7 +8352,7 @@ export function rebuildRoom(s: GameState, cell: number): ActionResult {
   if (s.resources.hierro < cost) {
     return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro para reconstruir.` };
   }
-  s.resources.hierro -= cost;
+  addIron(s, -cost, `Reconstruir ${ROOMS[room.type].name}`);
   room.invested = roomInvested(room) + cost;
   room.ruined = false;
   room.hp = roomMaxHp(room.level);
@@ -8232,7 +8372,7 @@ export function repairRoom(s: GameState, cell: number): ActionResult {
   if (s.resources.hierro < cost) {
     return { ok: false, msg: `Faltan ${cost - Math.floor(s.resources.hierro)} de hierro para reparar.` };
   }
-  s.resources.hierro -= cost;
+  addIron(s, -cost, `Reparar ${ROOMS[room.type].name}`);
   room.invested = roomInvested(room) + cost;
   room.hp = roomMaxHp(room.level);
   logEvent(s, `${ROOMS[room.type].name} reparada (-${cost} hierro).`);
@@ -8284,7 +8424,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   if (room.type === "armeria" && s.armoryJob &&
       !s.cells.some((r, i) => i !== cell && r?.type === "armeria" && !r.ruined)) {
     const cost = armoryCraftCost(s.armoryJob.level);
-    s.resources.hierro += cost.hierro;
+    addIron(s, cost.hierro, "Devolución: fabricación de la armería cancelada al demoler", now);
     s.resources.minerales += cost.minerales;
     s.armoryJob = null;
   }
@@ -8294,7 +8434,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   }
   if (room.type === "tesoreria" &&
       !s.cells.some((r, i) => i !== cell && r?.type === "tesoreria" && !r.ruined)) {
-    s.resources.hierro += Math.floor(s.treasuryIron ?? 0);
+    addIron(s, Math.floor(s.treasuryIron ?? 0), "Hierro guardado devuelto al demoler la Tesorería", now);
     s.treasuryIron = 0; s.treasuryIronAcc = 0; s.treasuryAcc = 0;
   }
   if (room.type === "templo" &&
@@ -8306,7 +8446,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
     s.nextIncidentAt = now + 3 * 60_000;
   }
   s.cells[cell] = null;
-  s.resources.hierro += refund;
+  addIron(s, refund, `Demoler ${name} (75% de lo invertido)`, now);
   if (refundGoldAmount > 0) refundGold(s, refundGoldAmount, "demolish", room.type, now);
   // Sin radio no hay señal: si era la última radio construida,
   // los candidatos en espera se marchan también (orden del
@@ -8338,19 +8478,6 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
       ? `${name} demolida. ${refundText}. Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`
       : `${name} demolida. ${refundText}.`,
   };
-}
-
-/** Asienta un movimiento de hierro en el historial (v0.440). */
-export function recordIron(
-  s: GameState, delta: number, reason: string, now: number = Date.now(),
-) {
-  if (!Number.isFinite(delta) || Math.abs(delta) < 0.5) return;
-  const entry = {
-    at: now,
-    delta: Math.round(delta * 10) / 10,
-    reason: reason.slice(0, 140),
-  };
-  s.ironLedger = [...(s.ironLedger ?? []), entry].slice(-120);
 }
 
 /** Salas de doble propósito (v0.440): el orco puede ir a
@@ -9020,7 +9147,7 @@ function applyBoughtItem(
     const gained = Math.floor(s.resources[r] - before);
     const excess = before + item.amount - s.resources[r];
     const back = excess > 0 ? Math.floor(excess * MARKET_BASE[r] * OVERFLOW_GOLD_RATE) : 0;
-    if (back > 0) s.resources.hierro += back;
+    if (back > 0) addIron(s, back, `Excedente de ${item.name} convertido en hierro`);
     return `+${gained} de ${RESOURCE_NAMES[r].toLowerCase()}${back > 0 ? ` (excedente convertido en +${back} de hierro)` : ""}.`;
   }
   if (item.kind === "sorpresa") {
@@ -9035,7 +9162,7 @@ function applyBoughtItem(
         if (excess > 0) back += excess * MARKET_BASE[r] * OVERFLOW_GOLD_RATE;
       }
       if (back >= 1) {
-        s.resources.hierro += Math.floor(back);
+        addIron(s, Math.floor(back), "Excedente de provisiones convertido en hierro");
         gains.push(`+${Math.floor(back)} hierro por excedente`);
       }
       return `Provisiones: ${gains.join(", ")}.`;
@@ -9046,7 +9173,7 @@ function applyBoughtItem(
       s.inventory[got.id] = (s.inventory[got.id] ?? 0) + 1;
       s.inventory["pocion_mayor"] = (s.inventory["pocion_mayor"] ?? 0) + 1;
       const gold = 50 + Math.round(Math.random() * 100);
-      s.resources.hierro += gold;
+      addIron(s, gold, "Cofre de guerra");
       logEvent(s, `Cofre de guerra: ${got.name}, poción mayor y ${gold} de hierro.`);
       return `¡El cofre traía ${got.name}, una poción mayor y ${gold} de hierro!`;
     }
@@ -9062,7 +9189,7 @@ function applyBoughtItem(
     }
     if (roll < 0.55) {
       const gold = 100 + Math.round(Math.random() * 150);
-      s.resources.hierro += gold;
+      addIron(s, gold, "Caja sorpresa");
       logEvent(s, `Caja sorpresa: ${gold} de hierro.`);
       return `¡La caja traía ${gold} de hierro!`;
     }
@@ -9088,7 +9215,7 @@ function applyBoughtItem(
       if (excess > 0) back += excess * MARKET_BASE[r] * OVERFLOW_GOLD_RATE;
     }
     if (back >= 1) {
-      s.resources.hierro += Math.floor(back);
+      addIron(s, Math.floor(back), "Excedente de la caja sorpresa convertido en hierro");
       gains.push(`+${Math.floor(back)} hierro por excedente`);
     }
     logEvent(s, `Caja sorpresa: recursos grandes (${gains.join(", ")}).`);
@@ -9314,7 +9441,7 @@ export function sellResource(
   const { price } = marketPrice(resource, now);
   const gold = sell * price;
   s.resources[resource] -= sell;
-  s.resources.hierro += gold;
+  addIron(s, gold, `Venta en el mercado: ${sell} de ${RESOURCE_NAMES[resource].toLowerCase()}`, now);
   addGeneratedIron(s, gold);
   addEarnedIron(s, gold);
   s.counters.soldUnits += sell;
@@ -9574,7 +9701,7 @@ export function claimObjective(s: GameState, id: string): ActionResult {
   if (p.cur < p.target) return { ok: false, msg: "Objetivo aún no cumplido." };
   s.objectivesClaimed.push(id);
   const gold = objectiveGoldReward(obj);
-  s.resources.hierro += obj.reward;
+  addIron(s, obj.reward, `Objetivo cumplido: ${obj.text}`);
   addGold(s, gold, "earned", "objective", id);
   addGeneratedIron(s, obj.reward);
   logEvent(s, `Objetivo cumplido: ${obj.text} (+${obj.reward} hierro y +${gold} de oro).`);
@@ -10186,7 +10313,7 @@ export function claimMission(
   if (cur < target) return { ok: false, msg: "Misión aún no cumplida." };
   entry.claimed = true;
   const gold = entry.goldReward ?? 0;
-  s.resources.hierro += reward;
+  addIron(s, reward, `Misión cumplida: ${formatMissionText(missionDef(type), period, target)}`, now);
   if (gold > 0) addGold(s, gold, "earned", "mission", `${period}:${type}`, now);
   addGeneratedIron(s, reward);
   logEvent(
@@ -10469,7 +10596,7 @@ export function startArmoryCraft(
   if (s.resources.hierro < cost.hierro || s.resources.minerales < cost.minerales) {
     return { ok: false, msg: `Faltan recursos: ${cost.hierro} hierro y ${cost.minerales} minerales.` };
   }
-  s.resources.hierro -= cost.hierro;
+  addIron(s, -cost.hierro, "Fabricación en la armería", now);
   s.resources.minerales -= cost.minerales;
   const minutes = ARMORY_CRAFT_MIN[level] ?? 30;
   s.armoryCraftsToday = (s.armoryCraftsToday ?? 0) + 1;
@@ -10940,6 +11067,7 @@ export function prisonerSell(
   s.prisoners = (s.prisoners ?? 0) - 1;
   s.prisonersSoldToday = (s.prisonersSoldToday ?? 0) + 1;
   const iron = prisonerSellPrice(roomLevelOf(s, "prision"));
+  addIron(s, iron, "Prisionero vendido", now);
   addGeneratedIron(s, iron);
   addEarnedIron(s, iron);
   logEvent(s, `Prisionero vendido por ${iron} de hierro.`);
@@ -10962,7 +11090,7 @@ export function depositIron(s: GameState, amount: number): ActionResult {
   if (s.resources.hierro < n) {
     return { ok: false, msg: `Solo tienes ${Math.floor(s.resources.hierro)} de hierro suelto.` };
   }
-  s.resources.hierro -= n;
+  addIron(s, -n, "Depósito en la tesorería");
   s.treasuryIron = (s.treasuryIron ?? 0) + n;
   logEvent(s, `Depositas ${n} de hierro en la tesorería (total guardado: ${Math.floor(s.treasuryIron)}).`);
   return { ok: true, msg: `${n} de hierro depositado y protegido.` };
@@ -10975,7 +11103,7 @@ export function withdrawIron(s: GameState, amount: number): ActionResult {
     return { ok: false, msg: `Solo hay ${Math.floor(s.treasuryIron ?? 0)} de hierro guardado.` };
   }
   s.treasuryIron = (s.treasuryIron ?? 0) - n;
-  s.resources.hierro += n;
+  addIron(s, n, "Retiro de la tesorería");
   logEvent(s, `Retiras ${n} de hierro de la tesorería (quedan ${Math.floor(s.treasuryIron)} guardados).`);
   return { ok: true, msg: `${n} de hierro retirado.` };
 }
@@ -11076,7 +11204,7 @@ export function updatePatrols(s: GameState, now: number) {
           const loot = Math.min(PATROL_DAILY_LOOT_CAP - patrolToday,
             PATROL_LOOT_MIN + Math.floor(Math.random() * (PATROL_LOOT_MAX - PATROL_LOOT_MIN + 1)));
           s.patrolLootToday = patrolToday + loot;
-          s.resources.hierro += loot;
+          addIron(s, loot, `Patrulla de ${orc.name}: escondite de saqueadores`, now);
           addGeneratedIron(s, loot);
           addEarnedIron(s, loot);
           const room = s.cells[orc.patrolCell];

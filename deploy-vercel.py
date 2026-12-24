@@ -195,7 +195,18 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # Auto-asigna por habilidad, cuida comida/sueno/salud,
 # defiende/huye segun vida, prioridades del jugador.
 # Anuncio 24 h exacto v0.470 Mayordomo / Nueva sala premium.
-assert json.loads(version_json).get('version') == '0.470', f'version.json no es 0.470: {version_json}'
+# v0.471 (Historial, normal +0,001): historial de hierro
+# completo (cada movimiento asentado con su motivo,
+# produccion/consumo brutos, red de seguridad, prisionero
+# vendido suma) + reclamo de Fundicion: el Banco activo
+# quedo con sellPaused=true al activarse y creditSmeltery
+# exige !sellPaused (revertia todo reclamo); el servidor lee
+# la pausa antes de firmar y responde en lenguaje simple.
+# PENDIENTE owner: setSellPaused(false) en el Banco activo
+# 0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 para que el
+# reclamo minte. Anuncio 24 h exacto v0.471 Historial /
+# Historial de hierro completo.
+assert json.loads(version_json).get('version') == '0.471', f'version.json no es 0.471: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

@@ -1939,6 +1939,52 @@ const EXACT_EN: Record<string, string> = {
   "La sala ya está a vida completa.": "The room is already at full health.",
   "Pasaron más de 3 horas: los orcos se fueron a dormir y dejaron de producir. Mándalos a trabajar de nuevo.":
     "More than 3 hours passed: the orcs went to sleep and stopped producing. Send them back to work.",
+  // Historial de hierro (v0.471): motivos fijos.
+  "Producción de salas (forja/taller y excedentes)":
+    "Room production (forge/workshop and overflow)",
+  "Producción de salas en curso (forja/taller y excedentes)":
+    "Room production in progress (forge/workshop and overflow)",
+  "Consumo de salas (fundición)": "Room consumption (smeltery)",
+  "Consumo de salas en curso (fundición)":
+    "Room consumption in progress (smeltery)",
+  "Producción de salas sin conexión (forja/taller)":
+    "Offline room production (forge/workshop)",
+  "Consumo de salas sin conexión (fundición)":
+    "Offline room consumption (smeltery)",
+  "Excedente sin conexión convertido en hierro":
+    "Offline overflow converted to iron",
+  "Evento de la tribu": "Tribe event",
+  "Movimiento sin conexión": "Offline movement",
+  "Acción del jugador": "Player action",
+  "Salvamento de emergencia": "Emergency salvage",
+  "Robo: el enemigo venció el plazo y saqueó":
+    "Theft: the enemy ran out the clock and looted",
+  "Robo sin conexión: el enemigo saqueó":
+    "Offline theft: the enemy looted",
+  "Caja sorpresa": "Mystery crate",
+  "Cofre de guerra": "War chest",
+  "Excedente de provisiones convertido en hierro":
+    "Provisions overflow converted to iron",
+  "Excedente de la caja sorpresa convertido en hierro":
+    "Mystery crate overflow converted to iron",
+  "Prisionero vendido": "Prisoner sold",
+  "Depósito en la tesorería": "Treasury deposit",
+  "Retiro de la tesorería": "Treasury withdrawal",
+  "Caja de bienvenida de referidos": "Referral welcome box",
+  "Referidos: hierro reclamado": "Referrals: iron claimed",
+  "Comercio entre jugadores": "Player trade",
+  "Ajuste de saldo (tope del servidor)": "Balance adjustment (server cap)",
+  "Migración de monedas (oro convertido en hierro)":
+    "Currency migration (gold converted to iron)",
+  "Tónico de experiencia retirado, convertido en hierro":
+    "Retired XP tonic converted to iron",
+  "Ascensor demolido automáticamente (75% de lo invertido)":
+    "Elevator auto-demolished (75% of what was invested)",
+  "Devolución: fabricación de la armería cancelada al demoler":
+    "Refund: armory craft cancelled by demolition",
+  "Hierro guardado devuelto al demoler la Tesorería":
+    "Stored iron returned on Treasury demolition",
+  "Fabricación en la armería": "Armory crafting",
 };
 
 type Rule = [RegExp, (m: RegExpMatchArray) => string];
@@ -1961,6 +2007,43 @@ const busyEn = (text: string) => text
   .replace("está coqueteando o en el dormitorio con su pareja", "is flirting or in a dormitory with their partner")
   .replace("tiene una sala asignada", "has an assigned room");
 const RULES_EN: Rule[] = [
+  // Historial de hierro (v0.471): motivos con nombre.
+  [/^Construir (.+)$/, (m) => `Build ${roomEn(m[1] ?? "")}`],
+  [/^Excavar (.+)$/, (m) => `Dig ${roomEn(m[1] ?? "")}`],
+  [/^Reconstruir (.+)$/, (m) => `Rebuild ${roomEn(m[1] ?? "")}`],
+  [/^Reparar (.+)$/, (m) => `Repair ${roomEn(m[1] ?? "")}`],
+  [/^Demoler (.+) \(75% de lo invertido\)$/,
+    (m) => `Demolish ${roomEn(m[1] ?? "")} (75% of what was invested)`],
+  [/^(.+) nivel (\d+)$/, (m) => `${roomEn(m[1] ?? "")} level ${m[2]}`],
+  [/^Excavación de (.+) cancelada \(mitad de lo pagado\)$/,
+    (m) => `${roomEn(m[1] ?? "")} dig cancelled (half of what was paid)`],
+  [/^Romper el piso (\d+)$/, (m) => `Break floor ${m[1]}`],
+  [/^Rotura del piso (\d+) cancelada \(mitad de lo pagado\)$/,
+    (m) => `Floor ${m[1]} break cancelled (half of what was paid)`],
+  [/^Entrenamiento de (.+)$/, (m) => `${m[1]} training`],
+  [/^Estudio de (.+)$/, (m) => `${m[1]} studying`],
+  [/^Botín de expedición nivel (\d+)$/,
+    (m) => `Level ${m[1]} expedition loot`],
+  [/^Botín: enemigo derrotado \((.+)\)$/,
+    (m) => `Loot: enemy defeated (${m[1]})`],
+  [/^Botín sin conexión: enemigo repelido \((.+)\)$/,
+    (m) => `Offline loot: enemy repelled (${m[1]})`],
+  [/^Patrulla de (.+): escondite de saqueadores$/,
+    (m) => `${m[1]} patrol: raider hideout`],
+  [/^Venta en el mercado: (\d+) de (.+)$/,
+    (m) => `Market sale: ${m[1]} ${resEn(m[2] ?? "")}`],
+  [/^Objetivo cumplido: (.+)$/, (m) => `Objective done: ${m[1]}`],
+  [/^Misión cumplida: (.+)$/, (m) => `Mission done: ${m[1]}`],
+  [/^Devolución: (.+) no pudo (entrenar|estudiar)$/,
+    (m) => `Refund: ${m[1]} could not ${m[2] === "estudiar" ? "study" : "train"}`],
+  [/^Devolución: (.+) cayó entrenando\/estudiando$/,
+    (m) => `Refund: ${m[1]} fell while training/studying`],
+  [/^Devolución: (.+) arruinada con (.+) entrenando\/estudiando$/,
+    (m) => `Refund: ${roomEn(m[1] ?? "")} ruined with ${m[2]} training/studying`],
+  [/^Excedente de (.+) convertido en hierro$/,
+    (m) => `${m[1]} overflow converted to iron`],
+  [/^(.+) no cabía en el refugio estrechado \(100% de lo invertido\)$/,
+    (m) => `${roomEn(m[1] ?? "")} did not fit in the narrowed shelter (100% of what was invested)`],
   // v0.384: hospital, taberna, límites, pisos y avisos.
   [/^(.+), del hospital, va a buscar a (.+), caído en (.+), para llevarlo al hospital\.$/,
     (m) => `${m[1]}, from the hospital, goes to fetch ${m[2]}, down in the ${roomEn(m[3] ?? "")}, to carry them to the hospital.`],
