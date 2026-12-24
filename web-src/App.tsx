@@ -469,7 +469,8 @@ import {
   orcCaringBaby, orcMothering, orcPatrolling, orcPregnant, orcRomance, loungeCapacity,
   WAKE_HAPPINESS_PENALTY, efficiencyFactor, fatigueFactor, healEtaSec, healthFactor,
   medicSelfHealPerMin,
-  type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
+  roomUseSummary, type GameState, type MissionPeriod, type OfflineSummary, type Orc, type Resource, type RoomType,
+  type RoomUseEvent, type RoomUseKind,
   type ShopCategory
 } from "./game/engine";
 import {
@@ -556,6 +557,7 @@ type Sheet =
   | { kind: "referidos" }
   | { kind: "social" }
   | { kind: "hierro" }
+  | { kind: "salas" }
   | null;
 
 const fmt = (n: number, lang: Lang = "en") =>
@@ -4845,6 +4847,7 @@ export function App() {
               onAcceptCandidate={(id) => update((s) => acceptCandidate(s, id, Date.now()))}
               onRejectCandidate={(id) => update((s) => rejectCandidate(s, id), { sfx: "unassign" })}
               onRerollCandidates={() => void spendWithBurn("item", REROLL_CANDIDATES_GOLD_COST, (s, paid) => rerollCandidates(s, Date.now(), paid), { sfx: "objective", confirmTitle: t(lang, "txRerollCandidatesTitle"), descriptor: { type: "rerollCandidates" } })}
+              onRoomLogs={() => setSheet({ kind: "salas" })}
             />
           )}
           {sheet.kind === "orc" && (
@@ -5094,6 +5097,13 @@ export function App() {
               onSwitchChain={() => void onSwitchChain()}
             />
           )}
+          {sheet.kind === "salas" && (
+            <RoomUseSheet
+              game={game}
+              lang={lang}
+              onRoom={(cell) => setSheet({ kind: "room", cell })}
+            />
+          )}
           {sheet.kind === "ajustes" && (
             <AjustesSheet
               game={game}
@@ -5103,6 +5113,7 @@ export function App() {
               perf={perf}
               paused={paused}
               onTogglePause={togglePause}
+              onRoomLogs={() => setSheet({ kind: "salas" })}
               walletState={walletState}
               walletBusy={walletBusy}
               walletError={walletError}
@@ -5134,6 +5145,7 @@ function sheetTitle(sheet: NonNullable<Sheet>, game: GameState, lang: Lang): str
     case "objetivos": return t(lang, "questsTitle");
     case "anuncios": return t(lang, "newsTitle");
     case "hierro": return lang === "es" ? "HISTORIAL DE HIERRO" : "IRON HISTORY";
+    case "salas": return lang === "es" ? "LOGS DE SALAS" : "ROOM LOGS";
     case "ajustes": return t(lang, "settingsTitle");
     case "perfil": return t(lang, "profile");
     case "referidos": return t(lang, "refTitle");
@@ -6973,11 +6985,345 @@ function OrcRow({
   );
 }
 
+// ------------------------------------------------- logs de uso de salas
+// v0.541 (orden del usuario): saber de verdad si los orcos
+// usan cada sala. Entradas, minutos-orco, actividad, hechos
+// (borracheras, encuentros, embarazos, templo…) y última vez.
+function roomUseKindLabel(lang: Lang, kind: RoomUseKind): string {
+  const es: Record<RoomUseKind, string> = {
+    trabajo: "Trabajando", descanso: "De descanso", durmiendo: "Durmiendo",
+    taberna: "Tomando en la taberna", borracho: "Borracho",
+    templo: "Visita al templo", paciente: "Paciente", caido: "Caído",
+    embarazo: "Embarazada", cuidado_bebe: "Cuidando al bebé",
+    encuentro: "Encuentro", entrenamiento: "Entrenando",
+    estudio: "Estudiando", patrulla: "Patrullando",
+    defensa: "Defendiendo", presente: "Presente sin trabajar",
+  };
+  const en: Record<RoomUseKind, string> = {
+    trabajo: "Working", descanso: "On break", durmiendo: "Sleeping",
+    taberna: "Drinking at the tavern", borracho: "Drunk",
+    templo: "Temple visit", paciente: "Patient", caido: "Down",
+    embarazo: "Pregnant", cuidado_bebe: "Caring for baby",
+    encuentro: "Encounter", entrenamiento: "Training",
+    estudio: "Studying", patrulla: "Patrolling",
+    defensa: "Defending", presente: "Present, not working",
+  };
+  return (lang === "es" ? es : en)[kind];
+}
+
+function roomUseEventLabel(lang: Lang, event: RoomUseEvent): string {
+  const es: Record<RoomUseEvent, string> = {
+    borrachera: "Se emborrachó", encuentro: "Encuentro en el dormitorio",
+    embarazo: "Embarazo", parto: "Parto",
+    bebe_tribu: "Bebé se unió a la tribu", confesion: "Confesión",
+    pedir: "Pedir por la tribu", misa: "Misa",
+    sesion: "Sesión completada", recuperado: "Paciente recuperado",
+    candidato: "Candidato captado", charla: "Charla",
+    fabricado: "Ítem fabricado", pocion: "Poción producida",
+  };
+  const en: Record<RoomUseEvent, string> = {
+    borrachera: "Got drunk", encuentro: "Bedroom encounter",
+    embarazo: "Pregnancy", parto: "Birth",
+    bebe_tribu: "Baby joined the tribe", confesion: "Confession",
+    pedir: "Prayer for the tribe", misa: "Mass",
+    sesion: "Session completed", recuperado: "Patient recovered",
+    candidato: "Candidate found", charla: "Chat",
+    fabricado: "Item crafted", pocion: "Potion brewed",
+  };
+  return (lang === "es" ? es : en)[event];
+}
+
+/** Minutos-orco legibles: «<1 min», «25 min», «3 h 05 min». */
+function fmtRoomMinutes(lang: Lang, minutes: number): string {
+  void lang; // mismo formato en EN/ES
+  if (!(minutes > 0)) return "0 min";
+  if (minutes < 1) return "<1 min";
+  const total = Math.round(minutes);
+  if (total < 60) return `${total} min`;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return m > 0 ? `${h} h ${String(m).padStart(2, "0")} min` : `${h} h`;
+}
+
+/** Cuándo fue: hoy/ayer con hora, o fecha corta con hora. */
+function fmtRoomWhen(lang: Lang, at: number): string {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString(lang === "es" ? "es-ES" : "en-GB", {
+    hour: "2-digit", minute: "2-digit",
+  });
+  const today = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (sameDay(date, today)) return `${lang === "es" ? "hoy" : "today"} ${time}`;
+  const yesterday = new Date(today.getTime() - 24 * 60 * 60_000);
+  if (sameDay(date, yesterday))
+    return `${lang === "es" ? "ayer" : "yesterday"} ${time}`;
+  return `${date.toLocaleDateString(lang === "es" ? "es-ES" : "en-GB", {
+    day: "numeric", month: "short",
+  })} ${time}`;
+}
+
+function RoomUseBreakdown({
+  lang, byKind, events,
+}: {
+  lang: Lang;
+  byKind: Partial<Record<RoomUseKind, { visits: number; minutes: number }>>;
+  events: Partial<Record<RoomUseEvent, number>>;
+}) {
+  const kinds = (Object.entries(byKind) as [RoomUseKind, { visits: number; minutes: number }][])
+    .filter(([, v]) => v.visits > 0 || v.minutes > 0)
+    .sort((a, b) => b[1].minutes - a[1].minutes || b[1].visits - a[1].visits);
+  const facts = (Object.entries(events) as [RoomUseEvent, number][])
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1]);
+  if (kinds.length === 0 && facts.length === 0) return null;
+  return (
+    <div className="mt-1.5">
+      {kinds.length > 0 && (
+        <ul className="space-y-0.5">
+          {kinds.map(([kind, v]) => (
+            <li key={kind} className="flex items-baseline justify-between gap-2 text-lg leading-5">
+              <span className="min-w-0 text-[#cdbcf5]">{roomUseKindLabel(lang, kind)}</span>
+              <span className="shrink-0 text-white">
+                {v.visits}× · {fmtRoomMinutes(lang, v.minutes)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {facts.length > 0 && (
+        <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+          {facts.map(([event, n]) =>
+            `${roomUseEventLabel(lang, event)}: ${n}`).join(" · ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Sección de uso dentro del panel de una sala (v0.541). */
+function RoomUseSection({
+  game, lang, cell, onRoomLogs,
+}: {
+  game: GameState;
+  lang: Lang;
+  cell: number;
+  onRoomLogs?: () => void;
+}) {
+  const room = game.cells[cell];
+  if (!room) return null;
+  // Log de ESTA sala (su celda), no del tipo: otra sala
+  // igual que sí se use no tapa a esta si nadie entra.
+  const row = roomUseSummary(game).find((r) => r.cell === cell && r.built);
+  const sameType = game.cells.filter((r) => r?.type === room.type).length;
+  const typeStat = game.roomUse?.[room.type];
+  const recent = (game.roomUseLog ?? [])
+    .filter((e) => e.cell === cell && e.type === room.type)
+    .slice(-6)
+    .reverse();
+  const used = !!row && (row.visits > 0 || row.minutes > 0 ||
+    Object.keys(row.events).length > 0);
+  return (
+    <div
+      className="px-frame mt-3 bg-[#100c26] px-3 py-2.5"
+      style={{ ["--frame" as string]: ROOMS[room.type].frame }}
+    >
+      <h3 className="font-pixel text-[9px] leading-4 text-[#5ce1ff]">
+        {pxText(lang === "es" ? "LOG DE USO" : "USAGE LOG")}
+      </h3>
+      {!used ? (
+        <p className="mt-1 text-lg leading-5 text-[#ff8fa3]">
+          {lang === "es"
+            ? "Sin uso registrado todavía: ningún orco ha entrado desde que empezó el registro."
+            : "No use recorded yet: no orc has entered since logging started."}
+        </p>
+      ) : (
+        <>
+          <p className="mt-1 text-xl leading-6 text-white">
+            {lang === "es"
+              ? `${row!.visits} entradas · ${fmtRoomMinutes(lang, row!.minutes)} de orcos dentro`
+              : `${row!.visits} entries · ${fmtRoomMinutes(lang, row!.minutes)} of orcs inside`}
+            {row!.present > 0 && (
+              <span className="text-[#a7f070]">
+                {lang === "es"
+                  ? ` · ahora: ${row!.present}`
+                  : ` · now: ${row!.present}`}
+              </span>
+            )}
+          </p>
+          {row!.lastAt != null && (
+            <p className="text-lg leading-5 text-[#cdbcf5]">
+              {lang === "es" ? "Última vez: " : "Last used: "}
+              {fmtRoomWhen(lang, row!.lastAt)}
+            </p>
+          )}
+          {sameType > 1 && typeStat && (
+            <p className="text-lg leading-5 text-[#8fa3c9]">
+              {lang === "es"
+                ? `Entre tus ${sameType} salas de este tipo: ${typeStat.visits} entradas · ${fmtRoomMinutes(lang, typeStat.minutes)}`
+                : `Across your ${sameType} rooms of this type: ${typeStat.visits} entries · ${fmtRoomMinutes(lang, typeStat.minutes)}`}
+            </p>
+          )}
+          <RoomUseBreakdown lang={lang} byKind={row!.byKind} events={row!.events} />
+          {recent.length > 0 && (
+            <ul className="mt-2 space-y-0.5 border-t-2 border-[#2a1e5e] pt-1.5">
+              {recent.map((e, i) => (
+                <li key={`${e.at}-${i}`} className="text-lg leading-5 text-[#cdbcf5]">
+                  <span className="text-[#8fa3c9]">{fmtRoomWhen(lang, e.at)}</span>{" "}
+                  {e.orcName ? `${e.orcName} · ` : ""}
+                  {e.kind === "evento" && e.event
+                    ? roomUseEventLabel(lang, e.event)
+                    : roomUseKindLabel(lang, e.kind as RoomUseKind)}
+                  {e.cell >= 0 && e.cell !== cell
+                    ? (lang === "es"
+                      ? ` (piso ${floorOfCell(e.cell) + 1})`
+                      : ` (floor ${floorOfCell(e.cell) + 1})`)
+                    : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      {game.roomUseSince != null && (
+        <p className="mt-1.5 text-base leading-5 text-[#8fa3c9]">
+          {lang === "es"
+            ? `Registro desde el ${fmtRoomWhen(lang, game.roomUseSince)}.`
+            : `Logging since ${fmtRoomWhen(lang, game.roomUseSince)}.`}
+        </p>
+      )}
+      {onRoomLogs && (
+        <button
+          type="button"
+          onClick={onRoomLogs}
+          aria-label={lang === "es" ? "Ver logs de todas las salas" : "See all room logs"}
+          className="px-btn font-pixel mt-2 w-full bg-[#3b5dc9] py-2.5 text-[9px] text-white"
+        >
+          {pxText(lang === "es" ? "LOGS DE TODAS LAS SALAS" : "ALL ROOM LOGS")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Hoja con el uso de todas las salas (v0.541): las usadas
+ *  primero por tiempo de orcos dentro; las construidas sin
+ *  uso quedan al final marcadas. Tocar una abre su sala. */
+function RoomUseSheet({
+  game, lang, onRoom,
+}: {
+  game: GameState;
+  lang: Lang;
+  onRoom: (cell: number) => void;
+}) {
+  const rows = roomUseSummary(game);
+  const recent = (game.roomUseLog ?? []).slice(-60).reverse();
+  return (
+    <div>
+      <p className="text-lg leading-5 text-[#cdbcf5]">
+        {lang === "es"
+          ? "Entradas y tiempo de orcos dentro de cada sala individual, por actividad. Una sala con ceros no la está usando nadie, aunque otra igual sí se use."
+          : "Entries and orc time inside each individual room, by activity. A room with zeros is not being used by anyone, even if another of the same type is."}
+        {game.roomUseSince != null && (lang === "es"
+          ? ` Registro desde el ${fmtRoomWhen(lang, game.roomUseSince)}.`
+          : ` Logging since ${fmtRoomWhen(lang, game.roomUseSince)}.`)}
+      </p>
+      <ul className="mt-3 space-y-2">
+        {rows.map((row) => {
+          const used = row.visits > 0 || row.minutes > 0 ||
+            Object.keys(row.events).length > 0;
+          return (
+            <li
+              key={`${row.cell}:${row.type}`}
+              className="border-[3px] border-black bg-[#100c26] px-3 py-2.5"
+              style={{ boxShadow: `inset 0 0 0 2px ${ROOMS[row.type].frame}55` }}
+            >
+              <button
+                type="button"
+                disabled={!row.built}
+                onClick={() => row.built && onRoom(row.cell)}
+                aria-label={lang === "es"
+                  ? `Abrir ${roomName(lang, row.type)} del piso ${floorOfCell(row.cell) + 1}`
+                  : `Open ${roomName(lang, row.type)} on floor ${floorOfCell(row.cell) + 1}`}
+                className="flex w-full items-baseline justify-between gap-2 text-left disabled:opacity-70"
+              >
+                <span className="font-pixel min-w-0 text-[9px] leading-4 text-white">
+                  {pxText(roomName(lang, row.type).toUpperCase())}
+                  <span className="text-[#8fa3c9]">
+                    {lang === "es"
+                      ? ` · PISO ${floorOfCell(row.cell) + 1}`
+                      : ` · FLOOR ${floorOfCell(row.cell) + 1}`}
+                    {row.built ? ` · NV${row.level}` : ""}
+                  </span>
+                  {!row.built && (
+                    <span className="text-[#8fa3c9]">
+                      {lang === "es" ? " (demolida)" : " (demolished)"}
+                    </span>
+                  )}
+                </span>
+                {used ? (
+                  <span className="shrink-0 text-lg leading-5 text-[#a7f070]">
+                    {row.present > 0
+                      ? (lang === "es" ? `ahora: ${row.present}` : `now: ${row.present}`)
+                      : row.lastAt != null
+                        ? fmtRoomWhen(lang, row.lastAt)
+                        : ""}
+                  </span>
+                ) : (
+                  <span className="font-pixel shrink-0 text-[8px] leading-4 text-[#ff8fa3]">
+                    {pxText(lang === "es" ? "SIN USO" : "UNUSED")}
+                  </span>
+                )}
+              </button>
+              <p className="mt-0.5 text-xl leading-6 text-white">
+                {lang === "es"
+                  ? `${row.visits} entradas · ${fmtRoomMinutes(lang, row.minutes)} de orcos dentro`
+                  : `${row.visits} entries · ${fmtRoomMinutes(lang, row.minutes)} of orcs inside`}
+              </p>
+              <RoomUseBreakdown lang={lang} byKind={row.byKind} events={row.events} />
+            </li>
+          );
+        })}
+      </ul>
+      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">
+        {pxText(lang === "es" ? "ÚLTIMAS ENTRADAS" : "LATEST ENTRIES")}
+      </h3>
+      {recent.length === 0 ? (
+        <p className="text-lg leading-5 text-[#cdbcf5]">
+          {lang === "es"
+            ? "Todavía no hay entradas registradas."
+            : "No entries recorded yet."}
+        </p>
+      ) : (
+        <ul className="space-y-1">
+          {recent.map((e, i) => (
+            <li key={`${e.at}-${i}`} className="text-lg leading-5 text-[#cdbcf5]">
+              <span className="text-[#8fa3c9]">{fmtRoomWhen(lang, e.at)}</span>{" "}
+              {e.orcName ? `${e.orcName} · ` : ""}
+              <span className="text-white">{roomName(lang, e.type)}</span>
+              {e.cell >= 0
+                ? (lang === "es"
+                  ? ` (piso ${floorOfCell(e.cell) + 1})`
+                  : ` (floor ${floorOfCell(e.cell) + 1})`)
+                : ""}{" "}
+              · {e.kind === "evento" && e.event
+                ? roomUseEventLabel(lang, e.event)
+                : roomUseKindLabel(lang, e.kind as RoomUseKind)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function RoomSheet({
   game, lang, cell, frame, burnBusy, claimSmelteryBusy, smelteryMintQueued,
   smelteryLastMint,
   onClaimSmeltery, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
   onAcceptCandidate, onRejectCandidate, onRerollCandidates, onRoomAction, onTempleBlessing,
+  onRoomLogs,
 }: {
   game: GameState;
   lang: Lang;
@@ -7000,6 +7346,7 @@ function RoomSheet({
   onRerollCandidates?: () => void;
   onRoomAction?: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
   onTempleBlessing?: () => void;
+  onRoomLogs?: () => void;
 }) {
   const [confirmDemolish, setConfirmDemolish] = useState(false);
   const [treasuryAmount, setTreasuryAmount] = useState("");
@@ -7741,6 +8088,8 @@ function RoomSheet({
           </button>
         ) : null}
       </div>
+
+      <RoomUseSection game={game} lang={lang} cell={cell} onRoomLogs={onRoomLogs} />
 
       {!room.ruined && isTrainingRoom(room.type) && (
         <div
@@ -11816,6 +12165,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "14:35",
+    title: { es: "v0.541 — Salas", en: "v0.541 — Rooms" },
+    body: {
+      es: "Logs de uso por sala.",
+      en: "Room usage logs.",
+    },
+  },
+  {
     date: "2026-12-24", time: "14:02",
     title: { es: "v0.531 — Cueva", en: "v0.531 — Cave" },
     body: {
@@ -13629,7 +13986,7 @@ function OneClickPanel({ lang }: { lang: Lang }) {
 // y registro). Sin reinicio de partida: no se puede borrar desde
 // la UI (orden del usuario 2026-12-21).
 function AjustesSheet({
-  game, lang, settings, onSettings, perf, paused, onTogglePause,
+  game, lang, settings, onSettings, perf, paused, onTogglePause, onRoomLogs,
   walletState, walletBusy, walletError,
   onConnectWallet, onDisconnectWallet, onSwitchChain,
 }: {
@@ -13640,6 +13997,7 @@ function AjustesSheet({
   perf: PerfInfo | null;
   paused: boolean;
   onTogglePause: () => void;
+  onRoomLogs: () => void;
 } & WalletPanelProps) {
   const sliders: { key: "music" | "sfx"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
@@ -13748,6 +14106,16 @@ function AjustesSheet({
           })}
         </p>
       )}
+
+      <button
+        type="button"
+        onClick={onRoomLogs}
+        aria-label={lang === "es" ? "Ver logs de uso de cada sala" : "See usage logs for each room"}
+        className="px-btn font-pixel mt-6 flex w-full items-center justify-center gap-2 bg-[#3b5dc9] py-3 text-[10px] text-white"
+      >
+        <PxIcon name="pergamino" size={20} />
+        {pxText(lang === "es" ? "LOGS DE SALAS" : "ROOM LOGS")}
+      </button>
 
       <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">{t(lang, "tribeLog")}</h3>
       <ul className="space-y-1">

@@ -1337,7 +1337,23 @@
 // usan el mismo diseño. Es normal:
 // +0,001 => 0.531, anuncio 24 h exacto «v0.531 — Cueva» /
 // «Hongos y cadenas nuevos.»
-export const GAME_VERSION = "0.531";
+// Logs de uso por sala (2026-12-24, orden del usuario:
+// «debería haber logs de cada sala para saber realmente si
+// los orcos la usan o no»): cada tipo de sala registra
+// entradas, minutos-orco dentro, desglose por actividad
+// (trabajando, de descanso, durmiendo, tomando en la
+// taberna, visita al templo, paciente, embarazo, encuentro,
+// entrenamiento, patrulla, defensa…) y hechos puntuales
+// (borracheras, encuentros, embarazos, partos, confesiones/
+// pedir/misa, sesiones, pacientes recuperados, candidatos,
+// charlas, ítems fabricados y pociones), con las últimas
+// 300 entradas. Se ve en el panel de cada sala y en la hoja
+// «Logs de salas» de Ajustes (salas sin uso marcadas). El
+// registro arranca en cero, sin inventar uso pasado; sin
+// conexión suma los minutos simulados (tope 3 h). Es grande:
+// +0,01 => 0.541, anuncio 24 h exacto «v0.541 — Salas» /
+// «Logs de uso por sala.»
+export const GAME_VERSION = "0.541";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

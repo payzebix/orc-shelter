@@ -368,7 +368,23 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # gancho, tambien en el fondo procedural de las salas. Web
 # regenerada version.json 0.531.
 # Anuncio 24 h exacto v0.531 Cueva / Hongos y cadenas nuevos.
-assert json.loads(version_json).get('version') == '0.531', f'version.json no es 0.531: {version_json}'
+# v0.541 (Logs de uso por sala, grande +0,01): orden del
+# usuario «deberia haber logs de cada sala para saber
+# realmente si los orcos la usan o no». Cada sala
+# individual (celda y piso, no solo el tipo)
+# registra entradas, minutos-orco dentro, desglose por
+# actividad (trabajando, descanso, durmiendo, taberna,
+# templo, paciente, embarazo, encuentro, entrenamiento,
+# patrulla, defensa) y hechos puntuales (borracheras,
+# encuentros, embarazos, partos, confesiones/pedir/misa,
+# sesiones, recuperados, candidatos, charlas, fabricados,
+# pociones), ultimas 300 entradas. Se ve en el panel de
+# cada sala y en Ajustes > Logs de salas (sin uso marcadas).
+# Arranca en cero sin inventar uso pasado; offline suma los
+# minutos simulados (tope 3 h). Web regenerada
+# version.json 0.541.
+# Anuncio 24 h exacto v0.541 Salas / Logs de uso por sala.
+assert json.loads(version_json).get('version') == '0.541', f'version.json no es 0.541: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

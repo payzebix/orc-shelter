@@ -1193,6 +1193,10 @@ export interface Orc {
    *  JEFE NV3 (v0.483): los de puño/hacha/patada corren a la
    *  sala donde está el enemigo y vuelven aquí al terminar. */
   meleePost?: number | null;
+  /** Última sala+actividad registrada en el log de uso de
+   *  salas (v0.541): «celda:actividad». Sirve para contar
+   *  entradas una sola vez y no repetirlas al recargar. */
+  roomUseKey?: string | null;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -1776,6 +1780,59 @@ export function sanitizeButler(s: GameState, now: number = Date.now()): ButlerSe
   return s.butler;
 }
 
+/** Actividad de un orco dentro de una sala (v0.541, orden del
+ *  usuario: «debería haber logs de cada sala para saber
+ *  realmente si los orcos la usan o no»). Cada orco presente
+ *  en una sala se clasifica en UNA actividad por tick; el log
+ *  acumula entradas y minutos-orco por sala y actividad. */
+export type RoomUseKind =
+  | "trabajo" | "descanso" | "durmiendo" | "taberna" | "borracho"
+  | "templo" | "paciente" | "caido" | "embarazo" | "cuidado_bebe"
+  | "encuentro" | "entrenamiento" | "estudio" | "patrulla"
+  | "defensa" | "presente";
+export const ROOM_USE_KINDS: RoomUseKind[] = [
+  "trabajo", "descanso", "durmiendo", "taberna", "borracho",
+  "templo", "paciente", "caido", "embarazo", "cuidado_bebe",
+  "encuentro", "entrenamiento", "estudio", "patrulla",
+  "defensa", "presente",
+];
+/** Hechos puntuales que también se cuentan por sala (v0.541):
+ *  borracheras, encuentros, embarazos, partos, visitas al
+ *  templo por tipo, sesiones completadas, pacientes
+ *  recuperados, candidatos captados y charlas. */
+export type RoomUseEvent =
+  | "borrachera" | "encuentro" | "embarazo" | "parto" | "bebe_tribu"
+  | "confesion" | "pedir" | "misa" | "sesion" | "recuperado"
+  | "candidato" | "charla" | "fabricado" | "pocion";
+export const ROOM_USE_EVENTS: RoomUseEvent[] = [
+  "borrachera", "encuentro", "embarazo", "parto", "bebe_tribu",
+  "confesion", "pedir", "misa", "sesion", "recuperado",
+  "candidato", "charla", "fabricado", "pocion",
+];
+/** Uso acumulado de un tipo de sala desde que empezó el
+ *  registro (roomUseSince). minutes = minutos-orco presentes
+ *  (2 orcos durante 10 min = 20). */
+export interface RoomUseStat {
+  visits: number;
+  minutes: number;
+  firstAt: number;
+  lastAt: number;
+  byKind: Partial<Record<RoomUseKind, { visits: number; minutes: number }>>;
+  events: Partial<Record<RoomUseEvent, number>>;
+}
+/** Entrada reciente del log de salas (últimas 300): una
+ *  entrada de orco a una sala/actividad o un hecho puntual. */
+export interface RoomUseEntry {
+  at: number;
+  cell: number;
+  type: RoomType;
+  kind: RoomUseKind | "evento";
+  event?: RoomUseEvent;
+  orcId?: number;
+  orcName?: string;
+}
+export const ROOM_USE_LOG_MAX = 300;
+
 export interface GameState {
   version: 1;
   resources: Record<Resource, number>;
@@ -2063,6 +2120,17 @@ export interface GameState {
    *  seguridad compara el saldo real contra lo asentado y
    *  asienta cualquier resto que se le escape a una fuente. */
   ironLedgerTotal?: number;
+  /** Log de uso por sala (v0.541): uso acumulado por tipo de
+   *  sala, entradas recientes y desde cuándo se registra.
+   *  Ausente en partidas anteriores: arranca en cero al
+   *  primer tick, sin inventar uso pasado. */
+  roomUse?: Partial<Record<RoomType, RoomUseStat>>;
+  /** Mismo registro por sala individual (v0.541): clave
+   *  «celda:tipo». Con dos cocinas, una sin uso no queda
+   *  oculta por la otra: cada sala tiene su propio log. */
+  roomUseByCell?: Record<string, RoomUseStat>;
+  roomUseLog?: RoomUseEntry[];
+  roomUseSince?: number;
   /** Cap diario de prisión (v0.311): capturas y ventas por día UTC. */
   prisonerDay?: string;
   prisonersCapturedToday?: number;
@@ -2136,6 +2204,379 @@ export interface GameState {
 
 function logEvent(s: GameState, msg: string) {
   s.log = [msg, ...s.log].slice(0, 30);
+}
+
+// ------------------------------------------------- log de uso de salas
+// v0.541 (orden del usuario): cada sala registra si los orcos
+// la usan de verdad. Por tipo de sala: entradas, minutos-orco
+// presentes (en línea por tick; sin conexión, los minutos
+// simulados con tope de 3 h), desglose por actividad, hechos
+// puntuales y última vez usada. Más las últimas 300 entradas
+// con orco, sala y actividad. El registro arranca en cero la
+// primera vez: no se inventa uso anterior a la v0.541.
+
+function roomUseStatFor(s: GameState, type: RoomType, now: number): RoomUseStat {
+  if (!s.roomUse || typeof s.roomUse !== "object") s.roomUse = {};
+  let stat = s.roomUse[type];
+  if (!stat) {
+    stat = { visits: 0, minutes: 0, firstAt: now, lastAt: now, byKind: {}, events: {} };
+    s.roomUse[type] = stat;
+  }
+  if (!stat.byKind || typeof stat.byKind !== "object") stat.byKind = {};
+  if (!stat.events || typeof stat.events !== "object") stat.events = {};
+  return stat;
+}
+
+export function roomUseCellKey(cell: number, type: RoomType): string {
+  return `${cell}:${type}`;
+}
+
+function roomUseCellStatFor(
+  s: GameState, cell: number, type: RoomType, now: number,
+): RoomUseStat {
+  if (!s.roomUseByCell || typeof s.roomUseByCell !== "object")
+    s.roomUseByCell = {};
+  const key = roomUseCellKey(cell, type);
+  let stat = s.roomUseByCell[key];
+  if (!stat) {
+    stat = { visits: 0, minutes: 0, firstAt: now, lastAt: now, byKind: {}, events: {} };
+    s.roomUseByCell[key] = stat;
+  }
+  if (!stat.byKind || typeof stat.byKind !== "object") stat.byKind = {};
+  if (!stat.events || typeof stat.events !== "object") stat.events = {};
+  return stat;
+}
+
+function pushRoomUseEntry(s: GameState, entry: RoomUseEntry) {
+  if (!Array.isArray(s.roomUseLog)) s.roomUseLog = [];
+  s.roomUseLog.push(entry);
+  if (s.roomUseLog.length > ROOM_USE_LOG_MAX)
+    s.roomUseLog = s.roomUseLog.slice(-ROOM_USE_LOG_MAX);
+}
+
+/** Cuenta un hecho puntual en su sala y lo anota en el log
+ *  reciente (borrachera, encuentro, embarazo, parto, visita
+ *  al templo, sesión completada, paciente recuperado,
+ *  candidato captado, charla, ítem fabricado, poción). */
+export function recordRoomEvent(
+  s: GameState, type: RoomType, event: RoomUseEvent, now: number,
+  orc?: Orc | null, cell?: number,
+) {
+  // Si el hecho llega antes que el primer tick (una charla,
+  // un embarazo offline…), el registro arranca igual de
+  // limpio: siembra presencias sin contarlas como visitas.
+  if (s.roomUseSince == null) initRoomUse(s, now);
+  const stat = roomUseStatFor(s, type, now);
+  stat.events[event] = (stat.events[event] ?? 0) + 1;
+  stat.lastAt = Math.max(stat.lastAt, now);
+  const atCell = cell ?? orc?.room ?? s.cells.findIndex((r) => r?.type === type);
+  if (atCell >= 0 && s.cells[atCell]?.type === type) {
+    const cellStat = roomUseCellStatFor(s, atCell, type, now);
+    cellStat.events[event] = (cellStat.events[event] ?? 0) + 1;
+    cellStat.lastAt = Math.max(cellStat.lastAt, now);
+  }
+  pushRoomUseEntry(s, {
+    at: now, cell: atCell, type, kind: "evento", event,
+    ...(orc ? { orcId: orc.id, orcName: orc.name } : {}),
+  });
+}
+
+/** Dónde está un orco y qué hace allí, para el log de salas.
+ *  Null si no está dentro de ninguna sala (caminando, de
+ *  expedición, excavando, rescatando fuera…). «trabajo» solo
+ *  si la sala está encendida y sin ataque: presente en una
+ *  sala apagada o arruinada cuenta como «presente», no como
+ *  uso productivo. */
+export function roomUsePresence(
+  s: GameState, orc: Orc, now: number,
+  powered: Set<number>, attacked: Set<number>,
+): { cell: number; type: RoomType; kind: RoomUseKind } | null {
+  if (orc.expeditionId != null || orc.digCell != null ||
+      orc.floorBreakFloor != null || orc.rescueTargetId != null) return null;
+  // Vigía revisando otra sala en su patrulla.
+  if (orc.patrolCell != null && !orc.defending &&
+      (orc.patrolArriveAt ?? 0) <= now && now < (orc.patrolLeaveAt ?? 0)) {
+    const room = s.cells[orc.patrolCell];
+    if (room) return { cell: orc.patrolCell, type: room.type, kind: "patrulla" };
+    return null;
+  }
+  if (orc.patrolCell != null && !orc.defending &&
+      now < (orc.patrolBackAt ?? 0)) return null; // caminando de patrulla
+  const cell = orc.room;
+  if (cell === null || !orcArrived(orc, now)) return null;
+  const room = s.cells[cell];
+  if (!room) return null;
+  const type = room.type;
+  let kind: RoomUseKind;
+  if (orc.down) kind = "caido";
+  else if (orc.medical === "recovering") kind = "paciente";
+  else if (orc.medical) return null; // corriendo a la enfermería
+  else if (s.romance?.stage === "bedroom" &&
+      s.romance.bedroomCell === cell &&
+      (s.romance.motherId === orc.id || s.romance.fatherId === orc.id))
+    kind = "encuentro";
+  else if (orcPregnant(orc)) kind = "embarazo";
+  else if (orcCaringBaby(orc)) kind = "cuidado_bebe";
+  else if (orc.templeVisitUntil != null) kind = "templo";
+  else if (orc.drunkUntil != null && now < orc.drunkUntil) kind = "borracho";
+  else if (orcSleeping(orc)) kind = "durmiendo";
+  else if (orcOnBreak(orc)) kind = type === "cerveceria" ? "taberna" : "descanso";
+  else if (orcLocked(orc, now))
+    kind = type === "biblioteca" ? "estudio" : "entrenamiento";
+  else if (orc.defending || orc.meleePost != null) kind = "defensa";
+  else if (type === "almacen") kind = "presente";
+  else if (type === "estar" || type === "dormitorio") kind = "descanso";
+  else if (room.ruined) kind = "presente";
+  else if (attacked.has(cell)) kind = "defensa";
+  else if (!powered.has(cell)) kind = "presente";
+  else kind = "trabajo";
+  return { cell, type, kind };
+}
+
+function accrueRoomUse(
+  s: GameState, minutes: number, now: number, countVisits: boolean,
+) {
+  const d = derived(s, now);
+  for (const orc of s.orcs) {
+    const presence = roomUsePresence(s, orc, now, d.powered, d.attacked);
+    if (!presence) {
+      orc.roomUseKey = null;
+      continue;
+    }
+    const { cell, type, kind } = presence;
+    const key = `${cell}:${kind}`;
+    const stats = [
+      roomUseStatFor(s, type, now),
+      roomUseCellStatFor(s, cell, type, now),
+    ];
+    if (minutes > 0) {
+      for (const stat of stats) {
+        stat.minutes = Math.round((stat.minutes + minutes) * 1e6) / 1e6;
+        stat.lastAt = Math.max(stat.lastAt, now);
+        const byKind = stat.byKind[kind] ?? { visits: 0, minutes: 0 };
+        byKind.minutes = Math.round((byKind.minutes + minutes) * 1e6) / 1e6;
+        stat.byKind[kind] = byKind;
+      }
+    }
+    if (orc.roomUseKey !== key) {
+      if (countVisits) {
+        const prevCell = orc.roomUseKey
+          ? Number(orc.roomUseKey.split(":")[0]) : null;
+        for (const stat of stats) {
+          if (prevCell !== cell) stat.visits++;
+          const byKind = stat.byKind[kind] ?? { visits: 0, minutes: 0 };
+          byKind.visits++;
+          stat.byKind[kind] = byKind;
+          stat.lastAt = Math.max(stat.lastAt, now);
+        }
+        pushRoomUseEntry(s, {
+          at: now, cell, type, kind, orcId: orc.id, orcName: orc.name,
+        });
+      }
+      orc.roomUseKey = key;
+    }
+  }
+}
+
+/** Registro por tick (v0.541): minutos-orco del tramo y una
+ *  entrada cada vez que un orco entra en una sala o cambia
+ *  de actividad dentro de ella. La primera vez solo fija el
+ *  inicio y siembra dónde está cada orco, sin contar esas
+ *  presencias como visitas nuevas. */
+/** Primer arranque del registro: fija el inicio y siembra
+ *  dónde está cada orco sin contar esas presencias como
+ *  visitas nuevas (no se inventa uso pasado). */
+function initRoomUse(s: GameState, now: number) {
+  s.roomUseSince = now;
+  if (!s.roomUse) s.roomUse = {};
+  if (!s.roomUseByCell) s.roomUseByCell = {};
+  if (!Array.isArray(s.roomUseLog)) s.roomUseLog = [];
+  accrueRoomUse(s, 0, now, false);
+}
+
+export function trackRoomUse(s: GameState, dtSec: number, now: number) {
+  if (s.roomUseSince == null) {
+    initRoomUse(s, now);
+    return;
+  }
+  // Si el registro arrancó dentro de este mismo tramo (un
+  // hecho lo inicializó a mitad de tick), solo cuenta el
+  // tiempo desde ese arranque, no el tramo entero.
+  const minutes = Math.min(
+    Math.max(0, dtSec) / 60,
+    Math.max(0, (now - s.roomUseSince) / 60_000),
+  );
+  accrueRoomUse(s, minutes, now, true);
+}
+
+/** Uso sin conexión (v0.541): se suman los minutos simulados
+ *  (tope 3 h, los mismos de la producción offline) de los
+ *  orcos presentes en cada sala al volver, sin inventar
+ *  entradas ni hechos que no se vieron. */
+export function trackRoomUseOffline(s: GameState, minutes: number, now: number) {
+  if (s.roomUseSince == null) {
+    initRoomUse(s, now);
+    return;
+  }
+  accrueRoomUse(s, Math.max(0, minutes), now, false);
+}
+
+export interface RoomUseSummaryRow {
+  /** Celda de la sala individual (su log propio). */
+  cell: number;
+  type: RoomType;
+  /** Nivel actual; 0 si la sala ya no está construida. */
+  level: number;
+  built: boolean;
+  /** Orcos dentro ahora mismo (cualquier actividad). */
+  present: number;
+  visits: number;
+  minutes: number;
+  lastAt: number | null;
+  byKind: Partial<Record<RoomUseKind, { visits: number; minutes: number }>>;
+  events: Partial<Record<RoomUseEvent, number>>;
+}
+
+/** Resumen para la UI: una fila por SALA individual
+ *  construida (con su piso), más las demolidas con uso
+ *  registrado, ordenadas por minutos-orco. Una sala
+ *  construida sin uso sale con ceros aunque otra del mismo
+ *  tipo sí se use: eso también es la respuesta a «¿la usan
+ *  o no?». El agregado por tipo sigue en s.roomUse. */
+export function roomUseSummary(
+  s: GameState, now: number = Date.now(),
+): RoomUseSummaryRow[] {
+  const d = derived(s, now);
+  const present = new Map<number, number>();
+  for (const orc of s.orcs) {
+    const presence = roomUsePresence(s, orc, now, d.powered, d.attacked);
+    if (presence)
+      present.set(presence.cell, (present.get(presence.cell) ?? 0) + 1);
+  }
+  const rows: RoomUseSummaryRow[] = [];
+  const seen = new Set<string>();
+  const rowFor = (
+    cell: number, type: RoomType, level: number, built: boolean,
+  ): RoomUseSummaryRow => {
+    const stat = s.roomUseByCell?.[roomUseCellKey(cell, type)];
+    return {
+      cell, type, level, built,
+      present: built ? (present.get(cell) ?? 0) : 0,
+      visits: stat?.visits ?? 0,
+      minutes: stat?.minutes ?? 0,
+      lastAt: stat && (stat.visits > 0 || stat.minutes > 0 ||
+        Object.keys(stat.events).length > 0) ? stat.lastAt : null,
+      byKind: stat?.byKind ?? {},
+      events: stat?.events ?? {},
+    };
+  };
+  s.cells.forEach((room, cell) => {
+    if (!room) return;
+    seen.add(roomUseCellKey(cell, room.type));
+    rows.push(rowFor(cell, room.type, room.level, true));
+  });
+  for (const key of Object.keys(s.roomUseByCell ?? {})) {
+    if (seen.has(key)) continue;
+    const [cellText, type] = key.split(":") as [string, RoomType];
+    const cell = Number(cellText);
+    if (!Number.isFinite(cell) || !ROOM_TYPES.includes(type)) continue;
+    const stat = s.roomUseByCell?.[key];
+    if (!stat || (stat.visits === 0 && stat.minutes === 0 &&
+        Object.keys(stat.events).length === 0)) continue;
+    rows.push(rowFor(cell, type, 0, false));
+  }
+  return rows.sort((a, b) =>
+    b.minutes - a.minutes || b.visits - a.visits ||
+    ROOMS[a.type].name.localeCompare(ROOMS[b.type].name) ||
+    a.cell - b.cell);
+}
+
+/** Sanea el log de salas de partidas viejas o manipuladas:
+ *  solo tipos/actividades/hechos conocidos y números sanos. */
+export function sanitizeRoomUse(s: GameState) {
+  const num = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+  if (s.roomUseSince != null &&
+      !(typeof s.roomUseSince === "number" && Number.isFinite(s.roomUseSince) &&
+        s.roomUseSince > 0)) s.roomUseSince = undefined;
+  const clean: Partial<Record<RoomType, RoomUseStat>> = {};
+  if (s.roomUse && typeof s.roomUse === "object") {
+    for (const type of ROOM_TYPES) {
+      const raw = s.roomUse[type];
+      if (!raw || typeof raw !== "object") continue;
+      const byKind: RoomUseStat["byKind"] = {};
+      for (const kind of ROOM_USE_KINDS) {
+        const entry = raw.byKind?.[kind];
+        if (entry && (num(entry.visits) > 0 || num(entry.minutes) > 0))
+          byKind[kind] = {
+            visits: Math.floor(num(entry.visits)),
+            minutes: num(entry.minutes),
+          };
+      }
+      const events: RoomUseStat["events"] = {};
+      for (const event of ROOM_USE_EVENTS) {
+        const n = Math.floor(num(raw.events?.[event]));
+        if (n > 0) events[event] = n;
+      }
+      clean[type] = {
+        visits: Math.floor(num(raw.visits)),
+        minutes: num(raw.minutes),
+        firstAt: num(raw.firstAt),
+        lastAt: num(raw.lastAt),
+        byKind, events,
+      };
+    }
+  }
+  s.roomUse = clean;
+  const cleanByCell: Record<string, RoomUseStat> = {};
+  if (s.roomUseByCell && typeof s.roomUseByCell === "object") {
+    for (const [key, raw] of Object.entries(s.roomUseByCell)) {
+      const [cellText, type] = key.split(":") as [string, RoomType];
+      const cell = Number(cellText);
+      if (!Number.isInteger(cell) || cell < 0 || cell >= 512 ||
+          !ROOM_TYPES.includes(type) || !raw || typeof raw !== "object")
+        continue;
+      const byKind: RoomUseStat["byKind"] = {};
+      for (const kind of ROOM_USE_KINDS) {
+        const entry = raw.byKind?.[kind];
+        if (entry && (num(entry.visits) > 0 || num(entry.minutes) > 0))
+          byKind[kind] = {
+            visits: Math.floor(num(entry.visits)),
+            minutes: num(entry.minutes),
+          };
+      }
+      const events: RoomUseStat["events"] = {};
+      for (const event of ROOM_USE_EVENTS) {
+        const n = Math.floor(num(raw.events?.[event]));
+        if (n > 0) events[event] = n;
+      }
+      cleanByCell[roomUseCellKey(cell, type)] = {
+        visits: Math.floor(num(raw.visits)),
+        minutes: num(raw.minutes),
+        firstAt: num(raw.firstAt),
+        lastAt: num(raw.lastAt),
+        byKind, events,
+      };
+    }
+  }
+  s.roomUseByCell = cleanByCell;
+  s.roomUseLog = Array.isArray(s.roomUseLog)
+    ? s.roomUseLog.filter((e) => e && typeof e === "object" &&
+        Number.isFinite(e.at) && ROOM_TYPES.includes(e.type) &&
+        (e.kind === "evento" || ROOM_USE_KINDS.includes(e.kind as RoomUseKind)))
+        .slice(-ROOM_USE_LOG_MAX)
+        .map((e) => ({
+          at: e.at,
+          cell: Number.isFinite(e.cell) ? e.cell : -1,
+          type: e.type,
+          kind: e.kind,
+          ...(e.event && ROOM_USE_EVENTS.includes(e.event)
+            ? { event: e.event } : {}),
+          ...(Number.isFinite(e.orcId) ? { orcId: e.orcId } : {}),
+          ...(typeof e.orcName === "string"
+            ? { orcName: e.orcName.slice(0, 40) } : {}),
+        }))
+    : [];
 }
 
 export const GOLD_JOURNAL_MAX = 240;
@@ -2440,6 +2881,10 @@ export function newGame(now: number): GameState {
     }],
     goldJournalSeq: 1,
     goldJournal350: true,
+    roomUse: {},
+    roomUseByCell: {},
+    roomUseLog: [],
+    roomUseSince: now,
     log: ["La tribu excava su refugio. ¡A trabajar!"],
   };
 }
@@ -2569,6 +3014,7 @@ export function ensureState(s: GameState): GameState {
   s.log = capArr(s.log, 500) as typeof s.log;
   s.objectivesClaimed = capArr(s.objectivesClaimed, 500) as typeof s.objectivesClaimed;
   s.appliedBurnIntentIds = capArr(s.appliedBurnIntentIds, 500) as typeof s.appliedBurnIntentIds;
+  sanitizeRoomUse(s);
   if (Array.isArray(s.orcs)) {
     s.orcs = s.orcs.slice(0, 512);
     for (const orc of s.orcs) {
@@ -4760,6 +5206,7 @@ export function resolveTrainingHour(
   s.counters.trained = (s.counters.trained ?? 0) + 1;
   if (studying) orc.studySessions = (orc.studySessions ?? 0) + 1;
   else orc.trainSessions = (orc.trainSessions ?? 0) + 1;
+  recordRoomEvent(s, roomType, "sesion", now, orc, orc.room ?? undefined);
   logEvent(
     s,
     studying
@@ -5922,6 +6369,7 @@ export function tick(s: GameState, dt: number, now: number) {
           healOrc(s, orc, min * patientHealPerMin(s, orc.room, now));
         }
         if (orc.health >= orc.maxHealth * RECOVER_HEALTH_FRAC) {
+          recordRoomEvent(s, room.type, "recuperado", now, orc, orc.room ?? undefined);
           // v0.349: el vigía herido vuelve a su puesto.
           const back = orc.guardPost ?? orc.returnRoom;
           orc.guardPost = null;
@@ -6004,6 +6452,7 @@ export function tick(s: GameState, dt: number, now: number) {
         orc.drunkUntil = now + (8 + Math.random() * 10) * 1000;
         orc.happiness = clamp(orc.happiness + 5, 0, 100);
         orc.fatigue = clamp((orc.fatigue ?? 0) + 5, 0, 100);
+        recordRoomEvent(s, "cerveceria", "borrachera", now, orc, orc.room ?? undefined);
         logEvent(s, `${orc.name} tomó de más en la taberna, se emborrachó y se cayó unos segundos.`);
       }
     }
@@ -6192,6 +6641,7 @@ export function tick(s: GameState, dt: number, now: number) {
           o.happiness = clamp(o.happiness + CHAT_HAPPINESS, 0, 100);
           o.lastChatAt = now;
         }
+        recordRoomEvent(s, roomType, "charla", now, a, a.room ?? undefined);
       }
       s.nextChatAt = now +
         (CHAT_INTERVAL_MIN_SEC +
@@ -6229,6 +6679,8 @@ export function tick(s: GameState, dt: number, now: number) {
         id: orc.id, name: orc.name, level: orc.level, stats: orc.stats,
         skin: orc.skin, hair: orc.hair, expiresAt: now + CANDIDATE_TTL_MS,
       });
+      recordRoomEvent(s, "radio", "candidato", now, null,
+        s.cells.findIndex((r) => r?.type === "radio"));
       logEvent(s, `${orc.name} captó la señal de la radio y espera ser aceptado.`);
     }
   }
@@ -6949,6 +7401,8 @@ export function tick(s: GameState, dt: number, now: number) {
   // prisioneros, excavaciones, caídos…); el render posterior
   // ya no repite ensureState vía derived().
   ensureState(s);
+  // Log de uso de salas (v0.541): con el estado ya coherente.
+  trackRoomUse(s, dt, now);
   settleIronLedger(s, ironSnap, "Evento de la tribu", now);
 }
 
@@ -7786,6 +8240,8 @@ export function applyOffline(
       (OFFLINE_ATTACK_MIN_MIN +
         rand() * (OFFLINE_ATTACK_MAX_MIN - OFFLINE_ATTACK_MIN_MIN)) * 60_000;
   }
+  // Log de uso de salas (v0.541): minutos simulados offline.
+  trackRoomUseOffline(s, minutes, now);
   settleIronLedger(s, ironSnap, "Movimiento sin conexión", now);
   return {
     minutes, awayMinutes: awayMin, slept, reassigned, gains, trained,
@@ -10833,6 +11289,8 @@ export function resolveArmoryCraft(
   const item = pool[Math.floor(rand() * pool.length)] ?? pool[0];
   if (!item) return false;
   s.inventory[item.id] = (s.inventory[item.id] ?? 0) + 1;
+  recordRoomEvent(s, "armeria", "fabricado", now, null,
+    s.cells.findIndex((r) => r?.type === "armeria"));
   // Aviso de ítem listo y sala libre (v0.384).
   const capLeft = dailyCounter(s, "armoryDay", "armoryCraftsToday", now) < ARMORY_DAILY_CAP;
   s.armoryIdleWarned = true;
@@ -10947,6 +11405,7 @@ export function resolveLabProduction(
     const itemId = pool[Math.floor(rand() * pool.length)] ?? pool[0]!;
     s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
     s.labPotionsToday = (s.labPotionsToday ?? 0) + 1;
+    recordRoomEvent(s, "laboratorio", "pocion", now, workers[0] ?? null, cell);
     const item = SHOP.find((i) => i.id === itemId);
     if (s.labIdleWarnedByCell) delete s.labIdleWarnedByCell[String(cell)];
     logEvent(s, `¡Poción lista en el laboratorio: ${item?.name ?? itemId} al inventario (-${LAB_INPUT.minerales} minerales, -${LAB_INPUT.comida} comida)! Queda libre para seguir produciendo.`);
@@ -11094,6 +11553,8 @@ function startPregnancy(
   mother.sleeping = false;
   mother.pregnantUntil = bornAt;
   mother.caringUntil = readyAt;
+  recordRoomEvent(s, "guarderia", "embarazo", now, mother,
+    cell >= 0 ? cell : undefined);
   logEvent(s, `¡${mother.name} está embarazada de ${father.name}! Deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.`);
 }
 
@@ -11146,6 +11607,7 @@ export function resolveRomance(
       }
       romance.stage = "bedroom";
       romance.bedroomCell = bedroom.i;
+      recordRoomEvent(s, "dormitorio", "encuentro", now, mother, bedroom.i);
       // Un tiempo juntos: 10-25 minutos al azar.
       romance.stageEndsAt = now + (10 + rand() * 15) * 60_000;
       logEvent(s, `${mother.name} y ${father.name} se van juntos al dormitorio…`);
@@ -11226,6 +11688,8 @@ export function resolveNurseryBaby(s: GameState, now: number): boolean {
   if (!baby.born && baby.bornAt != null && now >= baby.bornAt) {
     baby.born = true;
     if (mother) mother.pregnantUntil = null;
+    recordRoomEvent(s, "guarderia", "parto", now, mother ?? null,
+      mother?.room ?? undefined);
     logEvent(s, `¡${baby.parents[0]} dio a luz en la guardería! Cuida a su bebé en la cuna hasta que tenga edad adecuada.`);
   }
   if (now < baby.readyAt) return false;
@@ -11245,6 +11709,8 @@ export function resolveNurseryBaby(s: GameState, now: number): boolean {
   orc.hair = baby.hair;
   s.orcs.push(orc);
   s.nurseryBaby = null;
+  recordRoomEvent(s, "guarderia", "bebe_tribu", now, mother ?? null,
+    mother?.room ?? undefined);
   logEvent(s, `¡${orc.name} ya tiene edad adecuada y se une a la tribu! Hereda los stats de ${baby.parents[0]} y ${baby.parents[1]}.`);
   if (mother && !mother.down) {
     logEvent(s, `${mother.name} queda disponible tras cuidar a su bebé.`);
@@ -11629,4 +12095,5 @@ export function updateTempleVisits(s: GameState, now: number) {
   orc.arrivesAt = now + travel;
   orc.room = targetTemple;
   orc.templeVisitUntil = now + travel + (60 + Math.random() * 45) * 1000;
+  recordRoomEvent(s, "templo", orc.templeVisitKind ?? "misa", now, orc, targetTemple);
 }
