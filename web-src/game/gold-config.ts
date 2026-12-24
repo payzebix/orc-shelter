@@ -479,11 +479,29 @@ export const GOLD_PURCHASE_CONFIG = {
   bankV6Address: "0x9fE936e5b75680680EDbbd66FA38B36AEC4390A2" as string,
   bankV6DeployBlock: 75990927,
   bankV6MinterPending: false,
+  /** Banco V7 tope diario 10.000 (v0.519, orden del usuario
+   *  «Sí, tope diario 10k»): BankV6 con tope diario de gasto
+   *  10.000/día (antes 2.000, dejaba gastos diferidos sin
+   *  txid) y tope de 1 solo clic elegible en el contrato
+   *  (1.000, 2.000, 5.000 o 10.000). GGOLD nuevo + migración
+   *  de saldos de BankV6 en el constructor, como v0.505.
+   *  DESPLEGADO (2026-12-24, principal): GGOLD nuevo
+   *  0x7e78cca04e792F537B30eCFA5BA610Bb46546355 (bloque
+   *  76029447) y BankV7
+   *  0xD074446874146ab88d76C69d7F1132600Fb1ea8e (bloque
+   *  76029473), minter = BankV7, spot 5000, pool sembrado
+   *  con 10.000 USDC, despausado y migración de 7308,5 de
+   *  oro registrada. La economía pasa entera a BankV7;
+   *  BankV6 queda legacy para el historial. */
+  bankV7Deployed: true,
+  bankV7Active: true,
+  bankV7Address: "0xD074446874146ab88d76C69d7F1132600Fb1ea8e" as string,
+  bankV7DeployBlock: 76029473,
   bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1" as string,
   bankV5DeployBlock: 75681565,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0xf5D5Dd85Bfa2BEEad84Fa0b120fc14E179721bFb" as string,
-  ggoldTokenDeployBlock: 75990902,
+  ggoldTokenAddress: "0x7e78cca04e792F537B30eCFA5BA610Bb46546355" as string,
+  ggoldTokenDeployBlock: 76029447,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -565,9 +583,9 @@ export function explorerTxUrl(txHash: string): string {
 /** Contrato activo: el Banco GhorzunBank (v0.232), un solo
  *  saldo en cadena. La V7, la V6 y el V5 son legacy. */
 export function activeGoldContract(): string {
-  // v0.505: BankV6 fresco es minter del GGOLD nuevo desde
-  // el despliegue y manda en toda la economía; BankV5
-  // queda legacy (solo historial).
+  // v0.519: BankV7 desplegado (tope diario 10.000) manda;
+  // BankV6 (v0.505) queda legacy para el historial.
+  if (bankV7Active()) return GOLD_PURCHASE_CONFIG.bankV7Address;
   if (bankV6EconomyActive()) return GOLD_PURCHASE_CONFIG.bankV6Address;
   if (bankV5Active()) return GOLD_PURCHASE_CONFIG.bankV5Address;
   return GOLD_PURCHASE_CONFIG.bankV4Active &&
@@ -585,10 +603,10 @@ export function bankV4Active(): boolean {
  *  despliegue firmado por el principal y la migración
  *  registrada; sin dirección nunca se cobra contra él. */
 export function bankV5Active(): boolean {
-  // BankV6 es superconjunto de BankV5 (v0.494): con V6 activo
-  // todas las rutas V5 (compra/venta USDC, spot, pools) valen
-  // contra activeGoldContract(), que ya apunta a V6.
-  if (bankV6Active()) return true;
+  // BankV7/BankV6 son superconjunto de BankV5 (v0.494): con
+  // V7 o V6 activo todas las rutas V5 (compra/venta USDC,
+  // spot, pools) valen contra activeGoldContract().
+  if (bankV7Active() || bankV6Active()) return true;
   return GOLD_PURCHASE_CONFIG.bankV5Active &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV5Address) &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.ggoldTokenAddress);
@@ -614,10 +632,51 @@ export function bankV6MinterPending(): boolean {
   return bankV6Active() && GOLD_PURCHASE_CONFIG.bankV6MinterPending;
 }
 
-/** Banco con USDC (BankV6, BankV5 o BankV4): compra/venta
- *  USDC y buyPackage con minGoldOut solo existen ahí. */
+/** BankV7 activo solo con dirección real pegada tras el
+ *  despliegue firmado por el principal y la migración
+ *  registrada; sin dirección nunca se cobra contra él. */
+export function bankV7Active(): boolean {
+  return GOLD_PURCHASE_CONFIG.bankV7Active &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV7Address) &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.ggoldTokenAddress);
+}
+
+/** Banco con operador (1 solo clic): BankV7 si está activo,
+ *  si no BankV6. La autorización setSpendAllowance vive ahí. */
+export function operatorBankActive(): boolean {
+  return bankV7Active() || bankV6Active();
+}
+
+export function operatorBankAddress(): string {
+  return bankV7Active()
+    ? GOLD_PURCHASE_CONFIG.bankV7Address
+    : GOLD_PURCHASE_CONFIG.bankV6Address;
+}
+
+/** Tope diario de gasto del Banco activo (oro/día): BankV7
+ *  10.000 (v0.519), BankV6 y anteriores 2.000. */
+export function spendDailyCapGold(): number {
+  return bankV7Active() ? 10_000 : 2_000;
+}
+
+/** Topes elegibles de 1 solo clic (v0.519, orden del
+ *  usuario): al activar se elige entre 1.000, 2.000, 5.000
+ *  y 10.000; BankV7 solo acepta esos importes onchain
+ *  (BankV6 acepta cualquiera, la UI ofrece los mismos). */
+export const ONE_CLICK_CAP_OPTIONS = [1_000, 2_000, 5_000, 10_000] as const;
+
+/** Tope preseleccionado al activar 1 solo clic: el tope
+ *  diario del Banco activo (10.000 con BankV7, 2.000 antes). */
+export function defaultOneClickCapGold(): number {
+  return spendDailyCapGold();
+}
+
+/** Banco con USDC (BankV7, BankV6, BankV5 o BankV4):
+ *  compra/venta USDC y buyPackage con minGoldOut solo
+ *  existen ahí. */
 export function bankUsdcActive(): boolean {
-  return bankV6Active() || bankV5Active() || bankV4Active();
+  return bankV7Active() || bankV6Active() || bankV5Active() ||
+    bankV4Active();
 }
 
 /** Compras solo en USDC (v0.384): con la flag activa ninguna

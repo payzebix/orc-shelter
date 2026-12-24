@@ -476,9 +476,29 @@ const GOLD_CONFIG = {
   bankV6Address: "0x9fE936e5b75680680EDbbd66FA38B36AEC4390A2",
   bankV6DeployBlock: 75990927,
   bankV6MinterPending: false,
+  // Banco V7 tope diario 10.000 (v0.519, orden del usuario
+  // «Sí, tope diario 10k»): BankV6 con tope diario de gasto
+  // 10.000/día (antes 2.000, dejaba gastos diferidos sin
+  // txid) y tope de 1 solo clic elegible en el contrato
+  // (1.000, 2.000, 5.000 o 10.000). GGOLD nuevo + migración
+  // de saldos de BankV6 en el constructor. DESPLEGADO
+  // (2026-12-24, principal): GGOLD nuevo
+  // 0x7e78cca04e792F537B30eCFA5BA610Bb46546355 (bloque
+  // 76029447) y BankV7
+  // 0xD074446874146ab88d76C69d7F1132600Fb1ea8e (bloque
+  // 76029473), minter = BankV7, spot 5000, pool sembrado
+  // con 10.000 USDC, despausado y migración de 7308,5 de
+  // oro registrada. La economía pasa entera a BankV7;
+  // BankV6 queda legacy para el historial. Mismas
+  // direcciones/bloques que gold-config.ts.
+  bankV7Deployed: true,
+  bankV7Active: true,
+  bankV7Address: "0xD074446874146ab88d76C69d7F1132600Fb1ea8e",
+  bankV7DeployBlock: 76029473,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0xa355BF5488C1a671896E5E1903362f6C10b81A29",
-  ggoldTokenDeployBlock: 75681555,
+  // GGOLD nuevo de BankV7 (v0.519).
+  ggoldTokenAddress: "0x7e78cca04e792F537B30eCFA5BA610Bb46546355",
+  ggoldTokenDeployBlock: 76029447,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -696,6 +716,35 @@ function bankV6Active() {
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
 }
 
+/** BankV7 (v0.519, tope diario 10.000) activo solo con
+ *  dirección real pegada tras el despliegue firmado. */
+function bankV7Active() {
+  return GOLD_CONFIG.bankV7Active === true &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV7Address || "") &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
+}
+
+/** Banco con operador (1 solo clic): BankV7 si está activo,
+ *  si no BankV6. La autorización vive ahí. */
+function operatorBankActive() {
+  return bankV7Active() || bankV6Active();
+}
+
+function operatorBankAddress() {
+  return bankV7Active()
+    ? GOLD_CONFIG.bankV7Address : GOLD_CONFIG.bankV6Address;
+}
+
+/** Tope diario de gasto del Banco activo (oro/día). */
+function spendDailyCapGold() {
+  return bankV7Active() ? 10000 : 2000;
+}
+
+/** Topes elegibles de 1 solo clic (v0.519): el jugador
+ *  elige 1.000, 2.000, 5.000 o 10.000 al activar; BankV7
+ *  solo acepta esos importes onchain. */
+const ONE_CLICK_CAP_OPTIONS = [1000, 2000, 5000, 10000];
+
 /** BankV6 manda en la economía cuando su dirección está
  *  pegada tras el despliegue fresco (v0.505): minter del
  *  GGOLD nuevo desde la primera tx, sin timelock. */
@@ -708,9 +757,10 @@ function bankV6MinterPending() {
 }
 
 function bankV5Active() {
-  // BankV6 es superconjunto de BankV5 (v0.494): con V6 activo
-  // todas las rutas V5 valen contra activeBankAddress().
-  if (bankV6Active()) return true;
+  // BankV7/BankV6 son superconjunto de BankV5 (v0.494): con
+  // V7 o V6 activo todas las rutas V5 valen contra
+  // activeBankAddress().
+  if (bankV7Active() || bankV6Active()) return true;
   return GOLD_CONFIG.bankV5Active === true &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV5Address || "") &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
@@ -725,9 +775,10 @@ function bankUsdcActive() {
  *  si no BankV4, si no el Banco actual. Todo lo demás
  *  (operator, saldo, verificación) apunta aquí. */
 function activeBankAddress() {
-  // v0.505: BankV6 fresco es minter del GGOLD nuevo desde
-  // el despliegue; al pegar su dirección manda en toda la
-  // economía. Hasta entonces respalda BankV5.
+  // v0.519: BankV7 (tope diario 10.000) manda en cuanto el
+  // principal pegue su dirección; hasta entonces BankV6
+  // (v0.505, minter del GGOLD desde su despliegue).
+  if (bankV7Active()) return GOLD_CONFIG.bankV7Address;
   if (bankV6EconomyActive()) return GOLD_CONFIG.bankV6Address;
   if (bankV5Active()) return GOLD_CONFIG.bankV5Address;
   return bankV4Active()
@@ -735,6 +786,7 @@ function activeBankAddress() {
 }
 
 function activeBankDeployBlock() {
+  if (bankV7Active()) return GOLD_CONFIG.bankV7DeployBlock || 0;
   if (bankV6EconomyActive()) return GOLD_CONFIG.bankV6DeployBlock || 0;
   if (bankV5Active()) return GOLD_CONFIG.bankV5DeployBlock || 0;
   if (bankV4Active()) return GOLD_CONFIG.bankV4DeployBlock || 0;
@@ -5354,15 +5406,13 @@ function oneClickAuth(db, userId) {
     ? db.oneClick[userId] : null;
   return raw && raw.enabled === true ? raw : null;
 }
-/** Autorización onchain restante del jugador en BankV6
- *  (oro); null sin BankV6 activo o sin lectura. */
+/** Autorización onchain restante del jugador en el Banco
+ *  con operador activo, BankV7 o BankV6 (oro); null sin
+ *  Banco con operador o sin lectura. */
 async function fetchSpendAllowanceOnChain(userId, deps = {}) {
-  if (!bankV6Active()) return null;
-  // La autorización vive en BankV6 aunque la economía aún
-  // respalde en BankV5 (minter pendiente, v0.495): lectura
-  // explícita a BankV6, no al Banco activo.
+  if (!operatorBankActive()) return null;
   const call = {
-    to: GOLD_CONFIG.bankV6Address,
+    to: operatorBankAddress(),
     data: selectorOf("spendAllowance(address)") +
       bankAddressWord(userId),
   };
@@ -5394,8 +5444,13 @@ async function oneClickState(db, userId, deps = {}) {
   const status = await operatorStatus(deps);
   const allowance = await fetchSpendAllowanceOnChain(userId, deps);
   return {
-    enabled: Boolean(oneClickAuth(db, userId)) && bankV6Active(),
-    bankV6Active: bankV6Active(),
+    enabled: Boolean(oneClickAuth(db, userId)) && operatorBankActive(),
+    // bankV6Active = Banco con operador activo (compat con
+    // clientes anteriores); bankV7Active distingue el nuevo.
+    bankV6Active: operatorBankActive(),
+    bankV7Active: bankV7Active(),
+    spendDailyCapGold: spendDailyCapGold(),
+    oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
     bankV6MinterPending: bankV6MinterPending(),
     allowance,
     ...status,
@@ -6593,7 +6648,9 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // partido Banco + cobertura off-chain.
   // v0.473 (captura: 5 Botas del vacío por 475 rechazadas
   // y wallet con comisión «--»): spendGold tiene tope de
-  // 1.000 por firma y 2.000/día por jugador. Se firma solo
+  // 1.000 por firma y tope diario por jugador (BankV6
+  // 2.000/día; BankV7 10.000/día desde v0.519, todo firmado
+  // al momento). Se firma solo
   // el allowance diario que queda (simulado en cadena por
   // el handler) y el resto respaldado por el saldo del
   // Banco queda diferido como quema pendiente liquidable,
@@ -6763,6 +6820,14 @@ function bankStatus() {
         address: GOLD_CONFIG.bankV6Address || null,
         deployBlock: GOLD_CONFIG.bankV6DeployBlock || null,
         minterPending: bankV6MinterPending(),
+      },
+      bankV7: {
+        deployed: GOLD_CONFIG.bankV7Deployed === true,
+        active: bankV7Active(),
+        address: GOLD_CONFIG.bankV7Address || null,
+        deployBlock: GOLD_CONFIG.bankV7DeployBlock || null,
+        spendDailyCapGold: spendDailyCapGold(),
+        oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
       },
       ggoldToken: {
         deployed: GOLD_CONFIG.ggoldTokenDeployed === true,
@@ -7381,15 +7446,16 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   if (action === "oneClick" || action === "setOneClick") {
     // v0.494 (Banco nuevo con operador): interruptor 1 solo
     // clic por wallet + autorización onchain restante. La
-    // autorización la firma el jugador en BankV6
-    // (setSpendAllowance); aquí solo se guarda el interruptor.
-    // Sin BankV6 activo siempre apagado.
+    // autorización la firma el jugador en el Banco con
+    // operador activo (BankV7/BankV6, setSpendAllowance con
+    // tope elegible 1k/2k/5k/10k desde v0.519); aquí solo se
+    // guarda el interruptor. Sin Banco con operador, apagado.
     if (action === "oneClick") {
       const { db } = await docRead({ cached: true });
       return { ...(await oneClickState(db, userId, deps)),
         ...clockFields(Date.now()) };
     }
-    const enabled = body.enabled === true && bankV6Active();
+    const enabled = body.enabled === true && operatorBankActive();
     const status = await operatorStatus(deps);
     const allowance = await fetchSpendAllowanceOnChain(userId, deps);
     return mutateDb((db) => {
@@ -7398,7 +7464,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       db.oneClick[userId] = { enabled,
         operator: status.operator, updatedAt: now,
         ...(enabled ? {} : { revokedAt: now }) };
-      return { enabled, bankV6Active: bankV6Active(),
+      return { enabled, bankV6Active: operatorBankActive(),
+        bankV7Active: bankV7Active(),
+        spendDailyCapGold: spendDailyCapGold(),
+        oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
         bankV6MinterPending: bankV6MinterPending(), allowance,
         ...status, ...clockFields(now) };
     });
@@ -7408,7 +7477,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // firma spendGoldFor contra su autorización onchain.
     // Idempotente: intención ya quemada devuelve su hash y
     // una tx en vuelo se reemite tal cual (misma rawTx).
-    if (!bankV6Active())
+    if (!operatorBankActive())
       throw new Error("bank_v6_not_deployed: el Banco nuevo aún no está activo");
     // v0.505: solo si el flag volviera a true (despliegue
     // sin minter); el fresco nace con minter y no pasa.

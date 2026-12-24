@@ -325,7 +325,19 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # la autorizacion se pide firma para aumentarlo (2.000)
 # y la compra sigue sola con 1 solo clic.
 # Anuncio 24 h exacto v0.509 Tienda / Compra corregida.
-assert json.loads(version_json).get('version') == '0.509', f'version.json no es 0.509: {version_json}'
+# v0.519 (Banco, grande +0,01): orden del usuario «Si, tope
+# diario 10k». BankV7 desplegado por el principal: GGOLD
+# 0x7e78cca04e792F537B30eCFA5BA610Bb46546355 bloque
+# 76029447, BankV7 0xD074446874146ab88d76C69d7F1132600Fb1ea8e
+# bloque 76029473, minter = BankV7, spot 5000, pool 10.000
+# USDC, despausado, migracion 7308,5. Tope diario de gasto
+# 10.000 (BankV6 2.000 dejaba diferidos sin txid), todo
+# firmado al momento. Al activar 1 solo clic se elige tope
+# entre 1.000, 2.000, 5.000 y 10.000 (BankV7 solo acepta
+# esos importes onchain). Cliente y servidor activos
+# (bankV7Active=true); BankV6 queda legacy.
+# Anuncio 24 h exacto v0.519 Banco / Tope diario 10.000.
+assert json.loads(version_json).get('version') == '0.519', f'version.json no es 0.519: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

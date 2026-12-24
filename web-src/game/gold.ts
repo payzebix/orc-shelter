@@ -110,7 +110,8 @@ import {
   bankApproveWalletGoldCalldata, bankClaimMigrationCalldata,
   bankMigrateWalletGoldCalldata, bankSetSpendAllowanceCalldata,
   bankSpendCalldata, bankUsdcActive, bankV5Active, bankV6Active,
-  bankV6MinterPending,
+  bankV6MinterPending, bankV7Active, operatorBankActive,
+  operatorBankAddress, spendDailyCapGold,
   buyPackageCalldata, buyPackageUsdcCalldata, ethAmountWei,
   explorerTxUrl, goldToWei, sellGoldCalldata,
   sellGoldUsdcCalldata, usdcAmountUnits,
@@ -1782,14 +1783,21 @@ export async function cancelBurnIntent(intentId: string): Promise<void> {
 
 // ------------------------------------------------------------ 1 solo clic
 // v0.494 (Banco nuevo con operador): el jugador autoriza una
-// vez onchain (setSpendAllowance) y el operador firma los
-// gastos (spendGoldFor) sin firma por gasto. Solo con BankV6
-// activo; hasta su despliegue el interruptor no se ofrece.
+// vez onchain (setSpendAllowance) eligiendo tope entre
+// 1.000, 2.000, 5.000 y 10.000 (v0.519; BankV7 solo acepta
+// esos importes) y el operador firma los gastos
+// (spendGoldFor) sin firma por gasto. La autorización vive
+// en el Banco con operador activo: BankV7 si está desplegado
+// (tope diario 10.000), si no BankV6 (2.000/día).
 
 export interface OneClickState {
   enabled: boolean;
-  /** BankV6 desplegado y activo en servidor. */
+  /** Banco con operador activo en servidor (BankV7 o V6). */
   bankV6Active: boolean;
+  /** BankV7 (tope diario 10.000) activo en servidor. */
+  bankV7Active: boolean;
+  /** Tope diario de gasto del Banco activo (oro/día). */
+  spendDailyCapGold: number;
   /** Solo si el flag volviera a true; el BankV6 fresco
    *  (v0.505) nace con minter y respalda el saldo ya. */
   bankV6MinterPending: boolean;
@@ -1803,6 +1811,9 @@ function parseOneClick(data: Record<string, unknown>): OneClickState {
   return {
     enabled: data.enabled === true,
     bankV6Active: data.bankV6Active === true,
+    bankV7Active: data.bankV7Active === true || bankV7Active(),
+    spendDailyCapGold: typeof data.spendDailyCapGold === "number"
+      ? data.spendDailyCapGold : spendDailyCapGold(),
     bankV6MinterPending: data.bankV6MinterPending === true ||
       bankV6MinterPending(),
     allowance: typeof data.allowance === "number" ? data.allowance : null,
@@ -1821,15 +1832,14 @@ export async function setOneClickEnabled(
   return parseOneClick(await callGoldApi("setOneClick", { enabled }));
 }
 
-/** Autorización onchain restante leída de BankV6 (oro). */
+/** Autorización onchain restante leída del Banco con
+ *  operador activo, BankV7 o BankV6 (oro). */
 export async function fetchSpendAllowanceOnChain(
   walletAddress: string,
 ): Promise<number | null> {
-  if (!bankV6Active()) return null;
-  // La autorización vive en BankV6, que respalda el saldo
-  // desde el despliegue fresco (v0.505).
+  if (!operatorBankActive()) return null;
   const wei = await ethCallWord(
-    GOLD_PURCHASE_CONFIG.bankV6Address,
+    operatorBankAddress(),
     BANK_V6_SELECTORS.spendAllowance + addressArg(walletAddress),
   );
   return weiToGold(wei);
@@ -1840,10 +1850,11 @@ export async function fetchSpendAllowanceOnChain(
 export async function setSpendAllowanceOnChain(
   goldAmount: number,
 ): Promise<string> {
-  if (!bankV6Active()) throw new Error("bank_v6_not_deployed");
-  // setSpendAllowance solo existe en BankV6 (v0.505).
+  if (!operatorBankActive()) throw new Error("bank_v6_not_deployed");
+  // setSpendAllowance existe en BankV6/BankV7; en BankV7
+  // solo acepta los topes elegibles 1k/2k/5k/10k o 0.
   return signEconomyTx(
-    GOLD_PURCHASE_CONFIG.bankV6Address,
+    operatorBankAddress(),
     bankSetSpendAllowanceCalldata(goldToWei(Math.max(0, goldAmount))),
   );
 }
@@ -2448,6 +2459,14 @@ export async function fetchBankTransactions(
       ? [[
           GOLD_PURCHASE_CONFIG.bankAddress,
           GOLD_PURCHASE_CONFIG.bankDeployBlock,
+        ] as [string, number]]
+      : []),
+    // BankV7 (v0.519, tope diario 10.000): al activarse su
+    // historial se fusiona con el de BankV6/BankV5 legacy.
+    ...(bankV7Active()
+      ? [[
+          GOLD_PURCHASE_CONFIG.bankV7Address,
+          GOLD_PURCHASE_CONFIG.bankV7DeployBlock,
         ] as [string, number]]
       : []),
     // BankV6 fresco (v0.505): su historial se fusiona con

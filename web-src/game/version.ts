@@ -1275,7 +1275,28 @@
 // pierde y esperas previas acotadas. Es normal:
 // +0,001 => 0.509, anuncio 24 h exacto «v0.509 — Tienda» /
 // «Compra sin cuelgues.»
-export const GAME_VERSION = "0.509";
+// Tope diario 10k (2026-12-24, orden del usuario «Sí, tope
+// diario 10k»): el tope diario de gasto de BankV6 (2.000/día)
+// dejaba gastos diferidos sin txid hasta el día siguiente
+// (captura: unos movimientos con txid y otros no). Banco
+// nuevo BankV7 = BankV6 con tope diario 10.000/día, token
+// GGOLD nuevo y migración de saldos de BankV6 en el
+// constructor: todo se firma onchain al momento. Al activar
+// 1 solo clic el jugador elige el tope entre 1.000, 2.000,
+// 5.000 y 10.000 (selector en Ajustes, elección guardada y
+// reutilizada al aumentar el tope; BankV7 solo acepta esos
+// importes en setSpendAllowance). DESPLEGADO por el
+// principal (2026-12-24): GGOLD nuevo
+// 0x7e78cca04e792F537B30eCFA5BA610Bb46546355 bloque
+// 76029447 y BankV7
+// 0xD074446874146ab88d76C69d7F1132600Fb1ea8e bloque
+// 76029473, minter = BankV7, spot 5000, pool 10.000 USDC,
+// despausado y migración de 7308,5 registrada. Cliente y
+// servidor apuntan a BankV7; BankV6 queda legacy.
+// Es grande:
+// +0,01 => 0.519, anuncio 24 h exacto «v0.519 — Banco» /
+// «Tope diario 10.000.»
+export const GAME_VERSION = "0.519";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

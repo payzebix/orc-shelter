@@ -522,9 +522,9 @@ import {
   type GoldMovement, type GoldPurchase, type PurchaseLedgerEntry,
 } from "./game/gold";
 import {
-  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankUsdcActive, bankV5Active,
-  bankV6Active,
-  purchasesUsdcOnly,
+  BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, ONE_CLICK_CAP_OPTIONS,
+  bankUsdcActive, bankV5Active, defaultOneClickCapGold,
+  operatorBankActive, purchasesUsdcOnly, spendDailyCapGold,
   ethAmountWei, usdcAmountUnits,
   type GoldPackage,
 } from "./game/gold-config";
@@ -567,6 +567,26 @@ const fmtGoldAmount = (n: number, lang: Lang = "en") =>
     lang === "es" ? "es-ES" : "en-US",
     { maximumFractionDigits: 2 },
   );
+
+/** Tope de 1 solo clic elegido por el jugador (v0.519,
+ *  orden del usuario): al activar elige entre 1.000, 2.000,
+ *  5.000 y 10.000 de oro; la elección se guarda en el
+ *  dispositivo y los aumentos de tope la reutilizan. Sin
+ *  elección guardada manda el tope diario del Banco activo
+ *  (10.000 con BankV7, 2.000 con BankV6). */
+const ONE_CLICK_CAP_KEY = "ghorzun-oneclick-cap";
+function chosenOneClickCap(): number {
+  try {
+    const v = Number(localStorage.getItem(ONE_CLICK_CAP_KEY));
+    if ((ONE_CLICK_CAP_OPTIONS as readonly number[]).includes(v))
+      return v;
+  } catch { /* sin almacenamiento: tope por defecto */ }
+  return defaultOneClickCapGold();
+}
+function saveOneClickCap(cap: number): void {
+  try { localStorage.setItem(ONE_CLICK_CAP_KEY, String(cap)); }
+  catch { /* la elección vale para esta sesión */ }
+}
 
 /** Error de gasto en lenguaje claro (v0.257): nunca se
  *  muestra el código técnico (burn_intent_uncovered y
@@ -2494,13 +2514,14 @@ export function App() {
         // Tope 1 solo clic (v0.508, orden del usuario): al
         // llegar al tope de la autorización debe volver a
         // pedir una firma para aumentar el tope, no fallar ni
-        // caer a firmar cada gasto con la wallet. Se pide la
-        // firma (setSpendAllowance a 2.000) y la compra sigue
-        // sola con 1 solo clic; si el jugador no firma, el
-        // gasto se firma con su wallet como siempre.
+        // caer a firmar cada gasto con la wallet. Se firma el
+        // tope elegido por el jugador (v0.519: 1.000, 2.000,
+        // 5.000 o 10.000) y la compra sigue sola con 1 solo
+        // clic; si no firma, el gasto firma con su wallet.
         const raiseOneClickCap = async (
           allowanceLeft: number,
         ): Promise<boolean> => {
+          const cap = chosenOneClickCap();
           const ok = await requestTxConfirm({
             title: t(lang, "oneClickTopUpTitle"),
             confirmLabel: t(lang, "oneClickTopUpBtn"),
@@ -2509,15 +2530,18 @@ export function App() {
               label: t(lang, "txWhatSign"),
               value: t(lang, "oneClickTopUpLine", {
                 n: fmtGoldAmount(Math.max(0, allowanceLeft), lang),
+                cap: fmtGoldAmount(cap, lang),
               }),
             }],
           });
           if (!ok) return false;
           showToast(t(lang, "oneClickSignAuth"));
-          const hash = await setSpendAllowanceOnChain(2000);
+          const hash = await setSpendAllowanceOnChain(cap);
           await waitForReceipt(hash);
           await setOneClickEnabled(true);
-          showToast(t(lang, "oneClickTopUpDone"));
+          showToast(t(lang, "oneClickTopUpDone", {
+            cap: fmtGoldAmount(cap, lang),
+          }));
           return true;
         };
         if (!intent.oneClick && intent.oneClickEnabled &&
@@ -5816,12 +5840,14 @@ function SocialSheet({
                               n: fmtGoldAmount(
                                 Math.max(0, intent.oneClickAllowance),
                                 lang),
+                              cap: fmtGoldAmount(
+                                chosenOneClickCap(), lang),
                             }),
                           }],
                         });
                         if (ok) {
-                          const authHash =
-                            await setSpendAllowanceOnChain(2000);
+                          const authHash = await setSpendAllowanceOnChain(
+                            chosenOneClickCap());
                           await waitForReceipt(authHash);
                           await setOneClickEnabled(true);
                           await cancelBurnIntent(intent.id);
@@ -9306,8 +9332,9 @@ function BankActionsPanel({
     if (!walletAddress || burnBusy || pending <= 0) return;
     // Liquidar (v0.450): antes nunca funcionaba — se firmaba
     // spendGold sin refId (bytes32 cero, el Banco revierte) y
-    // de una sola vez (tope 1.000/firma y 2.000/día; el
-    // pendiente de mejoras pasaba de 2.700). Ahora: saldo
+    // de una sola vez (tope 1.000/firma y tope diario —2.000
+    // en BankV6, 10.000 en BankV7 desde v0.519—; el pendiente
+    // de mejoras pasaba de 2.700). Ahora: saldo
     // releído fresco, trozos de máx. 1.000 con refId único
     // por firma y progreso parcial si choca el tope diario.
     setBurnBusy(kind);
@@ -9386,11 +9413,13 @@ function BankActionsPanel({
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       if (settled > 0.000001) {
-        // Parcial (tope diario 2.000 o rechazo en un trozo):
-        // lo ya liquidado queda hecho; el resto, mañana.
+        // Parcial (tope diario del Banco o rechazo en un
+        // trozo): lo ya liquidado queda hecho; el resto,
+        // mañana. Con BankV7 el tope diario es 10.000.
         setBurnMsg(t(lang, "econBurnPartial", {
           n: fmtGold(settled),
           left: fmtGold(pending - settled),
+          cap: fmtGoldAmount(spendDailyCapGold(), lang),
         }));
       } else {
         setBurnMsg(
@@ -11781,6 +11810,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "11:32",
+    title: { es: "v0.519 — Banco", en: "v0.519 — Bank" },
+    body: {
+      es: "Tope diario 10.000.",
+      en: "Daily cap 10,000.",
+    },
+  },
+  {
     date: "2026-12-24", time: "11:20",
     title: { es: "v0.509 — Tienda", en: "v0.509 — Shop" },
     body: {
@@ -13404,13 +13441,16 @@ type WalletPanelProps = {
 
 
 // 1 solo clic (v0.494, Banco nuevo con operador): autorizas
-// una vez onchain (setSpendAllowance) y el operador firma
-// tus gastos de oro (spendGoldFor). Sin BankV6 activo se
-// muestra pendiente de despliegue, sin cobrar nada.
+// una vez onchain (setSpendAllowance) eligiendo el tope
+// entre 1.000, 2.000, 5.000 y 10.000 (v0.519, orden del
+// usuario; BankV7 solo acepta esos importes) y el operador
+// firma tus gastos de oro (spendGoldFor). Sin Banco con
+// operador activo se muestra pendiente, sin cobrar nada.
 function OneClickPanel({ lang }: { lang: Lang }) {
   const [state, setState] = useState<OneClickState | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [cap, setCap] = useState<number>(() => chosenOneClickCap());
   useEffect(() => {
     let alive = true;
     fetchOneClick()
@@ -13418,7 +13458,7 @@ function OneClickPanel({ lang }: { lang: Lang }) {
       .catch(() => { if (alive) setState(null); });
     return () => { alive = false; };
   }, []);
-  const active = bankV6Active() && state?.bankV6Active === true;
+  const active = operatorBankActive() && state?.bankV6Active === true;
   const enabled = active && state?.enabled === true;
   const toggle = async () => {
     if (busy || !active) return;
@@ -13427,7 +13467,8 @@ function OneClickPanel({ lang }: { lang: Lang }) {
     try {
       if (!enabled) {
         setMsg(t(lang, "oneClickSignAuth"));
-        const hash = await setSpendAllowanceOnChain(2000);
+        saveOneClickCap(cap);
+        const hash = await setSpendAllowanceOnChain(cap);
         await waitForReceipt(hash);
         setState(await setOneClickEnabled(true));
         setMsg(t(lang, "oneClickDone"));
@@ -13453,9 +13494,34 @@ function OneClickPanel({ lang }: { lang: Lang }) {
         <p className="text-lg leading-5 text-[#cdbcf5]">
           {active
             ? t(lang, state?.bankV6MinterPending
-                ? "oneClickMinterPending" : "oneClickBody")
+                ? "oneClickMinterPending" : "oneClickBody", {
+                cap: fmtGoldAmount(spendDailyCapGold(), lang),
+              })
             : t(lang, "oneClickPending")}
         </p>
+        {active && (
+          <>
+            <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+              {t(lang, "oneClickCapLabel")}
+            </p>
+            <div className="mt-1 flex gap-2" role="group"
+              aria-label={t(lang, "oneClickCapLabel")}>
+              {ONE_CLICK_CAP_OPTIONS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={cap === option}
+                  aria-label={fmtGoldAmount(option, lang)}
+                  onClick={() => { setCap(option); saveOneClickCap(option); }}
+                  className={`px-btn font-pixel flex-1 py-2.5 text-[9px] ${cap === option ? "bg-[#38b764] text-[#100c26]" : "bg-[#2a1e5e] text-white"}`}
+                >
+                  {pxText(fmtGoldAmount(option, lang))}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {enabled && state?.allowance !== null && state?.allowance !== undefined && (
           <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
             {t(lang, "oneClickAllowance", {
@@ -13474,12 +13540,12 @@ function OneClickPanel({ lang }: { lang: Lang }) {
           {pxText(t(lang, enabled ? "oneClickOn" : "oneClickOff"))}
         </button>
         {/* Tope (v0.508, orden del usuario): con la
-            autorización por debajo de 2.000 se puede volver
-            a firmar para aumentar el tope sin apagar el
+            autorización por debajo del tope elegido se puede
+            volver a firmar para aumentarlo sin apagar el
             1 solo clic; al llegar al tope en una compra el
             juego también pide esta firma solo. */}
         {enabled && typeof state?.allowance === "number" &&
-          state.allowance < 2000 && (
+          state.allowance < cap && (
           <button
             type="button"
             disabled={busy}
@@ -13488,10 +13554,13 @@ function OneClickPanel({ lang }: { lang: Lang }) {
               setBusy(true);
               setMsg(t(lang, "oneClickSignAuth"));
               try {
-                const hash = await setSpendAllowanceOnChain(2000);
+                saveOneClickCap(cap);
+                const hash = await setSpendAllowanceOnChain(cap);
                 await waitForReceipt(hash);
                 setState(await setOneClickEnabled(true));
-                setMsg(t(lang, "oneClickTopUpDone"));
+                setMsg(t(lang, "oneClickTopUpDone", {
+                  cap: fmtGoldAmount(cap, lang),
+                }));
               } catch {
                 setMsg(t(lang, "oneClickFailed"));
               } finally {
