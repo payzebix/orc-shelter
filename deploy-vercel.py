@@ -236,7 +236,25 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # redesplegar: verificar variables y tablas/filas en el
 # proyecto Supabase correcto. Anuncio 24 h exacto
 # v0.473 Tienda / Compras y reclamo corregidos.
-assert json.loads(version_json).get('version') == '0.473', f'version.json no es 0.473: {version_json}'
+# v0.483 (Mejoras, grande +0,01): orden del usuario
+# 2026-12-24. JEFE NV3 ataca conjunto fijo de salas y se
+# mueve a la de menos vida; magia/grito pegan desde otra
+# sala atacada, puno/hacha/patada corren a su sala. El
+# Mayordomo dice su orden en la burbuja. Expedicion: fuera
+# de asignacion, disponibles primero con vida/equipo/
+# habilidades. Excavacion: unica construida al fondo.
+# Vigias protegen salas de menos de 4 orcos y paso directo
+# a sala pegada. Ajustes 1 solo clic: el operador existente
+# (0x0e9BE1FF04437c9E4413453c9B3658c0aD8176Cb, fondeado
+# ~0,05 ETH Base Sepolia verificado en cadena) confirma
+# gastos de oro sin firma cada vez; el oro queda reservado
+# en el Banco y se liquida onchain con una firma (spendGold
+# del Banco actual es solo msg.sender, el operador no puede
+# debitar al jugador). Cada item/mejora guarda su ID exacto
+# en BD (subjectId + purchaseLedger en el doc gold de
+# Supabase, sin SQL nuevo). Anuncio 24 h exacto
+# v0.483 Mejoras / Combate, expedicion y 1 clic.
+assert json.loads(version_json).get('version') == '0.483', f'version.json no es 0.483: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

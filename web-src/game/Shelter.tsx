@@ -11,13 +11,13 @@
 
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-ROOMS, FLOOR_CELLS, SHOP, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, neighborCells, orcArrived, orcLocked, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
+ROOMS, FLOOR_CELLS, SHOP, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, incidentCells, isLongRangeWeapon, neighborCells, orcArrived, orcLocked, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType, type ShopItem,
 } from "./engine";
 import {
 enemySpriteCanvas, iconCanvas, iconSprite, orcSpriteCanvas, rockSceneCanvas, roomSceneCanvas,
 } from "./sprites";
-import { CHAT_DIALOGUES, CHAT_PHRASES, RARITY_COLORS, enemyAttackName, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
+import { CHAT_DIALOGUES, CHAT_PHRASES, RARITY_COLORS, enemyAttackName, engineText, roomName, roomShort, statCode, t, t as tr, type Lang } from "./i18n";
 import { ROCK_BG_URL, ROOM_BG_URL, onRoomBgLoaded, roomBgImage } from "./roomImages";
 import { createPixelfx, type PixelfxEffect } from "./fxPixelfx";
 
@@ -565,6 +565,27 @@ export const Shelter = memo(function Shelter({
       const inView = (y: number) => y > visTop - cellH && y < visBot + cellH;
       const sx = (cell: number, sceneX: number) => cellXY(cell).x + (sceneX / 128) * cellW;
       const sy = (cell: number, sceneY: number) => cellXY(cell).y + (sceneY / 96) * cellH;
+      // Posición real del enemigo (v0.483): interpola su
+      // traslado entre salas atacadas; los ataques largos
+      // apuntan aquí, cruzando salas.
+      const enemyPos = () => {
+        const inc = g.incident;
+        if (!inc) return null;
+        const at = (cell: number) => {
+          const { x, y } = cellXY(cell);
+          return { x: x + cellW * 0.80, y: y + cellH * 0.62 };
+        };
+        const nowMs = Date.now();
+        if (inc.moveFromCell != null && inc.moveStartAt != null &&
+            inc.moveEndAt != null && nowMs < inc.moveEndAt) {
+          const a = at(inc.moveFromCell);
+          const b = at(inc.cell);
+          const k = Math.max(0, Math.min(1,
+            (nowMs - inc.moveStartAt) / Math.max(1, inc.moveEndAt - inc.moveStartAt)));
+          return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+        }
+        return at(inc.cell);
+      };
 
       // Precalculo por fotograma (v0.268, scroll con 68 orcos):
       // orcos por celda, puesto de cada orco y fx por orco, una
@@ -1269,6 +1290,11 @@ export const Shelter = memo(function Shelter({
         // levantan y luchan como en cualquier sala (sin Zzz).
         const incidentHere = attackedSet.has(orc.room) &&
           orcArrived(orc) && !orc.down && !orc.medical;
+        // v0.483: solo pega quien alcanza al enemigo: en su
+        // sala, o con ataque largo desde otra sala atacada.
+        const canStrike = incidentHere && g.incident != null &&
+          (orc.room === g.incident.cell ||
+            isLongRangeWeapon(weaponKind(orc)));
         const onBreak = orcOnBreak(orc) || orcSleeping(orc);
         // Interacción con la sala: cada orco trabaja en su puesto,
         // luego camina a un segundo punto (mueble/estantería/barril),
@@ -1545,7 +1571,7 @@ export const Shelter = memo(function Shelter({
             squash + flinch * 0.08, lean - flinch * 0.14,
           );
         }
-        if (incidentHere && g.incident) {
+        if (canStrike && g.incident) {
           // v0.430: el ítem equipado se ve en la mano durante
           // todo el combate (guardia, carga y golpe), cada uno
           // con su animación: tajo de hacha con estela, embestida
@@ -1558,8 +1584,9 @@ export const Shelter = memo(function Shelter({
           const icon = item?.icon ?? null;
           const rank = item?.rarity ? RARITY_RANK[item.rarity] ?? 0 : 0;
           const trail = item?.rarity ? RARITY_COLORS[item.rarity] : "#fff3b0";
-          const ex = cellX + cellW * 0.80;
-          const ey = cellY + cellH * 0.62;
+          const epos = enemyPos() ?? { x: cellX + cellW * 0.80, y: cellY + cellH * 0.62 };
+          const ex = epos.x;
+          const ey = epos.y;
           const bodyX = cx + lunge - flinch * cellW * 0.035;
           const hx = bodyX + cellW * 0.10;
           const hy = feetY - guardBob - orcH * 0.62;
@@ -1748,13 +1775,15 @@ export const Shelter = memo(function Shelter({
                 ctx.strokeStyle = i === 0 ? trail : "#5ce1ff";
                 ctx.lineWidth = 3;
                 ctx.beginPath();
-                ctx.arc(dx, dy, cellW * (0.06 + rr * 0.34), -1.0, 1.0);
+                // v0.483: la onda viaja hasta la sala del enemigo.
+                ctx.arc(dx + (ex - dx) * rr, dy + (ey - dy) * rr,
+                  cellW * (0.06 + rr * 0.20), 0, Math.PI * 2);
                 ctx.stroke();
               }
               ctx.globalAlpha = 1;
               ctx.fillStyle = trail;
               ctx.font = `${Math.max(10, Math.round(cellW * 0.07))}px "VT323", monospace`;
-              ctx.fillText("♪", dx + cellW * (0.10 + rk * 0.22), dy - cellH * (0.10 + rk * 0.18));
+              ctx.fillText("♪", dx + (ex - dx) * Math.min(1, rk) + cellW * 0.04, dy + (ey - dy) * Math.min(1, rk) - cellH * 0.08);
             }
             sparkles(dx, dy, cellW * 0.09, 4);
           } else if (kind === "grito") {
@@ -1780,7 +1809,8 @@ export const Shelter = memo(function Shelter({
                 ctx.strokeStyle = i === 0 ? "#ffffff" : trail;
                 ctx.lineWidth = 3;
                 ctx.beginPath();
-                ctx.arc(mx, my, cellW * (0.05 + rr * 0.32), -0.95, 0.95);
+                ctx.arc(mx + (ex - mx) * rr, my + (ey - my) * rr,
+                  cellW * (0.05 + rr * 0.18), 0, Math.PI * 2);
                 ctx.stroke();
               }
               ctx.globalAlpha = 1;
@@ -1920,15 +1950,32 @@ export const Shelter = memo(function Shelter({
           const pair = fx.room
             ? CHAT_DIALOGUES[drawLang][fx.room]?.[fx.phrase % 4]
             : undefined;
-          const text = pair
-            ? (fx.reply ? pair[1] : pair[0])
-            : (CHAT_PHRASES[drawLang][fx.phrase % CHAT_PHRASES[drawLang].length] ?? "");
+          // v0.483: la orden del Mayordomo se dice tal cual.
+          const text = fx.text
+            ? engineText(drawLang, fx.text)
+            : pair
+              ? (fx.reply ? pair[1] : pair[0])
+              : (CHAT_PHRASES[drawLang][fx.phrase % CHAT_PHRASES[drawLang].length] ?? "");
           if (!text) continue;
-          const fontPx = Math.max(11, Math.round(cellW * 0.078));
+          const fontPx = fx.text
+            ? Math.max(10, Math.round(cellW * 0.066))
+            : Math.max(11, Math.round(cellW * 0.078));
           ctx.font = `${fontPx}px "VT323", monospace`;
-          const tw = ctx.measureText(text).width;
+          // Orden larga: se parte en dos líneas dentro de la celda.
+          const maxTw = cellW * 0.94 - 12;
+          const lines: string[] = [];
+          let line = "";
+          for (const word of text.split(" ")) {
+            const next = line ? `${line} ${word}` : word;
+            if (ctx.measureText(next).width > maxTw && line) {
+              lines.push(line); line = word;
+            } else line = next;
+          }
+          if (line) lines.push(line);
+          const shown = lines.slice(0, 2);
+          const tw = Math.max(...shown.map((l) => ctx.measureText(l).width));
           const bw = tw + 12;
-          const bh = fontPx + 8;
+          const bh = shown.length * (fontPx + 1) + 7;
           const bx = Math.max(cellX + 2, Math.min(cellX + cellW - bw - 2, cx - bw / 2));
           const by = Math.max(cellY + 2, feetY - orcH - bh - 10);
           ctx.globalAlpha = age < 150 ? age / 150 : age > 2400 ? 1 - (age - 2400) / 400 : 1;
@@ -1947,7 +1994,8 @@ export const Shelter = memo(function Shelter({
           ctx.stroke();
           ctx.fillStyle = "#171233";
           ctx.textAlign = "center";
-          ctx.fillText(text, bx + bw / 2, by + bh - 6);
+          shown.forEach((l, i) =>
+            ctx.fillText(l, bx + bw / 2, by + (i + 1) * (fontPx + 1) + 1));
           ctx.textAlign = "left";
           ctx.globalAlpha = 1;
         }
@@ -2101,7 +2149,13 @@ export const Shelter = memo(function Shelter({
         const seg = (a: number, b: number, u: number) => a + (b - a) * u;
         let px: number;
         let py: number;
-        if (k < 0.25) { px = seg(fromX, shaftX, k / 0.25); py = fromY; }
+        // v0.483: sala pegada en pantalla = paso directo.
+        const patrolAdjacent =
+          Math.abs((orc.room % cols) - (orc.patrolCell % cols)) +
+          Math.abs(Math.floor(orc.room / cols) - Math.floor(orc.patrolCell / cols)) === 1;
+        if (patrolAdjacent && k < 0.8) {
+          px = seg(fromX, toX, k / 0.8); py = seg(fromY, toY, k / 0.8);
+        } else if (k < 0.25) { px = seg(fromX, shaftX, k / 0.25); py = fromY; }
         else if (k < 0.55) { px = shaftX; py = seg(fromY, toY, (k - 0.25) / 0.3); }
         else if (k < 0.8) { px = seg(shaftX, toX, (k - 0.55) / 0.25); py = toY; }
         else { px = toX + Math.sin(t * 0.002 + orc.id) * cellW * 0.14; py = toY; }
@@ -2214,6 +2268,17 @@ export const Shelter = memo(function Shelter({
           }
           ex = pos.x;
           feet = pos.y + (enemyClimbing ? Math.sin(t * 0.02) * 1.5 : 0);
+        } else if (!arriving && inc.moveFromCell != null &&
+            inc.moveStartAt != null && inc.moveEndAt != null &&
+            Date.now() < inc.moveEndAt) {
+          // v0.483: el JEFE camina de una sala atacada a otra.
+          const from = cellXY(inc.moveFromCell);
+          const k = Math.max(0, Math.min(1,
+            (Date.now() - inc.moveStartAt) /
+              Math.max(1, inc.moveEndAt - inc.moveStartAt)));
+          ex = from.x + cellW * 0.80 + (ex - (from.x + cellW * 0.80)) * k;
+          feet = from.y + cellH * 0.875 + (feet - (from.y + cellH * 0.875)) * k;
+          enemyFlip = ex > from.x + cellW * 0.80;
         } else if (!arriving) {
           // v0.430: mismo lenguaje que los orcos — se echa atrás
           // y se agacha cargando el golpe (anticipación legible),
@@ -2268,7 +2333,7 @@ export const Shelter = memo(function Shelter({
             ctx.stroke();
             ctx.strokeStyle = `rgba(224,58,46,${0.5 + 0.4 * pulse})`;
             ctx.lineWidth = 3;
-            for (const cell of neighborCells(inc.cell)) {
+            for (const cell of incidentCells(g, inc)) {
               if (!g.cells[cell] || g.cells[cell]?.ruined) continue;
               const { x: nx, y: ny } = cellXY(cell);
               ctx.strokeRect(nx + 3, ny + 3, cellW - 6, cellH - 6);
@@ -2471,7 +2536,7 @@ export const Shelter = memo(function Shelter({
             ctx.textAlign = "left";
             // Daño flotante sobre la sala en cada golpe.
             for (const fx of g.roomFx ?? []) {
-              if (fx.cell !== inc.cell) continue;
+              if (!attackedSet.has(fx.cell)) continue;
               const age = nowMs - fx.at;
               if (age < 0 || age > 1300) continue;
               const k = age / 1300;
@@ -2481,10 +2546,11 @@ export const Shelter = memo(function Shelter({
               ctx.textAlign = "center";
               ctx.lineWidth = 4;
               ctx.strokeStyle = "#0b0820";
-              const fxY = cellY + cellH * 0.34 - k * cellH * 0.2;
-              ctx.strokeText(`-${fx.dmg}`, cellX + cellW / 2 + off, fxY);
+              const fxXY = cellXY(fx.cell);
+              const fxY = fxXY.y + cellH * 0.34 - k * cellH * 0.2;
+              ctx.strokeText(`-${fx.dmg}`, fxXY.x + cellW / 2 + off, fxY);
               ctx.fillStyle = "#ff6b7a";
-              ctx.fillText(`-${fx.dmg}`, cellX + cellW / 2 + off, fxY);
+              ctx.fillText(`-${fx.dmg}`, fxXY.x + cellW / 2 + off, fxY);
             }
             ctx.globalAlpha = 1;
             ctx.textAlign = "left";
@@ -2516,7 +2582,13 @@ export const Shelter = memo(function Shelter({
         const a = from ?? entry;
         const b = to ?? entry;
         const sameRow = Math.abs(a.y - b.y) < 4;
-        const points = sameRow
+        // v0.483: destino pegado en pantalla (al lado o justo
+        // encima/debajo) = paso directo, sin toda la escalera.
+        const adjacent = wk.fromCell !== null && wk.toCell !== null &&
+          Math.abs((wk.fromCell % cols) - (wk.toCell % cols)) +
+          Math.abs(Math.floor(wk.fromCell / cols) -
+            Math.floor(wk.toCell / cols)) === 1;
+        const points = sameRow || adjacent
           ? [a, b]
           : [a, { x: shaftX, y: a.y }, { x: shaftX, y: b.y }, b];
         // Longitudes y velocidad constante (sin deslizamiento).

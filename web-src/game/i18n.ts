@@ -21,6 +21,9 @@ export interface Settings {
   muted: boolean;
   // Barra superior oculta: solo hierro, oro y vida (salud %) + botón ojo.
   hudHidden: boolean;
+  // v0.483: 1 solo clic — el operador confirma los gastos de
+  // oro del juego sin firmar en la wallet cada vez.
+  oneClick: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -29,6 +32,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sfx: 80,
   muted: false,
   hudHidden: false,
+  oneClick: false,
 };
 
 const SETTINGS_KEY = "orc-shelter-settings-v1";
@@ -44,6 +48,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     sfx: clampVol(parsed.sfx, DEFAULT_SETTINGS.sfx),
     muted: parsed.muted === true,
     hudHidden: parsed.hudHidden === true,
+    oneClick: parsed.oneClick === true,
   };
 }
 export function loadSettings(): { settings: Settings; stored: boolean } {
@@ -59,6 +64,7 @@ export function loadSettings(): { settings: Settings; stored: boolean } {
           sfx: clampVol(parsed.sfx, DEFAULT_SETTINGS.sfx),
           muted: parsed.muted === true,
           hudHidden: parsed.hudHidden === true,
+          oneClick: parsed.oneClick === true,
         },
       };
     }
@@ -148,6 +154,18 @@ const STR: Record<Lang, Record<string, string>> = {
     questsTitle: "QUESTS / OBJECTIVES",
     training: "TRAINING",
     settingsTitle: "SETTINGS",
+    oneClickTitle: "1-CLICK GOLD",
+    oneClickDesc: "The operator confirms in-game gold spends for you: no wallet signature each time. The gold is reserved in the Bank and settled on-chain in one signature from the Bank panel. Player trades still sign.",
+    oneClickOn: "ON · operator confirms",
+    oneClickOff: "OFF · you sign each spend",
+    oneClickOperator: "Operator {addr} · gas {gas} ETH",
+    oneClickNotReady: "Operator not ready: spends will ask for your signature.",
+    oneClickSaved: "1-click {state}.",
+    expeditionAvailable: "AVAILABLE",
+    expeditionWorking: "IN ROOMS",
+    expeditionNoGear: "No gear",
+    expeditionSkills: "Skills",
+    onExpedition: "On expedition",
     goldAvailable: "Iron available: {gold}. Each new room makes the next one pricier. Gold is only for the shop.",
     buildBtn: "BUILD",
     buildAria: "Build {room} for {cost} iron",
@@ -853,6 +871,18 @@ const STR: Record<Lang, Record<string, string>> = {
     questsTitle: "MISIONES / OBJETIVOS",
     training: "ENTRENAMIENTO",
     settingsTitle: "CONFIGURACION",
+    oneClickTitle: "1 SOLO CLIC",
+    oneClickDesc: "El operador confirma tus gastos de oro del juego: sin firmar en la wallet cada vez. El oro queda reservado en el Banco y se liquida onchain con una firma desde el panel del Banco. El comercio entre jugadores sigue firmando.",
+    oneClickOn: "ACTIVO · confirma el operador",
+    oneClickOff: "APAGADO · firmas cada gasto",
+    oneClickOperator: "Operador {addr} · gas {gas} ETH",
+    oneClickNotReady: "Operador no listo: los gastos pedirán tu firma.",
+    oneClickSaved: "1 solo clic {state}.",
+    expeditionAvailable: "DISPONIBLES",
+    expeditionWorking: "EN SALAS",
+    expeditionNoGear: "Sin equipo",
+    expeditionSkills: "Habilidades",
+    onExpedition: "De expedición",
     goldAvailable: "Hierro disponible: {gold}. Cada sala nueva encarece la siguiente. El oro es solo para la tienda.",
     buildBtn: "CONSTRUIR",
     buildAria: "Construir {room} por {cost} de hierro",

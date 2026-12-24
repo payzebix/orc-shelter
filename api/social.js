@@ -1106,6 +1106,29 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
     buyerEco.eco.tradeInventory[listing.itemId] =
       (buyerEco.eco.tradeInventory[listing.itemId] || 0) + 1;
     creditTradeGoldCapped(seller, sellerGold);
+    // ID exacto en BD (v0.483): compra y venta del mismo ítem.
+    if (!Array.isArray(db.purchaseLedger)) db.purchaseLedger = [];
+    const ledgerAt = Date.now();
+    for (const entry of [
+      { id: `${intent.id}:buy`, wallet: buyer, seller: listing.seller,
+        subjectId: `item:${listing.itemId}`, itemId: listing.itemId,
+        qty: 1, descriptor: d, listingId: listing.id,
+        amount: listing.priceGold, onChainAmount: intent.onChainAmount,
+        deferredBurn: 0, kind: "trade_buy", status: "settled",
+        oneClick: false, txHash: intent.txHash, at: ledgerAt },
+      { id: `${intent.id}:sell`, wallet: listing.seller,
+        seller: listing.seller, buyer,
+        subjectId: `item:${listing.itemId}`, itemId: listing.itemId,
+        qty: 1, descriptor: d, listingId: listing.id,
+        amount: sellerGold, onChainAmount: intent.onChainAmount,
+        deferredBurn: 0, kind: "trade_sell", status: "settled",
+        oneClick: false, txHash: intent.txHash, at: ledgerAt },
+    ]) {
+      if (!db.purchaseLedger.some((e) => e && e.id === entry.id))
+        db.purchaseLedger.push(entry);
+    }
+    if (db.purchaseLedger.length > 5000)
+      db.purchaseLedger = db.purchaseLedger.slice(-5000);
     seller.eco.tradeEarnedTotal =
       round2((seller.eco.tradeEarnedTotal || 0) + sellerGold);
     return { ok: true, fee, sellerGold };

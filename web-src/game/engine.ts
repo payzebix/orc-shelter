@@ -1189,6 +1189,10 @@ export interface Orc {
   /** Último traslado del Mayordomo (v0.470): enfriamiento
    *  para no mover al mismo orco una y otra vez. */
   butlerMovedAt?: number | null;
+  /** Puesto del que salió a pelear cuerpo a cuerpo contra un
+   *  JEFE NV3 (v0.483): los de puño/hacha/patada corren a la
+   *  sala donde está el enemigo y vuelven aquí al terminar. */
+  meleePost?: number | null;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -1338,6 +1342,17 @@ export interface Incident {
   /** Próximo golpe de cada defensor (v0.440): los ataques se
    *  escalonan por orco, no golpean todos a la vez. */
   orcHitAt?: Record<string, number>;
+  /** Salas que un JEFE NV3 está atacando (v0.483): conjunto
+   *  fijo al empezar el combate. El enemigo se mueve entre
+   *  ellas (cell = donde está ahora) sin que el área se
+   *  desplace con él. Ausente en partidas anteriores. */
+  cells?: number[];
+  /** Traslado del JEFE entre salas atacadas (v0.483). */
+  moveFromCell?: number | null;
+  moveToCell?: number | null;
+  moveStartAt?: number | null;
+  moveEndAt?: number | null;
+  nextMoveAt?: number | null;
 }
 export interface EnemyDef {
   name: string;
@@ -1499,6 +1514,32 @@ export function neighborCells(cell: number): number[] {
   if (row < GRID_ROWS - 1) out.push(cell + GRID_COLS);
   return out;
 }
+/** Salas atacadas por el incidente (v0.483): en un JEFE NV3
+ *  el conjunto fijo guardado en inc.cells; en partidas
+ *  anteriores se reconstruye como objetivo + vecinas. */
+export function incidentCells(s: GameState, inc: Incident): number[] {
+  if (enemyLevelOf(inc) !== 3) return [inc.cell];
+  const stored = Array.isArray(inc.cells)
+    ? inc.cells.filter((c) => Number.isInteger(c) && c >= 0 && c < s.cells.length)
+    : [];
+  const cells = [...new Set([inc.cell, ...stored])];
+  if (cells.length > 1) return cells;
+  return [inc.cell, ...neighborCells(inc.cell)
+    .filter((c) => s.cells[c] && !s.cells[c]?.ruined)];
+}
+/** ¿Dos celdas están pegadas en alguna de las dos vistas
+ *  (3 columnas en vertical, 7 en horizontal)? (v0.483: si el
+ *  ataque está al lado de la vigilancia no hay que recorrer
+ *  toda la escalera.) */
+export function cellsAdjacent(a: number, b: number): boolean {
+  if (a === b) return false;
+  for (const cols of [3, GRID_COLS]) {
+    const ax = a % cols, ay = Math.floor(a / cols);
+    const bx = b % cols, by = Math.floor(b / cols);
+    if (Math.abs(ax - bx) + Math.abs(ay - by) === 1) return true;
+  }
+  return false;
+}
 /** Ataque especial de cada tipo y nivel (orden del usuario
  *  2026-12-21): cada 4º golpe del enemigo es su ataque con
  *  nombre, animación y sonido propios y efecto real. Los
@@ -1570,6 +1611,15 @@ export function weaponKind(orc: Orc): WeaponKind {
   if (orc.equip.CAR) return "grito";
   return "puno";
 }
+/** Ataque largo (v0.483): magia y grito alcanzan al JEFE
+ *  desde otra sala atacada; puño, hacha y patada son cuerpo
+ *  a cuerpo y el orco corre a la sala del enemigo. */
+export function isLongRangeWeapon(kind: WeaponKind): boolean {
+  return kind === "magia" || kind === "grito";
+}
+export function orcLongRange(orc: Orc): boolean {
+  return isLongRangeWeapon(weaponKind(orc));
+}
 /** Daño por golpe de un orco según su equipo. */
 export function orcDamage(orc: Orc): number {
   switch (weaponKind(orc)) {
@@ -1630,6 +1680,9 @@ export interface ChatFx {
   at: number;
   room?: RoomType;
   reply?: boolean;
+  /** Texto literal (v0.483): la orden que el Mayordomo acaba
+   *  de dar, dicha en su burbuja tal cual quedó en su log. */
+  text?: string;
 }
 /** Pares de diálogo por sala en i18n CHAT_DIALOGUES. */
 export const CHAT_DIALOGUES_PER_ROOM = 4;
@@ -3150,6 +3203,18 @@ export function ensureState(s: GameState): GameState {
           orc.arrivesAt = null;
         }
       }
+      if (orc.meleePost != null && !s.incident && !orc.down && !orc.medical) {
+        // v0.483: sin JEFE, el cuerpo a cuerpo vuelve a su puesto.
+        const post = orc.meleePost;
+        orc.meleePost = null;
+        const postRoom = s.cells[post];
+        if (postRoom && !postRoom.ruined && orc.room !== post &&
+            roomStaff(s, post).filter((o) => o.id !== orc.id).length <
+              roomWorkerCap(postRoom.type)) {
+          orc.room = post;
+          orc.arrivesAt = null;
+        }
+      }
       if (orc.caringUntil != null && orc.caringUntil <= nowMs && !s.nurseryBaby) {
         orc.caringUntil = null;
       }
@@ -3373,6 +3438,10 @@ function travelMsRaw(fromCell: number | null, toCell: number): number {
     return Math.round(((toCol + post) / speedCells) * 1000);
   }
   if (fromCell === toCell) return 0;
+  // v0.483: sala pegada (al lado o justo encima/debajo en
+  // cualquiera de las dos vistas) = paso directo corto, sin
+  // recorrer toda la escalera de la derecha.
+  if (cellsAdjacent(fromCell, toCell)) return 850;
   const fromCol = fromCell % GRID_COLS;
   const fromRow = Math.floor(fromCell / GRID_COLS);
   if (fromRow === toRow) {
@@ -3617,20 +3686,19 @@ export function attackedCells(s: GameState): Set<number> {
   const out = new Set<number>();
   const inc = s.incident;
   if (!inc || inc.phase === "arriving") return out;
-  out.add(inc.cell);
-  if (enemyLevelOf(inc) === 3) {
-    for (const cell of neighborCells(inc.cell)) out.add(cell);
-  }
+  // v0.483: el JEFE ataca un conjunto fijo de salas y se
+  // mueve entre ellas; el área no se desplaza con él.
+  for (const cell of incidentCells(s, inc)) out.add(cell);
   return out;
 }
 
 export function roomUnderAttack(s: GameState, cell: number): boolean {
-  // v0.312 (rendimiento): sin asignar un Set en cada llamada;
-  // se invoca por orco y por sala en el tick y en el lienzo.
   const inc = s.incident;
   if (!inc || inc.phase === "arriving") return false;
   if (cell === inc.cell) return true;
   if (enemyLevelOf(inc) !== 3) return false;
+  if (Array.isArray(inc.cells) && inc.cells.length > 1)
+    return inc.cells.includes(cell);
   const col = inc.cell % GRID_COLS;
   const row = Math.floor(inc.cell / GRID_COLS);
   return (col > 0 && cell === inc.cell - 1) ||
@@ -5251,6 +5319,23 @@ export function noteButlerGoldPaid(
 function butlerLog(s: GameState, now: number, text: string) {
   const settings = sanitizeButler(s, now);
   settings.log = [...settings.log, { at: now, text }].slice(-12);
+  // v0.483 (orden del usuario): el Mayordomo DICE en su
+  // burbuja lo que mandó hacer, no solo lo anota en su panel.
+  // Varias órdenes en el mismo tick se encolan de una en una
+  // (máx. una en espera: la última manda).
+  const butler = s.orcs.find((o) =>
+    o.room !== null && s.cells[o.room]?.type === "mayordomo" &&
+    !s.cells[o.room]?.ruined && !o.down && !o.medical);
+  if (!butler) return;
+  const mine = (s.chatFx ?? []).filter((fx) => fx.orcId === butler.id && fx.text);
+  const lastAt = mine.reduce((a, fx) => Math.max(a, fx.at), 0);
+  const at = Math.max(now, lastAt + 1800);
+  const fx: ChatFx = {
+    id: at * 100 + butler.id + 77, orcId: butler.id, phrase: 0,
+    at: Math.min(at, now + 1800), room: "mayordomo", text,
+  };
+  s.chatFx = [...(s.chatFx ?? []).filter((f) =>
+    !(f.orcId === butler.id && f.text && f.at > now)), fx].slice(-16);
 }
 
 /** Orcos que el Mayordomo puede gestionar según su nivel:
@@ -5392,11 +5477,14 @@ function butlerDefense(
   // Refuerzos: defensores sanos y fuertes hasta el objetivo.
   const room = s.cells[inc.cell];
   if (!room || room.ruined) return;
-  const cap = roomWorkerCap(room.type);
-  const target = Math.min(cap, (inc.level ?? 1) >= 3 ? 4 : 3);
+  // v0.483: las salas de menos de 4 orcos son las más
+  // vulnerables: se refuerzan por encima de su cupo hasta
+  // 3 defensores (4 contra JEFE), contando a los vigías que
+  // ya vienen de camino para no duplicar envíos.
+  const target = (inc.level ?? 1) >= 3 ? 4 : 3;
   const defenders = roomWorkers(s, inc.cell).filter(
     (o) => o.health > o.maxHealth * (settings.fleePct / 100));
-  const vacancy = cap - roomStaff(s, inc.cell).length;
+  const vacancy = Math.max(0, target - roomStaff(s, inc.cell).length);
   const need = Math.min(target - defenders.length, vacancy);
   if (need <= 0) return;
   const managed = butlerManaged(s, status.orc?.id ?? -1, room.level);
@@ -6210,6 +6298,12 @@ export function tick(s: GameState, dt: number, now: number) {
         enemyHitAcc: 0,
         enemyTargetIdx: 0,
         areaDamage: {},
+        // v0.483: salas que ataca el JEFE (objetivo + vecinas
+        // construidas); se moverá entre ellas.
+        ...(level === 3 ? {
+          cells: [cell, ...neighborCells(cell)
+            .filter((c) => s.cells[c] && !s.cells[c]?.ruined)],
+        } : {}),
       };
       const roomName = s.cells[cell] ? ROOMS[s.cells[cell]!.type].name : "una sala";
       const lvlTag = level === 3 ? " NV3 JEFE" : level === 2 ? " NV2" : "";
@@ -6225,12 +6319,81 @@ export function tick(s: GameState, dt: number, now: number) {
   if (s.incident && s.incident.phase !== "arriving") {
     const inc = s.incident;
     const enemy = enemyOf(inc);
-    const room = s.cells[inc.cell];
+    let room = s.cells[inc.cell];
     const level = enemyLevelOf(inc);
     const lvl = ENEMY_LEVELS[level];
     const isBoss = level === 3;
-    // Salas vecinas que alcanza el área del JEFE (solo nivel 3).
-    const neighbors = isBoss ? neighborCells(inc.cell) : [];
+    // v0.483: salas que ataca el JEFE (conjunto fijo) y las
+    // demás salas atacadas además de donde está ahora.
+    if (isBoss && (!Array.isArray(inc.cells) || inc.cells.length <= 1))
+      inc.cells = incidentCells(s, inc);
+    const attacked = isBoss ? incidentCells(s, inc) : [inc.cell];
+    let neighbors = attacked.filter((c) => c !== inc.cell);
+    const roomHpFrac = (cell: number) => {
+      const r = s.cells[cell];
+      return r ? (r.hp ?? roomMaxHp(r.level)) / Math.max(1, roomMaxHp(r.level)) : 1;
+    };
+    const bossMoving = isBoss && (inc.moveEndAt ?? 0) > now;
+    // El JEFE se mueve entre las salas que ataca (v0.483):
+    // cada pocos segundos va a la de menos vida, y si destruye
+    // la suya pasa a la siguiente con poca vida, hasta que se
+    // le acabe el tiempo de atacar. El jefe de piso no abandona
+    // la celda que guarda.
+    if (isBoss && inc.floorBoss == null && !bossMoving &&
+        incidentCombatStarted(inc)) {
+      if (inc.nextMoveAt == null) inc.nextMoveAt = now + 6000;
+      const here = s.cells[inc.cell];
+      const mustMove = !here || here.ruined;
+      if (mustMove || now >= inc.nextMoveAt) {
+        const candidates = attacked
+          .filter((c) => c !== inc.cell && s.cells[c] && !s.cells[c]?.ruined)
+          .sort((a, b) => roomHpFrac(a) - roomHpFrac(b));
+        const next = candidates[0];
+        if (next !== undefined &&
+            (mustMove || roomHpFrac(next) < roomHpFrac(inc.cell) - 0.08)) {
+          const from = inc.cell;
+          inc.moveFromCell = from;
+          inc.moveToCell = next;
+          inc.moveStartAt = now;
+          inc.moveEndAt = now + Math.max(700, Math.min(2600,
+            travelMs(from, next) * 0.7));
+          inc.cell = next;
+          inc.nextMoveAt = inc.moveEndAt + 6500;
+          inc.roomDamage = inc.areaDamage?.[String(next)] ?? 0;
+          inc.roomDamageWarned = false;
+          logEvent(s, `¡El JEFE se mueve a ${ROOMS[s.cells[next]!.type].name}, la sala atacada con menos vida!`);
+        } else {
+          inc.nextMoveAt = now + 3500;
+        }
+      }
+    }
+    neighbors = attacked.filter((c) => c !== inc.cell);
+    room = s.cells[inc.cell];
+    // Cuerpo a cuerpo contra el JEFE (v0.483): puño, hacha y
+    // patada corren a la sala donde está el enemigo (y lo
+    // persiguen si se mueve); magia y grito le pegan desde su
+    // sala atacada. Vigías y defensores del Mayordomo se
+    // quedan protegiendo la sala que les tocó.
+    if (isBoss) {
+      for (const o of s.orcs) {
+        if (o.meleePost == null || o.room === inc.cell || o.room === null ||
+            o.down || o.medical || o.expeditionId != null) continue;
+        o.arrivesAt = now + Math.max(650, travelMs(o.room, inc.cell) / 1.8);
+        o.room = inc.cell;
+      }
+      for (const cell of neighbors) {
+        for (const o of roomWorkers(s, cell)) {
+          if (o.health <= 0 || !orcArrived(o, now) || orcLongRange(o) ||
+              o.defending || o.guardPost != null || o.butlerPost != null ||
+              orcLocked(o, now) || orcOnBreak(o) || o.digCell != null ||
+              o.expeditionId != null || o.templeVisitUntil != null ||
+              o.patrolCell != null) continue;
+          o.meleePost ??= cell;
+          o.arrivesAt = now + Math.max(650, travelMs(cell, inc.cell) / 1.8);
+          o.room = inc.cell;
+        }
+      }
+    }
     // Vida muy baja (<=20%): deja de pelear y corre a la
     // enfermería si hay una con cupo y energía (también los de
     // las vecinas contra un jefe, y también en el dormitorio:
@@ -6271,10 +6434,13 @@ export function tick(s: GameState, dt: number, now: number) {
     const defenders = defendersIn(inc.cell);
     const neighborDefenders = neighbors.flatMap((cell) => defendersIn(cell));
     // Inmovilizado/aturdido (red, sísmico…): no golpea mientras dure.
-    // v0.288: nadie pega a distancia ni dos veces; los vigías
-    // defienden cuando llegan corriendo a la sala atacada.
+    // v0.483: desde otra sala atacada solo pegan los ataques
+    // largos (magia/grito), siguiendo al enemigo hasta su
+    // sala; el cuerpo a cuerpo pega solo ya dentro de ella.
     const attackerById = new Map<number, Orc>();
-    for (const o of isBoss ? [...defenders, ...neighborDefenders] : defenders) {
+    for (const o of isBoss
+      ? [...defenders, ...neighborDefenders.filter((x) => orcLongRange(x))]
+      : defenders) {
       attackerById.set(o.id, o);
     }
     const attackers = [...attackerById.values()]
@@ -6425,7 +6591,9 @@ export function tick(s: GameState, dt: number, now: number) {
     // sala misma si está vacía. Cada 4º golpe es el ATAQUE
     // ESPECIAL de su tipo/nivel (ENEMY_ATTACKS): nombre en la
     // banda, animación y sonido propios y efecto real.
-    if (inc.hp > 0 && s.incident) {
+    // Mientras el JEFE se traslada entre salas no golpea,
+    // pero los ataques largos sí lo siguen (v0.483).
+    if (inc.hp > 0 && s.incident && !bossMoving) {
       inc.enemyHitAcc = Math.min(3.6, (inc.enemyHitAcc ?? 0) + dt);
       while (inc.enemyHitAcc >= 1.2 && inc.hp > 0 && s.incident) {
         inc.enemyHitAcc -= 1.2;
@@ -6596,28 +6764,47 @@ export function tick(s: GameState, dt: number, now: number) {
           if (damageRoom(inc.cell, fell ? baseDmg * 3 : baseDmg,
               fell ? 1 : lvl.roomCapFrac)) {
             const leftMs = inc.deadline - now;
-            const nextCell = fell && leftMs > 3000
-              ? s.cells
-                  .map((r, i) => (r && !r.ruined && i !== inc.cell &&
-                    r.type !== "almacen" ? i : -1))
-                  .filter((i) => i >= 0)
-                  .sort((a, b) =>
-                    Math.abs(a - inc.cell) - Math.abs(b - inc.cell))[0]
+            // v0.483: el JEFE sigue dentro de las salas que
+            // ataca y va a la de menos vida; el resto busca la
+            // sala más cercana como antes.
+            const nextCell = leftMs > 3000 && (fell || isBoss)
+              ? (isBoss
+                  ? attacked
+                      .filter((c) => c !== inc.cell && s.cells[c] &&
+                        !s.cells[c]?.ruined)
+                      .sort((a, b) => roomHpFrac(a) - roomHpFrac(b))[0]
+                  : s.cells
+                      .map((r, i) => (r && !r.ruined && i !== inc.cell &&
+                        r.type !== "almacen" ? i : -1))
+                      .filter((i) => i >= 0)
+                      .sort((a, b) =>
+                        Math.abs(a - inc.cell) - Math.abs(b - inc.cell))[0])
               : undefined;
             if (nextCell !== undefined) {
               const nextRoom = s.cells[nextCell]!;
               logEvent(s, `¡${ROOMS[room.type].name} destruida! Al enemigo le queda tiempo de ataque y va a por ${ROOMS[nextRoom.type].name}. ¡Defiéndela!`);
-              inc.cell = nextCell;
-              inc.phase = "arriving";
-              inc.arriveStart = now;
-              inc.arriveEnd = now + Math.max(900,
-                travelMs(null, nextCell) * 0.6);
-              inc.roomDamage = 0;
+              if (isBoss) {
+                inc.moveFromCell = inc.cell;
+                inc.moveToCell = nextCell;
+                inc.moveStartAt = now;
+                inc.moveEndAt = now + Math.max(700, Math.min(2600,
+                  travelMs(inc.cell, nextCell) * 0.7));
+                inc.cell = nextCell;
+                inc.nextMoveAt = inc.moveEndAt + 6500;
+                inc.roomDamage = inc.areaDamage?.[String(nextCell)] ?? 0;
+              } else {
+                inc.cell = nextCell;
+                inc.phase = "arriving";
+                inc.arriveStart = now;
+                inc.arriveEnd = now + Math.max(900,
+                  travelMs(null, nextCell) * 0.6);
+                inc.roomDamage = 0;
+                // Los vigías vuelven a su puesto; si la nueva sala
+                // no tiene defensores saldrán corriendo otra vez.
+                returnGuardsToPost(s, now);
+              }
               inc.roomDamageWarned = false;
               inc.orcsFell = false;
-              // Los vigías vuelven a su puesto; si la nueva sala
-              // no tiene defensores saldrán corriendo otra vez.
-              returnGuardsToPost(s, now);
             } else {
               s.incident = null;
               s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
@@ -6649,6 +6836,13 @@ export function tick(s: GameState, dt: number, now: number) {
         }
         if (healed > 0) inc.hp = Math.min(inc.maxHp, inc.hp + healed);
       }
+    }
+    if (s.incident && isBoss && inc.floorBoss == null &&
+        attacked.every((c) => !s.cells[c] || s.cells[c]?.ruined)) {
+      // Destruyó todas las salas que atacaba: se va (v0.483).
+      s.incident = null;
+      s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+      returnGuardsToPost(s, now);
     }
     if (s.incident && inc.hp <= 0) {
       const luck = attackers.reduce((a, o) => a + effectiveStat(o, "SUE"), 0);
@@ -6934,18 +7128,29 @@ function resolveOfflineAttack(
   const defendersOf = (cell: number) =>
     roomWorkers(s, cell).filter((o) => orcArrived(o, simNow) && canFight(o));
   let defenders = defendersOf(spec.cell);
-  if (!defenders.length) {
-    // Sala vacía: los vigías corren a defenderla (v0.268).
-    defenders = s.cells.flatMap((r, cell) =>
-      r?.type === "torre" && !r.ruined && cell !== spec.cell
+  // v0.483: los vigías también refuerzan offline las salas
+  // de menos de 4 orcos bajo ataque, no solo las vacías.
+  const guardTarget = !defenders.length ? (isBoss ? 4 : 3)
+    : roomWorkerCap(room.type) < 4 ? 4 : defenders.length;
+  if (defenders.length < guardTarget) {
+    const guards = s.cells.flatMap((r, cell) =>
+      r?.type === "torre" && !r.ruined && cell !== spec.cell &&
+        !neighbors.includes(cell)
         ? roomWorkers(s, cell).filter((o) =>
             canFight(o) && !orcOnBreak(o) && o.templeVisitUntil == null)
         : []);
+    defenders = [...defenders,
+      ...guards.slice(0, guardTarget - defenders.length)];
   }
   const neighborDefenders = neighbors.flatMap((cell) => defendersOf(cell));
   const attackers = [...new Map(
     [...defenders, ...neighborDefenders].map((o) => [o.id, o]),
   ).values()];
+  // v0.483: el cuerpo a cuerpo vecino tarda en llegar a la
+  // sala del JEFE (rinde 85%); el ataque largo pega entero.
+  const neighborIds = new Set(neighborDefenders.map((o) => o.id));
+  const dpsWeight = (o: Orc) =>
+    neighborIds.has(o.id) && !orcLongRange(o) ? 0.85 : 1;
   const boost =
     (1 + Math.min(10, Math.max(0, s.clanDefensePct ?? 0)) / 100) *
     ((s.guardBoostUntil ?? 0) > simNow ? 1.25 : 1);
@@ -6987,7 +7192,7 @@ function resolveOfflineAttack(
     elapsedSec += 1.2;
     hitCount++;
     const active = attackers.filter(canFight);
-    enemyHp -= active.reduce((a, o) => a + dpsOf(o), 0) * 1.2;
+    enemyHp -= active.reduce((a, o) => a + dpsOf(o) * dpsWeight(o), 0) * 1.2;
     if (enemyHp <= 0) break;
     const special = hitCount % ENEMY_SPECIAL_EVERY === 0;
     const baseDmg = spec.attack * 1.2 * (0.85 + rand() * 0.3) *
@@ -7884,6 +8089,8 @@ export function spawnFloorBoss(s: GameState, now: number): boolean {
     reward: Math.round(def.reward * enemyLootFactor(scale) * lvl.rewardMult) + floor * 70,
     attack: def.attack * (1.0 + scale * 0.3) * lvl.attackMult,
     hitAcc: 0, enemyHitAcc: 0, enemyTargetIdx: 0, areaDamage: {},
+    cells: [pending.cell, ...neighborCells(pending.cell)
+      .filter((c) => s.cells[c] && !s.cells[c]?.ruined)],
   };
   logEvent(s, `¡El jefe guardián del piso ${floor + 1} aparece en la celda excavada! Tus orcos de esa celda y las vecinas pueden golpearlo.`);
   return true;
@@ -8636,6 +8843,7 @@ export function assignOrc(
     return { ok: false, msg: `${orc.name} está borracho en la taberna: espera a que se levante.` };
   }
   if (orc.defending) return { ok: false, msg: `${orc.name} está defendiendo una sala.` };
+  if (orc.meleePost != null) return { ok: false, msg: `${orc.name} está peleando cuerpo a cuerpo contra el JEFE.` };
   if (orc.templeVisitUntil != null) return { ok: false, msg: `${orc.name} está de visita en el templo.` };
   if (orc.patrolCell != null) {
     // Mover a un vigía cancela su ronda limpiamente.
@@ -8754,6 +8962,7 @@ export function orcBusyReason(
   if (orcSleeping(orc)) return "está durmiendo";
   if (orcOnBreak(orc)) return "está de break";
   if (orc.defending) return "está defendiendo una sala";
+  if (orc.meleePost != null) return "está peleando contra el JEFE";
   if (orc.rescueTargetId != null) return "está rescatando a un caído para el hospital";
   if (orc.nurseHomeCell != null) return "está atendiendo heridos en la enfermería";
   if (orc.drunkUntil != null && now < orc.drunkUntil) return "está borracho en la taberna";
@@ -11245,6 +11454,29 @@ export function updatePatrols(s: GameState, now: number) {
  *  puesto y al recuperarse/revivir vuelven allí, no a la sala
  *  que defendían. */
 export function returnGuardsToPost(s: GameState, now: number) {
+  // v0.483: el cuerpo a cuerpo que corrió a la sala del JEFE
+  // vuelve a su puesto al terminar el ataque.
+  for (const orc of s.orcs) {
+    if (orc.meleePost == null) continue;
+    const post = orc.meleePost;
+    orc.meleePost = null;
+    if (orc.down || orc.medical) {
+      orc.returnRoom ??= post;
+      continue;
+    }
+    if (orc.expeditionId != null || orc.room === post) continue;
+    const postRoom = s.cells[post];
+    if (postRoom && !postRoom.ruined &&
+        roomStaff(s, post).filter((o) => o.id !== orc.id).length <
+          roomWorkerCap(postRoom.type) &&
+        !roomRequirementMsg(postRoom.type, orc)) {
+      orc.arrivesAt = now + travelMs(orc.room, post);
+      orc.room = post;
+    } else if (orc.room !== null && s.cells[orc.room]?.ruined) {
+      orc.room = null;
+      orc.arrivesAt = null;
+    }
+  }
   for (const orc of s.orcs) {
     const post = orc.guardPost ??
       (orc.defending ? orc.returnRoom : null);
@@ -11267,9 +11499,12 @@ export function returnGuardsToPost(s: GameState, now: number) {
   }
 }
 
-/** Defensa corrida (v0.268): si atacan una sala sin defensores,
- *  los vigías salen corriendo con sus armas a defenderla. Al
- *  terminar el incidente vuelven a la estación. */
+/** Defensa corrida (v0.268, ampliada v0.483): los vigías
+ *  protegen toda sala atacada sin defensores Y las salas de
+ *  menos de 4 orcos bajo ataque (las más vulnerables),
+ *  reforzándolas por encima de su cupo hasta 4 defensores.
+ *  Contra un JEFE se reparten entre las salas que ataca.
+ *  Sala pegada a la vigilancia = paso directo (travelMs). */
 export function updateGuardDefense(s: GameState, now: number) {
   const inc = s.incident;
   if (!inc) {
@@ -11277,39 +11512,60 @@ export function updateGuardDefense(s: GameState, now: number) {
     return;
   }
   if (inc.phase === "arriving") return;
-  const defenders = roomWorkers(s, inc.cell).filter(
-    (o) => o.health > 0 && orcArrived(o, now),
-  );
-  if (defenders.length > 0) return;
-  const guards = s.cells.flatMap((room, cell) =>
-    room?.type === "torre" && !room.ruined && cell !== inc.cell
-      ? roomWorkers(s, cell).filter((o) =>
-          o.health > 0 && !o.defending && !orcOnBreak(o) && !orcSleeping(o) &&
-          o.templeVisitUntil == null && !orcMothering(o))
-          .map((o) => ({ guard: o, torreCell: cell }))
-      : []);
-  if (guards.length === 0) return;
-  // v0.410 (game-ai): acuden los vigías MÁS CERCANOS (antes
-  // salían todos y la estación quedaba vacía ante el
-  // siguiente ataque): máximo 3 contra un enemigo normal y
-  // todos contra un JEFE (nivel 3). El resto sigue de
-  // patrulla y cubriendo la estación.
-  guards.sort((a, b) =>
-    travelMs(a.torreCell, inc.cell) - travelMs(b.torreCell, inc.cell));
-  const dispatched = (inc.level ?? 1) >= 3 ? guards : guards.slice(0, 3);
-  for (const { guard, torreCell } of dispatched) {
-    clearPatrol(guard);
-    guard.defending = true;
-    guard.guardPost = torreCell;
-    guard.returnRoom = torreCell;
-    guard.onBreak = false;
-    guard.breakUntil = null;
-    guard.arrivesAt = now + Math.max(900, travelMs(torreCell, inc.cell) / 1.8);
-    guard.room = inc.cell;
+  const isBoss = enemyLevelOf(inc) === 3;
+  const attacked = incidentCells(s, inc)
+    .filter((c) => s.cells[c] && !s.cells[c]?.ruined);
+  // Necesidad por sala: sin defensores, o cupo < 4 bajo ataque.
+  const needs = attacked.map((cell) => {
+    const room = s.cells[cell]!;
+    const cap = roomWorkerCap(room.type);
+    const present = roomWorkers(s, cell).filter(
+      (o) => o.health > 0 && (orcArrived(o, now) || o.defending ||
+        o.meleePost != null || o.butlerPost != null));
+    const target = present.length === 0 ? (isBoss ? 4 : 3)
+      : cap < 4 ? 4 : present.length;
+    return { cell, cap, need: Math.max(0, target - present.length),
+      empty: present.length === 0,
+      hpFrac: (room.hp ?? roomMaxHp(room.level)) / Math.max(1, roomMaxHp(room.level)) };
+  }).filter((n) => n.need > 0)
+    .sort((a, b) => Number(b.empty) - Number(a.empty) ||
+      a.cap - b.cap || a.hpFrac - b.hpFrac ||
+      Number(b.cell === inc.cell) - Number(a.cell === inc.cell));
+  if (!needs.length) return;
+  const alreadyOut = s.orcs.filter((o) => o.defending).length;
+  const maxOut = isBoss ? Number.POSITIVE_INFINITY : 3;
+  if (alreadyOut >= maxOut) return;
+  // Vigías disponibles: en su estación, o ya defendiendo una
+  // sala que cayó (se redespliegan sin volver al puesto).
+  const guards = s.orcs
+    .filter((o) => o.health > 0 && !o.down && !o.medical &&
+      !orcOnBreak(o) && !orcSleeping(o) && o.templeVisitUntil == null &&
+      !orcMothering(o) && o.expeditionId == null && o.meleePost == null &&
+      ((o.room !== null && s.cells[o.room]?.type === "torre" &&
+        !s.cells[o.room]?.ruined && !o.defending &&
+        !attacked.includes(o.room)) ||
+       (o.defending && o.guardPost != null &&
+        (o.room === null || s.cells[o.room]?.ruined))))
+    .map((o) => ({ guard: o, torreCell: o.defending ? o.guardPost! : o.room! }));
+  let sent = alreadyOut;
+  for (const need of needs) {
+    while (need.need > 0 && guards.length && sent < maxOut) {
+      guards.sort((a, b) =>
+        travelMs(a.torreCell, need.cell) - travelMs(b.torreCell, need.cell));
+      const { guard, torreCell } = guards.shift()!;
+      clearPatrol(guard);
+      guard.defending = true;
+      guard.guardPost = torreCell;
+      guard.returnRoom = torreCell;
+      guard.onBreak = false;
+      guard.breakUntil = null;
+      guard.arrivesAt = now + Math.max(650,
+        travelMs(guard.room ?? torreCell, need.cell) / 1.8);
+      guard.room = need.cell;
+      need.need -= 1;
+      sent += 1;
+    }
   }
-  const guardNames = dispatched.map(({ guard }) => guard.name);
-  const room = s.cells[inc.cell];
-  logEvent(s, `¡${guardNames.join(", ")} ${guardNames.length === 1 ? "sale corriendo" : "salen corriendo"} con sus armas a defender ${room ? ROOMS[room.type].name : "la sala atacada"}, que no tenía defensores!`);
 }
 
 /** Templo (v0.268): cada cierto tiempo un orco va a confesarse,

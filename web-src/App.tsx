@@ -508,7 +508,7 @@ import {
   estimateTransferGasWei, explorerTxUrl,
   fetchBankTransactions, fetchBurnIntents, fetchContractPackages,
   fetchBankBalance, fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
-  fetchWalletBalances, loadPendingBurnDeliveries,
+  fetchOneClick, setOneClick, fetchWalletBalances, loadPendingBurnDeliveries,
   loadPendingBurnVerifies, loadPendingGoldPurchase,
   payGoldPackage, payGoldPackageUsdc, quoteSellDetailedGold,
   quoteSellDetailedUsdcGold, registerGoldIntent,
@@ -519,7 +519,7 @@ import {
   verifyGoldPurchase, waitForReceipt,
   type BankTransaction, type BurnDescriptor,
   type EconomyChainState, type GoldEconomyServerState,
-  type GoldMovement, type GoldPurchase,
+  type GoldMovement, type GoldPurchase, type OneClickStatus, type PurchaseLedgerEntry,
 } from "./game/gold";
 import {
   BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankUsdcActive, bankV5Active,
@@ -1143,6 +1143,7 @@ export function App() {
   const [goldPurchases, setGoldPurchases] = useState<GoldPurchase[] | null>(null);
   // Movimientos de oro fuera de cadena (v0.313) para el historial.
   const [goldMovements, setGoldMovements] = useState<GoldMovement[]>([]);
+  const [goldLedger, setGoldLedger] = useState<PurchaseLedgerEntry[]>([]);
   const [goldEconomy, setGoldEconomy] =
     useState<GoldEconomyServerState | null>(null);
   const goldEconomyRef = useRef<GoldEconomyServerState | null>(null);
@@ -2434,6 +2435,10 @@ export function App() {
             amount: price,
             onChainAmount: hintOnChain,
             descriptor,
+            // 1 solo clic (v0.483): el servidor comprueba la
+            // autorización guardada; si no está activa, el
+            // gasto sigue el camino de firma de siempre.
+            oneClick: settingsRef.current.oneClick,
           });
         } catch (error) {
           showToast(burnErrorText(lang, error));
@@ -2450,7 +2455,8 @@ export function App() {
         // v0.473: con resto diferido por el tope diario se
         // confirma también desde la tienda: se firma menos
         // hoy y el resto queda pendiente en el Banco.
-        if (!opts?.skipConfirm || intent.deferredBurn > 0.000001) {
+        if (!intent.oneClick &&
+            (!opts?.skipConfirm || intent.deferredBurn > 0.000001)) {
           const remainder = price - onChain;
           const netted = Math.max(0, remainder - intent.deferredBurn);
           const ok = await requestTxConfirm({
@@ -2877,6 +2883,7 @@ export function App() {
       const history = await fetchGoldHistory();
       if (history.economy) setGoldEconomy(history.economy);
       setGoldMovements(history.movements);
+      setGoldLedger(history.ledger);
       update((state) => {
         state.goldStartCreditKnown = history.startCreditAvailable;
         state.goldEarnedUncreditedKnown = history.earnedUncredited;
@@ -3065,7 +3072,7 @@ export function App() {
           : fromRoom
             ? ROOMS[fromRoom.type].frame
             : "#4a5fc9",
-        speed: orc.medical === "toInfirmary" || orc.defending ? FLEE_SPEED_MULT : 1, // vigías corriendo a defender (v0.268)
+        speed: orc.medical === "toInfirmary" || orc.defending || orc.meleePost != null ? FLEE_SPEED_MULT : 1, // vigías y cuerpo a cuerpo corriendo (v0.268/v0.483)
       });
     }
     if (news.length) {
@@ -4756,6 +4763,7 @@ export function App() {
               onSwitchChain={() => void onSwitchChain()}
               purchases={goldPurchases}
               movements={goldMovements}
+              ledger={goldLedger}
               serverOffsetMs={goldServerOffsetMs}
               historyError={goldHistoryError}
               historyBusy={goldHistoryBusy}
@@ -5925,21 +5933,79 @@ function SocialSheet({
               })}
             </p>
           )}
-          <div className="mt-3 flex max-h-[36dvh] flex-wrap gap-1.5 overflow-y-auto pr-1" role="group" aria-label={es ? "Orcos de la expedición" : "Expedition orcs"}>
-            {[...freeOrcs].sort((a, b) => b.level - a.level).map((orc) => {
-              const active = party.includes(orc.id);
-              return (
-                <button key={orc.id} type="button" aria-pressed={active}
-                  aria-label={`${orc.name} NV${orc.level}`}
-                  onClick={() => setParty((prev) => active
-                    ? prev.filter((id) => id !== orc.id)
-                    : prev.length >= 4 ? prev : [...prev, orc.id])}
-                  className="px-btn font-pixel px-2 py-2 text-[8px]"
-                  style={{ backgroundColor: active ? "#38b764" : "#2c2360", color: active ? "#100c26" : "#cdbcf5" }}>
-                  {pxText(orc.name.toUpperCase())} NV{orc.level}
-                </button>
-              );
-            })}
+          {/* v0.483: disponibles primero, con vida, equipo y
+              habilidades a la vista antes de elegir. */}
+          <div className="mt-3 max-h-[42dvh] overflow-y-auto pr-1" role="group" aria-label={es ? "Orcos de la expedición" : "Expedition orcs"}>
+            {([
+              { label: t(lang, "expeditionAvailable"),
+                orcs: freeOrcs.filter((o) => o.room === null) },
+              { label: t(lang, "expeditionWorking"),
+                orcs: freeOrcs.filter((o) => o.room !== null) },
+            ] as const).map((group) => group.orcs.length > 0 && (
+              <div key={group.label} className="mb-2">
+                <p className="font-pixel text-[8px] leading-4 text-[#8fa3c9]">
+                  {pxText(group.label)} ({group.orcs.length})
+                </p>
+                <div className="mt-1 space-y-1.5">
+                  {[...group.orcs]
+                    .sort((a, b) => b.level - a.level ||
+                      b.health / b.maxHealth - a.health / a.maxHealth)
+                    .map((orc) => {
+                      const active = party.includes(orc.id);
+                      const gear = Object.values(orc.equip ?? {})
+                        .filter((id): id is string => Boolean(id));
+                      const room = orc.room !== null
+                        ? game.cells[orc.room] : null;
+                      return (
+                        <button key={orc.id} type="button" aria-pressed={active}
+                          aria-label={`${orc.name} NV${orc.level} ${Math.floor(orc.health)}/${orc.maxHealth}`}
+                          onClick={() => setParty((prev) => active
+                            ? prev.filter((id) => id !== orc.id)
+                            : prev.length >= 4 ? prev : [...prev, orc.id])}
+                          className="px-btn block w-full px-2.5 py-2 text-left"
+                          style={{ backgroundColor: active ? "#38b764" : "#2c2360",
+                            color: active ? "#100c26" : "#e6defc" }}>
+                          <span className="flex items-center gap-2">
+                            <span className="font-pixel min-w-0 flex-1 truncate text-[9px]">
+                              {pxText(orc.name.toUpperCase())} NV{orc.level}
+                            </span>
+                            <span className="shrink-0 text-base leading-4 opacity-80">
+                              {room ? roomName(lang, room.type) : t(lang, "noRoom")}
+                            </span>
+                          </span>
+                          <span className="mt-1 flex items-center gap-2">
+                            <span className="min-w-0 flex-1">
+                              <Bar value={orc.health} max={orc.maxHealth}
+                                color={orc.health <= orc.maxHealth * 0.25 ? "#e04a4a" : "#38b764"} />
+                            </span>
+                            <span className="shrink-0 text-base leading-4">
+                              {Math.floor(orc.health)}/{orc.maxHealth}
+                            </span>
+                          </span>
+                          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-base leading-4">
+                            {gear.length > 0 ? gear.map((itemId) => {
+                              const item = SHOP.find((i) => i.id === itemId);
+                              return (
+                                <span key={itemId} className="inline-flex items-center gap-1">
+                                  {item && <img src={iconSprite(item.icon)} alt="" width={16} height={16} className="pixelated" draggable={false} />}
+                                  <span style={item?.rarity && !active
+                                    ? { color: RARITY_COLORS[item.rarity] } : undefined}>
+                                    {shopName(lang, itemId)}
+                                  </span>
+                                </span>
+                              );
+                            }) : <span className="opacity-70">{t(lang, "expeditionNoGear")}</span>}
+                          </span>
+                          <span className="mt-0.5 block text-base leading-4 opacity-90">
+                            {STATS.map((stat) =>
+                              `${statCode(lang, stat)} ${effectiveStat(orc, stat)}`).join(" · ")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            ))}
           </div>
           <button type="button" disabled={party.length === 0}
             aria-label={es ? "Enviar expedición" : "Send expedition"}
@@ -6319,7 +6385,13 @@ function BuildSheet({
           buildTab === "premium"
             ? isPremiumRoom(type) || type === "fundicion"
             : !isPremiumRoom(type) && type !== "fundicion",
-        ).map((type) => {
+        )
+          // v0.483: la sala de una sola vez ya construida pasa
+          // hasta el fondo de su pestaña (orden estable).
+          .sort((a, b) =>
+            Number(isUniqueRoom(a) && uniqueRoomExists(game, a)) -
+            Number(isUniqueRoom(b) && uniqueRoomExists(game, b)))
+          .map((type) => {
           const def = ROOMS[type];
           const cost = buildCost(game, type);
           const goldCost = buildGoldCost(type);
@@ -6693,14 +6765,15 @@ function RoomSheet({
   const prod = status.prod;
   const cost = upgradeCost(room);
   const maxed = room.level >= 5;
-  const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical && !orcMothering(o));
+  // v0.483: de expedición no sale para asignarse en otra sala.
+  const idle = game.orcs.filter((o) => o.room === null && !o.down && !o.medical && !orcMothering(o) && o.expeditionId == null);
   // Fundición: lista de orcos que cumplen (nivel 10+ y
   // mínimo 8 en 3 habilidades), estén donde estén, para poder
   // reasignarlos aunque trabajen en otra sala. Los ya presentes
   // van al final; el resto por nivel e INT descendentes.
   const fundicionQualified = room.type === "fundicion"
     ? game.orcs
-        .filter((o) => fundicionOrcCheck(o).ok)
+        .filter((o) => fundicionOrcCheck(o).ok && o.expeditionId == null && !o.down && !o.medical)
         .sort((a, b) =>
           Number(a.room === cell) - Number(b.room === cell) ||
           b.level - a.level ||
@@ -8875,7 +8948,11 @@ function OrcosSheet({
             detail="tribe"
             onTap={() => onOrc(orc.id)}
             action={
-              orc.room === null ? (
+              orc.expeditionId != null ? (
+                <span className="font-pixel shrink-0 bg-[#38b764] px-1.5 py-1 text-[7px] text-[#100c26]">
+                  {pxText(t(lang, "onExpedition").toUpperCase())}
+                </span>
+              ) : orc.room === null ? (
                 <span className="font-pixel px-blink shrink-0 bg-[#ffcd75] px-1.5 py-1 text-[7px] text-[#100c26]">
                   {t(lang, "noRoomUpper")}
                 </span>
@@ -9644,13 +9721,14 @@ function BankActionsPanel({
 // V7/V6/V5) fusionados con las compras antiguas del
 // servidor, sin duplicar por hash.
 function BankHistory({
-  lang, walletAddress, purchases, movements, game,
+  lang, walletAddress, purchases, movements, ledger, game,
   historyError, historyBusy,
 }: {
   lang: Lang;
   walletAddress: string;
   purchases: GoldPurchase[] | null;
   movements: GoldMovement[];
+  ledger: PurchaseLedgerEntry[];
   game: GameState;
   historyError: string | null;
   historyBusy: boolean;
@@ -9706,6 +9784,7 @@ function BankHistory({
     label?: string;
     signed?: number;
     journalId?: number;
+    subjectId?: string;
   };
   const journal = [...(game.goldJournal ?? [])]
     .sort((a, b) => b.at - a.at);
@@ -9791,6 +9870,35 @@ function BankHistory({
     }
     return Math.max(0, need);
   };
+  // Libro de compras/ventas con ID exacto (v0.483): qué
+  // ítem o mejora fue, guardado en BD. Cubre su fila del
+  // diario para no duplicar el mismo gasto.
+  const ledgerRows: HistoryRow[] = [];
+  const ledgerCoveredJournal = new Set<number>();
+  for (const e of [...ledger].sort((a, b) => b.at - a.at)) {
+    const sell = e.kind === "trade_sell";
+    const signed = sell ? e.amount : -e.amount;
+    const beforeLeft = coverage.map((c) => c.left);
+    coverExternal(
+      e.subjectId.startsWith("upgrade:") || e.subjectId.startsWith("build:")
+        ? "spend_upgrade" : "spend_item",
+      signed, e.at, e.txHash ?? "");
+    coverage.forEach((c, i) => {
+      if (c.left < (beforeLeft[i] ?? 0) - 0.001)
+        ledgerCoveredJournal.add(c.entry.id);
+    });
+    const label = e.itemId
+      ? `${shopName(lang, e.itemId)}${e.qty > 1 ? ` x${e.qty}` : ""}`
+      : e.subjectId;
+    ledgerRows.push({
+      kind: sell ? "ganancia" as const
+        : e.subjectId.startsWith("upgrade:") || e.subjectId.startsWith("build:")
+          ? "gasto_mejora" as const : "gasto_item" as const,
+      gold: Math.abs(e.amount), signed, eth: null,
+      txHash: e.txHash ?? "", at: e.at, blockNumber: 0, logIndex: 0,
+      label, subjectId: e.subjectId,
+    });
+  }
   // Movimientos fuera de cadena (v0.313) no cubiertos por el
   // diario: oro inicial y liquidaciones anteriores a v0.350.
   const movementRows: HistoryRow[] = [];
@@ -9840,7 +9948,10 @@ function BankHistory({
     });
   }
   const all: HistoryRow[] = [
-    ...journalRows, ...chainRows, ...legacy, ...movementRows,
+    ...ledgerRows,
+    ...journalRows.filter((r) =>
+      r.journalId === undefined || !ledgerCoveredJournal.has(r.journalId)),
+    ...chainRows, ...legacy, ...movementRows,
   ].sort(
     (a, b) => b.at - a.at || b.blockNumber - a.blockNumber,
   );
@@ -9904,6 +10015,11 @@ function BankHistory({
                       ? t(lang, tx.labelKey as Parameters<typeof t>[1])
                       : kindLabel(tx.kind))).toUpperCase())}
                   </span>
+                  {tx.subjectId && (
+                    <span className="min-w-0 truncate text-base text-[#8fa3c9]">
+                      ID {tx.subjectId}
+                    </span>
+                  )}
                   {tx.at > 0 && (
                     <span className="shrink-0 text-[#cdbcf5]">
                       {new Date(tx.at).toLocaleDateString(
@@ -10106,7 +10222,7 @@ function GgoldTokenCard({ lang, walletAddress, refreshKey = "" }: {
 function GoldShopSheet({
   game, lang, walletAddress, chainId, referrerAddress,
   onConnectWallet, onSwitchChain,
-  purchases, movements, serverOffsetMs, historyError, historyBusy,
+  purchases, movements, ledger, serverOffsetMs, historyError, historyBusy,
   onPurchases, onRefreshHistory, economy, onBurned, onSold,
   onRequestTxConfirm, onBankBalance,
 }: {
@@ -10119,6 +10235,7 @@ function GoldShopSheet({
   onSwitchChain: () => void;
   purchases: GoldPurchase[] | null;
   movements: GoldMovement[];
+  ledger: PurchaseLedgerEntry[];
   /** Desfase reloj servidor − teléfono: día UTC y cuenta atrás. */
   serverOffsetMs: number;
   historyError: string | null;
@@ -10814,6 +10931,7 @@ function GoldShopSheet({
             walletAddress={walletAddress}
             purchases={purchases}
             movements={movements}
+            ledger={ledger}
             game={game}
             historyError={historyError}
             historyBusy={historyBusy}
@@ -11387,6 +11505,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "08:32",
+    title: { es: "v0.483 — Mejoras", en: "v0.483 — Improvements" },
+    body: {
+      es: "Combate, expedición y 1 clic.",
+      en: "Combat, expedition and 1-click.",
+    },
+  },
   {
     date: "2026-12-24", time: "07:48",
     title: { es: "v0.473 — Tienda", en: "v0.473 — Shop" },
@@ -12954,6 +13080,36 @@ function AjustesSheet({
   paused: boolean;
   onTogglePause: () => void;
 } & WalletPanelProps) {
+  const [oneClickStatus, setOneClickStatus] =
+    useState<OneClickStatus | null>(null);
+  const [oneClickBusy, setOneClickBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    fetchOneClick()
+      .then((status) => {
+        if (!alive) return;
+        setOneClickStatus(status);
+        if (status.enabled !== settings.oneClick)
+          onSettings({ oneClick: status.enabled });
+      })
+      .catch(() => { if (alive) setOneClickStatus(null); });
+    return () => { alive = false; };
+    // Solo al abrir ajustes: el servidor manda la autorización.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const toggleOneClick = async () => {
+    if (oneClickBusy) return;
+    setOneClickBusy(true);
+    try {
+      const status = await setOneClick(!settings.oneClick);
+      setOneClickStatus(status);
+      onSettings({ oneClick: status.enabled });
+    } catch {
+      setOneClickStatus(null);
+    } finally {
+      setOneClickBusy(false);
+    }
+  };
   const sliders: { key: "music" | "sfx"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
     { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
@@ -13036,6 +13192,44 @@ function AjustesSheet({
             {label}
           </button>
         ))}
+      </div>
+
+      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">
+        {pxText(t(lang, "oneClickTitle"))}
+      </h3>
+      <div className="border-[3px] border-black bg-[#100c26] px-3 py-3">
+        <p className="text-lg leading-5 text-[#cdbcf5]">
+          {t(lang, "oneClickDesc")}
+        </p>
+        <button
+          type="button"
+          disabled={oneClickBusy}
+          onClick={() => void toggleOneClick()}
+          aria-pressed={settings.oneClick}
+          aria-label={t(lang, "oneClickTitle")}
+          className={`px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 py-3 text-[9px] ${settings.oneClick ? "bg-[#38b764] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
+        >
+          <PxIcon name="oro" size={20} />
+          {pxText(t(lang, settings.oneClick ? "oneClickOn" : "oneClickOff").toUpperCase())}
+        </button>
+        {oneClickStatus?.operator ? (
+          <p className="mt-2 break-all text-base leading-5 text-[#8fa3c9]">
+            {t(lang, "oneClickOperator", {
+              addr: oneClickStatus.operator,
+              gas: oneClickStatus.operatorGasEth === null
+                ? "?" : oneClickStatus.operatorGasEth.toFixed(4),
+            })}
+            {!oneClickStatus.ready && (
+              <span className="block text-[#ffcd75]">
+                {t(lang, "oneClickNotReady")}
+              </span>
+            )}
+          </p>
+        ) : (
+          <p className="mt-2 text-base leading-5 text-[#ffcd75]">
+            {t(lang, "oneClickNotReady")}
+          </p>
+        )}
       </div>
 
       <WalletPanel

@@ -5118,6 +5118,91 @@ function sanitizeBurnDescriptor(raw) {
   }
 }
 
+/** ID exacto de lo comprado/mejorado (v0.483, orden del
+ *  usuario): cada ítem y cada mejora guardan su ID en BD
+ *  para saber qué fue realmente lo comprado o vendido. */
+function subjectIdForDescriptor(descriptor) {
+  if (!descriptor) return "service:unknown";
+  switch (descriptor.type) {
+    case "buyItem": return `item:${descriptor.itemId}`;
+    case "trade": return `item:${descriptor.itemId}`;
+    case "upgrade":
+      return `upgrade:${descriptor.roomType}:${descriptor.level}-${descriptor.level + 1}`;
+    case "build": return `build:${descriptor.roomType}`;
+    case "floorBreak": return `floor_break:${descriptor.floor + 1}`;
+    case "accelerateDig": return `accelerate_dig:${descriptor.cell}`;
+    case "rerollMissions": return `service:reroll_missions:${descriptor.period}`;
+    case "reviveGold": return `service:revive:${descriptor.orcId}`;
+    case "finishTrain": return `service:finish_train:${descriptor.orcId}`;
+    default: return `service:${descriptor.type}`;
+  }
+}
+const PURCHASE_LEDGER_MAX = 5000;
+function appendPurchaseLedger(db, entry) {
+  if (!Array.isArray(db.purchaseLedger)) db.purchaseLedger = [];
+  if (db.purchaseLedger.some((e) => e && e.id === entry.id)) return;
+  db.purchaseLedger.push(entry);
+  if (db.purchaseLedger.length > PURCHASE_LEDGER_MAX)
+    db.purchaseLedger = db.purchaseLedger.slice(-PURCHASE_LEDGER_MAX);
+}
+function ledgerEntryForIntent(intent, status, nowMs) {
+  const d = intent.descriptor || {};
+  return {
+    id: intent.id,
+    wallet: intent.userId,
+    subjectId: intent.subjectId || subjectIdForDescriptor(d),
+    itemId: d.itemId || null,
+    qty: d.qty || 1,
+    descriptor: d,
+    amount: intent.amount,
+    onChainAmount: intent.onChainAmount || 0,
+    deferredBurn: Math.max(0, Number(intent.deferredBurn) || 0),
+    kind: intent.kind,
+    status,
+    oneClick: intent.oneClick === true,
+    txHash: intent.txHash || null,
+    at: nowMs,
+  };
+}
+function publicPurchaseLedger(db, userId) {
+  return (Array.isArray(db.purchaseLedger) ? db.purchaseLedger : [])
+    .filter((e) => e && (e.wallet === userId || e.seller === userId))
+    .slice(-200)
+    .map((e) => ({
+      id: e.id, subjectId: e.subjectId, itemId: e.itemId || null,
+      qty: e.qty || 1, amount: e.amount,
+      onChainAmount: e.onChainAmount || 0,
+      deferredBurn: e.deferredBurn || 0, kind: e.kind || "",
+      status: e.status || "", oneClick: e.oneClick === true,
+      txHash: e.txHash || null, at: e.at || 0,
+    }));
+}
+/** 1 solo clic (v0.483): autorización revocable guardada en
+ *  BD por wallet; el operador confirma el gasto sin firma
+ *  del jugador y el oro queda reservado en el Banco como
+ *  quema pendiente liquidable con una firma. */
+function oneClickAuth(db, userId) {
+  const raw = db.oneClick && typeof db.oneClick === "object"
+    ? db.oneClick[userId] : null;
+  return raw && raw.enabled === true ? raw : null;
+}
+async function operatorStatus(deps = {}) {
+  const priv = operatorPrivateKey(deps);
+  const operator = priv
+    ? addressFromPrivateKey(priv)
+    : GOLD_CONFIG.bankOperatorWallet;
+  let operatorGasEth = null;
+  try {
+    const hex = await rpc("eth_getBalance", [operator, "latest"], deps);
+    operatorGasEth = Number(BigInt(hex || "0x0")) / 1e18;
+  } catch { operatorGasEth = null; }
+  return {
+    operator,
+    operatorGasEth,
+    ready: Boolean(priv) && operatorGasEth !== null && operatorGasEth > 0.001,
+  };
+}
+
 function publicBurnIntent(intent) {
   if (!intent) return null;
   return {
@@ -5131,6 +5216,8 @@ function publicBurnIntent(intent) {
     expiresAt: intent.expiresAt,
     txHash: intent.txHash || null,
     deferredBurn: Math.max(0, Number(intent.deferredBurn) || 0),
+    subjectId: intent.subjectId || subjectIdForDescriptor(intent.descriptor),
+    oneClick: intent.oneClick === true,
     burnedAt: intent.burnedAt || null,
     claimedAt: intent.claimedAt || null,
   };
@@ -6242,7 +6329,15 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
         Number.isFinite(opts.spendAllowance)
       ? Math.max(0, opts.spendAllowance) : Infinity,
   );
-  const onChainAmount = round2(Math.min(
+  // 1 solo clic (v0.483): con autorización activa en BD el
+  // operador confirma sin firma del jugador: no se firma
+  // spendGold ahora, la parte del Banco queda reservada como
+  // quema pendiente (deferredBurn) y se liquida después con
+  // una sola firma. Comercio entre jugadores sigue firmando
+  // (el vendedor cobra de la quema verificada).
+  const oneClick = body.oneClick === true &&
+    descriptor.type !== "trade" && Boolean(oneClickAuth(db, userId));
+  const onChainAmount = oneClick ? 0 : round2(Math.min(
     spendCap,
     freshBank !== null
       ? Math.min(amount, bankAvailable)
@@ -6277,6 +6372,8 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const id = crypto.randomUUID();
   const intent = {
     id, userId, kind, amount, onChainAmount, deferredBurn, descriptor,
+    subjectId: subjectIdForDescriptor(descriptor),
+    ...(oneClick ? { oneClick: true, operatorConfirmedAt: nowMs } : {}),
     status: onChainAmount > 0 ? "issued" : "no_burn_required",
     createdAt: nowMs,
     expiresAt: nowMs + BURN_INTENT_ISSUED_TTL_MS,
@@ -6935,7 +7032,7 @@ const GOLD_ACTIONS = new Set([
   "inventoryConsume", "inventoryRelease", "tradeInventory",
   "syncTradeInventory",
   "syncBalance", "confirmApplied", "verify", "verifyEconomyTx",
-  "bankStatus", "verifyBankTx",
+  "bankStatus", "verifyBankTx", "oneClick", "setOneClick",
 ]);
 
 async function handleActionInner(userId, body, session = null, deps = {}) {
@@ -6984,6 +7081,26 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   if (action === "revokeSession") {
     if (!session) throw new Error("bad_token");
     return mutateDb((db) => revokeSessionDb(db, session, body.all === true));
+  }
+  if (action === "oneClick" || action === "setOneClick") {
+    const status = await operatorStatus(deps);
+    if (action === "oneClick") {
+      const { db } = await docRead({ cached: true });
+      return { enabled: Boolean(oneClickAuth(db, userId)),
+        ...status, ...clockFields(Date.now()) };
+    }
+    const enabled = body.enabled === true;
+    return mutateDb((db) => {
+      if (!db.oneClick || typeof db.oneClick !== "object") db.oneClick = {};
+      const now = Date.now();
+      db.oneClick[userId] = enabled
+        ? { enabled: true, operator: status.operator,
+            createdAt: db.oneClick[userId]?.createdAt || now,
+            updatedAt: now }
+        : { enabled: false, operator: status.operator,
+            updatedAt: now, revokedAt: now };
+      return { enabled, ...status, ...clockFields(now) };
+    });
   }
   if (action === "burnIntent") {
     const now = Date.now();
@@ -7072,6 +7189,9 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           consumeBurnIntentCoverageDb(db, userId, intent, now);
           intent.status = "claimed";
           intent.claimedAt = now;
+          // ID exacto en BD (v0.483): qué ítem/mejora fue.
+          appendPurchaseLedger(db,
+            ledgerEntryForIntent(intent, "claimed", now));
           const ledger = db.balances[userId];
           if (ledger && intent.descriptor) {
             const eco = ensureEconomy(ledger);
@@ -7177,6 +7297,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const ecoHist = ledger ? ensureEconomy(ledger) : null;
     return {
       purchases: userPurchases(db, userId),
+      purchaseLedger: publicPurchaseLedger(db, userId),
       balance: ledger ? ledger.balance : null,
       economy: publicEconomy(ledger),
       goldMovements: publicGoldMovements(ledger),
@@ -8498,4 +8619,8 @@ module.exports._test = {
   fetchSpendAllowance,
   reservedBurnCoverage,
   reservedBurnOnChain,
+  subjectIdForDescriptor,
+  appendPurchaseLedger,
+  publicPurchaseLedger,
+  oneClickAuth,
 };

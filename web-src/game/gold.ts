@@ -211,8 +211,74 @@ function parseGoldMovements(raw: unknown): GoldMovement[] {
   });
 }
 
+/** Compra/venta/gasto con su ID exacto guardado en BD
+ *  (v0.483): qué ítem o mejora fue, no solo la categoría. */
+export interface PurchaseLedgerEntry {
+  id: string;
+  subjectId: string;
+  itemId: string | null;
+  qty: number;
+  amount: number;
+  onChainAmount: number;
+  deferredBurn: number;
+  kind: string;
+  status: string;
+  oneClick: boolean;
+  txHash: string | null;
+  at: number;
+}
+function parsePurchaseLedger(raw: unknown): PurchaseLedgerEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((m) => {
+    if (!m || typeof m !== "object") return [];
+    const r = m as Record<string, unknown>;
+    if (typeof r.subjectId !== "string" || !r.subjectId) return [];
+    return [{
+      id: typeof r.id === "string" ? r.id : "",
+      subjectId: r.subjectId,
+      itemId: typeof r.itemId === "string" ? r.itemId : null,
+      qty: Math.max(1, Number(r.qty) || 1),
+      amount: Number(r.amount) || 0,
+      onChainAmount: Number(r.onChainAmount) || 0,
+      deferredBurn: Number(r.deferredBurn) || 0,
+      kind: typeof r.kind === "string" ? r.kind : "",
+      status: typeof r.status === "string" ? r.status : "",
+      oneClick: r.oneClick === true,
+      txHash: typeof r.txHash === "string" ? r.txHash : null,
+      at: Number(r.at) || 0,
+    }];
+  });
+}
+export interface OneClickStatus {
+  enabled: boolean;
+  operator: string | null;
+  operatorGasEth: number | null;
+  ready: boolean;
+}
+export async function fetchOneClick(): Promise<OneClickStatus> {
+  const data = await callGoldApi("oneClick");
+  return {
+    enabled: data.enabled === true,
+    operator: typeof data.operator === "string" ? data.operator : null,
+    operatorGasEth: typeof data.operatorGasEth === "number"
+      ? data.operatorGasEth : null,
+    ready: data.ready === true,
+  };
+}
+export async function setOneClick(enabled: boolean): Promise<OneClickStatus> {
+  const data = await callGoldApi("setOneClick", { enabled });
+  return {
+    enabled: data.enabled === true,
+    operator: typeof data.operator === "string" ? data.operator : null,
+    operatorGasEth: typeof data.operatorGasEth === "number"
+      ? data.operatorGasEth : null,
+    ready: data.ready === true,
+  };
+}
+
 export interface GoldHistory {
   purchases: GoldPurchase[];
+  ledger: PurchaseLedgerEntry[];
   /** Movimientos fuera de cadena para el historial (v0.313). */
   movements: GoldMovement[];
   /** Componentes del saldo único conocidos (v0.313). */
@@ -1585,6 +1651,7 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
   const purchases = parsePurchases(data.purchases);
   return {
     purchases,
+    ledger: parsePurchaseLedger(data.purchaseLedger),
     movements: parseGoldMovements(data.goldMovements),
     startCreditAvailable: Number(data.startCreditAvailable) || 0,
     earnedUncredited: Number(data.earnedUncredited) || 0,
@@ -1653,6 +1720,10 @@ export interface BurnIntent {
    *  puede firmar por el tope diario (v0.473): queda como
    *  quema pendiente y se liquida después. */
   deferredBurn: number;
+  /** ID exacto de lo comprado/mejorado (v0.483). */
+  subjectId: string;
+  /** Confirmado por el operador con 1 solo clic (v0.483). */
+  oneClick: boolean;
 }
 
 function parseBurnIntent(raw: unknown): BurnIntent | null {
@@ -1673,6 +1744,8 @@ function parseBurnIntent(raw: unknown): BurnIntent | null {
     expiresAt: Number(i.expiresAt) || 0,
     txHash: typeof i.txHash === "string" ? i.txHash : null,
     deferredBurn: Math.max(0, Number(i.deferredBurn) || 0),
+    subjectId: typeof i.subjectId === "string" ? i.subjectId : "",
+    oneClick: i.oneClick === true,
   };
 }
 
@@ -1681,6 +1754,7 @@ export async function createBurnIntent(args: {
   amount: number;
   onChainAmount: number;
   descriptor: BurnDescriptor;
+  oneClick?: boolean;
 }): Promise<BurnIntent> {
   const data = await callGoldApi("burnIntent", { ...args });
   const intent = parseBurnIntent(data.intent);

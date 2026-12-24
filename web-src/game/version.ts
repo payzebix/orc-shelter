@@ -1135,7 +1135,28 @@
 // recortado y guardado solo en Supabase (fuera Blob de todas
 // las rutas). Es normal: +0,001 => 0.473, anuncio 24 h
 // exacto «v0.473 — Tienda» / «Compras y reclamo corregidos.»
-export const GAME_VERSION = "0.473";
+// Mejoras (2026-12-24, orden del usuario): JEFE NV3 ataca un
+// conjunto fijo de salas y se mueve entre ellas a la de menos
+// vida hasta agotar su tiempo; magia/grito le pegan desde otra
+// sala atacada siguiendo su posición y puño/hacha/patada
+// corren a su sala y vuelven a su puesto. El Mayordomo dice
+// en su burbuja lo que mandó hacer. De expedición ya no sale
+// para asignarse en otra sala; la expedición muestra primero
+// los disponibles con vida, equipo y habilidades. En
+// excavación la sala única ya construida pasa al fondo. Los
+// vigías protegen también las salas de menos de 4 orcos bajo
+// ataque y la sala pegada a la vigilancia se alcanza directo,
+// sin recorrer toda la escalera. Ajustes: 1 solo clic — el
+// operador (ya creado y fondeado en Base Sepolia) confirma
+// los gastos de oro del juego sin firmar cada vez; el oro
+// queda reservado en el Banco y se liquida onchain con una
+// firma (el Banco actual no deja al operador debitar al
+// jugador: spendGold es solo msg.sender). Cada ítem y cada
+// mejora guardan su ID exacto en BD (subjectId + libro de
+// compras/ventas) y el historial lo muestra. Es grande:
+// +0,01 => 0.483, anuncio 24 h exacto «v0.483 — Mejoras» /
+// «Combate, expedición y 1 clic.»
+export const GAME_VERSION = "0.483";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
