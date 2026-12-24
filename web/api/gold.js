@@ -225,7 +225,7 @@
 //   el saldo legítimo.
 // - A5: Blob sin reescritura incondicional: si la concurrencia
 //   optimista no casa tras los reintentos, se devuelve
-//   blob_conflict y el cliente reintenta; un hash acreditado
+//   doc_conflict y el cliente reintenta; un hash acreditado
 //   no puede volver a acreditar bajo concurrencia.
 //
 // Identidad: dirección de la wallet de extensión verificada
@@ -245,7 +245,6 @@ const { AsyncLocalStorage } = require("node:async_hooks");
 const sessionContext = new AsyncLocalStorage();
 
 
-const BLOB_PATHNAME = "ghorzun/gold-purchases.json";
 
 // Configuración de la venta (espejo de gold-config.ts del cliente;
 // el servidor manda: paquetes y montos se validan contra esto).
@@ -876,8 +875,7 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
 const SESSION_CHALLENGE_TTL_MS = 10 * 60_000;
 function sessionChallengeSecret() {
   const raw = process.env.GHORZUN_SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.BLOB_READ_WRITE_TOKEN || "";
+    process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (!raw) return null;
   return crypto.createHash("sha256")
     .update(`ghorzun-session-challenge:${raw}`).digest();
@@ -1785,10 +1783,18 @@ async function rpcOnce(url, method, params, timeoutMs = 8000) {
     const text = await readBodyCapped(res, 4 * 1024 * 1024);
     let data = null;
     try { data = JSON.parse(text); } catch { data = null; }
-    if (!res.ok || !data || data.error)
+    if (!res.ok || !data || data.error) {
+      // v0.473: conservar el selector del revert
+      // (CapExceeded 0xa4875a49, Insufficient 0x1dc930eb,
+      // Paused 0x9e87fac8) para decidir/explicar sin adivinar.
+      const revertData = data && data.error &&
+          typeof data.error.data === "string" &&
+          /^0x[0-9a-fA-F]{8,}$/.test(data.error.data)
+        ? ` ${data.error.data.slice(0, 10).toLowerCase()}` : "";
       throw new Error(
-        `rpc_${method}: ${(data && data.error && data.error.message) || res.status}`,
+        `rpc_${method}: ${(data && data.error && data.error.message) || res.status}${revertData}`,
       );
+    }
     return data.result;
   } finally {
     clearTimeout(timer);
@@ -1826,9 +1832,14 @@ async function rpcBatch(calls, deps = {}) {
       const byId = new Map(data.map((r) => [r && r.id, r]));
       return calls.map((_, i) => {
         const entry = byId.get(i + 1);
-        if (!entry || entry.error)
+        if (!entry || entry.error) {
+          const revertData = entry && entry.error &&
+              typeof entry.error.data === "string" &&
+              /^0x[0-9a-fA-F]{8,}$/.test(entry.error.data)
+            ? ` ${entry.error.data.slice(0, 10).toLowerCase()}` : "";
           throw new Error(
-            `rpc_batch: ${(entry && entry.error && entry.error.message) || "sin respuesta"}`);
+            `rpc_batch: ${(entry && entry.error && entry.error.message) || "sin respuesta"}${revertData}`);
+        }
         return entry.result;
       });
     } finally {
@@ -2733,7 +2744,7 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
 async function assertSessionAliveFresh() {
   const session = sessionContext.getStore();
   if (!session) return;
-  const { db } = await blobRead();
+  const { db } = await docRead();
   if (sessionRevoked(db, session))
     throw new MintError("session_revoked", { sent: false });
 }
@@ -2802,10 +2813,13 @@ const OPERATOR_MAX_GAS_LIMIT = 300_000n;
  *  emitir ya no puede doble-mintear: el reintento reemite la
  *  MISMA transacción firmada o finaliza por su hash. */
 async function prepareSmelteryMint(
-  { player, amount, dailyCap, allocateNonce, creditId }, deps = {},
+  { player, amount, dailyCap, allocateNonce, creditId,
+    allowEarnedOverflow = false }, deps = {},
 ) {
   const capGold = Math.min(12, Math.max(0, dailyCap || 0));
-  let mintable = round2(Math.min(amount, capGold));
+  const wanted = round2(Math.max(0, amount || 0));
+  let mintable = 0;
+  let mintKind = "smeltery";
   try {
     const latest = await rpc(
       "eth_getBlockByNumber", ["latest", false], deps,
@@ -2813,48 +2827,86 @@ async function prepareSmelteryMint(
     const blockTs = latest && latest.timestamp
       ? parseInt(latest.timestamp, 16) : Math.floor(Date.now() / 1000);
     const day = Math.floor(blockTs / 86400);
-    const [mintedTodayWei, mintedGlobalWei] = await Promise.all([
+    const playerWord = lower(player).replace(/^0x/, "").padStart(64, "0");
+    const [mintedTodayWei, mintedGlobalWei, earnedTodayWei,
+      earnedGlobalWei] = await Promise.all([
       economyUint(
         selectorOf("smelteryCreditedOn(address,uint256)") +
-          lower(player).replace(/^0x/, "").padStart(64, "0") + wordHex(day),
+          playerWord + wordHex(day),
         deps,
       ),
       economyUint(
         selectorOf("smelteryCreditedGlobalOn(uint256)") + wordHex(day),
         deps,
       ),
+      allowEarnedOverflow
+        ? economyUint(
+            selectorOf("earnedCreditedOn(address,uint256)") +
+              playerWord + wordHex(day),
+            deps,
+          )
+        : Promise.resolve(0n),
+      allowEarnedOverflow
+        ? economyUint(
+            selectorOf("earnedCreditedGlobalOn(uint256)") + wordHex(day),
+            deps,
+          )
+        : Promise.resolve(0n),
     ]);
-    const mintedToday = Number(mintedTodayWei) / 1e18;
-    const mintedGlobal = Number(mintedGlobalWei) / 1e18;
-    mintable = round2(Math.max(0, Math.min(
-      mintable,
-      capGold - mintedToday,
-      SMELTERY_GLOBAL_DAILY_CAP - mintedGlobal,
+    const smelteryAvail = round2(Math.max(0, Math.min(
+      capGold - Number(mintedTodayWei) / 1e18,
+      SMELTERY_GLOBAL_DAILY_CAP - Number(mintedGlobalWei) / 1e18,
     )));
+    // v0.473 (captura: reclamó 8,17, quedaron 2,86 y el tope
+    // de Fundición ya no cubría 1 oro): el resto acumulado de
+    // una fundición VERIFICADA mintea por la vía de oro
+    // ganado (creditEarned, topes 15/día y 500 global) en vez
+    // de quedarse bloqueado hasta mañana. Sin verificar no
+    // hay desborde: sigue su tope Sybil.
+    const earnedAvail = allowEarnedOverflow
+      ? round2(Math.max(0, Math.min(
+          GOLD_CONFIG.bankEarnedDailyCapGold -
+            Number(earnedTodayWei) / 1e18,
+          GOLD_CONFIG.bankEarnedDailyCapGlobalGold -
+            Number(earnedGlobalWei) / 1e18,
+        )))
+      : 0;
+    if (wanted >= 1 && wanted <= smelteryAvail) {
+      mintable = wanted; mintKind = "smeltery";
+    } else if (wanted > 0 && wanted <= earnedAvail) {
+      mintable = wanted; mintKind = "earned";
+    } else if (smelteryAvail >= 1) {
+      mintable = round2(Math.min(wanted, smelteryAvail));
+      mintKind = "smeltery";
+    } else if (earnedAvail > 0) {
+      mintable = round2(Math.min(wanted, earnedAvail));
+      mintKind = "earned";
+    }
   } catch (error) {
     if (error instanceof MintError) throw error;
     throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
   }
-  if (!(mintable >= 1))
-    // v0.471: con menos de 1 minteable hoy el contrato
-    // revierte (mínimo 1 oro por reclamo); se dice simple
-    // en vez de dejar que estimateGas revierta.
+  if (!(mintable > 0) || (mintKind === "smeltery" && mintable < 1))
     throw new MintError(
-      "mint_cap_reached: hoy ya casi cubriste el tope diario de la Fundición y queda menos de 1 de oro por reclamar; tu oro sigue acumulado y mañana podrás reclamarlo",
+      "mint_cap_reached: hoy ya cubriste los topes diarios del Banco y no se puede mintear más; tu oro sigue acumulado y mañana podrás reclamarlo",
     );
   // v0.326 (medio 8): nunca copiar el claimId crudo a
   // calldata (un id no hex revertía el mint y el claim
   // fallido se retenía); bytes32 derivado como el resto.
   const creditHex = bankBytes32Word(creditId);
-  const data = selectorOf("creditSmeltery(address,uint256,uint256,bytes32)") +
-    lower(player).replace(/^0x/, "").padStart(64, "0") +
-    wordHex(goldToWei(mintable)) +
-    wordHex(goldToWei(capGold)) +
-    creditHex;
+  const playerWord = lower(player).replace(/^0x/, "").padStart(64, "0");
+  const data = mintKind === "earned"
+    ? selectorOf("creditEarned(address,uint256,bytes32)") +
+      playerWord + wordHex(goldToWei(mintable)) + creditHex
+    : selectorOf("creditSmeltery(address,uint256,uint256,bytes32)") +
+      playerWord +
+      wordHex(goldToWei(mintable)) +
+      wordHex(goldToWei(capGold)) +
+      creditHex;
   const prepared = await prepareBankOperatorTx(
     { data, allocateNonce }, deps,
   );
-  return { amount: mintable, ...prepared };
+  return { amount: mintable, kind: mintKind, ...prepared };
 }
 
 /** Emite un mint ya firmado y persistido, y espera su
@@ -2889,9 +2941,9 @@ async function broadcastSmelteryMint(prepared, player, deps = {}) {
       error.amount = amount;
     throw error;
   }
-  verifySmelteryMintReceipt(receipt, player, amount);
+  verifySmelteryMintReceipt(receipt, player, amount, prepared.kind);
   return {
-    amount,
+    amount, kind: prepared.kind || "smeltery",
     txHash: lower(txHash),
     blockNumber: parseInt(String(receipt.blockNumber || "0x0"), 16),
   };
@@ -2940,9 +2992,15 @@ async function waitMintReceipt(txHash, deps = {}) {
 
 /** El recibo debe traer SmelteryGoldCredited del Banco
  *  activo para este jugador por el importe exacto. */
-function verifySmelteryMintReceipt(receipt, player, amount) {
+function verifySmelteryMintReceipt(receipt, player, amount, kind) {
+  // v0.473: el desborde verificado mintea por creditEarned;
+  // su evento es EarnedGoldCredited, no SmelteryGoldCredited.
   return verifyBankEventReceipt(
-    receipt, BANK_EVENT_TOPICS.smelteryCredited, player, amount,
+    receipt,
+    kind === "earned"
+      ? BANK_EVENT_TOPICS.earnedCredited
+      : BANK_EVENT_TOPICS.smelteryCredited,
+    player, amount,
   );
 }
 
@@ -3015,20 +3073,25 @@ function refundSmelteryClaimDb(db, claim) {
     eco.pendingSmelteryMint = round2(
       (eco.pendingSmelteryMint || 0) + (claim.queuedAmount || 0),
     );
-    if ((claim.newAmount || 0) > 0) {
+    // v0.473: solo la parte contada contra los topes de
+    // Fundición se devuelve a allowance/topes; el desborde
+    // verificado nunca los consumió.
+    const counted = typeof claim.countedAmount === "number"
+      ? claim.countedAmount : (claim.newAmount || 0);
+    if (counted > 0) {
       eco.fundicionAllowance = round2(Math.min(
         FUNDICION_DAILY_CAP[5],
-        (eco.fundicionAllowance || 0) + claim.newAmount,
+        (eco.fundicionAllowance || 0) + counted,
       ));
       if (eco.smelteryAcceptedByDay &&
           typeof eco.smelteryAcceptedByDay[claim.dayKey] === "number")
         eco.smelteryAcceptedByDay[claim.dayKey] = round2(Math.max(
-          0, eco.smelteryAcceptedByDay[claim.dayKey] - claim.newAmount,
+          0, eco.smelteryAcceptedByDay[claim.dayKey] - counted,
         ));
       if (db.globalCaps && db.globalCaps.smelteryByDay &&
           typeof db.globalCaps.smelteryByDay[claim.dayKey] === "number")
         db.globalCaps.smelteryByDay[claim.dayKey] = round2(Math.max(
-          0, db.globalCaps.smelteryByDay[claim.dayKey] - claim.newAmount,
+          0, db.globalCaps.smelteryByDay[claim.dayKey] - counted,
         ));
       // v0.336 (bajo 61): el subtope no verificado también
       // se devuelve; fallos inducidos no lo agotan.
@@ -3039,7 +3102,7 @@ function refundSmelteryClaimDb(db, claim) {
         db.globalCaps.smelteryUnverifiedByDay[claim.dayKey] =
           round2(Math.max(0,
             db.globalCaps.smelteryUnverifiedByDay[claim.dayKey] -
-              claim.newAmount));
+              counted));
     }
   }
   claim.status = "failed";
@@ -3100,16 +3163,8 @@ function assertTxFresh(blockTsMs, nowMs) {
 }
 
 // ------------------------------------------------------------------
-// Vercel Blob (privado) por REST, como api/referrals.js
+// Documento gold en Supabase (v0.473: única fuente)
 // ------------------------------------------------------------------
-
-function blobAuth() {
-  const token =
-    process.env.BLOB_READ_WRITE_TOKEN || process.env.VERCEL_OIDC_TOKEN || "";
-  let storeId = (process.env.BLOB_STORE_ID || "").replace(/^store_/, "");
-  if (!storeId && token) storeId = token.split("_")[3] || "";
-  return { token, storeId };
-}
 
 function emptyDb() {
   return {
@@ -3871,37 +3926,47 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       ? db.globalCaps.smelteryUnverifiedByDay : {};
   const smelteryUnverifiedToday =
     db.globalCaps.smelteryUnverifiedByDay[dayKey] || 0;
-  const claimCandidate = round2(Math.max(0, Math.min(
-    reportedSmeltery,
-    Math.max(0, dailyCap - acceptedToday),
-    // v0.472: allowance solo para no verificadas (ver arriba).
-    smelteryVerified
-      ? Infinity
-      : Math.max(0, eco.fundicionAllowance || 0),
-    Math.max(0, SMELTERY_GLOBAL_DAILY_CAP - smelteryGlobalToday),
-    smelteryVerified
-      ? Infinity
-      : Math.max(
+  // v0.473: verificada acepta TODO lo acumulado reportado
+  // (es producción atrasada, no solo la de hoy); solo la
+  // parte que cabe en el tope diario/global de Fundición
+  // cuenta contra esos topes y el resto mintea por la vía
+  // de ganado al reclamar. Sin verificar, candidato y
+  // conteo coinciden con sus topes Sybil de siempre.
+  const claimCandidate = smelteryVerified && fundValid
+    ? round2(Math.max(0, reportedSmeltery))
+    : round2(Math.max(0, Math.min(
+        reportedSmeltery,
+        Math.max(0, dailyCap - acceptedToday),
+        Math.max(0, eco.fundicionAllowance || 0),
+        Math.max(0, SMELTERY_GLOBAL_DAILY_CAP - smelteryGlobalToday),
+        Math.max(
           0,
           SMELTERY_UNVERIFIED_GLOBAL_DAILY_CAP - smelteryUnverifiedToday,
         ),
-  )));
+      )));
   const acceptedSmelteryMint =
     smelteryClaim && reportedSmeltery >= 1 && claimCandidate >= 1
       ? claimCandidate : 0;
+  const smelteryCountedAmount = acceptedSmelteryMint > 0
+    ? round2(Math.min(
+        acceptedSmelteryMint,
+        Math.max(0, dailyCap - acceptedToday),
+        Math.max(0, SMELTERY_GLOBAL_DAILY_CAP - smelteryGlobalToday),
+      ))
+    : 0;
   if (acceptedSmelteryMint > 0) {
     eco.fundicionAllowance = round2(
-      Math.max(0, (eco.fundicionAllowance || 0) - acceptedSmelteryMint),
+      Math.max(0, (eco.fundicionAllowance || 0) - smelteryCountedAmount),
     );
     eco.smelteryAcceptedByDay[dayKey] = round2(
-      acceptedToday + acceptedSmelteryMint,
+      acceptedToday + smelteryCountedAmount,
     );
     db.globalCaps.smelteryByDay[dayKey] = round2(
-      smelteryGlobalToday + acceptedSmelteryMint,
+      smelteryGlobalToday + smelteryCountedAmount,
     );
     if (!smelteryVerified)
       db.globalCaps.smelteryUnverifiedByDay[dayKey] = round2(
-        smelteryUnverifiedToday + acceptedSmelteryMint,
+        smelteryUnverifiedToday + smelteryCountedAmount,
       );
     for (const k of Object.keys(db.globalCaps.smelteryByDay)) {
       if (k < dayKey) delete db.globalCaps.smelteryByDay[k];
@@ -4493,6 +4558,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     goldMovements: publicGoldMovements(ledger),
     appliedSpent,
     acceptedSmelteryMint,
+    smelteryCountedAmount,
     bankBalance,
     consumptionSettled: consumptionSettledByNetting,
     consumptionCandidate,
@@ -4518,74 +4584,12 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   };
 }
 
-async function blobReadRaw(pathname = BLOB_PATHNAME) {
-  const { token, storeId } = blobAuth();
-  if (!token || !storeId) throw new Error("blob_not_configured");
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${pathname}?cache=0&ts=${Date.now()}-${Math.random()}`;
-  const res = await fetch(url, {
-    headers: {
-      authorization: `Bearer ${token}`,
-      "cache-control": "no-cache",
-      pragma: "no-cache",
-    },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (res.status === 404) return { db: pathname === BLOB_PATHNAME ? emptyDb() : null, etag: null };
-  if (!res.ok) throw new Error(`blob_read_${res.status}`);
-  let db;
-  try {
-    const text = await res.text();
-    if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
-    db = JSON.parse(text);
-  } catch {
-    throw new Error("blob_corrupt");
-  }
-  return { db: pathname === BLOB_PATHNAME ? normalizeDb(db) : db, etag: res.headers.get("etag") };
-}
-
-function etagVariants(etag) {
-  if (!etag) return [null];
-  const stripped = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
-  return stripped === etag ? [etag] : [etag, stripped];
-}
-
-async function blobWrite(db, etag) {
-  const { token, storeId } = blobAuth();
-  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`;
-  const headers = {
-    authorization: `Bearer ${token}`,
-    "x-api-version": "13",
-    "x-vercel-blob-store-id": storeId,
-    "x-vercel-blob-access": "private",
-    "x-content-type": "application/json",
-    "x-add-random-suffix": "0",
-    "x-allow-overwrite": "1",
-    "x-cache-control-max-age": "0",
-  };
-  if (etag) headers["x-if-match"] = etag;
-  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
-  const res = await fetch(url, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(db),
-    signal: AbortSignal.timeout(15000),
-  });
-  if (res.status === 412) return false;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    console.error("blob_write", res.status, detail.slice(0, 300));
-    throw new Error(`blob_write_${res.status}`); // run-7 #97
-  }
-  return true;
-}
-
 // ------------------------------------------------------------------
 // Almacén principal Supabase (v0.243): el documento entero vive
 // en public.ghorzun_docs (key/doc/version, CAS por version) y
-// Vercel Blob queda SOLO como respaldo si Supabase no está
-// configurado o la tabla aún no existe (pegar el SQL nuevo de
-// supabase-referrals.sql). La primera lectura con Supabase
-// importa el documento del Blob una sola vez, sin perder nada.
+// v0.473 (orden del usuario): Supabase es la ÚNICA fuente;
+// sin variables o sin fila se falla cerrado, sin respaldo
+// ni importación.
 // Lecturas de gate/solo-lectura cacheadas unos segundos en la
 // instancia y escritura solo si el documento cambió de verdad:
 // nada de reescribir el almacén entero en cada petición ni en
@@ -4599,15 +4603,13 @@ let docProbe = { ready: null, at: 0 };
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
-  // perder UNA variable caía en silencio al Blob viejo y
-  // resucitaba estado vendido/revocado. Con el marcador de
-  // migración puesto, perder AMBAS también falla cerrado.
+  // v0.473 (orden del usuario): Supabase es la ÚNICA fuente;
+  // ya no hay respaldo. Sin ambas variables se falla cerrado
+  // con error claro en vez de resucitar estado viejo.
   if (Boolean(url) !== Boolean(key))
     throw new Error("supabase_config_partial");
-  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
-    throw new Error("supabase_config_missing");
-  return url && key ? { url, key } : null;
+  if (!url) throw new Error("supabase_config_missing");
+  return { url, key };
 }
 
 function supabaseDocHeaders(cfg, extra = {}) {
@@ -4667,73 +4669,50 @@ function cacheDoc(db, etag, backend) {
   docCache = { db, etag, backend, at: Date.now() };
   return { db, etag, backend };
 }
-/** Lectura del documento: Supabase primero, Blob de respaldo.
+/** Lectura del documento: solo Supabase (v0.473).
  *  Con {cached:true} (gate y solo-lectura) reutiliza la copia
  *  de la instancia durante DOC_CACHE_TTL_MS. */
-async function blobRead(opts = {}) {
+async function docRead(opts = {}) {
   if (opts.cached && docCache.db &&
       Date.now() - docCache.at < DOC_CACHE_TTL_MS)
     return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
   const cfg = supabaseConfig();
-  if (cfg) {
-    // Fail-closed (v0.255): con Supabase configurado, un fallo
-    // NO cae al Blob viejo (split-brain que resucita estado
-    // vendido/revocado). Blob solo si Supabase no está
-    // configurado; la importación única inicial se conserva.
-    try {
-      const { row, missing } = await supabaseDocRead(cfg);
-      if (missing) {
-        docProbe = { ready: false, at: Date.now() };
-        throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
-      } else {
-        docProbe = { ready: true, at: Date.now() };
-        if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
-        // Primera vez: importar el documento del Blob una vez.
-        // v0.288 fail-closed: un fallo transitorio del Blob NO
-        // inserta un documento vacío que tape el estado real.
-        const imported = await blobReadRaw();
-        const db = imported ? imported.db : emptyDb();
-        const inserted = await supabaseDocInsert(cfg, db);
-        if (inserted)
-          return cacheDoc(normalizeDb(inserted.doc), inserted.version, "supabase");
-        const again = await supabaseDocRead(cfg);
-        if (again.row)
-          return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
-        // v0.301 fail-closed: la importación no quedó
-        // persistida ni se puede leer de vuelta; servir el
-        // documento importado como si fuera Supabase (fail-open)
-        // resucitaba estado viejo y las escrituras CAS
-        // fallaban en silencio. Se reintenta en la próxima.
-        throw new Error("backend_unavailable: importación inicial no confirmada");
-      }
-    } catch (error) {
+  try {
+    const { row, missing } = await supabaseDocRead(cfg);
+    if (missing) {
       docProbe = { ready: false, at: Date.now() };
-      throw error;
+      throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
     }
+    docProbe = { ready: true, at: Date.now() };
+    if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
+      // v0.473: sin fila NO se inserta un documento vacío
+      // (taparía el estado real si el proyecto/tabla no es
+      // el correcto): se falla cerrado hasta que exista.
+      throw new Error(
+        "backend_unavailable: falta el documento " + DOC_KEY +
+        " en Supabase (ghorzun_docs)");
+  } catch (error) {
+    docProbe = { ready: false, at: Date.now() };
+    throw error;
   }
-  const raw = await blobReadRaw();
-  return cacheDoc(raw.db, raw.etag, "blob");
 }
 async function storeWrite(db, etag, backend) {
-  if (backend === "supabase") {
-    const cfg = supabaseConfig();
-    if (!cfg) return false;
-    const ok = await supabaseDocWrite(cfg, db, etag);
-    if (ok) cacheDoc(db, Number(etag) + 1, "supabase");
-    return ok;
+  void backend;
+  const cfg = supabaseConfig();
+  if (etag === null || etag === undefined) {
+    const inserted = await supabaseDocInsert(cfg, db);
+    if (!inserted) return false;
+    cacheDoc(db, inserted.version, "supabase");
+    return true;
   }
-  for (const variant of etagVariants(etag)) {
-    if (await blobWrite(db, variant)) {
-      docCache = { db: null, etag: null, backend: null, at: 0 };
-      return true;
-    }
-  }
-  return false;
+  const ok = await supabaseDocWrite(cfg, db, etag);
+  if (ok) cacheDoc(db, Number(etag) + 1, "supabase");
+  return ok;
 }
 
 /** Lee, aplica la mutación y escribe con concurrencia optimista
  *  (A5, v0.183): SIN reescritura incondicional. Si el etag no
- *  casa tras los reintentos se lanza blob_conflict y el cliente
+ *  casa tras los reintentos se lanza doc_conflict y el cliente
  *  reintenta la acción entera; así un hash acreditado no puede
  *  volver a acreditar bajo concurrencia ni se pisa el saldo de
  *  otra petición. */
@@ -4927,7 +4906,7 @@ async function mutateDbInner(mutator) {
     const read = attempt === 0 && docCache.db &&
         Date.now() - docCache.at < 2_500
       ? { db: docCache.db, etag: docCache.etag, backend: docCache.backend }
-      : await blobRead();
+      : await docRead();
     const { etag, backend } = read;
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
@@ -4952,7 +4931,7 @@ async function mutateDbInner(mutator) {
       setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
     );
   }
-  throw new Error("blob_conflict: reintenta la acción");
+  throw new Error("doc_conflict: reintenta la acción");
 }
 
 // ------------------------------------------------------------------
@@ -5151,6 +5130,7 @@ function publicBurnIntent(intent) {
     createdAt: intent.createdAt,
     expiresAt: intent.expiresAt,
     txHash: intent.txHash || null,
+    deferredBurn: Math.max(0, Number(intent.deferredBurn) || 0),
     burnedAt: intent.burnedAt || null,
     claimedAt: intent.claimedAt || null,
   };
@@ -5322,7 +5302,11 @@ function reservedBurnCoverage(db, userId, excludeId = null) {
     if (intent.status === "issued" ||
         intent.status === "no_burn_required" ||
         intent.status === "burned")
-      total += Math.max(0, (intent.amount || 0) - (intent.onChainAmount || 0));
+      // v0.473: el resto diferido lo respalda el saldo del
+      // Banco, no el derecho neteable.
+      total += Math.max(0, (intent.amount || 0) -
+        (intent.onChainAmount || 0) -
+        Math.max(0, Number(intent.deferredBurn) || 0));
   }
   return round2(total);
 }
@@ -5345,7 +5329,8 @@ function reservedStartCredit(db, userId, excludeId = null, startCredit = 0) {
       total += Math.max(0, intent.reservedFromStart);
     else
       legacyRemainder += Math.max(
-        0, (intent.amount || 0) - (intent.onChainAmount || 0));
+        0, (intent.amount || 0) - (intent.onChainAmount || 0) -
+          Math.max(0, Number(intent.deferredBurn) || 0));
   }
   return round2(Math.min(
     Math.max(0, startCredit),
@@ -5354,16 +5339,33 @@ function reservedStartCredit(db, userId, excludeId = null, startCredit = 0) {
 }
 function reservedBurnOnChain(db, userId, excludeId = null, nowMs = Date.now()) {
   let total = 0;
+  let claimedDeferred = 0;
   for (const intent of Object.values(db.burnIntents || {})) {
     if (!intent || intent.userId !== userId || intent.id === excludeId)
       continue;
+    const deferred = Math.max(0, Number(intent.deferredBurn) || 0);
     // v0.316: solo reserva lo emitido hace poco y aún sin
     // firmar. Lo "burned" ya se debitó del Banco al firmar
     // spendGold: reservarlo otra vez descontaba dos veces
     // el mismo oro y rechazaba gastos con saldo de sobra.
+    // v0.473: el resto diferido sí sigue respaldado por el
+    // saldo hasta liquidarse, así que reserva igual.
     if (intent.status === "issued" &&
         nowMs - (intent.createdAt || 0) <= BURN_INTENT_RESERVE_MS)
-      total += Math.max(0, intent.onChainAmount || 0);
+      total += Math.max(0, intent.onChainAmount || 0) + deferred;
+    else if ((intent.status === "burned" ||
+        intent.status === "no_burn_required") && deferred > 0)
+      total += deferred;
+    else if (intent.status === "claimed" && deferred > 0)
+      claimedDeferred += deferred;
+  }
+  if (claimedDeferred > 0) {
+    // Tras reclamar, el diferido vive como quema pendiente
+    // reportada; al liquidarla y sincronizar, la reserva cae.
+    const eco = db.balances?.[userId]?.economy || {};
+    const pending = Math.max(0, Number(eco.pendingBurnItem) || 0) +
+      Math.max(0, Number(eco.pendingBurnUpgrade) || 0);
+    total += Math.min(claimedDeferred, pending);
   }
   return round2(total);
 }
@@ -5395,8 +5397,11 @@ function burnCoverageAvailable(db, userId, ledger, excludeId = null) {
  *  El importe consumido se recuerda para que la sync que
  *  reporta el gasto no netee el mismo derecho dos veces. */
 function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
+  // v0.473: solo el resto NO diferido consume derecho; el
+  // diferido queda como quema pendiente contra el saldo.
   const remainder = round2(Math.max(
-    0, (intent.amount || 0) - (intent.onChainAmount || 0),
+    0, (intent.amount || 0) - (intent.onChainAmount || 0) -
+      Math.max(0, Number(intent.deferredBurn) || 0),
   ));
   if (!(remainder > 0)) {
     intent.coverageFromStart = intent.coverageFromStart || 0;
@@ -5913,14 +5918,9 @@ async function fetchListingSeller(listingId, deps = {}) {
   if (!/^lst_[0-9a-f]{16}$/.test(listingId)) return null;
   const cfg = supabaseConfig();
   try {
-    let doc = null;
-    if (cfg) {
-      const { row, missing } = await supabaseDocRead(cfg, "social");
-      if (missing || !row) return null;
-      doc = row.doc;
-    } else {
-      doc = (await blobReadRaw("ghorzun/social.json")).db;
-    }
+    const { row, missing } = await supabaseDocRead(cfg, "social");
+    if (missing || !row) return null;
+    const doc = row.doc;
     const listing = doc && doc.listings && doc.listings[listingId];
     return listing && /^0x[0-9a-f]{40}$/.test(listing.seller || "")
       ? listing.seller : null;
@@ -5944,6 +5944,57 @@ async function fetchServerSave(userId, deps = {}) {
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch { return null; }
 }
+/** Allowance diario de gasto que queda hoy (v0.473):
+ *  spentOn es interno sin getter, así que se simula
+ *  spendGold con eth_call desde el jugador. Si el importe
+ *  entero cabe, devuelve ese importe (tope 1.000/firma);
+ *  si revierte CapExceeded, busca el máximo firmable por
+ *  bisección a céntimos. Null si no se puede saber (RPC
+ *  caído, saldo insuficiente, pausa): manda el flujo de
+ *  siempre y la estimación de gas del cliente protege la
+ *  firma. Es solo orientativo: el contrato impone el tope. */
+async function fetchSpendAllowance(userId, descriptor, amount, deps = {}) {
+  const bank = activeBankAddress();
+  if (!bank || !(amount > 0) || !descriptor) return null;
+  const category = descriptor.type === "buyItem" ? 0
+    : descriptor.type === "build" || descriptor.type === "floorBreak" ||
+        descriptor.type === "upgrade" ? 1 : 2;
+  const itemCount = descriptor.type === "buyItem"
+    ? Math.min(5, Math.max(1, Math.floor(descriptor.qty) || 1)) : 1;
+  const refId = crypto.randomBytes(32).toString("hex");
+  const simulate = async (cents) => {
+    const data = selectorOf("spendGold(uint256,uint8,uint8,bytes32)") +
+      wordHex(BigInt(cents) * 10n ** 16n) +
+      wordHex(category) + wordHex(itemCount) + refId;
+    await rpc("eth_call", [
+      { from: lower(userId), to: bank, data }, "latest",
+    ], { ...deps, rpcSingle: true });
+  };
+  const hiCents = Math.floor(Math.min(amount, 1000) * 100);
+  if (hiCents <= 0) return 0;
+  try {
+    await simulate(hiCents);
+    return hiCents / 100;
+  } catch (error) {
+    const message = String(error && error.message || error);
+    if (!/0xa4875a49/.test(message)) return null;
+  }
+  let lo = 0;
+  let hi = hiCents;
+  for (let i = 0; i < 18 && hi - lo > 1; i++) {
+    const mid = Math.floor((lo + hi) / 2);
+    try {
+      await simulate(mid);
+      lo = mid;
+    } catch (error) {
+      const message = String(error && error.message || error);
+      if (!/0xa4875a49/.test(message)) return null;
+      hi = mid;
+    }
+  }
+  return lo / 100;
+}
+
 function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const kind = String(body.kind || "");
   const amount = round2(Math.max(0, Number(body.amount) || 0));
@@ -6178,15 +6229,37 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // el gasto aunque el Banco tuviera saldo de sobra). Con
   // lectura fresca manda ella, para no romper el pago
   // partido Banco + cobertura off-chain.
-  const onChainAmount = freshBank !== null
-    ? round2(Math.min(amount, bankAvailable))
-    : round2(Math.min(amount, Math.max(bankAvailable, requestedOnChain)));
+  // v0.473 (captura: 5 Botas del vacío por 475 rechazadas
+  // y wallet con comisión «--»): spendGold tiene tope de
+  // 1.000 por firma y 2.000/día por jugador. Se firma solo
+  // el allowance diario que queda (simulado en cadena por
+  // el handler) y el resto respaldado por el saldo del
+  // Banco queda diferido como quema pendiente liquidable,
+  // en vez de firmar un importe que revierte CapExceeded.
+  const spendCap = Math.min(
+    1000,
+    typeof opts.spendAllowance === "number" &&
+        Number.isFinite(opts.spendAllowance)
+      ? Math.max(0, opts.spendAllowance) : Infinity,
+  );
+  const onChainAmount = round2(Math.min(
+    spendCap,
+    freshBank !== null
+      ? Math.min(amount, bankAvailable)
+      : Math.min(amount, Math.max(bankAvailable, requestedOnChain)),
+  ));
   const remainder = round2(amount - onChainAmount);
+  const deferredBurn = descriptor.type === "trade"
+    ? 0
+    : round2(Math.max(0, Math.min(
+        remainder - available,
+        Math.max(0, bankAvailable - onChainAmount),
+      )));
   if (descriptor.type === "trade" && remainder > 0.001)
     throw new Error(
       "burn_intent_uncovered: no tienes oro suficiente en el Banco para pagar el precio entero",
     );
-  if (remainder > available + 0.001)
+  if (remainder - deferredBurn > available + 0.001)
     throw new Error(
       "burn_intent_uncovered: no tienes oro suficiente en el Banco para este gasto",
     );
@@ -6195,7 +6268,7 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // cubren el gasto, el saldo del libro se reconcilia hasta
   // el importe, respaldado por ese oro real.
   if ((ledger.balance || 0) + 0.001 < amount) {
-    if (onChainAmount + available + 0.001 < amount)
+    if (onChainAmount + available + deferredBurn + 0.001 < amount)
       throw new Error(
         "insufficient_gold: no tienes oro suficiente en el Banco para este gasto",
       );
@@ -6203,7 +6276,7 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   }
   const id = crypto.randomUUID();
   const intent = {
-    id, userId, kind, amount, onChainAmount, descriptor,
+    id, userId, kind, amount, onChainAmount, deferredBurn, descriptor,
     status: onChainAmount > 0 ? "issued" : "no_burn_required",
     createdAt: nowMs,
     expiresAt: nowMs + BURN_INTENT_ISSUED_TTL_MS,
@@ -6212,7 +6285,7 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     // gastar este oro inicial mientras la intención vive.
     ...(shopOwnedSeed !== null ? { shopOwnedSeed } : {}),
     reservedFromStart: round2(Math.min(
-      remainder,
+      Math.max(0, remainder - deferredBurn),
       Math.max(0, (eco.startCredit || 0) -
         reservedStartCredit(db, userId, null, eco.startCredit || 0)),
     )),
@@ -6753,7 +6826,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   }
 
   if (!earnedCredit && !(consumptionSettledExtra > 0)) return null;
-  const { db } = await blobRead();
+  const { db } = await docRead();
   const ledgerAfter = db.balances[userId];
   const ecoAfter = ledgerAfter ? ensureEconomy(ledgerAfter) : {};
   return {
@@ -6783,18 +6856,13 @@ async function legacyMigrationBoundElsewhere(legacyUserId, userId) {
   // referrals ya ligó el legacy a otra wallet, gold no migra.
   const cfg = supabaseConfig();
   try {
-    let doc = null;
-    if (cfg) {
-      const { row, missing } = await supabaseDocRead(cfg, "referrals");
-      if (missing) return true;
-      doc = row ? row.doc : null;
-    } else {
-      doc = (await blobReadRaw("ghorzun/referrals.json")).db;
-    }
+    const { row, missing } = await supabaseDocRead(cfg, "referrals");
+    if (missing) return true;
+    const doc = row ? row.doc : null;
     const bound = doc?.migrated?.[legacyUserId];
     return Boolean(bound && bound !== userId);
   } catch {
-    return true; // v0.336 bajo 62: fail-closed también en Blob
+    return true; // fail-closed
   }
 }
 async function claimLegacyBinding(legacyUserId, userId) {
@@ -6805,7 +6873,6 @@ async function claimLegacyBinding(legacyUserId, userId) {
   // CAS del documento gold en migrateLegacyDb manda y
   // referrals reclama en ese mismo documento.
   const cfg = supabaseConfig();
-  if (!cfg) return true;
   try {
     const res = await fetch(
       `${cfg.url}/rest/v1/rpc/ghorzun_claim_legacy_binding`, {
@@ -6835,7 +6902,7 @@ async function handleActionWithSession(userId, body, session, deps) {
     let alreadyBound = false;
     let boundElsewhere = false;
     try {
-      const { db } = await blobRead({ cached: true });
+      const { db } = await docRead({ cached: true });
       alreadyBound = db.migrated?.[legacyUserId] === userId;
       boundElsewhere = Boolean(db.migrated?.[legacyUserId]) &&
         !alreadyBound;
@@ -6926,6 +6993,21 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const bankState = await fetchBankState(userId, deps);
     const bankBalance = bankState.ok ? bankState.balance : null;
     const serverSave = await fetchServerSave(userId, deps);
+    // v0.473: allowance diario de spendGold que queda hoy,
+    // para firmar solo lo que no revertirá por el tope.
+    const spendDescriptor = sanitizeBurnDescriptor(body.descriptor);
+    const spendAllowance = spendDescriptor
+      ? await fetchSpendAllowance(
+          userId, spendDescriptor,
+          Math.max(0, Number(body.amount) || 0), deps,
+        ).catch(() => null)
+      : null;
+    if (spendDescriptor && spendDescriptor.type === "trade" &&
+        spendAllowance !== null &&
+        spendAllowance + 0.001 < (Number(body.amount) || 0))
+      throw new Error(
+        "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe",
+      );
     // v0.460 (run-7 #85): el vendedor de comercio lo resuelve
     // el servidor desde el listing; la respuesta reserve ya
     // no divulga la wallet completa y el cliente no la manda.
@@ -6937,14 +7019,14 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     }
     return mutateDb((db) => ({
       intent: createBurnIntentDb(db, userId, body, now,
-        { bankBalance, serverSave,
+        { bankBalance, serverSave, spendAllowance,
           variablePriceStrict: Boolean(supabaseConfig()) }),
       bankBalance,
       ...clockFields(now),
     }));
   }
   if (action === "burnIntentStatus" || action === "burnIntents") {
-    const { db } = await blobRead({ cached: true });
+    const { db } = await docRead({ cached: true });
     if (action === "burnIntentStatus") {
       const intent = ownBurnIntent(db, userId, body.intentId);
       if (!intent) throw new Error("bad_burn_intent");
@@ -7075,7 +7157,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     }));
   }
   if (action === "tradeInventory") {
-    const { db } = await blobRead({ cached: true });
+    const { db } = await docRead({ cached: true });
     const eco = db.balances[userId]
       ? ensureEconomy(db.balances[userId]) : {};
     return { inventory: eco.tradeInventory || {},
@@ -7089,7 +7171,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       : inventoryReleaseDb(db, userId, itemId, body.consumeId));
   }
   if (action === "history") {
-    const { db } = await blobRead({ cached: true });
+    const { db } = await docRead({ cached: true });
     const now = Date.now();
     const ledger = db.balances[userId];
     const ecoHist = ledger ? ensureEconomy(ledger) : null;
@@ -7250,6 +7332,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       const claim = {
         id: claimId, userId,
         newAmount: result.acceptedSmelteryMint,
+        countedAmount: result.smelteryCountedAmount || 0,
         queuedAmount, total,
         // Solo cola ya aceptada (sin producción nueva válida):
         // se mintea con el tope duro en cadena; la cola ya
@@ -7298,12 +7381,14 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         if (claim.rawTx) {
           await broadcastSmelteryMint({
             amount: claim.mintAmount || claim.total,
+            kind: claim.mintKind || "smeltery",
             txHash: claim.txHash, rawTx: claim.rawTx,
           }, userId, deps);
         } else {
           const receipt = await waitMintReceipt(claim.txHash, deps);
           verifySmelteryMintReceipt(
             receipt, userId, claim.mintAmount || claim.total,
+            claim.mintKind || "smeltery",
           );
         }
       } catch (error) {
@@ -7379,6 +7464,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         player: userId, amount: claim.total,
         dailyCap: claim.dailyCap, creditId: claimId,
         allocateNonce: allocateOperatorNonce,
+        allowEarnedOverflow: claim.unverified !== true,
       }, deps);
       preparedMint = prepared;
       await mutateDb((db) => {
@@ -7389,6 +7475,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           stored.nonce = prepared.nonce;
           stored.operator = prepared.operator;
           stored.mintAmount = prepared.amount;
+          stored.mintKind = prepared.kind || "smeltery";
         }
         return { persisted: true };
       });
@@ -7491,7 +7578,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     }
     // Idempotencia primero: si el hash ya acreditó, se devuelve
     // la compra registrada sin volver a verificar ni acreditar.
-    const { db: before } = await blobRead();
+    const { db: before } = await docRead();
     const existing = before.purchases[txHash];
     if (existing) {
       if (existing.userId !== userId)
@@ -7640,7 +7727,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const txHash = lower(body.txHash);
     if (!isHash(txHash)) throw new Error("bad_tx_hash");
     const intentId = body.intentId ? String(body.intentId) : null;
-    const { db: before } = await blobRead();
+    const { db: before } = await docRead();
     // Vuelo del operator en curso con este hash (v0.326,
     // medios 49/50): su finalización es la única que limpia
     // la quema/derecho pendiente; verificarlo aquí en la
@@ -8239,7 +8326,7 @@ module.exports = async (req, res) => {
     // revocación y challenge sobre el token parseado; la
     // firma se verifica después y solo entonces se marca
     // visto / se consume el bucket de la wallet.
-    const { db: gateDb } = await blobRead({ cached: true });
+    const { db: gateDb } = await docRead({ cached: true });
     if (sessionRevoked(gateDb, parsedSession))
       return send(res, 401, { error: "session_revoked" });
     const challengeState = peekSessionChallengeDb(gateDb, parsedSession);
@@ -8275,7 +8362,7 @@ module.exports = async (req, res) => {
   } catch (error) {
     const message = String(error.message || "server_error");
     const clientError =
-      /^(bad_|wrong_|tx_|hash_|wallet_|legacy_|mint_|bank_|burn_|blob_conflict|rate_|sync_required|insufficient_|account_cap)/.test(message);
+      /^(bad_|wrong_|tx_|hash_|wallet_|legacy_|mint_|bank_|burn_|doc_conflict|rate_|sync_required|insufficient_|account_cap)/.test(message);
     return send(res, clientError ? 400 : 500, { error: message });
   }
 };
@@ -8408,4 +8495,7 @@ module.exports._test = {
   finalizeConsumptionFlightDb,
   shopGrowthExactTotal,
   bankBytes32Word,
+  fetchSpendAllowance,
+  reservedBurnCoverage,
+  reservedBurnOnChain,
 };

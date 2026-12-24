@@ -919,11 +919,11 @@ createRoot(rootEl).render(
   console.log(`OK ${join(OUT_DIR, "api", "gold.js")}: función de compra de oro copiada`);
   // 7b3. Backend social v0.242: /api/social (comercio entre
   // jugadores y clanes, sesión firmada por wallet, venta única
-  // atómica en el servidor). Mismo store Blob privado.
+  // atómica en el servidor). Supabase única fuente (v0.473).
   await cp(join(ROOT, "api", "social.js"), join(OUT_DIR, "api", "social.js"));
   console.log(`OK ${join(OUT_DIR, "api", "social.js")}: función social copiada`);
   // 7b4. Partidas por wallet v0.243: /api/save guarda/carga la
-  // partida en Supabase (ghorzun_saves), Blob solo de respaldo.
+  // partida solo en Supabase (ghorzun_saves, v0.473).
   await cp(join(ROOT, "api", "save.js"), join(OUT_DIR, "api", "save.js"));
   console.log(`OK ${join(OUT_DIR, "api", "save.js")}: función de partidas copiada`);
 

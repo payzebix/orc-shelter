@@ -216,7 +216,27 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # mintear. Sin verificar sigue 1/dia con allowance y
 # subtope global. Sin SQL nuevo. Anuncio 24 h exacto
 # v0.472 Fundicion / Reclamo completo.
-assert json.loads(version_json).get('version') == '0.472', f'version.json no es 0.472: {version_json}'
+# v0.473 (Tienda, normal +0,001): capturas 2026-12-24.
+# Reclamo: reclamados 8,17 quedaban 2,86 sin cubrir el
+# minimo de 1 de creditSmeltery (tope Fundicion 12/dia con
+# 11,17 ya minteados); la verificada acepta todo lo
+# acumulado y el resto mintea por creditEarned (15/dia,
+# 500 global). Compra 5 Botas del vacio por 475 rechazada
+# con comision -- en wallet: spendGold topa 1.000/firma y
+# 2.000/dia y ya llevaba ~1.758 hoy; el servidor simula el
+# allowance que queda, firma solo eso y el resto queda
+# diferido respaldado por el saldo del Banco; el cliente
+# estima gas antes de abrir la wallet y muestra el resto
+# pendiente en la confirmacion. Biblioteca: SIN ESTUDIAR
+# ya no cuenta a quien esta estudiando y panel recortado.
+# Guardado SOLO Supabase (orden del usuario): fuera el
+# respaldo anterior de save/gold/social/referrals; sin
+# SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY o sin las filas
+# gold/social en ghorzun_docs se falla cerrado. Antes de
+# redesplegar: verificar variables y tablas/filas en el
+# proyecto Supabase correcto. Anuncio 24 h exacto
+# v0.473 Tienda / Compras y reclamo corregidos.
+assert json.loads(version_json).get('version') == '0.473', f'version.json no es 0.473: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -228,13 +248,17 @@ for _fn in ('referrals', 'gold', 'social', 'save'):
 for _asset in sorted(set(_re.findall(r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[a-z]+\.avif)', html))):
     assert os.path.exists(os.path.expanduser(f'~/workspace/orc-shelter/web/{_asset}')), \
         f'asset referenciado ausente en web/: {_asset}'
-print('verificacion previa OK: api identicos, assets presentes')
+for _fn in ('referrals', 'gold', 'social', 'save'):
+    _src = open(os.path.expanduser(f'~/workspace/orc-shelter/api/{_fn}.js'), encoding='utf-8').read()
+    assert 'BLOB_READ_WRITE_TOKEN' not in _src and 'vercel-storage' not in _src, \
+        f'api/{_fn}.js aun referencia el respaldo anterior (v0.473: solo Supabase)'
+print('verificacion previa OK: api identicos, assets presentes, solo Supabase')
 docs_js = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.js'), encoding='utf-8').read()
 assert 'currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts'
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
-# web/api/). Necesita el store privado de Vercel Blob
-# "ghorzun-referrals" conectado al proyecto (BLOB_READ_WRITE_TOKEN).
+# web/api/). v0.473: solo Supabase (SUPABASE_URL +
+# SUPABASE_SERVICE_ROLE_KEY); ya no necesita store de respaldo.
 referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referrals.js'), encoding='utf-8').read()
 # Backend de compra de oro: /api/gold verifica on-chain el evento
 # PackagePurchased de la economía V6 activa sobre el token GGOLD
@@ -242,7 +266,7 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # 60/30/10, retiro 30% a tesorería) antes de acreditar; también
 # registra quema/mint/migración (319,1) de la economía
 # (fuente en api/gold.js; build-web.ts la copia a web/api/).
-# Mismo store Blob privado. v0.210: al reclamar en la Fundición
+# Solo Supabase (v0.473). v0.210: al reclamar en la Fundición
 # firma mintSmeltery con la clave del operator de la variable de
 # entorno GHORZUN_OPERATOR_PRIVATE_KEY (puesta en Vercel por el
 # agente principal, nunca en código) y espera confirmación antes
@@ -269,12 +293,12 @@ referrals_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/referral
 # cambios de rutas ni variables nuevas.
 gold_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/gold.js'), encoding='utf-8').read()
 # v0.242: backend social /api/social (comercio + clanes, sesion
-# firmada por wallet, mismo store Blob privado; build-web.ts lo
+# firmada por wallet, solo Supabase desde v0.473; build-web.ts lo
 # copia a web/api/). Web regenerada version.json 0.242.
 social_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/social.js'), encoding='utf-8').read()
-# v0.243: partidas por wallet /api/save (Supabase ghorzun_saves
-# principal, Blob solo respaldo; gold/referrals/social tambien
-# a Supabase ghorzun_docs). Web regenerada version.json 0.243.
+# v0.243: partidas por wallet /api/save (Supabase ghorzun_saves;
+# gold/referrals/social en Supabase ghorzun_docs; desde v0.473
+# Supabase es la unica fuente, sin respaldo).
 # Requiere pegar el bloque v0.243 de supabase-referrals.sql.
 save_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/save.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del

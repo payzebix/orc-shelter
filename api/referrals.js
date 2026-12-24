@@ -25,7 +25,7 @@
 // y reintentos acotados con espera aleatoria; si el etag nunca
 // casa (caché obsoleta/formato), el último intento reescribe sin
 // condición sobre la lectura más fresca en vez de devolver
-// blob_conflict al cliente (fallo real del 2026-12-20). Al pasar
+// doc_conflict al cliente (fallo real del 2026-12-20). Al pasar
 // a Supabase, la primera visita de cada wallet importa su
 // registro del Blob (código, saldos, caja y reclamo) una sola vez.
 // Migración v0.146: el registro de la cuenta anterior (correo)
@@ -92,14 +92,13 @@
 //   idempotente con el mismo id hasta confirmación del
 //   cliente, para que una respuesta perdida no pierda la
 //   recompensa ni la duplique.
-// - Blob sin reescritura incondicional (A5): blob_conflict y
+// - Blob sin reescritura incondicional (A5): doc_conflict y
 //   el cliente reintenta. Rate-limit por wallet e IP (C2).
 
 "use strict";
 
 const crypto = require("node:crypto");
 
-const BLOB_PATHNAME = "ghorzun/referrals.json";
 const REFERRAL_RATE = 0.05;
 const WELCOME_GOLD_MIN = 100;
 const WELCOME_GOLD_MAX = 2500;
@@ -565,87 +564,15 @@ async function verifyLegacyProof(legacyUserId, proof) {
 }
 
 // ------------------------------------------------------------------
-// Vercel Blob (privado) por REST, protocolo del SDK oficial
+// Documento legacy de referidos en Supabase (v0.473)
 // ------------------------------------------------------------------
-
-function blobAuth() {
-  const token =
-    process.env.BLOB_READ_WRITE_TOKEN || process.env.VERCEL_OIDC_TOKEN || "";
-  let storeId = (process.env.BLOB_STORE_ID || "").replace(/^store_/, "");
-  if (!storeId && token) storeId = token.split("_")[3] || "";
-  return { token, storeId };
-}
-
-async function blobReadRaw() {
-  const { token, storeId } = blobAuth();
-  if (!token || !storeId) throw new Error("blob_not_configured");
-  // Cache-busting único + no-cache: una lectura obsoleta devuelve
-  // un etag viejo y TODAS las escrituras dan 412 (blob_conflict).
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
-  const res = await fetch(url, {
-    headers: {
-      authorization: `Bearer ${token}`,
-      "cache-control": "no-cache",
-      pragma: "no-cache",
-    },
-    signal: AbortSignal.timeout(8000), // v0.460 run-7 #98
-  });
-  if (res.status === 404) return { db: emptyDb(), etag: null };
-  if (!res.ok) throw new Error(`blob_read_${res.status}`);
-  const text = await res.text();
-  if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
-  let db;
-  try {
-    db = JSON.parse(text);
-  } catch {
-    throw new Error("blob_corrupt");
-  }
-  return { db: normalizeDb(db), etag: res.headers.get("etag") };
-}
-
-function etagVariants(etag) {
-  if (!etag) return [null];
-  const stripped = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
-  return stripped === etag ? [etag] : [etag, stripped];
-}
-
-async function blobWrite(db, etag, pathname = BLOB_PATHNAME) {
-  const { token, storeId } = blobAuth();
-  const url = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(pathname)}`;
-  const headers = {
-    authorization: `Bearer ${token}`,
-    "x-api-version": "13",
-    "x-vercel-blob-store-id": storeId,
-    "x-vercel-blob-access": "private",
-    "x-content-type": "application/json",
-    "x-add-random-suffix": "0",
-    "x-allow-overwrite": "1",
-    "x-cache-control-max-age": "0",
-  };
-  if (etag) headers["x-if-match"] = etag;
-  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
-  const res = await fetch(url, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(db),
-    signal: AbortSignal.timeout(15000),
-  });
-  if (res.status === 412) return false; // otro escribió antes: reintentar
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    console.error("blob_write", res.status, detail.slice(0, 300));
-    throw new Error(`blob_write_${res.status}`); // run-7 #97
-  }
-  return true;
-}
 
 // ------------------------------------------------------------------
 // Almacén principal Supabase (v0.243): el documento entero vive
 // en public.ghorzun_docs (key/doc/version, CAS por version) y
-// Vercel Blob queda SOLO como respaldo si Supabase no está
-// configurado o la tabla aún no existe (pegar el SQL nuevo de
-// supabase-referrals.sql). La primera lectura con Supabase
-// importa el documento del Blob una sola vez, sin perder nada.
+// v0.473 (orden del usuario): Supabase es la ÚNICA fuente;
+// sin variables se falla cerrado, sin respaldo ni
+// importación.
 // Lecturas de gate/solo-lectura cacheadas unos segundos en la
 // instancia y escritura solo si el documento cambió de verdad:
 // nada de reescribir el almacén entero en cada petición ni en
@@ -713,72 +640,48 @@ function cacheDoc(db, etag, backend) {
   docCache = { db, etag, backend, at: Date.now() };
   return { db, etag, backend };
 }
-/** Lectura del documento: Supabase primero, Blob de respaldo.
+/** Lectura del documento legacy: solo Supabase (v0.473).
  *  Con {cached:true} (gate y solo-lectura) reutiliza la copia
  *  de la instancia durante DOC_CACHE_TTL_MS. */
-async function blobRead(opts = {}) {
+async function docRead(opts = {}) {
   if (opts.cached && docCache.db &&
       Date.now() - docCache.at < DOC_CACHE_TTL_MS)
     return { db: docCache.db, etag: docCache.etag, backend: docCache.backend };
   const cfg = supabaseConfig();
-  if (cfg) {
-    // Fail-closed (v0.255): con Supabase configurado, un fallo
-    // NO cae al Blob viejo (split-brain que resucita estado
-    // vendido/revocado). Blob solo si Supabase no está
-    // configurado; la importación única inicial se conserva.
-    try {
-      const { row, missing } = await supabaseDocRead(cfg);
-      if (missing) {
-        docProbe = { ready: false, at: Date.now() };
-        throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
-      } else {
-        docProbe = { ready: true, at: Date.now() };
-        if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
-        // Primera vez: importar el documento del Blob una vez.
-        const imported = await blobReadRaw();
-        const db = imported ? imported.db : emptyDb();
-        const inserted = await supabaseDocInsert(cfg, db);
-        if (inserted)
-          return cacheDoc(normalizeDb(inserted.doc), inserted.version, "supabase");
-        const again = await supabaseDocRead(cfg);
-        if (again.row)
-          return cacheDoc(normalizeDb(again.row.doc), again.row.version, "supabase");
-        // v0.301 fail-closed: la importación no quedó
-        // persistida ni se puede leer de vuelta; servir el
-        // documento importado como si fuera Supabase (fail-open)
-        // resucitaba estado viejo y las escrituras CAS
-        // fallaban en silencio. Se reintenta en la próxima.
-        throw new Error("backend_unavailable: importación inicial no confirmada");
-      }
-    } catch (error) {
+  try {
+    const { row, missing } = await supabaseDocRead(cfg);
+    if (missing) {
       docProbe = { ready: false, at: Date.now() };
-      throw error;
+      throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
     }
+    docProbe = { ready: true, at: Date.now() };
+    if (row) return cacheDoc(normalizeDb(row.doc), row.version, "supabase");
+      // Sin fila: aún no hay documento legacy; el relacional
+      // de Supabase manda y la primera escritura lo crea.
+      return cacheDoc(normalizeDb(emptyDb()), null, "supabase");
+  } catch (error) {
+    docProbe = { ready: false, at: Date.now() };
+    throw error;
   }
-  const raw = await blobReadRaw();
-  return cacheDoc(raw.db, raw.etag, "blob");
 }
 async function storeWrite(db, etag, backend) {
-  if (backend === "supabase") {
-    const cfg = supabaseConfig();
-    if (!cfg) return false;
-    const ok = await supabaseDocWrite(cfg, db, etag);
-    if (ok) cacheDoc(db, Number(etag) + 1, "supabase");
-    return ok;
+  void backend;
+  const cfg = supabaseConfig();
+  if (etag === null || etag === undefined) {
+    const inserted = await supabaseDocInsert(cfg, db);
+    if (!inserted) return false;
+    cacheDoc(db, inserted.version, "supabase");
+    return true;
   }
-  for (const variant of etagVariants(etag)) {
-    if (await blobWrite(db, variant)) {
-      docCache = { db: null, etag: null, backend: null, at: 0 };
-      return true;
-    }
-  }
-  return false;
+  const ok = await supabaseDocWrite(cfg, db, etag);
+  if (ok) cacheDoc(db, Number(etag) + 1, "supabase");
+  return ok;
 }
 
 /** Lee, aplica la mutación (pura sobre db) y escribe con
  *  concurrencia optimista (A5, v0.183): SIN reescritura
  *  incondicional. Si el etag no casa tras los reintentos se
- *  lanza blob_conflict y el cliente reintenta la acción; nunca
+ *  lanza doc_conflict y el cliente reintenta la acción; nunca
  *  se pisa el saldo de otra petición ni se duplica un reclamo. */
 let mutateQueue = Promise.resolve();
 let mutatePending = 0;
@@ -798,7 +701,7 @@ async function mutateDbInner(mutator) {
     const read = attempt === 0 && docCache.db &&
         Date.now() - docCache.at < 2_500
       ? { db: docCache.db, etag: docCache.etag, backend: docCache.backend }
-      : await blobRead();
+      : await docRead();
     const { etag, backend } = read;
     const before = JSON.stringify(read.db);
     // Copia propia: mutar no contamina la caché de lecturas.
@@ -813,7 +716,7 @@ async function mutateDbInner(mutator) {
       setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)),
     );
   }
-  throw new Error("blob_conflict: reintenta la acción");
+  throw new Error("doc_conflict: reintenta la acción");
 }
 
 // ------------------------------------------------------------------
@@ -826,15 +729,13 @@ let supabaseProbe = { ready: null, at: 0 };
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
-  // perder UNA variable caía en silencio al Blob viejo y
-  // resucitaba estado vendido/revocado. Con el marcador de
-  // migración puesto, perder AMBAS también falla cerrado.
+  // v0.473 (orden del usuario): Supabase es la ÚNICA fuente;
+  // ya no hay respaldo. Sin ambas variables se falla cerrado
+  // con error claro en vez de resucitar estado viejo.
   if (Boolean(url) !== Boolean(key))
     throw new Error("supabase_config_partial");
-  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
-    throw new Error("supabase_config_missing");
-  return url && key ? { url, key } : null;
+  if (!url) throw new Error("supabase_config_missing");
+  return { url, key };
 }
 
 async function supabaseRpc(cfg, userId, action, body) {
@@ -984,7 +885,7 @@ async function migrateLegacySupabase(userId, legacyUserId) {
   // No existe en Supabase: puede vivir solo en el Blob.
   let legacyRecord = null;
   try {
-    const { db } = await blobRead();
+    const { db } = await docRead();
     legacyRecord = db.users[legacyUserId] || null;
     if (!legacyRecord && db.migrated && db.migrated[legacyUserId])
       return db.migrated[legacyUserId] === userId;
@@ -1107,7 +1008,7 @@ async function supabaseAction(userId, action, body) {
       // código, referido, saldos, caja y reclamo pendiente. El
       // email legado no se importa.
       try {
-        const { db } = await blobRead();
+        const { db } = await docRead();
         const legacy = db.users[userId];
         if (legacy) {
           const { email: _email, ...legacyClean } = legacy;
@@ -1120,8 +1021,7 @@ async function supabaseAction(userId, action, body) {
         // en Supabase (eso duplicaba caja de bienvenida y
         // perdía el referido). Solo si Blob ni siquiera está
         // configurado no hay legacy que importar.
-        if (!String(error?.message || "").includes("blob_not_configured"))
-          throw new Error(
+        throw new Error(
             "referral_backend_unavailable: no se pudo comprobar tu registro anterior; inténtalo de nuevo en unos segundos",
           );
       }
@@ -2032,41 +1932,20 @@ function revokeSessionDb(db, session, all = false, nowMs = Date.now()) {
 // el first-seen en este registro; una firma con fecha futura
 // o nonce inventado no entra, y revocar todo mata las
 // sesiones emitidas antes de la época.
-const GOLD_BLOB_PATHNAME = "ghorzun/gold-purchases.json";
 // v0.243: el documento de gold se lee de Supabase
 // (ghorzun_docs) con caché de 30 s; Blob solo de respaldo.
 let goldDocCache = { db: null, at: 0 };
 async function mutateGoldDoc(mutator) {
   const cfg = supabaseConfig();
   for (let attempt = 0; attempt < 20; attempt++) {
-    let raw = null, etag = null, backend = "blob";
-    if (cfg) {
-      const { row, missing } = await supabaseDocRead(cfg, "gold");
-      if (missing || !row) throw new Error("gold_backend_unavailable");
-      raw = row.doc; etag = row.version; backend = "supabase";
-    } else {
-      const { token, storeId } = blobAuth();
-      if (!token || !storeId) throw new Error("gold_backend_unavailable");
-      const url = `https://${storeId}.private.blob.vercel-storage.com/${GOLD_BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
-      const res = await fetch(url, { headers: {
-        authorization: `Bearer ${token}`,
-        "cache-control": "no-cache", pragma: "no-cache",
-      } });
-      if (!res.ok) throw new Error("gold_backend_unavailable");
-      raw = JSON.parse(await res.text());
-      etag = res.headers.get("etag");
-    }
+    const { row, missing } = await supabaseDocRead(cfg, "gold");
+    if (missing || !row) throw new Error("gold_backend_unavailable");
+    const raw = row.doc; const etag = row.version;
     const before = JSON.stringify(raw);
     const db = JSON.parse(before);
     const result = mutator(db);
     if (JSON.stringify(db) === before) return result;
-    let ok = false;
-    if (backend === "supabase") ok = await supabaseDocWrite(cfg, db, etag, "gold");
-    else {
-      for (const variant of etagVariants(etag)) {
-        if (await blobWrite(db, variant, GOLD_BLOB_PATHNAME)) { ok = true; break; }
-      }
-    }
+    const ok = await supabaseDocWrite(cfg, db, etag, "gold");
     if (ok) return result;
     await new Promise((r) => setTimeout(r, 40 + Math.random() * 160 * (attempt + 1)));
   }
@@ -2092,30 +1971,11 @@ async function readGoldDoc() {
       return null;
     } catch { return null; }
   }
-  const { token, storeId } = blobAuth();
-  if (!token || !storeId) return null;
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${GOLD_BLOB_PATHNAME}?cache=0&ts=${Date.now()}-${Math.random()}`;
-  const res = await fetch(url, {
-    headers: {
-      authorization: `Bearer ${token}`,
-      "cache-control": "no-cache",
-      pragma: "no-cache",
-    },
-  });
-  if (!res.ok) return null;
-  try {
-    const db = JSON.parse(await res.text());
-    goldDocCache = { db, at: Date.now() };
-    return db;
-  } catch {
-    return null;
-  }
+  return null;
 }
-
 function statelessChallengeOk(session) {
   const raw = process.env.GHORZUN_SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.BLOB_READ_WRITE_TOKEN || "";
+    process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (!raw) return false;
   const secret = crypto.createHash("sha256")
     .update(`ghorzun-session-challenge:${raw}`).digest();
@@ -2251,7 +2111,7 @@ module.exports = async (req, res) => {
     }
     let gateDb;
     try {
-      ({ db: gateDb } = await blobRead({ cached: true }));
+      ({ db: gateDb } = await docRead({ cached: true }));
     } catch {
       return send(res, 503, { error: "security_registry_unavailable" });
     }
@@ -2313,7 +2173,7 @@ module.exports = async (req, res) => {
 module.exports._test = {
   actions, emptyDb, verifyWalletToken, publicState, mutateDb, normalizeState,
   migrateLegacyDb, migrateLegacy, verifyLegacyProof,
-  supabaseAction, etagVariants, maskedId, WELCOME_GRACE_MS,
+  supabaseAction, maskedId, WELCOME_GRACE_MS,
   MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
   MAX_CREDITED_PER_REFERRER_DAY, MAX_WELCOMES_GLOBAL_DAY, MAX_CREDITED_GLOBAL_DAY,
   welcomeAvailable, welcomesTodayFor, welcomesTodayGlobal,

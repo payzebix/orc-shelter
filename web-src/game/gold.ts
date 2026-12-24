@@ -324,10 +324,20 @@ async function rpcOnce<T>(
     });
     const data = (await res.json().catch(() => null)) as {
       result?: T;
-      error?: { message?: string };
+      error?: { message?: string; data?: unknown };
     } | null;
-    if (!res.ok || !data || data.error)
-      throw new Error(data?.error?.message || `rpc_http_${res.status}`);
+    if (!res.ok || !data || data.error) {
+      // v0.473: conservar el selector del revert (CapExceeded
+      // 0xa4875a49, Insufficient 0x1dc930eb, Paused
+      // 0x9e87fac8) para explicar el fallo en lenguaje claro.
+      const revertData = typeof data?.error?.data === "string" &&
+          /^0x[0-9a-fA-F]{8,}$/.test(data.error.data)
+        ? ` ${data.error.data.slice(0, 10).toLowerCase()}`
+        : "";
+      throw new Error(
+        (data?.error?.message || `rpc_http_${res.status}`) + revertData,
+      );
+    }
     return data.result as T;
   } finally {
     window.clearTimeout(timer);
@@ -1124,9 +1134,40 @@ export async function quoteSellDetailedGold(
   return { grossEth: word(0), feeEth: word(1), netEth: word(2) };
 }
 
-async function signEconomyTx(to: string, data: string): Promise<string> {
+/** Estima el gas antes de abrir la wallet (v0.473): si la
+ *  transacción revertiría (tope diario, pausa, saldo), se
+ *  avisa en claro sin abrir la wallet con comisión «--» y
+ *  Confirmar desactivado. Si el RPC no responde, se firma
+ *  sin límite explícito y estima la wallet. */
+async function estimateGasLimit(
+  to: string, data: string, value: bigint,
+): Promise<bigint | undefined> {
+  const from = currentWalletAddress();
+  if (!from) return undefined;
   try {
-    return await sendWalletTransaction({ to, data, value: 0n });
+    const hex = await rpc<string>("eth_estimateGas", [{
+      from, to, data, value: `0x${value.toString(16)}`,
+    }]);
+    const estimate = BigInt(hex);
+    if (estimate <= 0n) return undefined;
+    return (estimate * 125n) / 100n + 5_000n;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/0xa4875a49/.test(message)) throw new Error("spend_daily_cap");
+    if (/0x1dc930eb/.test(message)) throw new Error("insufficient_gold");
+    if (/0x9e87fac8/.test(message)) throw new Error("bank_paused");
+    if (/execution reverted/i.test(message))
+      throw new Error(`tx_would_revert: ${message}`);
+    return undefined;
+  }
+}
+
+async function signEconomyTx(
+  to: string, data: string, value: bigint = 0n,
+): Promise<string> {
+  try {
+    const gasLimit = await estimateGasLimit(to, data, value);
+    return await sendWalletTransaction({ to, data, value, gasLimit });
   } catch (error) {
     const detail = walletErrorDetail(error);
     if (detail === "user_rejected") throw new Error("signing_rejected");
@@ -1347,20 +1388,11 @@ export async function payGoldPackage(
   referrer = "",
 ): Promise<string> {
   void walletAddress;
-  let hash: string;
-  try {
-    hash = await sendWalletTransaction({
-      to: activeGoldContract(),
-      data: buyPackageCalldata(pkg, referrer),
-      value: ethAmountWei(pkg),
-    });
-  } catch (error) {
-    const detail = walletErrorDetail(error);
-    if (detail === "user_rejected") throw new Error("signing_rejected");
-    if (detail === "no_wallet_provider" || detail === "request_pending")
-      throw new Error(`signing_unavailable: ${detail}`);
-    throw error;
-  }
+  const hash = await signEconomyTx(
+    activeGoldContract(),
+    buyPackageCalldata(pkg, referrer),
+    ethAmountWei(pkg),
+  );
   savePendingGoldPurchase({ txHash: hash, packageId: pkg.id, at: Date.now() });
   return hash;
 }
@@ -1617,6 +1649,10 @@ export interface BurnIntent {
   /** Saldo real del Banco leído por el servidor al emitir
    *  la intención (v0.257); null si no pudo leerlo. */
   bankBalance?: number | null;
+  /** Resto respaldado por el saldo del Banco que hoy no se
+   *  puede firmar por el tope diario (v0.473): queda como
+   *  quema pendiente y se liquida después. */
+  deferredBurn: number;
 }
 
 function parseBurnIntent(raw: unknown): BurnIntent | null {
@@ -1636,6 +1672,7 @@ function parseBurnIntent(raw: unknown): BurnIntent | null {
     createdAt: Number(i.createdAt) || 0,
     expiresAt: Number(i.expiresAt) || 0,
     txHash: typeof i.txHash === "string" ? i.txHash : null,
+    deferredBurn: Math.max(0, Number(i.deferredBurn) || 0),
   };
 }
 

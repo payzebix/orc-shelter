@@ -20,7 +20,8 @@
 "use strict";
 const assert = require("node:assert");
 
-process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_TESTSTORE_secret";
+process.env.SUPABASE_URL = "https://mock.supabase.co";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "mock-service-key";
 const gold = require("./gold.js");
 const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   verifyWalletToken, migrateLegacyDb, handleAction,
@@ -369,17 +370,31 @@ let mockReceipt = mock.receipt;
 let mockBlockSec = null; // null = ahora
 let mockGgoldWei = 0n;
 let mockBankWei = 0n;
+let dbVersion = 1;
+function supabaseDocsResponse(u, opts) {
+  if (u.includes("/rest/v1/ghorzun_saves"))
+    return new Response(JSON.stringify([{
+      state: JSON.stringify({ orcs: [], inventory: {}, upgrades: {},
+        digs: [{ cell: 5, progress: 10, total: 100 },
+          { cell: 9, progress: 10, total: 100 }] }),
+      version: 1, updated_at: new Date().toISOString(),
+    }]), { status: 200 });
+  if (!u.includes("/rest/v1/ghorzun_docs")) return null;
+  const key = new URL(u).searchParams.get("key") || "";
+  if (key !== "eq.gold") return new Response("[]", { status: 200 });
+  if (!opts.method || opts.method === "GET")
+    return new Response(JSON.stringify([{ doc: db, version: dbVersion }]),
+      { status: 200 });
+  const body = JSON.parse(opts.body);
+  db = body.doc;
+  dbVersion = Number(body.version) || dbVersion + 1;
+  return new Response(JSON.stringify([{ doc: db, version: dbVersion }]),
+    { status: 200 });
+}
 global.fetch = async (url, opts = {}) => {
   const u = String(url);
-  if (u.includes("private.blob.vercel-storage.com")) {
-    return new Response(JSON.stringify(db), {
-      status: 200, headers: { etag: '"e1"' },
-    });
-  }
-  if (u.includes("vercel.com/api/blob")) {
-    db = JSON.parse(opts.body);
-    return new Response("{}", { status: 200 });
-  }
+  const docRes = supabaseDocsResponse(u, opts);
+  if (docRes) return docRes;
   if (u.includes("sepolia.base.org") || u.includes("publicnode.com") || u.includes("drpc.org")) {
     const parsedBody = JSON.parse(opts.body);
     if (Array.isArray(parsedBody)) {
@@ -889,6 +904,9 @@ global.fetch = async (url, opts = {}) => {
     db.balances[USER].economy.pendingBurnItem = 50;
     db.balances[USER].economy.lastBankBalance = 100;
     mockBankWei = 100n * 10n ** 18n; // saldo real del Banco (v0.257)
+    // La mutación directa del mock debe verse: la base
+    // cacheada de mutateDb dura 2,5 s (v0.473 Supabase).
+    await new Promise((r) => setTimeout(r, 2600));
     const intentRes = await handleAction(USER, {
       action: "burnIntent", kind: "burnItem", amount: 20,
       onChainAmount: 20,
@@ -931,8 +949,8 @@ global.fetch = async (url, opts = {}) => {
       /bad_burn_intent/,
     );
     const accelIntent = await handleAction(USER, {
-      action: "burnIntent", kind: "burnItem", amount: 10,
-      onChainAmount: 10,
+      action: "burnIntent", kind: "burnItem", amount: 9,
+      onChainAmount: 9,
       descriptor: { type: "accelerateDig", cell: 5 },
     });
     assert.equal(accelIntent.intent.status, "issued");
@@ -951,7 +969,7 @@ global.fetch = async (url, opts = {}) => {
       logs: [{
         address: GOLD_CONFIG.bankV5Address,
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
-        data: "0x" + word(10n * 10n ** 18n) + word(2n) + word(1n) + accelIntent.intent.id.replaceAll("-", "").padStart(64, "0"),
+        data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n) + accelIntent.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
     };
     const accelBurn = await handleAction(USER, {
@@ -1297,53 +1315,34 @@ global.fetch = async (url, opts = {}) => {
     assert.equal(capped.economy.migrationEntitlement, 0);
     assert.equal(capped.balance, 0);
   }
-  // A5: Blob que siempre responde 412 -> blob_conflict y
-  // NUNCA una escritura sin x-if-match.
+  // A5 (v0.473 Supabase): CAS que siempre pierde ->
+  // doc_conflict y NUNCA una escritura sin version=eq.
   {
     const realFetch = global.fetch;
-    // Aislamiento en suite compartida (v0.326): sin Supabase,
-    // mutateDb va por Blob como prueba este bloque.
-    const savedSupabaseUrl = process.env.SUPABASE_URL;
-    const savedSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    delete process.env.SUPABASE_URL;
-    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-    const savedBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
     let unconditionalWrites = 0;
-    const blobConflictFetch = async (url, opts = {}) => {
+    const conflictFetch = async (url, opts = {}) => {
       const u = String(url);
-      if (u.includes("private.blob.vercel-storage.com")) {
-        return new Response(JSON.stringify({ version: 2, balances: {}, purchases: {}, intents: {} }), {
-          status: 200, headers: { etag: '"e1"' },
-        });
-      }
-      if (u.includes("vercel.com/api/blob")) {
-        if (!opts.headers || !opts.headers["x-if-match"])
-          unconditionalWrites++;
-        return new Response("conflict", { status: 412 });
+      if (u.includes("/rest/v1/ghorzun_docs")) {
+        if (!opts.method || opts.method === "GET")
+          return new Response(JSON.stringify([{
+            doc: { version: 2, balances: {}, purchases: {}, intents: {} },
+            version: 1,
+          }]), { status: 200 });
+        if (!u.includes("version=eq.")) unconditionalWrites++;
+        return new Response("[]", { status: 200 });
       }
       throw new Error("fetch no simulado: " + u);
     };
-    global.fetch = blobConflictFetch;
-    // Suite compartida: otros archivos reemplazan global.fetch
-    // durante los reintentos; reinstalar el mock de este bloque.
-    const reinstall = setInterval(() => {
-      global.fetch = blobConflictFetch;
-      delete process.env.SUPABASE_URL;
-      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-      if (savedBlobToken)
-        process.env.BLOB_READ_WRITE_TOKEN = savedBlobToken;
-    }, 5);
+    global.fetch = conflictFetch;
+    const reinstall = setInterval(() => { global.fetch = conflictFetch; }, 5);
     try {
       await assert.rejects(mutateDb((db) => { db.x = 1; return {}; }),
-        /blob_conflict/);
+        /doc_conflict/);
     } finally {
       clearInterval(reinstall);
     }
     assert.equal(unconditionalWrites, 0);
     global.fetch = realFetch;
-    if (savedSupabaseUrl) process.env.SUPABASE_URL = savedSupabaseUrl;
-    if (savedSupabaseKey)
-      process.env.SUPABASE_SERVICE_ROLE_KEY = savedSupabaseKey;
   }
   // Rate-limit: la llamada 31 en un minuto se corta.
   {
@@ -1399,15 +1398,8 @@ global.fetch = async (url, opts = {}) => {
     const realFetch2 = global.fetch;
     const blobConflictFetch = async (url, opts = {}) => {
       const u = String(url);
-      if (u.includes("private.blob.vercel-storage.com")) {
-        return new Response(JSON.stringify(db), {
-          status: 200, headers: { etag: '"e1"' },
-        });
-      }
-      if (u.includes("vercel.com/api/blob")) {
-        db = JSON.parse(opts.body);
-        return new Response("{}", { status: 200 });
-      }
+      const docRes = supabaseDocsResponse(u, opts);
+      if (docRes) return docRes;
       const parsedRpc = JSON.parse(opts.body);
       if (Array.isArray(parsedRpc)) {
         const out = [];

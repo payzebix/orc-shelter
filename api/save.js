@@ -5,12 +5,12 @@
 // /api/gold: dominio allow-list + challenge del servidor +
 // revocación leída del documento de gold, cacheada).
 //
-// Fuente principal: Supabase, tabla public.ghorzun_saves
-// (una fila por wallet en minúsculas: state, level, orcs,
-// rooms, fresh, version, updated_at; SQL idempotente al final
-// de supabase-referrals.sql). Vercel Blob (ghorzun/saves.json)
-// solo como respaldo si Supabase no está configurado o la
-// tabla aún no existe, y como origen de importación única.
+// Única fuente (v0.473, orden del usuario): Supabase, tabla
+// public.ghorzun_saves (una fila por wallet en minúsculas:
+// state, level, orcs, rooms, fresh, version, updated_at; SQL
+// idempotente al final de supabase-referrals.sql). Sin
+// respaldo ni importación: sin variables o sin tabla se
+// falla cerrado con error claro.
 // Restauración v0.244: la wallet 0x8981…5a0a quedó en nivel
 // 1 porque su fila ya era la partida vacía que pisó la buena
 // antes de la protección v0.243. Al cargar o guardar esa
@@ -33,7 +33,6 @@
 // almacén (una petición limitada no escribe).
 "use strict";
 const crypto = require("node:crypto");
-const BLOB_PATHNAME = "ghorzun/saves.json";
 const MAX_STATE_BYTES = 500_000;
 // Tamaños de rejilla válidos (v0.371): 216 desde v0.349
 // (24 pisos x 9). Sin el 216 aquí, saveProgress devolvía
@@ -715,20 +714,18 @@ function clientIp(req) {
 }
 
 // ------------------------------------------------------------------
-// Supabase (principal) y Blob (respaldo)
+// Supabase: única fuente (v0.473)
 // ------------------------------------------------------------------
 function supabaseConfig() {
   const url = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-  // v0.460 (run-7 #3): config parcial = fallo cerrado. Antes,
-  // perder UNA variable caía en silencio al Blob viejo y
-  // resucitaba estado vendido/revocado. Con el marcador de
-  // migración puesto, perder AMBAS también falla cerrado.
+  // v0.473 (orden del usuario): Supabase es la ÚNICA fuente
+  // del guardado; ya no hay respaldo. Sin ambas variables
+  // se falla cerrado con error claro.
   if (Boolean(url) !== Boolean(key))
     throw new Error("supabase_config_partial");
-  if (!url && process.env.GHORZUN_SUPABASE_MIGRATED === "1")
-    throw new Error("supabase_config_missing");
-  return url && key ? { url, key } : null;
+  if (!url) throw new Error("supabase_config_missing");
+  return { url, key };
 }
 function supabaseHeaders(cfg, extra = {}) {
   return {
@@ -852,76 +849,9 @@ async function supabaseSaveUpsert(cfg, wallet, state, progress, version, existin
   return Array.isArray(rows) && rows.length > 0;
 }
 
-function blobAuth() {
-  const token =
-    process.env.BLOB_READ_WRITE_TOKEN || process.env.VERCEL_OIDC_TOKEN || "";
-  let storeId = (process.env.BLOB_STORE_ID || "").replace(/^store_/, "");
-  if (!storeId && token) storeId = token.split("_")[3] || "";
-  return { token, storeId };
-}
-async function blobDocRead(pathname) {
-  const { token, storeId } = blobAuth();
-  if (!token || !storeId) throw new Error("blob_not_configured");
-  const url = `https://${storeId}.private.blob.vercel-storage.com/${pathname}?cache=0&ts=${Date.now()}-${Math.random()}`;
-  const res = await fetch(url, {
-    headers: {
-      authorization: `Bearer ${token}`,
-      "cache-control": "no-cache", pragma: "no-cache",
-    },
-    signal: AbortSignal.timeout(8000), // v0.336 bajo 75
-  });
-  if (res.status === 404) return { db: null, etag: null };
-  if (!res.ok) throw new Error(`blob_read_${res.status}`);
-  const declared = Number(res.headers.get("content-length") || 0);
-  if (declared > 64 * 1024 * 1024) throw new Error("blob_too_large");
-  try {
-    const text = await res.text();
-    if (text.length > 64 * 1024 * 1024) throw new Error("blob_too_large");
-    return { db: JSON.parse(text), etag: res.headers.get("etag") };
-  } catch (e) {
-    if (e && e.message === "blob_too_large") throw e;
-    throw new Error("blob_corrupt");
-  }
-}
-async function blobSavesWrite(db, etag) {
-  const { token, storeId } = blobAuth();
-  const headers = {
-    authorization: `Bearer ${token}`,
-    "x-api-version": "13",
-    "x-vercel-blob-store-id": storeId,
-    "x-vercel-blob-access": "private",
-    "x-content-type": "application/json",
-    "x-add-random-suffix": "0",
-    "x-allow-overwrite": "1",
-    "x-cache-control-max-age": "0",
-  };
-  if (etag) headers["x-if-match"] = etag;
-  else headers["x-if-none-match"] = "*"; // v0.336: crear-solo, nunca pisar
-  const res = await fetch(
-    `https://vercel.com/api/blob/?pathname=${encodeURIComponent(BLOB_PATHNAME)}`,
-    { method: "PUT", headers, body: JSON.stringify(db) },
-  );
-  if (res.status === 412) return false;
-  if (!res.ok) throw new Error(`blob_write_${res.status}`);
-  return true;
-}
-function blobSaveEntry(db, wallet) {
-  const saves = db && typeof db.saves === "object" ? db.saves : {};
-  const key = String(wallet).toLowerCase();
-  let best = null;
-  for (const [k, value] of Object.entries(saves)) {
-    if (k.toLowerCase() !== key || !value ||
-        typeof value.state !== "string") continue;
-    // Entre variantes de caso gana la de más progreso (v0.245).
-    if (!best || saveRowScore(value) > saveRowScore(best)) best = value;
-  }
-  return best;
-}
-
 // Challenge + revocación desde el documento de gold (Supabase
-// ghorzun_docs con caché de 30 s; Blob solo de respaldo).
+// ghorzun_docs con caché de 15 s; solo Supabase).
 let goldDocCache = { db: null, at: 0 };
-const blobImportNegative = new Map();
 async function readGoldDoc() {
   // v0.314: caché de instancia 15 s (la revocación tarda
   // como mucho eso en verse aquí; antes se leía el documento
@@ -950,19 +880,11 @@ async function readGoldDoc() {
     // ventana de una revocación reciente.
     return null;
   }
-  try {
-    const { db } = await blobDocRead("ghorzun/gold-purchases.json");
-    if (db) {
-      goldDocCache = { db, at: Date.now() };
-      return db;
-    }
-  } catch { /* sin registro de seguridad */ }
   return null;
 }
 function statelessChallengeOk(session) {
   const raw = process.env.GHORZUN_SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.BLOB_READ_WRITE_TOKEN || "";
+    process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (!raw) return false;
   const secret = crypto.createHash("sha256")
     .update(`ghorzun-session-challenge:${raw}`).digest();
@@ -999,69 +921,24 @@ function sessionGateOk(goldDb, session) {
 // Cargar / guardar
 // ------------------------------------------------------------------
 async function loadSave(wallet) {
+  // v0.473: solo Supabase (ghorzun_saves). Sin fila = partida
+  // nueva; ya no se importa de ningún respaldo.
   const cfg = supabaseConfig();
-  if (cfg) {
-    const { row, missing } = await supabaseSaveRow(cfg, wallet);
-    if (missing) {
-      savesProbe = { ready: false, at: Date.now() };
-      throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
-    } else {
-      savesProbe = { ready: true, at: Date.now() };
-      if (row) {
-        // La de la BD con progreso manda siempre (v0.245). Solo
-        // si la mejor fila es fresca (wallet afectada) se mira
-        // el respaldo Blob sin gastar cuota en cada carga:
-        // si ahí hay progreso de esta wallet, gana el respaldo
-        // y el próximo autoguardado lo sube a la BD.
-        return { state: row.state, backend: "supabase",
-          version: Number(row.version || 1),
-          updatedAt: row.updated_at || null };
-      }
-      // Sin fila: importar una vez desde Blob. v0.288
-      // fail-closed: 404 es ausencia definitiva; otro fallo
-      // no se disfraza de partida nueva.
-      // v0.336 (bajo 75): caché negativa breve por wallet;
-      // sin fila no se re-descarga el Blob entero cada vez.
-      const negKey = String(wallet).toLowerCase();
-      if ((blobImportNegative.get(negKey) || 0) > Date.now())
-        return { state: null, backend: "supabase", version: 0, updatedAt: null };
-      const { db } = await blobDocRead(BLOB_PATHNAME);
-      const entry = blobSaveEntry(db, wallet);
-      if (entry) {
-        const progress = saveProgress(entry.state);
-        let imported = false;
-        if (progress) imported = await supabaseSaveUpsert(
-          cfg, wallet, entry.state, progress, 1).catch(() => false);
-        if (!imported) {
-          // v0.336 (bajo 76): si la importación falló o ya
-          // existía fila concurrente, manda la fila real.
-          const again = await supabaseSaveRow(cfg, wallet)
-            .catch(() => ({ row: null }));
-          if (again.row) return { state: again.row.state,
-            backend: "supabase",
-            version: Number(again.row.version || 1),
-            updatedAt: again.row.updated_at || null };
-          if (progress) throw new Error("backend_unavailable: import");
-        }
-        return { state: entry.state, backend: "supabase",
-          version: 1,
-          updatedAt: entry.updatedAt || null };
-      }
-      if (blobImportNegative.size > 5000) blobImportNegative.clear();
-      blobImportNegative.set(negKey, Date.now() + 60_000);
-      return { state: null, backend: "supabase", version: 0, updatedAt: null };
-    }
+  const { row, missing } = await supabaseSaveRow(cfg, wallet);
+  if (missing) {
+    savesProbe = { ready: false, at: Date.now() };
+    throw new Error("backend_unavailable: pega supabase-referrals.sql actualizado");
   }
-  const { db } = await blobDocRead(BLOB_PATHNAME);
-  const entry = blobSaveEntry(db, wallet);
-  return { state: entry ? entry.state : null, backend: "blob",
-    version: entry ? Number(entry.version || 1) : 0,
-    updatedAt: entry ? entry.updatedAt || null : null };
+  savesProbe = { ready: true, at: Date.now() };
+  if (!row)
+    return { state: null, backend: "supabase", version: 0, updatedAt: null };
+  return { state: row.state, backend: "supabase",
+    version: Number(row.version || 1),
+    updatedAt: row.updated_at || null };
 }
-
 async function storeSave(wallet, state, progress, expectedVersion = null, opts = {}) {
   const cfg = supabaseConfig();
-  if (cfg) {
+  {
     for (let attempt = 0; attempt < 3; attempt++) {
       const { row, rows, missing } = await supabaseSaveRow(cfg, wallet);
       if (missing) {
@@ -1128,51 +1005,7 @@ async function storeSave(wallet, state, progress, expectedVersion = null, opts =
     }
     throw new Error("save_conflict");
   }
-  // Respaldo Blob: documento único con CAS, solo si cambió.
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const { db, etag } = await blobDocRead(BLOB_PATHNAME);
-    const doc = db && typeof db === "object" ? db : { saves: {} };
-    if (!doc.saves || typeof doc.saves !== "object") doc.saves = {};
-    const entry = blobSaveEntry(doc, wallet);
-    const currentVersion = entry ? Number(entry.version || 1) : 0;
-    if (expectedVersion !== null && expectedVersion !== undefined &&
-        Number(expectedVersion) !== currentVersion && entry?.state !== state)
-      return { conflict: true, state: entry?.state || null,
-        version: currentVersion, backend: "blob" };
-    if (entry && wouldOverwriteProgress(entry.state, state))
-      return { blocked: true, state: entry.state, version: currentVersion, backend: "blob" };
-    if (entry && entry.state !== state) {
-      const plausible = validateSavePlausibility(
-        state, entry.state, entry.updatedAt);
-      if (!plausible.ok)
-        return { implausible: true, error: plausible.error,
-          state: entry.state, version: currentVersion, backend: "blob" };
-    }
-    if (!entry && !opts.skipBaseline) {
-      const base = validateSavePlausibility(state, null, null);
-      if (!base.ok)
-        return { implausible: true, error: base.error,
-          state: null, version: 0, backend: "blob" };
-    }
-    if (entry && entry.state === state)
-      return { unchanged: true, version: currentVersion, backend: "blob" };
-    for (const k of Object.keys(doc.saves)) {
-      if (k !== wallet && k.toLowerCase() === wallet) delete doc.saves[k];
-    }
-    const version = entry ? Number(entry.version || 1) + 1 : 1;
-    doc.saves[wallet] = {
-      state, updatedAt: new Date().toISOString(), version,
-    };
-    const variants = etag
-      ? [etag, etag.replace(/^W\//, "").replace(/^"|"$/g, "")]
-      : [null];
-    for (const variant of [...new Set(variants)]) {
-      if (await blobSavesWrite(doc, variant)) return { backend: "blob", version };
-    }
-  }
-  throw new Error("save_conflict");
 }
-
 function send(res, status, obj) {
   res.statusCode = status;
   res.setHeader("content-type", "application/json; charset=utf-8");
@@ -1320,5 +1153,5 @@ module.exports._test = {
   saveProgress, wouldOverwriteProgress, verifyWalletToken, sessionGateOk,
   validateSavePlausibility,
   isWipedSave, restoreStateNow, RESTORE_244_WALLET,
-  supabaseSaveRow, supabaseSaveUpsert, loadSave, storeSave, blobSaveEntry,
+  supabaseSaveRow, supabaseSaveUpsert, loadSave, storeSave, supabaseConfig,
 };

@@ -574,6 +574,10 @@ function burnErrorText(lang: Lang, error: unknown): string {
     return t(lang, "burnInsufficient");
   if (/burn_intent_duplicate/i.test(message))
     return t(lang, "burnDuplicate");
+  if (/spend_daily_cap|cap_exceeded|0xa4875a49/i.test(message))
+    return t(lang, "burnDailyCap");
+  if (/bank_paused|0x9e87fac8/i.test(message))
+    return t(lang, "burnPaused");
   return t(lang, "burnFailed");
 }
 
@@ -2023,7 +2027,7 @@ export function App() {
     force = false, claimSmeltery = false, smelteryClaimId?: string,
   ): Promise<{
     accepted: number;
-    mint: { amount: number; txHash: string; explorerUrl: string } | null;
+    mint: { amount: number; txHash: string; explorerUrl: string; queuedRemaining: number } | null;
     mintError: string | null;
     definitive: boolean;
   }> => {
@@ -2279,15 +2283,30 @@ export function App() {
     try {
       for (let i = 0; i < 150 && goldSyncBusyRef.current; i++)
         await new Promise((r) => window.setTimeout(r, 200));
-      const result = await syncGoldLedger(true, true, claimId);
-      if (result.mint) {
+      // v0.473: si el mint deja resto en cola (tope de una
+      // vía), se sigue reclamando solo con id nuevo hasta
+      // vaciarlo (máx. 3 mints por toque).
+      let result = await syncGoldLedger(true, true, claimId);
+      let mintedTotal = 0;
+      for (let attempt = 0; attempt < 3 && result.mint; attempt++) {
         clearClaimId();
+        mintedTotal += result.mint.amount;
         const mintAmount = result.mint.amount;
         update((s) => {
           recordGoldJournal(s, mintAmount, "smeltery");
         });
+        if (!(result.mint.queuedRemaining > 0) || attempt === 2) break;
+        claimId = typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `claim-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+        try {
+          window.localStorage.setItem(CLAIM_ID_KEY, claimId);
+        } catch { /* el servidor deduplica por id */ }
+        result = await syncGoldLedger(true, true, claimId);
+      }
+      if (mintedTotal > 0) {
         showToast(t(lang, "fundicionClaimDone", {
-          n: result.mint.amount.toFixed(2),
+          n: mintedTotal.toFixed(2),
         }));
         gameAudio.play("objective");
       } else if (result.mintError) {
@@ -2428,8 +2447,12 @@ export function App() {
         // qué se firma, coste exacto y saldos resultantes, sin
         // subir ni hacer scroll. Cancelar borra la intención
         // y no cobra nada.
-        if (!opts?.skipConfirm) {
+        // v0.473: con resto diferido por el tope diario se
+        // confirma también desde la tienda: se firma menos
+        // hoy y el resto queda pendiente en el Banco.
+        if (!opts?.skipConfirm || intent.deferredBurn > 0.000001) {
           const remainder = price - onChain;
+          const netted = Math.max(0, remainder - intent.deferredBurn);
           const ok = await requestTxConfirm({
             title: opts?.confirmTitle ?? t(lang, "txConfirmBtn"),
             confirmColor: "#e04a5a",
@@ -2448,10 +2471,17 @@ export function App() {
                 value: `${fmtGoldAmount(price, lang)} ${t(lang, "txGoldUnit")}`,
                 color: "#ffcd75",
               },
-              ...(remainder > 0.000001
+              ...(netted > 0.000001
                 ? [{
                     label: t(lang, "txNettedLine"),
-                    value: `${fmtGoldAmount(remainder, lang)} ${t(lang, "txGoldUnit")}`,
+                    value: `${fmtGoldAmount(netted, lang)} ${t(lang, "txGoldUnit")}`,
+                  }]
+                : []),
+              ...(intent.deferredBurn > 0.000001
+                ? [{
+                    label: t(lang, "txDeferredLine"),
+                    value: `${fmtGoldAmount(intent.deferredBurn, lang)} ${t(lang, "txGoldUnit")}`,
+                    color: "#ffcd75",
                   }]
                 : []),
               {
@@ -7420,9 +7450,6 @@ function RoomSheet({
           <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
             {t(lang, "trainReqLine")}
           </p>
-          <p className="mt-1 text-lg leading-5 text-[#cdbcf5]">
-            {t(lang, "trainXpNote")}
-          </p>
           {workers.length > 0 && (
             <ul className="mt-2 space-y-1.5">
               {workers.map((orc) => {
@@ -11360,6 +11387,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "07:48",
+    title: { es: "v0.473 — Tienda", en: "v0.473 — Shop" },
+    body: {
+      es: "Compras y reclamo corregidos.",
+      en: "Purchases and claim fixed.",
+    },
+  },
   {
     date: "2026-12-24", time: "00:10",
     title: { es: "v0.472 — Fundición", en: "v0.472 — Smeltery" },

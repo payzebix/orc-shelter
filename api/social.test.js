@@ -1,24 +1,24 @@
 // Regresiones v0.255: comercio con escrow + pago quemado
 // ligado a listing/comprador/precio y clanes no farmeables.
-// Sin red: Blob simulado en memoria con CAS por etag.
+// Sin red: Supabase simulado en memoria (v0.473: única
+// fuente, ghorzun_docs con CAS por version).
 "use strict";
 const assert = require("node:assert");
 
-process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_teststore_secret";
-delete process.env.SUPABASE_URL;
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_URL = "https://mock.supabase.co";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "mock-service-key";
 
 const SELLER = "0x1111111111111111111111111111111111111111";
 const BUYER = "0x2222222222222222222222222222222222222222";
 const ALT = "0x3333333333333333333333333333333333333333";
 
 const docs = {
-  "ghorzun/social.json": {
+  social: {
     db: { listings: {}, clans: {}, members: {}, claims: {},
       sessionFirstSeen: {}, sessionRevocations: {}, sessionEpochs: {} },
     version: 1,
   },
-  "ghorzun/gold-purchases.json": {
+  gold: {
     db: {
       balances: {
         [SELLER]: { balance: 0, economy: {
@@ -37,32 +37,39 @@ const docs = {
 
 global.fetch = async (url, opts = {}) => {
   const u = new URL(String(url));
-  let pathname = u.searchParams.get("pathname");
-  if (!pathname) pathname = u.pathname.replace(/^\//, "");
-  const entry = docs[pathname];
-  if (!entry) return { ok: false, status: 404,
-    headers: { get: () => null }, text: async () => "" };
-  if (!opts.method || opts.method === "GET") {
-    return { ok: true, status: 200,
-      headers: { get: (h) => h === "etag" ? String(entry.version) : null },
-      text: async () => JSON.stringify(entry.db) };
+  const keyParam = u.searchParams.get("key") || "";
+  const key = keyParam.replace(/^eq\./, "");
+  const entry = docs[key];
+  const respond = (status, payload) => ({
+    ok: status >= 200 && status < 300, status,
+    headers: { get: () => null },
+    text: async () => JSON.stringify(payload),
+    json: async () => payload,
+  });
+  if (!entry) return respond(404, []);
+  if (!opts.method || opts.method === "GET")
+    return respond(200, [{ doc: entry.db, version: entry.version }]);
+  const body = JSON.parse(opts.body || "{}");
+  if (opts.method === "POST") {
+    if (docs[body.key]) return respond(200, []);
+    docs[body.key] = { db: body.doc, version: body.version || 1 };
+    return respond(201, [{ doc: body.doc, version: body.version || 1 }]);
   }
-  const ifMatch = opts.headers && opts.headers["x-if-match"];
-  if (ifMatch && Number(ifMatch) !== entry.version) {
-    return { ok: false, status: 412,
-      headers: { get: () => null }, text: async () => "" };
+  if (opts.method === "PATCH") {
+    const versionParam = u.searchParams.get("version") || "";
+    const expected = Number(versionParam.replace(/^eq\./, ""));
+    if (expected && expected !== entry.version) return respond(200, []);
+    entry.db = body.doc;
+    entry.version = Number(body.version) || entry.version + 1;
+    return respond(200, [{ doc: entry.db, version: entry.version }]);
   }
-  entry.db = JSON.parse(opts.body);
-  entry.version += 1;
-  return { ok: true, status: 200,
-    headers: { get: () => String(entry.version) },
-    text: async () => "{}" };
+  return respond(405, []);
 };
 
 const social = require("./social.js");
 const { actions, emptyDb, handleTradeAction, pruneSocialDb } = social._test;
-const goldDoc = () => docs["ghorzun/gold-purchases.json"].db;
-const socialDoc = () => docs["ghorzun/social.json"].db;
+const goldDoc = () => docs.gold.db;
+const socialDoc = () => docs.social.db;
 
 (async () => {
   const now = Date.now();
@@ -133,7 +140,7 @@ const socialDoc = () => docs["ghorzun/social.json"].db;
     id: "lst_1e9ac70000000000", itemId: "hacha_hierro",
     priceGold: 10, seller: ALT, status: "open", createdAt: now,
   };
-  docs["ghorzun/social.json"].version += 1;
+  docs.social.version += 1;
   r = await handleTradeAction("cancelListing", ALT,
     { listingId: "lst_1e9ac70000000000" }, now);
   assert.ok(!r.error, JSON.stringify(r));

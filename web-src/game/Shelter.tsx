@@ -11,7 +11,7 @@
 
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-ROOMS, FLOOR_CELLS, SHOP, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, neighborCells, orcArrived, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
+ROOMS, FLOOR_CELLS, SHOP, armoryIdle, enemyLevelOf, enemyOf, floorOfCell, floorRequiredLevel, hospitalPatientCount, isFloorBroken, labIdleReason, neighborCells, orcArrived, orcLocked, orcMothering, orcOnBreak, orcSleeping, roomMaxHp, roomWorkerCap, visibleFloorCount, weaponKind,
 type GameState, type Orc, type RoomBlock, type RoomType, type ShopItem,
 } from "./engine";
 import {
@@ -286,7 +286,10 @@ export const Shelter = memo(function Shelter({
   const untrainedByCell = new Map<number, number>();
   const unstudiedByCell = new Map<number, number>();
   for (const o of game.orcs) {
-    if (o.room === null || o.down) continue;
+    // v0.473: quien está en sesión (bloqueado estudiando/
+    // entrenando) no cuenta como «sin estudiar/entrenar»:
+    // el contador sube al terminar la sesión, no al empezar.
+    if (o.room === null || o.down || orcLocked(o, Date.now())) continue;
     if ((o.trainSessions ?? 0) === 0)
       untrainedByCell.set(o.room, (untrainedByCell.get(o.room) ?? 0) + 1);
     if ((o.studySessions ?? 0) === 0)

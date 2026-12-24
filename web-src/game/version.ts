@@ -1120,7 +1120,22 @@
 // 12) y el global 240/día. Sin verificar sigue 1/día con
 // allowance. Es normal: +0,001 => 0.472, anuncio 24 h
 // exacto «v0.472 — Fundición» / «Reclamo completo.»
-export const GAME_VERSION = "0.472";
+// Tienda y reclamo (2026-12-24, capturas del usuario: reclamó
+// 8,17 y quedaron 2,86 sin cubrir 1 oro por el tope diario de
+// Fundición; compra de 5 Botas del vacío por 475 rechazada y
+// wallet con comisión «--» y Confirmar desactivado): el
+// reclamo verificado acepta todo lo acumulado y el resto que
+// no cabe en el tope de Fundición mintea por la vía de oro
+// ganado; el gasto grande firma solo el allowance diario que
+// queda del Banco y el resto queda pendiente respaldado por
+// el saldo, liquidable después; antes de firmar se estima el
+// gas y se pasa explícito a la wallet (si revertiría, no se
+// abre la wallet). Además: Biblioteca ya no dice SIN ESTUDIAR
+// de quien está estudiando, panel de entrenamiento/biblioteca
+// recortado y guardado solo en Supabase (fuera Blob de todas
+// las rutas). Es normal: +0,001 => 0.473, anuncio 24 h
+// exacto «v0.473 — Tienda» / «Compras y reclamo corregidos.»
+export const GAME_VERSION = "0.473";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

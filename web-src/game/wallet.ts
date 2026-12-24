@@ -847,6 +847,10 @@ export async function sendWalletTransaction(input: {
   to: string;
   data: string;
   value: bigint;
+  /** Límite de gas ya estimado por el cliente (v0.473):
+   *  sin él la wallet mostraba comisión «--» y Confirmar
+   *  desactivado cuando su estimación fallaba. */
+  gasLimit?: bigint;
 }): Promise<string> {
   const session = currentSession ?? storedWalletSession();
   if (!session) throw new Error("no_session");
@@ -873,6 +877,9 @@ export async function sendWalletTransaction(input: {
         to: input.to,
         data: input.data,
         value: `0x${input.value.toString(16)}`,
+        ...(input.gasLimit && input.gasLimit > 0n
+          ? { gas: `0x${input.gasLimit.toString(16)}` }
+          : {}),
         chainId: `0x${WALLET_CHAIN_ID.toString(16)}`,
       },
     ],
