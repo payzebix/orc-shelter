@@ -1830,7 +1830,9 @@ export async function setSpendAllowanceOnChain(
 
 /** El operador firma spendGoldFor por esta intención (1 solo
  *  clic) y devuelve el hash; la intención queda quemada en
- *  servidor. Si falla, el cliente firma spendGold. */
+ *  servidor. Si falla, el cliente NO firma con la wallet
+ *  (v0.506): avisa y no se cobra nada, o recupera la tx en
+ *  vuelo por la intención. */
 export async function operatorBurnIntent(
   intentId: string,
 ): Promise<string> {

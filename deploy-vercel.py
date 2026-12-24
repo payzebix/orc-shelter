@@ -289,7 +289,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # owner (contracts/BANK-V6-OPERATOR.md), pega token/bank/
 # bloques en gold-config.ts y api/gold.js y regenera la web.
 # Anuncio 24 h exacto v0.505 Banco / 1 solo clic activo.
-assert json.loads(version_json).get('version') == '0.505', f'version.json no es 0.505: {version_json}'
+# v0.506 (Banco, normal +0,001): captura del usuario con
+# 1 SOLO CLIC ON y 2.000 de oro autorizados y la wallet
+# pidiendo firma por gasto. Causa: el servidor leia
+# sellPaused() (internal, sin getter en BankV5/BankV6) al
+# preparar toda tx del operador y operatorBurnIntent
+# revertia antes de firmar; el cliente tragaba el fallo y
+# firmaba con la wallet. Fuera esa lectura, sin fallback a
+# la wallet con 1 solo clic y comercio por operador.
+# Anuncio 24 h exacto v0.506 Banco / 1 clic sin firmas.
+assert json.loads(version_json).get('version') == '0.506', f'version.json no es 0.506: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

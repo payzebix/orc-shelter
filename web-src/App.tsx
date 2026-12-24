@@ -577,12 +577,16 @@ function burnErrorText(lang: Lang, error: unknown): string {
     return t(lang, "burnRejected");
   if (/burn_intent_uncovered|insufficient_gold|insufficient|not enough/i.test(message))
     return t(lang, "burnInsufficient");
-  if (/burn_intent_duplicate/i.test(message))
+  if (/burn_intent_duplicate|tx_pending_timeout|mint_pending/i.test(message))
     return t(lang, "burnDuplicate");
   if (/spend_daily_cap|cap_exceeded|0xa4875a49/i.test(message))
     return t(lang, "burnDailyCap");
   if (/bank_paused|0x9e87fac8/i.test(message))
     return t(lang, "burnPaused");
+  if (/one_click_allowance/i.test(message))
+    return t(lang, "oneClickAllowanceLow");
+  if (/one_click|operator_burn/i.test(message))
+    return t(lang, "oneClickSpendFailed");
   return t(lang, "burnFailed");
 }
 
@@ -2516,7 +2520,9 @@ export function App() {
         });
         if (onChain > 0.000001) {
           setBurnPhase("signing");
-          showToast(t(lang, "burnSigning", { n: fmt(onChain, lang) }));
+          showToast(intent.oneClick
+            ? t(lang, "oneClickSigning", { n: fmt(onChain, lang) })
+            : t(lang, "burnSigning", { n: fmt(onChain, lang) }));
           let hash: string;
           try {
             const category = descriptor.type === "buyItem"
@@ -2526,15 +2532,32 @@ export function App() {
                   descriptor.type === "upgrade"
                 ? BANK_SPEND_CATEGORY.upgrade
                 : BANK_SPEND_CATEGORY.premium;
-            // 1 solo clic (v0.494): con autorización onchain
-            // el operador firma spendGoldFor; si falla, firma
-            // el jugador como siempre.
+            // 1 solo clic (v0.494 + v0.506): con autorización
+            // onchain el operador firma spendGoldFor y NUNCA
+            // se cae a firmar con la wallet (captura del
+            // usuario: 1 solo clic ON, 2.000 autorizados, y la
+            // wallet seguía pidiendo confirmación por gasto
+            // porque el fallo del operador se tragaba en
+            // silencio). Si el operador falla sin emitir, se
+            // avisa en lenguaje claro y no se cobra nada; si
+            // la tx ya salió, la intención queda en vuelo y
+            // se recupera al volver, sin doble cobro.
             hash = "";
             if (intent.oneClick) {
               try {
                 hash = await operatorBurnIntent(intent.id);
-              } catch {
-                hash = "";
+              } catch (operatorError) {
+                const server = (await fetchBurnIntents()
+                  .catch(() => []))
+                  .find((i) => i.id === intent.id);
+                if (server?.status === "burned" && server.txHash) {
+                  hash = server.txHash;
+                } else if (server?.txHash) {
+                  throw new Error(
+                    `tx_pending_timeout: ${server.txHash}`);
+                } else {
+                  throw operatorError;
+                }
               }
             }
             if (!hash) {
@@ -5637,11 +5660,17 @@ function SocialSheet({
                           priceGold: listing.priceGold },
                       });
                       try {
-                        const hash = await burnGoldOnChain(
-                          "item", listing.priceGold, wallet, {
-                            category: BANK_SPEND_CATEGORY.premium,
-                            itemCount: 1, refId: intent.id,
-                          });
+                        // 1 solo clic (v0.506): en comercio el
+                        // operador también firma spendGoldFor;
+                        // antes esta ruta ignoraba la intención
+                        // oneClick y siempre abría la wallet.
+                        const hash = intent.oneClick
+                          ? await operatorBurnIntent(intent.id)
+                          : await burnGoldOnChain(
+                              "item", listing.priceGold, wallet, {
+                                category: BANK_SPEND_CATEGORY.premium,
+                                itemCount: 1, refId: intent.id,
+                              });
                         await waitForReceipt(hash);
                         await verifyEconomyTx(hash, { intentId: intent.id });
                       } catch (e) {
@@ -11559,6 +11588,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "10:00",
+    title: { es: "v0.506 — Banco", en: "v0.506 — Bank" },
+    body: {
+      es: "1 clic sin firmas.",
+      en: "1-click, no signatures.",
+    },
+  },
   {
     date: "2026-12-24", time: "09:30",
     title: { es: "v0.505 — Banco", en: "v0.505 — Bank" },

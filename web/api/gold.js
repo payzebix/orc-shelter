@@ -2723,15 +2723,20 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
   // v0.471 (captura del usuario: reclamo de Fundición con
   // «execution reverted» crudo): el Banco nace con sellPaused
   // y creditSmeltery/creditEarned/debitConsumption exigen
-  // !paused && !sellPaused. Sin despausar ventas al activar,
-  // todo reclamo revierte en estimateGas. Se lee la pausa
-  // ANTES y se responde en lenguaje simple, sin firmar nada.
+  // !paused && !sellPaused.
+  // v0.506 (captura del usuario: 1 solo clic ON con 2.000 de
+  // oro autorizados y aun así la wallet pedía firma por
+  // gasto): sellPaused es INTERNAL en BankV5/BankV6, no tiene
+  // getter; leer sellPaused() revertía SIEMPRE y abortaba
+  // toda tx del operador (spendGoldFor incluido) antes de
+  // firmarla, y el cliente caía en silencio a firmar con la
+  // wallet. Solo se lee paused() (public). La pausa de
+  // ventas se detecta abajo por el revert Paused() de
+  // estimateGas y se responde en lenguaje simple.
+  void allowSellPaused;
   try {
-    const [pausedWord, sellPausedWord] = await Promise.all([
-      economyUint(selectorOf("paused()"), deps),
-      economyUint(selectorOf("sellPaused()"), deps),
-    ]);
-    if (pausedWord !== 0n || (!allowSellPaused && sellPausedWord !== 0n))
+    const pausedWord = await economyUint(selectorOf("paused()"), deps);
+    if (pausedWord !== 0n)
       throw new MintError(
         "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
       );
@@ -2782,6 +2787,14 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
     if (allocatedNonce !== null && allocateNonce)
       await abandonOperatorNonce(allocatedNonce);
     if (error instanceof MintError) throw error;
+    // v0.506: estimateGas revierte Paused() (0x9e87fac8) si
+    // el Banco está en pausa o con ventas pausadas para las
+    // rutas de crédito/débito del operador (sellPaused no
+    // tiene getter que leer antes).
+    if (/0x9e87fac8/i.test(String(error && error.message || error)))
+      throw new MintError(
+        "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
+      );
     // v0.471: nunca el error crudo del RPC al jugador.
     throw new MintError(
       "mint_failed: el Banco rechazó el movimiento en cadena; no se movió nada, inténtalo de nuevo en un rato",
@@ -7440,6 +7453,13 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         }
       } else if (intent.status === "issued" ||
           intent.status === "no_burn_required") {
+        // v0.506: con tx del operador ya firmada/en vuelo no
+        // se borra: si confirma, la intención debe seguir
+        // viva para entregar una sola vez (operatorBurnIntent
+        // la finaliza por su hash al reintentar).
+        if (intent.operatorRawTx || intent.txHash)
+          return { intent: publicBurnIntent(intent),
+            ...clockFields(now) };
         // Cancelar borra (v0.255): sin tombstones de 7 días
         // que llenen el almacén global en bucle.
         delete db.burnIntents[intent.id];
@@ -8769,6 +8789,7 @@ module.exports._test = {
   checkSessionChallengeDb,
   fetchMigrationOnChain,
   prepareSmelteryMint,
+  prepareBankOperatorTx,
   broadcastSmelteryMint,
   burnDescriptorPriceRange,
   LEGACY_LOG_CUTOFF_MS,

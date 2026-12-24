@@ -1208,7 +1208,25 @@
 // Es grande:
 // +0,01 => 0.505, anuncio 24 h exacto «v0.505 — Banco» /
 // «1 solo clic activo.»
-export const GAME_VERSION = "0.505";
+// 1 clic sin firmas (2026-12-24, captura del usuario:
+// autorizado restante 2.000 de oro, 1 SOLO CLIC ON, y aun
+// así la wallet pedía confirmación por gasto): la ruta
+// operatorBurnIntent fallaba de verdad en el servidor —
+// prepareBankOperatorTx leía sellPaused(), que es internal
+// en BankV5/BankV6 y no tiene getter, así que toda tx del
+// operador revertía antes de firmarse — y el cliente tragaba
+// el fallo en silencio y caía a firmar spendGold con la
+// wallet. Fuera esa lectura (la pausa de ventas se detecta
+// por el revert Paused de estimateGas), sin fallback a la
+// wallet con 1 solo clic (error claro y nada cobrado, o
+// recuperación de la tx en vuelo sin doble cobro), comercio
+// también por operador y cancelar ya no borra intenciones
+// con tx del operador en vuelo. Verificado en cadena:
+// operador del BankV6 = operador del servidor con gas,
+// autorización 2.000 y spendGoldFor simulado OK. Es normal:
+// +0,001 => 0.506, anuncio 24 h exacto «v0.506 — Banco» /
+// «1 clic sin firmas.»
+export const GAME_VERSION = "0.506";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
