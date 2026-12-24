@@ -488,6 +488,7 @@ import {
 import { gameAudio, type SfxKind } from "./game/audio";
 import { GAME_VERSION, isNewerVersion } from "./game/version";
 import { MigrationPage } from "./game/MigrationPage";
+import { StatisticsPage } from "./game/StatisticsPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
   currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
@@ -1052,6 +1053,11 @@ export function App() {
   if (typeof window !== "undefined" &&
       /\/migration\/?$/.test(window.location.pathname))
     return <MigrationPage />;
+  // /statistics (v0.529): estadísticas de todos los jugadores
+  // y del oro, actualizadas cada 10 min.
+  if (typeof window !== "undefined" &&
+      /\/statistics\/?$/.test(window.location.pathname))
+    return <StatisticsPage />;
 
   const [game, setGame] = useState<GameState | null>(null);
   // v0.312 (rendimiento): el tick muta la partida en sitio (sin
@@ -11810,6 +11816,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "12:40",
+    title: { es: "v0.529 — Estadísticas", en: "v0.529 — Statistics" },
+    body: {
+      es: "Nueva página /statistics.",
+      en: "New /statistics page.",
+    },
+  },
+  {
     date: "2026-12-24", time: "11:32",
     title: { es: "v0.519 — Banco", en: "v0.519 — Bank" },
     body: {
@@ -12974,7 +12988,7 @@ function AnunciosSheet({ lang }: { lang: Lang }) {
 // para no interrumpir la partida.
 function DocsLink({ lang }: { lang: Lang }) {
   return (
-    <div className="mt-6">
+    <div className="mt-6 space-y-3">
       <a
         href="/docs"
         target="_blank"
@@ -12984,6 +12998,18 @@ function DocsLink({ lang }: { lang: Lang }) {
       >
         <PxIcon name="pergamino" size={20} />
         {t(lang, "docsBtn")}
+      </a>
+      {/* /statistics (v0.529): jugadores y oro de todos,
+          actualizado cada 10 min; pestaña nueva como /docs. */}
+      <a
+        href="/statistics"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={t(lang, "statsBtn")}
+        className="px-btn font-pixel flex w-full items-center justify-center gap-2 bg-[#1e8a7d] py-3 text-[10px] text-white"
+      >
+        <PxIcon name="pergamino" size={20} />
+        {t(lang, "statsBtn")}
       </a>
     </div>
   );

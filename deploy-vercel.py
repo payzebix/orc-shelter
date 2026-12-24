@@ -24,6 +24,7 @@ pid = proj['id']
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
 docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
 migration = open(os.path.expanduser('~/workspace/orc-shelter/web/migration.html'), encoding='utf-8').read()
+statistics = open(os.path.expanduser('~/workspace/orc-shelter/web/statistics.html'), encoding='utf-8').read()
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
@@ -337,11 +338,23 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # esos importes onchain). Cliente y servidor activos
 # (bankV7Active=true); BankV6 queda legacy.
 # Anuncio 24 h exacto v0.519 Banco / Tope diario 10.000.
-assert json.loads(version_json).get('version') == '0.519', f'version.json no es 0.519: {version_json}'
+# v0.529 (Estadisticas, grande +0,01): orden del usuario
+# «crear /statistics ... se actualiza cada 10 min». Nueva
+# pagina /statistics (statistics.html) + funcion
+# /api/statistics (agregado publico con cache de 600 s:
+# contadores/eventos de los 4 Bancos on-chain + partidas de
+# Supabase; usuarios, oro comprado/vendido/gastado/quemado,
+# items mas comprados, salas mas construidas, supply).
+# Sin SQL nuevo ni variables nuevas (usa SUPABASE_URL +
+# SUPABASE_SERVICE_ROLE_KEY ya puestas). Web regenerada
+# version.json 0.529.
+# Anuncio 24 h exacto v0.529 Estadisticas / Nueva pagina
+# /statistics.
+assert json.loads(version_json).get('version') == '0.529', f'version.json no es 0.529: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
-for _fn in ('referrals', 'gold', 'social', 'save'):
+for _fn in ('referrals', 'gold', 'social', 'save', 'statistics'):
     _src = open(os.path.expanduser(f'~/workspace/orc-shelter/api/{_fn}.js'), 'rb').read()
     _web = open(os.path.expanduser(f'~/workspace/orc-shelter/web/api/{_fn}.js'), 'rb').read()
     assert hashlib.sha256(_src).digest() == hashlib.sha256(_web).digest(), \
@@ -349,7 +362,7 @@ for _fn in ('referrals', 'gold', 'social', 'save'):
 for _asset in sorted(set(_re.findall(r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[a-z]+\.avif)', html))):
     assert os.path.exists(os.path.expanduser(f'~/workspace/orc-shelter/web/{_asset}')), \
         f'asset referenciado ausente en web/: {_asset}'
-for _fn in ('referrals', 'gold', 'social', 'save'):
+for _fn in ('referrals', 'gold', 'social', 'save', 'statistics'):
     _src = open(os.path.expanduser(f'~/workspace/orc-shelter/api/{_fn}.js'), encoding='utf-8').read()
     assert 'BLOB_READ_WRITE_TOKEN' not in _src and 'vercel-storage' not in _src, \
         f'api/{_fn}.js aun referencia el respaldo anterior (v0.473: solo Supabase)'
@@ -402,6 +415,9 @@ social_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/social.js')
 # Supabase es la unica fuente, sin respaldo).
 # Requiere pegar el bloque v0.243 de supabase-referrals.sql.
 save_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/save.js'), encoding='utf-8').read()
+# v0.529: estadisticas publicas /api/statistics (cache 600 s;
+# fuente en api/statistics.js, build-web.ts la copia a web/api/).
+statistics_fn = open(os.path.expanduser('~/workspace/orc-shelter/web/api/statistics.js'), encoding='utf-8').read()
 # Sin SDK de terceros (v0.146): la wallet es la extensión del
 # navegador (EIP-1193, sin WalletConnect); no hay bundle que
 # subir ni páginas de callback.
@@ -470,6 +486,10 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
     ]}, {
+    'source': '/statistics',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'no-cache'},
+    ]}, {
     'source': '/docs.js',
     'headers': [
         {'key': 'Cache-Control', 'value': 'no-cache'},
@@ -491,12 +511,14 @@ s, out = api('POST', '/v13/deployments', {
     'files': [{'file': 'index.html', 'data': html},
               {'file': 'docs.html', 'data': docs},
               {'file': 'migration.html', 'data': migration},
+              {'file': 'statistics.html', 'data': statistics},
               {'file': 'docs.js', 'data': docs_js},
               {'file': 'version.json', 'data': version_json},
               {'file': 'api/referrals.js', 'data': referrals_fn},
               {'file': 'api/gold.js', 'data': gold_fn},
               {'file': 'api/social.js', 'data': social_fn},
               {'file': 'api/save.js', 'data': save_fn},
+              {'file': 'api/statistics.js', 'data': statistics_fn},
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries + token_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))

@@ -131,7 +131,7 @@ async function main() {
   for (const f of ["App.tsx", "theme.css"]) {
     await cp(join(SPACE_SRC, f), join(STAGE, f));
   }
-  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "fxPixelfx.ts", "social.ts", "MigrationPage.tsx"]) {
+  for (const f of ["Shelter.tsx", "engine.ts", "sprites.ts", "i18n.ts", "audio.ts", "wallet.ts", "referrals.ts", "gold.ts", "gold-config.ts", "economy.ts", "roomImages.ts", "version.ts", "fxPixelfx.ts", "social.ts", "MigrationPage.tsx", "StatisticsPage.tsx"]) {
     await cp(join(SPACE_SRC, "game", f), join(STAGE, "game", f));
   }
   // v0.420: efectos pixelfx (núcleo + collect-burst/torch).
@@ -865,6 +865,11 @@ createRoot(rootEl).render(
   await writeFile(migrationPath,
     html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Migration</title>"));
   console.log(`OK ${migrationPath}: página /migration`);
+  // /statistics (v0.529): misma app, ruta /statistics.
+  const statisticsPath = join(OUT_DIR, "statistics.html");
+  await writeFile(statisticsPath,
+    html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Statistics</title>"));
+  console.log(`OK ${statisticsPath}: página /statistics`);
   const docs = buildDocsHtml(fontsCss, favicon);
   const docsPath = join(OUT_DIR, "docs.html");
   await writeFile(docsPath, docs.html);
@@ -926,6 +931,11 @@ createRoot(rootEl).render(
   // partida solo en Supabase (ghorzun_saves, v0.473).
   await cp(join(ROOT, "api", "save.js"), join(OUT_DIR, "api", "save.js"));
   console.log(`OK ${join(OUT_DIR, "api", "save.js")}: función de partidas copiada`);
+  // 7b5. Estadísticas v0.529: /api/statistics agrega cadena
+  // (contadores/eventos de los Bancos) + partidas de Supabase
+  // con caché de 10 min para la página /statistics.
+  await cp(join(ROOT, "api", "statistics.js"), join(OUT_DIR, "api", "statistics.js"));
+  console.log(`OK ${join(OUT_DIR, "api", "statistics.js")}: función de estadísticas copiada`);
 
   // 7c. Sin bundle de SDK de terceros (v0.146): se borran los
   // bundles anteriores para que el despliegue no suba ninguno.

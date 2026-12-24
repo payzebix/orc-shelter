@@ -1296,7 +1296,17 @@
 // Es grande:
 // +0,01 => 0.519, anuncio 24 h exacto «v0.519 — Banco» /
 // «Tope diario 10.000.»
-export const GAME_VERSION = "0.519";
+// Página /statistics (2026-12-24, orden del usuario): datos
+// de todos los jugadores y del oro — comprado, vendido,
+// gastado, quemado, ítems más comprados, salas más
+// construidas, cantidad de usuarios, supply y todo lo
+// relevante — actualizados cada 10 min (/api/statistics con
+// caché de 600 s en servidor/CDN y re-petición automática de
+// la página; contadores de los 4 Bancos + eventos on-chain y
+// agregado de partidas de Supabase). Es grande:
+// +0,01 => 0.529, anuncio 24 h exacto «v0.529 — Estadísticas» /
+// «Nueva página /statistics.»
+export const GAME_VERSION = "0.529";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
