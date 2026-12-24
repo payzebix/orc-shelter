@@ -4199,10 +4199,20 @@ export function roomWorkers(s: GameState, cell: number): Orc[] {
 }
 /** Personal asignado a la sala (v0.384): trabajadores sin
  *  contar visitas al templo, clientes de break ni pacientes.
- *  Es quien ocupa el cupo de la sala (roomWorkerCap). */
+ *  Es quien ocupa el cupo de la sala (roomWorkerCap).
+ *  v0.583: los defensores (vigías y refuerzos del Mayordomo)
+ *  NO ocupan cupo de trabajador. Antes sí: en salas de cupo
+ *  1-2 (Tesorería, Templo, Taberna…) el recorte de cupo de
+ *  ensureState —que corre al final de cada tick— expulsaba
+ *  a los defensores recién enviados («ahora solo caben 1
+ *  trabajador»), dejándolos sin sala con defending=true, y
+ *  ni los vigías ni el Mayordomo volvían a enviar a nadie:
+ *  la sala quedaba SIN ORCOS recibiendo daño con la tribu
+ *  disponible mirando. */
 export function roomStaff(s: GameState, cell: number): Orc[] {
   return roomWorkers(s, cell).filter((o) =>
-    !orcOnBreak(o) && o.templeVisitUntil == null);
+    !orcOnBreak(o) && o.templeVisitUntil == null &&
+    !o.defending && o.meleePost == null);
 }
 
 /** ¿Ya entró físicamente a su sala? Mientras camina por pasillos
@@ -6202,7 +6212,12 @@ const BUTLER_ESSENTIAL: Partial<Record<RoomType, number>> = {
  *  energía (v0.551): sin tabernero la taberna no abre y sin
  *  Heraldo/policías esas salas no hacen nada; el orco espera
  *  en su puesto a que vuelva la energía. */
-const SERVICE_POST_ROOMS: RoomType[] = ["clanes", "prision", "cerveceria"];
+// v0.583: el Mayordomo también es puesto de servicio único:
+// si se va de break o a dormir, la automatización (y la
+// defensa) se apaga entera; solo descansa al límite.
+const SERVICE_POST_ROOMS: RoomType[] = [
+  "clanes", "prision", "cerveceria", "mayordomo",
+];
 /** ¿Es el único personal de un puesto de servicio (tabernero,
  *  Heraldo, policía solo)? v0.551: no abandona su puesto por
  *  break/sueño hasta estar al límite, o la taberna se cierra
@@ -6295,6 +6310,13 @@ function butlerDefense(
       const post = orc.butlerPost;
       orc.butlerPost = null;
       orc.defending = false;
+      if (post < 0) {
+        // Salió sin sala a defender: vuelve a quedar sin sala
+        // y el Mayordomo lo reasigna en su revisión.
+        orc.room = null;
+        orc.arrivesAt = null;
+        continue;
+      }
       const postRoom = s.cells[post];
       if (postRoom && !postRoom.ruined && orc.room !== post &&
           roomStaff(s, post).length < roomWorkerCap(postRoom.type) &&
@@ -6302,9 +6324,13 @@ function butlerDefense(
         orc.arrivesAt = now + travelMs(orc.room, post);
         orc.room = post;
         butlerLog(s, now, `${orc.name} vuelve a ${ROOMS[postRoom.type].name} tras defender.`);
-      } else if (orc.room !== null && d.attacked.size === 0 &&
-          orc.returnRoom === post) {
-        orc.returnRoom = null;
+      } else if (orc.room !== post) {
+        // Su puesto ya no tiene sitio o cayó: queda sin sala
+        // (antes se quedaba en la defendida y el recorte de
+        // cupo lo expulsaba con el aviso de «solo caben»).
+        orc.room = null;
+        orc.arrivesAt = null;
+        if (orc.returnRoom === post) orc.returnRoom = null;
       }
     }
     return;
@@ -6340,32 +6366,79 @@ function butlerDefense(
   const target = (inc.level ?? 1) >= 3 ? 4 : 3;
   const defenders = roomWorkers(s, inc.cell).filter(
     (o) => o.health > o.maxHealth * (settings.fleePct / 100));
-  const vacancy = Math.max(0, target - roomStaff(s, inc.cell).length);
-  const need = Math.min(target - defenders.length, vacancy);
+  // v0.583: el personal débil que queda en la sala no bloquea
+  // refuerzos (antes la «vacante» por cupo dejaba la sala con
+  // 1 defensor flojo y nadie más venía).
+  const need = target - defenders.length;
   if (need <= 0) return;
-  const managed = butlerManaged(s, status.orc?.id ?? -1, room.level);
-  const candidates = managed
-    .filter((o) => {
-      if (!butlerCanMove(s, o, now)) return false;
-      if (o.room === inc.cell) return false;
-      if (o.health < o.maxHealth * 0.6) return false;
-      if (o.room !== null && d.attacked.has(o.room)) return false;
-      // No vaciar una sala esencial con un solo trabajador,
-      // salvo prioridad defensa.
-      if (settings.priority !== "defensa" && o.room !== null) {
-        const from = s.cells[o.room];
-        if (from && ["generador", "cocina", "destileria", "enfermeria",
-            "hospital"].includes(from.type) &&
-            roomStaff(s, o.room).length <= 1) return false;
-      }
-      return true;
-    })
-    .sort((a, b) =>
-      (effectiveStat(b, "FUE") + effectiveStat(b, "AGI") + b.level) -
-      (effectiveStat(a, "FUE") + effectiveStat(a, "AGI") + a.level));
+  // v0.583 (orden del usuario: «habían orcos disponibles para
+  // luchar y el mayordomo no los envio»): la defensa es una
+  // emergencia y llama a TODA la tribu, no solo a los
+  // gestionados por nivel (encima el tope se calculaba con el
+  // nivel de la sala ATACADA, no el del Mayordomo). Y un orco
+  // de break, durmiendo, de patrulla o de visita en el templo
+  // SÍ está disponible: se le despierta/llama si no hay nadie
+  // mejor, en vez de dejar la sala vacía recibiendo daño.
+  // Orden: primero los libres y sanos; los demás, por coste.
+  const callCost = (o: Orc): number | null => {
+    if (o.id === status.orc?.id) return null;
+    if (o.room === inc.cell) return null;
+    if (o.down || o.medical || orcMothering(o)) return null;
+    if (orcLocked(o, now) || o.digCell != null ||
+        o.floorBreakFloor != null || o.expeditionId != null ||
+        o.rescueTargetId != null || o.nurseHomeCell != null ||
+        o.meleePost != null) return null;
+    if (o.drunkUntil != null && now < o.drunkUntil) return null;
+    if (orcRomance(s, o.id)) return null;
+    // Ya defendiendo otra sala atacada: no se le quita de ahí.
+    // Defendiendo pero sin sala = envío atascado de una versión
+    // anterior: se le puede volver a mandar.
+    if (o.defending && o.room !== null) return null;
+    if (o.room !== null && d.attacked.has(o.room)) return null;
+    // Por debajo del % de huida huiría al llegar: no sirve.
+    if (o.health <= o.maxHealth * (settings.fleePct / 100)) return null;
+    let cost = 0;
+    if (o.health < o.maxHealth * 0.6) cost += 2;
+    if (orcOnBreak(o) || orcSleeping(o)) cost += 1;
+    if (o.patrolCell != null || o.templeVisitUntil != null) cost += 1;
+    if (!orcArrived(o, now)) cost += 0.5;
+    // Vaciar una sala esencial con un solo trabajador es lo
+    // último, salvo prioridad defensa.
+    if (settings.priority !== "defensa" && o.room !== null &&
+        !orcOnBreak(o) && !orcSleeping(o)) {
+      const from = s.cells[o.room];
+      if (from && ["generador", "cocina", "destileria", "enfermeria",
+          "hospital"].includes(from.type) &&
+          roomStaff(s, o.room).length <= 1) cost += 3;
+    }
+    return cost;
+  };
+  const candidates = s.orcs
+    .map((o) => ({ o, cost: callCost(o) }))
+    .filter((x): x is { o: Orc; cost: number } => x.cost !== null)
+    .sort((a, b) => a.cost - b.cost ||
+      (effectiveStat(b.o, "FUE") + effectiveStat(b.o, "AGI") + b.o.level) -
+      (effectiveStat(a.o, "FUE") + effectiveStat(a.o, "AGI") + a.o.level))
+    .map((x) => x.o);
   const sent: string[] = [];
   for (const orc of candidates.slice(0, need)) {
-    orc.butlerPost = orc.room;
+    // Se le despierta y se corta lo que estuviera haciendo
+    // (break, sueño, patrulla, visita al templo).
+    orc.onBreak = false;
+    orc.breakUntil = null;
+    orc.sleeping = false;
+    orc.patrolCell = null;
+    orc.patrolStartAt = null;
+    orc.patrolArriveAt = null;
+    orc.patrolLeaveAt = null;
+    orc.patrolBackAt = null;
+    orc.templeVisitUntil = null;
+    orc.templeVisitKind = null;
+    orc.guardPost = null;
+    // -1 = salió sin sala: al terminar vuelve a quedar sin
+    // sala (si no, se quedaba en la defendida y el recorte
+    // de cupo lo expulsaba con aviso).
+    orc.butlerPost = orc.room ?? -1;
     orc.returnRoom = orc.room;
     orc.defending = true;
     orc.arrivesAt = now + Math.max(900, travelMs(orc.room, inc.cell) / 1.8);
@@ -6383,7 +6456,24 @@ function butlerDefense(
  *  tick y, según el nivel de la sala, revisión periódica de
  *  cuidados, auto-asignación por habilidad y optimización. */
 export function butlerTick(s: GameState, now: number, d: Derived) {
-  const status = butlerStatus(s, now, d);
+  let status = butlerStatus(s, now, d);
+  // v0.583: con un ataque en curso el Mayordomo no duerme ni
+  // está de break: se le despierta para que mande defensores
+  // (antes «no_staff» apagaba también la defensa).
+  if (!status.active && status.reason === "no_staff" &&
+      status.cell !== null && s.incident &&
+      s.incident.phase !== "arriving") {
+    const assigned = s.orcs.find((o) =>
+      o.room === status.cell && !o.down && !o.medical &&
+      (orcOnBreak(o) || orcSleeping(o)));
+    if (assigned) {
+      assigned.onBreak = false;
+      assigned.breakUntil = null;
+      assigned.sleeping = false;
+      assigned.arrivesAt = null;
+      status = butlerStatus(s, now, d);
+    }
+  }
   if (!status.active || !status.room || !status.orc) return;
   const settings = status.settings;
   butlerDefense(s, now, d, status);
@@ -12842,7 +12932,13 @@ export function updateGuardDefense(s: GameState, now: number) {
       a.cap - b.cap || a.hpFrac - b.hpFrac ||
       Number(b.cell === inc.cell) - Number(a.cell === inc.cell));
   if (!needs.length) return;
-  const alreadyOut = s.orcs.filter((o) => o.defending).length;
+  // v0.583: solo cuentan los defensores que van de verdad a
+  // una sala atacada. Un defending atascado sin sala (envío
+  // expulsado por el recorte de cupo en versiones anteriores)
+  // bloqueaba a los vigías para siempre: «ya hay 3 fuera» y
+  // nadie llegaba nunca a la sala.
+  const alreadyOut = s.orcs.filter((o) =>
+    o.defending && o.room !== null && attacked.includes(o.room)).length;
   const maxOut = isBoss ? Number.POSITIVE_INFINITY : 3;
   if (alreadyOut >= maxOut) return;
   // Vigías disponibles: en su estación, o ya defendiendo una

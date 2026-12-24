@@ -12363,6 +12363,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "18:05",
+    title: { es: "v0.583 — Combate", en: "v0.583 — Combat" },
+    body: {
+      es: "Patadas y defensores.",
+      en: "Kicks and defenders.",
+    },
+  },
+  {
     date: "2026-12-24", time: "17:45",
     title: { es: "v0.582 — Demo", en: "v0.582 — Demo" },
     body: {

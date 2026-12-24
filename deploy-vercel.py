@@ -457,7 +457,21 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # enemyArriveMs). Sin SQL nuevo ni variables nuevas. Web
 # regenerada version.json 0.582.
 # Anuncio 24 h exacto v0.582 Demo / Movimientos con demostracion.
-assert json.loads(version_json).get('version') == '0.582', f'version.json no es 0.582: {version_json}'
+# v0.583 (Combate, normal +0,001): orden del usuario con
+# capturas «el ataque de botas esta mal debe hacerse
+# animaciones con patadas del orco» + «habian orcos
+# disponibles para luchar y el mayordomo no los envio».
+# Causa: los defensores ocupaban cupo de trabajador y el
+# recorte de ensureState los expulsaba de salas de cupo 1-2
+# dejandolos defending sin sala, lo que bloqueaba a vigias
+# y Mayordomo. Ahora no ocupan cupo, la defensa llama a toda
+# la tribu despertando break/sueno/patrulla y el Mayordomo
+# se despierta en ataque. Patada: pose kick del sprite
+# (guardia, rodilla, extension con bota al pie, bajada).
+# Sin SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.583.
+# Anuncio 24 h exacto v0.583 Combate / Patadas y defensores.
+assert json.loads(version_json).get('version') == '0.583', f'version.json no es 0.583: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

@@ -1377,7 +1377,7 @@ export const Shelter = memo(function Shelter({
       const drawOrcAt = (
         skin: number, hair: number, shirt: string, frame: number,
         tool: RoomType | "paciente" | null,
-        variant: number, pose: "work" | "walk" | "rest",
+        variant: number, pose: "work" | "walk" | "rest" | "kick",
         cx: number, feetY: number, flip: boolean, scale = 1,
         // v0.430: squash (agacharse/estirarse) e inclinación del
         // cuerpo para anticipación, golpe y retroceso en combate.
@@ -1610,6 +1610,17 @@ export const Shelter = memo(function Shelter({
         const hitPhase = incidentHere
           ? strikePhase(nowMs, lastHitAt, 900, orc.id)
           : 0;
+        // v0.583: con botas el ORCO patea (pose "kick" del
+        // sprite), no sale una bota flotante: guardia botando,
+        // rodilla recogida al cargar, pierna extendida en el
+        // impacto y bajada en la recuperación, todo anclado a
+        // la misma fase del golpe real.
+        const kicking = canStrike && weaponKind(orc) === "patada";
+        const kickFrame = hitPhase >= 0.88 ? 2
+          : hitPhase >= 0.62 ? 1
+          : hitPhase < 0.16 ? 2
+          : hitPhase < 0.28 ? 3
+          : 0;
         const windup = incidentHere ? smooth01((hitPhase - 0.62) / 0.26) : 0;
         const strikeK = incidentHere ? smooth01((hitPhase - 0.88) / 0.12) : 0;
         const recover = incidentHere && hitPhase < 0.28
@@ -1628,7 +1639,10 @@ export const Shelter = memo(function Shelter({
           : windup * (1 - strikeK) * 0.10 - strikeK * 0.06 - recover * 0.03;
         const lean = reducedMotion || !incidentHere
           ? 0
-          : -windup * (1 - strikeK) * 0.10 + (strikeK + recover) * 0.12;
+          : kicking
+            // Al patear el tronco se echa atrás de contrapeso.
+            ? -windup * (1 - strikeK) * 0.06 - strikeK * 0.10 - recover * 0.04
+            : -windup * (1 - strikeK) * 0.10 + (strikeK + recover) * 0.12;
         // Retroceso al recibir el golpe del enemigo (enemyFx):
         // empujón hacia atrás que decae en ~0,3 s.
         const lastHurtAt = Math.max(
@@ -1707,8 +1721,10 @@ export const Shelter = memo(function Shelter({
           }
         } else {
           orcH = drawOrcAt(
-            orc.skin, orc.hair, outfitShirt, frame, outfitTool,
-            orc.id, onBreak && !incidentHere ? "rest" : walkingInRoom ? "walk" : "work",
+            orc.skin, orc.hair, outfitShirt,
+            kicking ? kickFrame : frame, outfitTool,
+            orc.id, kicking ? "kick"
+              : onBreak && !incidentHere ? "rest" : walkingInRoom ? "walk" : "work",
             cx + (flip && !incidentHere ? -lunge : lunge) - flinch * cellW * 0.035,
             feetY - guardBob,
             incidentHere ? false : flip, depthScale,
@@ -1884,26 +1900,56 @@ export const Shelter = memo(function Shelter({
             }
             impactStar(ex, ey);
           } else if (kind === "patada") {
-            // Patada con botas: se agacha y recoge la pierna al
-            // cargar; la bota sale con fantasmas y arco de viento.
-            const ext = striking ? Math.sin(k * Math.PI * 0.72) : recover * 0.85;
-            const bx = bodyX + cellW * (0.07 + ext * 0.20 - windup * (1 - k) * 0.03);
-            const by = feetY - orcH * (0.14 + ext * 0.34);
-            if (striking && !reducedMotion) {
+            // Patada del orco (v0.583): la pierna del sprite se
+            // recoge y se extiende; aquí solo va el arco de
+            // viento siguiendo el pie, líneas de velocidad y la
+            // bota equipada PEGADA a la punta del pie extendido.
+            // Antes la bota volaba sola, despegada del cuerpo.
+            const orcW = cellW * 0.205 * depthScale;
+            const footX = bodyX + orcW * 0.44;
+            const footY = feetY - guardBob - orcH * 0.45;
+            const hipX = bodyX + orcW * 0.10;
+            const hipY = feetY - guardBob - orcH * 0.29;
+            if ((striking || hitPhase < 0.16) && !reducedMotion) {
+              // Arco que barre la pierna desde la rodilla
+              // recogida hasta la extensión completa.
+              const sweep = striking ? k : 1;
               ctx.strokeStyle = trail;
-              ctx.lineWidth = Math.max(2, cellW * 0.018);
-              ctx.globalAlpha = 0.7;
+              ctx.lineWidth = Math.max(2, cellW * 0.016);
+              ctx.globalAlpha = 0.75;
               ctx.beginPath();
-              ctx.arc(bodyX + cellW * 0.04, feetY - orcH * 0.16, cellW * 0.24, -1.15, -1.15 + k * 1.1);
+              ctx.arc(hipX, hipY, orcW * 0.42, -1.25, -1.25 + sweep * 0.85);
+              ctx.stroke();
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = Math.max(1.5, cellW * 0.009);
+              ctx.beginPath();
+              ctx.arc(hipX, hipY, orcW * 0.36, -1.25, -1.25 + sweep * 0.85);
               ctx.stroke();
               ctx.globalAlpha = 1;
+              // Líneas de velocidad tras el pie.
+              ctx.strokeStyle = trail;
+              ctx.lineWidth = 2.5;
+              ctx.globalAlpha = 0.7;
+              for (let i = 0; i < 3; i++) {
+                ctx.beginPath();
+                ctx.moveTo(footX - cellW * 0.10, footY - 8 + i * 8);
+                ctx.lineTo(footX - cellW * 0.035, footY - 8 + i * 8);
+                ctx.stroke();
+              }
+              ctx.globalAlpha = 1;
             }
-            for (let gi = ghosts; gi >= 1; gi--) {
-              drawItem(bx - gi * cellW * 0.04, by + gi * cellH * 0.03, cellW * 0.15, -0.55 * ext, striking ? 0.18 : 0);
+            // La bota equipada, en el pie, solo al extender y
+            // al bajar (en guardia/carga se ve la del sprite).
+            if (kickFrame === 2 || kickFrame === 3) {
+              drawItem(
+                kickFrame === 2 ? footX : footX - orcW * 0.04,
+                kickFrame === 2 ? footY : footY + orcH * 0.20,
+                cellW * (0.085 + rank * 0.004),
+                kickFrame === 2 ? -0.45 : -0.2, 1,
+              );
             }
-            drawItem(bx, by, cellW * (0.15 + rank * 0.006), -0.55 * ext, 1);
-            sparkles(bx, by, cellW * 0.08, 4);
-            impactStar(bx + cellW * 0.09, by);
+            sparkles(footX, footY, cellW * 0.06, 4);
+            impactStar(footX + cellW * 0.035, footY);
           } else if (kind === "grito" && icon === "tambor") {
             // Tambor de guerra: lo golpea al cargar y la onda
             // sónica sale en anillos con notas al impactar.

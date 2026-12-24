@@ -1159,7 +1159,13 @@ function drawTool(c: Ctx, tool: RoomType | "paciente" | null, hx: number, hy: nu
   }
 }
 
-export type OrcPose = "work" | "walk" | "rest";
+// v0.583: "kick" = patada del propio orco en combate (antes
+// solo salía una bota flotante despegada del cuerpo, orden
+// del usuario: «el ataque de botas está mal debe hacerse
+// animaciones con patadas del orco»). Frames: 0 guardia,
+// 1 carga con la rodilla recogida, 2 pierna extendida con
+// la bota al final, 3 bajada/recuperación.
+export type OrcPose = "work" | "walk" | "rest" | "kick";
 
 const HAND_PATHS: Record<string, [number, number][]> = {
   forja: [[36, 9], [42, 15], [40, 28], [34, 17]],
@@ -1206,6 +1212,7 @@ function drawOrc(
   const hairCol = HAIRS[hair % HAIRS.length] ?? HAIRS[0]!;
   const sleeping = tool === "dormitorio" && pose === "work";
   const walking = pose === "walk";
+  const kicking = pose === "kick";
   // Descanso (break, v0.196): sentado y quieto, sin herramienta
   // ni animación de trabajo; el frame se ignora.
   const resting = pose === "rest";
@@ -1214,11 +1221,53 @@ function drawOrc(
   const training = tool === "entrenamiento" && pose === "work";
   const curling = training && ((frame % 8) + 8) % 8 >= 4;
   const squatDepth = training && !curling ? [0, 3, 6, 3][f] ?? 0 : 0;
-  const dy = (resting ? 5 : sleeping ? 1 : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0) + squatDepth;
-  const lean = walking ? 1 : 0;
+  const dy = (resting ? 5 : sleeping ? 1
+    : kicking ? [1, 3, 0, 1][f] ?? 0
+    : walking ? [0, 1, 0, 1][f] ?? 0 : [0, 1, 1, 0][f] ?? 0) + squatDepth;
+  // Al patear el tronco se echa atrás como contrapeso.
+  const lean = kicking ? [0, -1, -2, -1][f] ?? 0 : walking ? 1 : 0;
 
   // Piernas: zancada con balanceo al caminar, firmes al trabajar.
-  if (walking) {
+  if (kicking) {
+    // Patada (v0.583): pierna de apoyo flexionada y pierna
+    // derecha que se recoge, se extiende hacia el enemigo
+    // (+x) con la bota al final y baja. La bota va PEGADA a
+    // la pierna, con suela y brillo, nunca flotando sola.
+    const hipY = 40 + dy;
+    // Apoyo izquierdo (detrás), rodilla flexionada.
+    limb(c, 19 + lean, hipY, 15, 46, 8, "#4a3418");
+    limb(c, 15, 46, 14, 50, 7, "#4a3418");
+    limb(c, 19 + lean, hipY, 16, 45, 3, "#5f4522");
+    R(c, 9, 49, 11, 5, "#241407");
+    R(c, 9, 49, 11, 2, "#4a3418");
+    // Pierna que patea según la fase.
+    const knee: [number, number][] = [[34, 45], [41, 32], [38, 34], [37, 42]];
+    const foot: [number, number][] = [[36, 49], [39, 42], [45, 31], [44, 47]];
+    const [kx, ky] = knee[f] ?? knee[0]!;
+    const [fx, fy] = foot[f] ?? foot[0]!;
+    limb(c, 29 + lean, hipY - 1, kx, ky, 8, "#3d2a12");
+    limb(c, kx, ky, fx, fy, 7, "#3d2a12");
+    limb(c, 29 + lean, hipY - 2, kx, ky - 1, 3, "#5f4522");
+    limb(c, kx, ky - 1, fx, fy - 1, 3, "#5f4522");
+    // Bota al final de la pierna: caña, punta y suela gruesa.
+    if (f === 2) {
+      // Extendida: suela de frente hacia el enemigo.
+      R(c, fx - 3, fy - 5, 6, 11, "#241407");
+      R(c, fx - 3, fy - 5, 6, 3, "#4a3418");
+      R(c, fx + 1, fy - 5, 2, 11, "#0f0802");
+      R(c, fx - 2, fy - 3, 2, 2, "#8a5a2a");
+      R(c, fx - 2, fy + 1, 2, 2, "#8a5a2a");
+    } else if (f === 1) {
+      // Rodilla recogida: bota colgando bajo la espinilla.
+      R(c, fx - 4, fy - 2, 11, 5, "#241407");
+      R(c, fx - 4, fy - 2, 11, 2, "#4a3418");
+      R(c, fx + 4, fy - 2, 3, 5, "#0f0802");
+    } else {
+      R(c, fx - 5, fy - 1, 11, 5, "#241407");
+      R(c, fx - 5, fy - 1, 11, 2, "#4a3418");
+      R(c, fx + 3, fy - 1, 3, 5, "#0f0802");
+    }
+  } else if (walking) {
     const swing = [7, 2, -7, -2][f] ?? 0;
     const liftA = f === 1 ? 3 : 0;
     const liftB = f === 3 ? 3 : 0;
@@ -1418,8 +1467,13 @@ function drawOrc(
 
   // Brazo izquierdo: balanceo contrario al caminar.
   const curlHandL: [number, number][] = [[9, 41], [6, 35], [11, 29], [6, 35]];
+  // Patada: puños en guardia y brazo izquierdo atrás como
+  // contrapeso al extender la pierna.
+  const kickHandL: [number, number][] = [[12, 27], [8, 33], [6, 28], [10, 29]];
   const leftHand: [number, number] = resting
     ? [11, 43]
+    : kicking
+    ? kickHandL[f]!
     : walking
     ? [10 + ([-6, -2, 6, 2][f] ?? 0), 37]
     : curling
@@ -1443,8 +1497,11 @@ function drawOrc(
   // Brazo derecho: arco de trabajo por oficio o balanceo al caminar.
   const path = HAND_PATHS[tool ?? "none"] ?? HAND_PATHS.none!;
   const curlHandR: [number, number][] = [[40, 41], [43, 35], [38, 29], [43, 35]];
+  const kickHandR: [number, number][] = [[38, 25], [33, 37], [35, 31], [37, 27]];
   const [hx, hy] = resting
     ? [38, 43]
+    : kicking
+    ? kickHandR[f]!
     : walking
     ? [38 + ([6, 2, -6, -2][f] ?? 0), 36]
     : curling
@@ -1484,7 +1541,7 @@ function drawOrc(
       R(c, 39, 4 + dy, 2, 3, "#bdeaff");
       R(c, 43, 9 + dy, 2, 3, "#5ce1ff");
     }
-  } else if (!walking && !resting) drawTool(c, tool, hx, hy + dy, f);
+  } else if (!walking && !resting && !kicking) drawTool(c, tool, hx, hy + dy, f);
   else if (tool === "almacen" || tool === "biblioteca") drawTool(c, tool, hx, hy + dy, 0);
 
   // Cabeza grande: orejas, ceño, colmillos, sombreado por capas.

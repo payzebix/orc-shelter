@@ -1454,7 +1454,34 @@
 // /demo. Sin cambios de jugabilidad. Es normal:
 // +0,001 => 0.582, anuncio 24 h exacto «v0.582 — Demo» /
 // «Movimientos con demostración.»
-export const GAME_VERSION = "0.582";
+// Combate (2026-12-24, orden del usuario con capturas de una
+// rata NV2 en Tesorería SIN ORCOS: «el ataque de botas está
+// mal debe hacerse animaciones con patadas del orco» +
+// «habían orcos disponibles para luchar y el mayordomo no
+// los envio, por qué?»). Causa raíz de lo segundo: los
+// defensores ocupaban cupo de trabajador y el recorte de
+// cupo de ensureState (corre al final de cada tick) los
+// expulsaba de salas de cupo 1-2 («ahora solo caben 1
+// trabajador (Banquero)», visible en su captura), dejándolos
+// sin sala con defending=true; ese defending atascado
+// bloqueaba a los vigías («ya hay 3 fuera») y el Mayordomo
+// además solo llamaba a los gestionados por nivel —con el
+// nivel de la sala ATACADA—, sanos al 60% y que no estuvieran
+// de break, durmiendo, de patrulla o caminando. Ahora los
+// defensores no ocupan cupo, la defensa del Mayordomo llama
+// a toda la tribu despertando a quien haga falta (break,
+// sueño, patrulla, templo) con vida sobre el % de huida, el
+// Mayordomo se despierta si está de break/durmiendo durante
+// un ataque y es puesto de servicio único, y los vigías solo
+// cuentan defensores que van de verdad a la sala atacada.
+// Patadas: nueva pose "kick" del sprite (guardia, rodilla
+// recogida, pierna extendida con la bota al final y bajada)
+// anclada a la fase del golpe real, tronco de contrapeso y
+// la bota equipada pegada a la punta del pie con arco de
+// viento; ya no vuela una bota sola despegada del orco. Es
+// normal: +0,001 => 0.583, anuncio 24 h exacto
+// «v0.583 — Combate» / «Patadas y defensores.»
+export const GAME_VERSION = "0.583";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
