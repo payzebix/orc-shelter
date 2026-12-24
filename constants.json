@@ -98,7 +98,7 @@
       "base": 0,
       "cost_iron": 90,
       "energy_per_level_min": 1,
-      "desc": "+4 de cupo por nivel. Descansar cura y alegra."
+      "desc": "+4 de cupo por nivel. No tiene puestos: nadie se asigna despierto; los orcos con sueño vienen solos a dormir (se reparten entre todos los dormitorios) y descansar cura y alegra."
     },
     "entrenamiento": {
       "name": "Entrenamiento",
@@ -107,7 +107,7 @@
       "base": 0,
       "cost_iron": 150,
       "energy_per_level_min": 1,
-      "desc": "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto)."
+      "desc": "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto). Los orcos sin sala también se apuntan solos si sobra hierro."
     },
     "biblioteca": {
       "name": "Biblioteca",
@@ -125,7 +125,7 @@
       "base": 0,
       "cost_iron": 160,
       "energy_per_level_min": 1,
-      "desc": "Cura a los orcos heridos que llegan a sus camillas. Rinde con CAR. Los enfermeros del hospital pueden venir a atender aquí."
+      "desc": "Cura a los orcos heridos que llegan a sus camillas solo si hay personal presente (médicos o enfermeros del hospital); sin personal no cura. Rinde con CAR."
     },
     "hospital": {
       "name": "Hospital",
@@ -134,7 +134,7 @@
       "base": 0,
       "cost_iron": 260,
       "energy_per_level_min": 2,
-      "desc": "Sala premium: cura mucho más rápido que la enfermería, pero consume más comida, agua y minerales por paciente. El médico y los enfermeros/as buscan a los orcos caídos y los llevan al hospital (máx. 3 caídos por hospital) si están de humor, y también atienden a los heridos de la enfermería. Personal: orcos nivel 10+ con AGI, INT y CAR mínimo 6. Construirla y mejorarla cuesta hierro y oro."
+      "desc": "Sala premium: cura mucho más rápido que la enfermería solo si hay personal presente; sin personal no cura, y consume más comida, agua y minerales por paciente. El médico y los enfermeros/as buscan a los orcos caídos y los llevan al hospital (máx. 3 caídos por hospital) si están de humor, y también atienden a los heridos de la enfermería. Personal: orcos nivel 10+ con AGI, INT y CAR mínimo 6. Construirla y mejorarla cuesta hierro y oro."
     },
     "radio": {
       "name": "Radio",
@@ -143,7 +143,7 @@
       "base": 0,
       "cost_iron": 200,
       "energy_per_level_min": 2,
-      "desc": "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR. Solo puede haber 1 radio."
+      "desc": "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato en nv1 y ~5 min en nv5: cada nivel acelera la señal x1,4). Rinde con CAR. Solo puede haber 1 radio."
     },
     "almacen": {
       "name": "Almacén",
@@ -170,7 +170,7 @@
       "base": 0,
       "cost_iron": 110,
       "energy_per_level_min": 1,
-      "desc": "No es un trabajo y no se asignan orcos: los de break vienen solos aquí a sentarse y dialogar: recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo."
+      "desc": "No es un trabajo y no se asignan orcos: los de break y los sin sala vienen solos aquí a sentarse y dialogar (se reparten con la taberna): recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo."
     },
     "torre": {
       "name": "Estación de vigilancia",
@@ -179,7 +179,7 @@
       "base": 0,
       "cost_iron": 140,
       "energy_per_level_min": 1,
-      "desc": "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Su CAR mejora la patrulla: más probabilidad de hallar escondites, más hierro por hallazgo y rondas más seguidas. Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "armeria": {
       "name": "Armería",
@@ -188,7 +188,7 @@
       "base": 0,
       "cost_iron": 180,
       "energy_per_level_min": 1,
-      "desc": "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Avisa cuando un ítem está listo y cuando queda libre para seguir fabricando. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Fabrica equipo al azar con hierro y minerales: tiempo base según el nivel con 1 trabajador (nv1: 24 h; nv2: 18 h; nv3: 12 h; nv4: 9 h; nv5: 6 h; máx. 3/día) y cada trabajador presente con buena FUE acelera la fabricación; sin personal se pausa sin perder el avance. Sale común, no común o raro. Avisa cuando un ítem está listo y cuando queda libre para seguir fabricando. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "invernadero": {
       "name": "Invernadero",
@@ -206,7 +206,7 @@
       "base": 0,
       "cost_iron": 200,
       "energy_per_level_min": 2,
-      "desc": "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia. Solo trabajan orcos nivel 15+ con INT mínimo 8. Avisa cuando una poción está lista y cuando queda libre para seguir produciendo Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Produce pociones variadas con tiempo base según el nivel con 1 trabajador (nv1: cada 24 h; nv2: 18 h; nv3: 12 h; nv4: 9 h; nv5: 6 h; consume minerales y comida, máx. 4/día) y cada trabajador presente con buen INT acelera la producción; sin personal se pausa sin perder el avance. Las guarda en el inventario: vigor, alegría, producción y guardia. Solo trabajan orcos nivel 15+ con INT mínimo 8. Avisa cuando una poción está lista y cuando queda libre para seguir produciendo Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "tesoreria": {
       "name": "Tesorería",
@@ -224,7 +224,7 @@
       "base": 0,
       "cost_iron": 160,
       "energy_per_level_min": 1,
-      "desc": "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Solo trabajan 2 niñeras Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Con niñeras presentes el embarazo es más probable (+6% por niñera), la gestación y la crianza tardan menos (-15% con 1, -30% con 2) y el bebé nace con mejores habilidades (+1 en 2 habilidades por niñera). Solo trabajan 2 niñeras. Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "templo": {
       "name": "Templo",
@@ -233,7 +233,7 @@
       "base": 0,
       "cost_iron": 170,
       "energy_per_level_min": 1,
-      "desc": "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos. Solo trabaja 1 orco: el padre Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos, y con el padre presente +4 más por nivel del templo. Con el padre, las visitas son más frecuentes y salen más felices (+4). Solo trabaja 1 orco: el padre. Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "prision": {
       "name": "Prisión",
@@ -242,7 +242,7 @@
       "base": 0,
       "cost_iron": 150,
       "energy_per_level_min": 1,
-      "desc": "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Solo trabajan 2 policías Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Cada policía presente sube la captura (+8%), encarece la venta (+15%) y reduce las fugas (sin policías 3%/h por prisionero, con 1 el 1%/h, con 2 no se fuga nadie). Solo trabajan 2 policías y los orcos sin sala ocupan los puestos libres solos. Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "cerveceria": {
       "name": "Taberna",
@@ -251,7 +251,7 @@
       "base": 0,
       "cost_iron": 140,
       "energy_per_level_min": 1,
-      "desc": "Cerveza de cueva: felicidad para todos y breaks más cortos. Solo trabaja 1 tabernero y caben 3 orcos de break tomando y divirtiéndose; si toman mucho se emborrachan y se caen unos segundos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro."
+      "desc": "Cerveza de cueva: felicidad para todos y breaks más cortos. Solo trabaja 1 tabernero (un orco sin sala ocupa el puesto si está libre) y caben 3 orcos de break tomando y divirtiéndose; si toman mucho se emborrachan y se caen unos segundos. Consume comida y agua Sala premium: construirla y mejorarla cuesta hierro y oro."
     },
     "clanes": {
       "name": "Sala de clanes",
@@ -260,7 +260,7 @@
       "base": 0,
       "cost_iron": 160,
       "energy_per_level_min": 1,
-      "desc": "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Solo trabaja 1 orco: el Heraldo del clan. Solo puede haber 1 sala de clanes."
+      "desc": "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Con el Heraldo presente la defensa aliada suma +2% por nivel de la sala y la misión semanal rinde +10% de hierro por nivel al reclamarla. Solo trabaja 1 orco: el Heraldo del clan (un orco sin sala ocupa el puesto si está libre). Solo puede haber 1 sala de clanes."
     },
     "expedicion": {
       "name": "Sala de expedición",
@@ -269,7 +269,7 @@
       "base": 0,
       "cost_iron": 150,
       "energy_per_level_min": 1,
-      "desc": "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición."
+      "desc": "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Con el Guía presente al salir, la expedición trae +10% de botín por nivel de la sala y tiene menos heridos (-10% de probabilidad por nivel). Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición."
     },
     "mercado": {
       "name": "Mercado",
@@ -278,7 +278,7 @@
       "base": 0,
       "cost_iron": 130,
       "energy_per_level_min": 1,
-      "desc": "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado."
+      "desc": "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Los mercaderes venden solos parte del excedente cuando el precio está bueno: según el nivel, desde +25% sobre el precio base en nv1 hasta +5% en nv5, y venden del 10% al 30% del excedente (más con 2 mercaderes), una vez por hora y recurso, sin tocar la reserva de la tribu. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado."
     },
     "fundicion": {
       "name": "Fundición",
@@ -3857,7 +3857,7 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.470",
+  "version": "0.581",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
   "room_count": 29,
   "enemy_count": 10,
@@ -3932,21 +3932,21 @@
   },
   "armory": {
     "craft_min": {
-      "1": 45,
-      "2": 38,
-      "3": 30,
-      "4": 24,
-      "5": 20
+      "1": 1440,
+      "2": 1080,
+      "3": 720,
+      "4": 540,
+      "5": 360
     },
     "daily_cap": 3
   },
   "lab": {
     "potion_min": {
-      "1": 90,
-      "2": 75,
-      "3": 60,
-      "4": 50,
-      "5": 40
+      "1": 1440,
+      "2": 1080,
+      "3": 720,
+      "4": 540,
+      "5": 360
     },
     "daily_cap": 4,
     "input": {

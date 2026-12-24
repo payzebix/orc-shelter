@@ -1599,18 +1599,18 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   granja: { name: "Mushroom Farm", desc: "Edible mushrooms. Scales with AGI.", short: "FARM" },
   forja: { name: "Forge", desc: "Forges weapons and earns iron coins. Scales with STR. Requires a built mine and uses minerals per orc by level (lv1: 0.4/min; lv2: 0.6; lv3: 0.8; lv4: 1.0; lv5: 1.2).", short: "FORGE" },
   taller: { name: "Workshop", desc: "Gadgets that sell for iron coins. Scales with INT.", short: "WORKSHOP" },
-  dormitorio: { name: "Dormitory", desc: "+4 capacity per level. Resting heals and cheers.", short: "DORMITORY" },
+  dormitorio: { name: "Dormitory", desc: "+4 capacity per level. It has no posts: nobody is assigned awake; sleepy orcs come here on their own to sleep (spread across all dormitories) and resting heals and cheers.", short: "DORMITORY" },
   entrenamiento: { name: "Training", desc: "Send an orc: pays iron up front by skill value and stays locked 30–60 min by room level, then rolls: Strength, Agility or Efficiency (+1 exactly).", short: "TRAINING" },
   biblioteca: { name: "Library", desc: "Send an orc: pays iron up front by skill value and stays locked 30–60 min by room level, then rolls: Intelligence, Charisma or Luck (+1 exactly).", short: "LIBRARY" },
-  enfermeria: { name: "Infirmary", desc: "Heals wounded orcs who reach its stretchers. Scales with CHA. Hospital nurses can come and help here.", short: "INFIRM." },
-  hospital: { name: "Hospital", desc: "Premium room: heals much faster than the infirmary but uses more food, water and minerals per patient. The doctor and nurses fetch fallen orcs and carry them to the hospital (max 3 fallen per hospital) when they are in a good mood, and also treat the wounded in the infirmary. Staff: orcs LV 10+ with AGI, INT and CHA at least 6. Building and upgrading it costs iron and gold.", short: "HOSPITAL" },
-  radio: { name: "Radio", desc: "Attracts tribe candidates (max 5 waiting; one CHA 5 orc takes ~20 min per candidate). Scales with CHA. Only 1 radio allowed.", short: "RADIO" },
+  enfermeria: { name: "Infirmary", desc: "Heals wounded orcs who reach its stretchers only if staff is present (medics or hospital nurses); with no staff it does not heal. Scales with CHA.", short: "INFIRM." },
+  hospital: { name: "Hospital", desc: "Premium room: heals much faster than the infirmary only if staff is present; with no staff it does not heal, and it uses more food, water and minerals per patient. The doctor and nurses fetch fallen orcs and carry them to the hospital (max 3 fallen per hospital) when they are in a good mood, and also treat the wounded in the infirmary. Staff: orcs LV 10+ with AGI, INT and CHA at least 6. Building and upgrading it costs iron and gold.", short: "HOSPITAL" },
+  radio: { name: "Radio", desc: "Attracts tribe candidates (max 5 waiting; one CHA 5 orc takes ~20 min per candidate at lv1 and ~5 min at lv5: each level speeds the signal x1.4). Scales with CHA. Only 1 radio allowed.", short: "RADIO" },
   almacen: { name: "Storage", desc: "+50 storage per level. No work posts.", short: "STORAGE" },
   mina: { name: "Mine", desc: "Extracts minerals. Scales with STR. Sell them at the market for iron coins.", short: "MINE" },
-  torre: { name: "Watch Station", desc: "Lookouts patrol corridors and rooms searching for hidden enemies and spot invasions earlier (more warning by level). If a room with no defenders is attacked, they run armed to defend it; otherwise they help from the station. Premium room: building and upgrading it costs iron and gold.", short: "WATCH ST." },
-  armeria: { name: "Armory", desc: "Crafts random gear with iron and minerals: it takes time by level (lv1: 45 min; lv5: 20 min; max 3/day, with an orc working) and comes out common, uncommon or rare. Epic, legendary and mythic are gold-shop only, except at lv5 with a very low epic/legendary chance. It warns when an item is ready and when it is free to keep crafting. Premium room: building and upgrading it costs iron and gold.", short: "ARMORY" },
+  torre: { name: "Watch Station", desc: "Lookouts patrol corridors and rooms searching for hidden enemies and spot invasions earlier (more warning by level). Their CHA improves patrols: better hideout chance, more iron per find and more frequent rounds. If a room with no defenders is attacked, they run armed to defend it; otherwise they help from the station. Premium room: building and upgrading it costs iron and gold.", short: "WATCH ST." },
+  armeria: { name: "Armory", desc: "Crafts random gear with iron and minerals: base time by level with 1 worker (lv1: 24 h; lv2: 18 h; lv3: 12 h; lv4: 9 h; lv5: 6 h; max 3/day) and every worker present with good STR speeds crafting up; with no staff it pauses without losing progress. It comes out common, uncommon or rare. Epic, legendary and mythic are gold-shop only, except at lv5 with a very low epic/legendary chance. It warns when an item is ready and when it is free to keep crafting. Premium room: building and upgrading it costs iron and gold.", short: "ARMORY" },
   invernadero: { name: "Greenhouse", desc: "Grows food and herbs under crystal light. Scales with AGI and uses water (0.3/min per orc). Premium room: building and upgrading it costs iron and gold.", short: "GREENHOUSE" },
-  laboratorio: { name: "Laboratory", desc: "Brews varied potions every so often by level (lv1: every 90 min; lv5: every 40 min; uses minerals and food, max 4/day) into your inventory: vigor, joy, production and guard. Only orcs LV 15+ with INT at least 8 can work here. It warns when a potion is ready and when it is free to keep producing. Premium room: building and upgrading it costs iron and gold.", short: "LAB" },
+  laboratorio: { name: "Laboratory", desc: "Brews varied potions with base time by level with 1 worker (lv1: every 24 h; lv2: 18 h; lv3: 12 h; lv4: 9 h; lv5: 6 h; uses minerals and food, max 4/day) and every worker present with good INT speeds production up; with no staff it pauses without losing progress, into your inventory: vigor, joy, production and guard. Only orcs LV 15+ with INT at least 8 can work here. It warns when a potion is ready and when it is free to keep producing. Premium room: building and upgrading it costs iron and gold.", short: "LAB" },
   tesoreria: { name: "Treasury", desc: "Deposit and withdraw iron from its panel: deposited iron is theft-proof and earns slow interest. Also slow interest on stored gold and goblin-theft protection (20% per level). Only 1 orc works here: the banker. Only 1 treasury allowed. Premium room: building and upgrading it costs iron and gold.", short: "TREASURY" },
   guarderia: { name: "Nursery", desc: "Orcs are mammals and pregnancy cannot be predicted or forced: rarely, two orcs flirt, go together to a bedroom and, after a while, she may get pregnant or may not. If there is a baby, the mother cannot work until she gives birth and cares for it in the crib until it is old enough. The baby inherits each skill at random: from the mother, the father, both, or its own. With nannies present pregnancy is more likely (+6% each), gestation and care are shorter (-15% with 1, -30% with 2) and the baby is born with better skills (+1 in 2 skills per nanny). Only 2 nannies work here. Premium room: building and upgrading it costs iron and gold.", short: "NURSERY" },
   templo: { name: "Temple", desc: "Orcs come every so often to confess, pray or attend mass and leave happier. Blessing for gold burned in the Bank: +20 happiness for every orc, and with the priest present +4 more per temple level. With the priest, visits are more frequent and leave orcs happier (+4). Only 1 orc works here: the priest. Premium room: building and upgrading it costs iron and gold.", short: "TEMPLE" },
@@ -2073,6 +2073,15 @@ const EXACT_EN: Record<string, string> = {
   "Hierro guardado devuelto al demoler la Tesorería":
     "Stored iron returned on Treasury demolition",
   "Fabricación en la armería": "Armory crafting",
+  // v0.581: salas ajustadas.
+  "El dormitorio no tiene puestos: los orcos vienen a dormir, no a trabajar.":
+    "The dormitory has no posts: orcs come here to sleep, not to work.",
+  "Dormitorio lleno: no hay cama libre para dormir.":
+    "Dormitory full: no free bed to sleep in.",
+  "La armería necesita un orco trabajando para fabricar.":
+    "The armory needs an orc working to craft.",
+  "El laboratorio necesita un orco trabajando para producir pociones.":
+    "The laboratory needs an orc working to brew potions.",
 };
 
 type Rule = [RegExp, (m: RegExpMatchArray) => string];
@@ -2095,6 +2104,15 @@ const busyEn = (text: string) => text
   .replace("está coqueteando o en el dormitorio con su pareja", "is flirting or in a dormitory with their partner")
   .replace("tiene una sala asignada", "has an assigned room");
 const RULES_EN: Rule[] = [
+  // v0.581: salas ajustadas.
+  [/^(.+) queda sin sala: el dormitorio es para dormir, no tiene puestos\.$/,
+    (m) => `${m[1]} is left without a room: the dormitory is for sleeping, it has no posts.`],
+  [/^La armería empieza a fabricar una pieza al azar \(-(\d+) hierro, -(\d+) minerales\)\. Base ~(.+) con 1 trabajador; con tu personal, ~(.+)\.$/,
+    (m) => `The armory starts crafting a random piece (-${m[1]} iron, -${m[2]} minerals). Base ~${(m[3] ?? "").replace(",", ".")} with 1 worker; with your staff, ~${(m[4] ?? "").replace(",", ".")}.`],
+  [/^Fabricando… listo en ~(.+) con el personal actual\.$/,
+    (m) => `Crafting… ready in ~${(m[1] ?? "").replace(",", ".")} with the current staff.`],
+  [/^La poción estará lista en ~(.+) con el personal actual\.$/,
+    (m) => `The potion will be ready in ~${(m[1] ?? "").replace(",", ".")} with the current staff.`],
   // Historial de hierro (v0.471): motivos con nombre.
   [/^Construir (.+)$/, (m) => `Build ${roomEn(m[1] ?? "")}`],
   [/^Excavar (.+)$/, (m) => `Dig ${roomEn(m[1] ?? "")}`],

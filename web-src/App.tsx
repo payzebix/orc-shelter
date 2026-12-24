@@ -456,7 +456,8 @@ import {
   floorRequiredLevel, isFloorBroken, isPremiumRoom,
   floorBreakIronCost, floorBreakGoldCost, floorBreakTotalWork,
   isUniqueRoom, uniqueRoomExists, roomWorkerCap, roomStaff,
-  roomRequirementMsg, hospitalPatientCount, hospitalHealPerMin,
+  roomRequirementMsg, hospitalPatientCount, hospitalHealPerMin, infirmaryHealPerMin,
+  armorySpeedInfo, labSpeedInfo, craftDurationText, radioLevelMult, dormSleepSpots,
   patientHealPerMin, armoryIdle, labIdleReason, tavernGuests,
   TAVERN_GUESTS, HOSPITAL_MAX_PATIENTS,
   templeBlessing, prisonerConvert, prisonerSell,
@@ -881,6 +882,10 @@ interface TxConfirmRequest {
   confirmColor?: string;
 }
 type RequestTxConfirm = (req: TxConfirmRequest) => Promise<boolean>;
+const fmtCraftDur = (lang: Lang, minutes: number) =>
+  lang === "en"
+    ? craftDurationText(minutes).replace(",", ".")
+    : craftDurationText(minutes);
 const fmtCountdown = (seconds: number) => {
   const total = Math.max(0, Math.ceil(seconds));
   const h = Math.floor(total / 3600);
@@ -4170,7 +4175,6 @@ export function App() {
                 "Trabajar curando": "Work healing",
                 "Trabajar de tabernero": "Work as barkeep",
                 "Trabajar de padre": "Work as priest",
-                "Quedarse asignado": "Stay assigned",
               } as Record<string, string>)[purposeAsk.workLabel] ?? purposeAsk.workLabel).toUpperCase())}
             </button>
             <button
@@ -7495,12 +7499,30 @@ function RoomSheet({
             </p>
           )}
           {room.type === "hospital" && (
-            <p className="text-lg leading-5 text-[#7bf0a0]">
-              {lang === "es"
-                ? `Cura ${hospitalHealPerMin(game, cell, Date.now()).toFixed(1)} vida/min · por paciente: 0,3 comida + 0,3 agua + 0,1 minerales/min`
-                : `Heals ${hospitalHealPerMin(game, cell, Date.now()).toFixed(1)} HP/min · per patient: 0.3 food + 0.3 water + 0.1 minerals/min`}
+            <p className={`text-lg leading-5 ${presentWorkers.length === 0 ? "text-[#ffcd75]" : "text-[#7bf0a0]"}`} role={presentWorkers.length === 0 ? "alert" : undefined}>
+              {presentWorkers.length === 0
+                ? (lang === "es"
+                  ? "Sin personal presente: no cura. Asigna médico/enfermeros."
+                  : "No staff present: it does not heal. Assign a doctor/nurses.")
+                : lang === "es"
+                  ? `Cura ${hospitalHealPerMin(game, cell, Date.now()).toFixed(1)} vida/min · por paciente: 0,3 comida + 0,3 agua + 0,1 minerales/min`
+                  : `Heals ${hospitalHealPerMin(game, cell, Date.now()).toFixed(1)} HP/min · per patient: 0.3 food + 0.3 water + 0.1 minerals/min`}
             </p>
           )}
+          {room.type === "enfermeria" && (() => {
+            const rate = infirmaryHealPerMin(game, cell, Date.now());
+            return (
+              <p className={`text-lg leading-5 ${rate <= 0 ? "text-[#ffcd75]" : "text-[#7bf0a0]"}`} role={rate <= 0 ? "alert" : undefined}>
+                {rate <= 0
+                  ? (lang === "es"
+                    ? "Sin personal presente: no cura. Asigna médicos."
+                    : "No staff present: it does not heal. Assign medics.")
+                  : lang === "es"
+                    ? `Cura ${rate.toFixed(1)} vida/min con el personal presente`
+                    : `Heals ${rate.toFixed(1)} HP/min with the staff present`}
+              </p>
+            );
+          })()}
           {room.type === "armeria" && armoryIdle(game, Date.now()) && (
             <p className="font-pixel px-blink mt-1 text-[9px] leading-4 text-[#a7f070]" role="alert">
               {pxText(lang === "es" ? "LIBRE PARA FABRICAR" : "FREE TO CRAFT")}
@@ -7699,7 +7721,10 @@ function RoomSheet({
             </p>
           )}
           {room.type === "dormitorio" && (
-            <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "capPlus", { n: 4 * room.level })}</p>
+            <p className="text-xl leading-6 text-[#a7f070]">
+              {t(lang, "capPlus", { n: 4 * room.level })}
+              {lang === "en" ? " · no posts: orcs come here to sleep" : " · sin puestos: aquí se viene a dormir"}
+            </p>
           )}
           {room.type === "almacen" && (
             <p className="text-xl leading-6 text-[#a7f070]">{t(lang, "storagePlus", { n: STORAGE_PER_LEVEL * room.level })}</p>
@@ -7707,56 +7732,90 @@ function RoomSheet({
           {/* Paneles de salas v0.242 */}
           {room.type === "armeria" && onRoomAction && (() => {
             const cost = armoryCraftCost(room.level);
-            const minutes = ARMORY_CRAFT_MIN[room.level] ?? 30;
+            const baseMin = ARMORY_CRAFT_MIN[room.level] ?? 1440;
             const chances = armoryRarityChances(room.level);
             const job = game.armoryJob;
-            const leftMin = job ? Math.max(0, Math.ceil((job.endsAt - Date.now()) / 60_000)) : 0;
+            const info = armorySpeedInfo(game, Date.now());
+            const jobBase = job?.baseMin ?? baseMin;
             const pct = job
-              ? Math.min(100, Math.max(0, ((Date.now() - job.startedAt) / Math.max(1, job.endsAt - job.startedAt)) * 100))
+              ? job.progressMin != null
+                ? Math.min(100, Math.max(0, (job.progressMin / Math.max(1, jobBase)) * 100))
+                : Math.min(100, Math.max(0, ((Date.now() - job.startedAt) / Math.max(1, job.endsAt - job.startedAt)) * 100))
               : 0;
+            const leftMin = job
+              ? job.progressMin != null
+                ? info.speed > 0
+                  ? Math.max(0, (jobBase - job.progressMin) / info.speed)
+                  : null
+                : Math.max(0, (job.endsAt - Date.now()) / 60_000)
+              : info.speed > 0 ? baseMin / info.speed : null;
+            const speedText = lang === "en"
+              ? info.speed.toFixed(1)
+              : info.speed.toFixed(1).replace(".", ",");
             return (
               <div className="mt-1">
                 <p className="text-lg leading-5 text-[#cdbcf5]">
                   {lang === "en"
-                    ? `Random gear in ~${minutes} min: ${chances.comun}% common · ${chances.poco_comun}% uncommon · ${chances.raro}% rare${room.level >= 5 ? ` · ${chances.epico}% epic · ${chances.legendario}% legendary` : ""}. ${room.level >= 5 ? "Mythic is gold-shop only; epic/legendary are shop gear with that tiny lv5 chance here." : "Epic, legendary and mythic are gold-shop only (lv5 armory gets a tiny epic/legendary chance)."}`
-                    : `Equipo al azar en ~${minutes} min: ${chances.comun}% común · ${chances.poco_comun}% no común · ${chances.raro}% raro${room.level >= 5 ? ` · ${chances.epico}% épico · ${chances.legendario}% legendario` : ""}. ${room.level >= 5 ? "Mítico solo en la tienda en oro; épico/legendario son de tienda con esa probabilidad mínima aquí a nv5." : "Épico, legendario y mítico solo en la tienda en oro (la armería nv5 tiene una probabilidad mínima de épico/legendario)."}`}
+                    ? `Random gear: base ${fmtCraftDur(lang, baseMin)} with 1 worker at lv${room.level}; every worker present with good STR speeds it up. ${chances.comun}% common · ${chances.poco_comun}% uncommon · ${chances.raro}% rare${room.level >= 5 ? ` · ${chances.epico}% epic · ${chances.legendario}% legendary` : ""}. ${room.level >= 5 ? "Mythic is gold-shop only; epic/legendary are shop gear with that tiny lv5 chance here." : "Epic, legendary and mythic are gold-shop only (lv5 armory gets a tiny epic/legendary chance)."}`
+                    : `Equipo al azar: base ${fmtCraftDur(lang, baseMin)} con 1 trabajador en nv${room.level}; cada trabajador presente con buena FUE acelera. ${chances.comun}% común · ${chances.poco_comun}% no común · ${chances.raro}% raro${room.level >= 5 ? ` · ${chances.epico}% épico · ${chances.legendario}% legendario` : ""}. ${room.level >= 5 ? "Mítico solo en la tienda en oro; épico/legendario son de tienda con esa probabilidad mínima aquí a nv5." : "Épico, legendario y mítico solo en la tienda en oro (la armería nv5 tiene una probabilidad mínima de épico/legendario)."}`}
                 </p>
                 {job ? (
                   <>
                     <div className="mt-2"><Bar value={pct} max={100} color="#f2b83b" /></div>
                     <p className="mt-1 text-xl leading-6 text-[#ffcd75]" role="status">
-                      {lang === "en" ? `Crafting a random piece… ~${leftMin} min left` : `Fabricando una pieza al azar… quedan ~${leftMin} min`}
+                      {leftMin != null
+                        ? (lang === "en"
+                          ? `Crafting a random piece… ${fmtCraftDur(lang, leftMin)} left with ${info.workers} orc${info.workers === 1 ? "" : "s"} (x${speedText})`
+                          : `Fabricando una pieza al azar… quedan ${fmtCraftDur(lang, leftMin)} con ${info.workers} orco${info.workers === 1 ? "" : "s"} (x${speedText})`)
+                        : (lang === "en"
+                          ? "Crafting paused: no staff present; progress is kept."
+                          : "Fabricación pausada: sin personal presente; el avance se guarda.")}
                     </p>
                   </>
                 ) : (
-                  <button type="button" className="px-btn px-btn-gold mt-2 w-full justify-between"
-                    disabled={game.resources.hierro < cost.hierro || game.resources.minerales < cost.minerales}
-                    aria-label={lang === "en" ? `Craft random gear, ${minutes} minutes` : `Fabricar equipo al azar, ${minutes} minutos`}
-                    onClick={() => onRoomAction((st) => startArmoryCraft(st))}>
-                    <span>{lang === "en" ? `Craft random gear (~${minutes} min)` : `Fabricar equipo al azar (~${minutes} min)`}</span>
-                    <span>{cost.hierro} Fe · {cost.minerales} min</span>
-                  </button>
+                  <>
+                    {info.workers === 0 && (
+                      <p className="mt-1 text-xl leading-6 text-[#ffcd75]" role="alert">
+                        {lang === "en" ? "Needs an orc working here to craft." : "Necesita un orco trabajando aquí para fabricar."}
+                      </p>
+                    )}
+                    <button type="button" className="px-btn px-btn-gold mt-2 w-full justify-between"
+                      disabled={game.resources.hierro < cost.hierro || game.resources.minerales < cost.minerales}
+                      aria-label={lang === "en" ? `Craft random gear, ${fmtCraftDur(lang, leftMin ?? baseMin)}` : `Fabricar equipo al azar, ${fmtCraftDur(lang, leftMin ?? baseMin)}`}
+                      onClick={() => onRoomAction((st) => startArmoryCraft(st))}>
+                      <span>{lang === "en" ? `Craft random gear (${fmtCraftDur(lang, leftMin ?? baseMin)})` : `Fabricar equipo al azar (${fmtCraftDur(lang, leftMin ?? baseMin)})`}</span>
+                      <span>{cost.hierro} Fe · {cost.minerales} min</span>
+                    </button>
+                  </>
                 )}
               </div>
             );
           })()}
           {room.type === "laboratorio" && (() => {
-            const minutes = LAB_POTION_MIN[room.level] ?? 60;
+            const baseMin = LAB_POTION_MIN[room.level] ?? 1440;
             const pool = labPotionPool(room.level);
-            const leftMin = game.labNextAt
-              ? Math.max(0, Math.ceil((game.labNextAt - Date.now()) / 60_000)) : minutes;
-            const hasWorker = workers.some((o) => orcArrived(o) && !orcOnBreak(o));
+            const info = labSpeedInfo(game, cell, Date.now());
+            const pct = Math.min(100, Math.max(0,
+              (info.progressMin / Math.max(1, info.baseMin)) * 100));
+            const speedText = lang === "en"
+              ? info.speed.toFixed(1)
+              : info.speed.toFixed(1).replace(".", ",");
             return (
               <div className="mt-1">
                 <p className="text-lg leading-5 text-[#cdbcf5]">
                   {lang === "en"
-                    ? `Brews a random potion every ~${minutes} min into your inventory: ${pool.map((id) => shopName(lang, id)).join(", ")}.`
-                    : `Produce una poción al azar cada ~${minutes} min al inventario: ${pool.map((id) => shopName(lang, id)).join(", ")}.`}
+                    ? `Brews a random potion into your inventory: base ${fmtCraftDur(lang, baseMin)} with 1 worker at lv${room.level}; every worker present with good INT speeds it up: ${pool.map((id) => shopName(lang, id)).join(", ")}.`
+                    : `Produce una poción al azar al inventario: base ${fmtCraftDur(lang, baseMin)} con 1 trabajador en nv${room.level}; cada trabajador presente con buen INT acelera: ${pool.map((id) => shopName(lang, id)).join(", ")}.`}
                 </p>
+                <div className="mt-2"><Bar value={pct} max={100} color="#73eff7" /></div>
                 <p className="mt-1 text-xl leading-6 text-[#7bf0a0]" role="status">
-                  {hasWorker
-                    ? (lang === "en" ? `Next potion in ~${leftMin} min` : `Próxima poción en ~${leftMin} min`)
-                    : (lang === "en" ? "Needs an orc working here to brew." : "Necesita un orco trabajando aquí para producir.")}
+                  {info.etaMin != null
+                    ? (lang === "en"
+                      ? `Next potion in ${fmtCraftDur(lang, info.etaMin)} with ${info.workers} orc${info.workers === 1 ? "" : "s"} (x${speedText})`
+                      : `Próxima poción en ${fmtCraftDur(lang, info.etaMin)} con ${info.workers} orco${info.workers === 1 ? "" : "s"} (x${speedText})`)
+                    : (lang === "en"
+                      ? "Paused: needs an orc working here to brew; progress is kept."
+                      : "Pausado: necesita un orco trabajando aquí para producir; el avance se guarda.")}
                 </p>
                 {(game.labBoostUntil ?? 0) > Date.now() && (
                   <p className="text-lg leading-5 text-[#ffcd75]">{lang === "en" ? "+20% production active" : "+20% de producción activo"}</p>
@@ -8098,6 +8157,9 @@ function RoomSheet({
             <div className="mt-1">
               <p className="text-lg leading-5 text-[#cdbcf5]">
                 {t(lang, "recruitSignal")} {game.orcs.length >= d.cap ? t(lang, "noCap") : ""}
+                {lang === "en"
+                  ? ` · signal x${radioLevelMult(room.level).toFixed(2)} from lv${room.level} (each level x1.4)`
+                  : ` · señal x${radioLevelMult(room.level).toFixed(2).replace(".", ",")} por nv${room.level} (cada nivel x1,4)`}
               </p>
               {/* Barra = avance real hasta el próximo candidato:
                   progreso acumulado / umbral (900). Si cambia el
@@ -8514,10 +8576,10 @@ function RoomSheet({
             ) : (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">
-                  {pxText(t(lang, headingKey, { n: room.type === "estar" ? occupants.length : presentWorkers.length, max: room.type === "estar" ? loungeCapacity(room.level) : cap }))}
+                  {pxText(t(lang, headingKey, { n: room.type === "estar" || room.type === "dormitorio" ? occupants.length : presentWorkers.length, max: room.type === "estar" ? loungeCapacity(room.level) : room.type === "dormitorio" ? dormSleepSpots(game, cell) : cap }))}
                 </h3>
                 {occupants.length === 0 ? (
-                  <p className="text-xl leading-6 text-[#ffcd75]">{room.type === "estar" ? (lang === "en" ? "Nobody on break right now." : "Nadie de break ahora mismo.") : t(lang, "nobodyWorking")}</p>
+                  <p className="text-xl leading-6 text-[#ffcd75]">{room.type === "estar" ? (lang === "en" ? "Nobody on break right now." : "Nadie de break ahora mismo.") : room.type === "dormitorio" ? (lang === "en" ? "Nobody sleeping right now." : "Nadie durmiendo ahora mismo.") : t(lang, "nobodyWorking")}</p>
                 ) : (
                   <ul className="space-y-2">
                     {occupants.map((orc) => renderOccupant(orc, "room"))}
@@ -8656,7 +8718,7 @@ function RoomSheet({
                 )}
               </>
             )}
-            {room.type !== "estar" && staffCount < cap && idleForAssign.length > 0 && (
+            {room.type !== "estar" && room.type !== "dormitorio" && staffCount < cap && idleForAssign.length > 0 && (
               <>
                 <h3 className="font-pixel mb-2 mt-5 text-[9px] text-[#5ce1ff]">{t(lang, "idleOrcs")}</h3>
                 {isTrainingRoom(room.type) && (
@@ -8715,7 +8777,7 @@ function RoomSheet({
                 </ul>
               </>
             )}
-            {room.type !== "fundicion" && room.type !== "estar" &&
+            {room.type !== "fundicion" && room.type !== "estar" && room.type !== "dormitorio" &&
               staffCount < cap && idleForAssign.length === 0 && (
               <p className="mt-3 text-lg leading-5 text-[#cdbcf5]">
                 {t(lang, "allAssigned")}
@@ -12294,6 +12356,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "16:54",
+    title: { es: "v0.581 — Salas", en: "v0.581 — Rooms" },
+    body: {
+      es: "Salas ajustadas.",
+      en: "Rooms adjusted.",
+    },
+  },
   {
     date: "2026-12-24", time: "16:45",
     title: { es: "v0.571 — Salas", en: "v0.571 — Rooms" },

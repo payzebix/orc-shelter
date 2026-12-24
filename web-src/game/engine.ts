@@ -55,18 +55,18 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   granja:        { name: "Granja de hongos",stat: "AGI", prod: "comida",  base: 1.0, cost: 80,  energy: 1, wall: "#2d5a1e", frame: "#a7f070", desc: "Hongos comestibles. Rinde con AGI." },
   forja:         { name: "Forja",           stat: "FUE", prod: "hierro",     base: 1.6, cost: 170, energy: 2, wall: "#6e2018", frame: "#ffcd75", desc: "Forja armas y gana monedas de hierro. Rinde con FUE. Requiere una mina construida y consume minerales por orco según su nivel (nv1: 0,4/min; nv2: 0,6; nv3: 0,8; nv4: 1,0; nv5: 1,2)." },
   taller:        { name: "Taller",          stat: "INT", prod: "hierro",     base: 1.5, cost: 150, energy: 2, wall: "#43306e", frame: "#73eff7", desc: "Artilugios que se venden por monedas de hierro. Rinde con INT." },
-  dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. Los orcos con sueño vienen solos a dormir (se reparten entre todos los dormitorios); descansar cura y alegra." },
+  dormitorio:    { name: "Dormitorio",      stat: null,  prod: null,      base: 0,   cost: 90,  energy: 1, wall: "#55295e", frame: "#d8b98a", desc: "+4 de cupo por nivel. No tiene puestos: nadie se asigna despierto; los orcos con sueño vienen solos a dormir (se reparten entre todos los dormitorios) y descansar cura y alegra." },
   entrenamiento: { name: "Entrenamiento",   stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#6e3416", frame: "#ef7d57", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: FUE, AGI o Eficiencia (+1 exacto). Los orcos sin sala también se apuntan solos si sobra hierro." },
   biblioteca:    { name: "Biblioteca",      stat: "INT", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2c4478", frame: "#ffcd75", desc: "Manda un orco: paga monedas de hierro por adelantado según su habilidad y queda bloqueado 30-60 min según el nivel de la sala; al acabar, tirada al azar: INT, CAR o SUE (+1 exacto)." },
-  enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos heridos que llegan a sus camillas. Rinde con CAR. Los enfermeros del hospital pueden venir a atender aquí." },
+  enfermeria:    { name: "Enfermería",      stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#4f5a2c", frame: "#e04a4a", desc: "Cura a los orcos heridos que llegan a sus camillas solo si hay personal presente (médicos o enfermeros del hospital); sin personal no cura. Rinde con CAR." },
   // Hospital (v0.384, orden del usuario): sala premium que
   // cura mucho más rápido que la enfermería consumiendo más
   // recursos; su personal (médico y enfermeros/as) busca a
   // los caídos y los lleva en camilla (máx. 3 caídos por
   // hospital) y atiende también en la enfermería. Personal:
   // orcos nivel 10+ con AGI, INT y CAR mínimo 6.
-  hospital:      { name: "Hospital",        stat: "INT", prod: null,      base: 0,   cost: 260, energy: 2, wall: "#1e4a4a", frame: "#e04a4a", desc: "Sala premium: cura mucho más rápido que la enfermería, pero consume más comida, agua y minerales por paciente. El médico y los enfermeros/as buscan a los orcos caídos y los llevan al hospital (máx. 3 caídos por hospital) si están de humor, y también atienden a los heridos de la enfermería. Personal: orcos nivel 10+ con AGI, INT y CAR mínimo 6. Construirla y mejorarla cuesta hierro y oro." },
-  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato). Rinde con CAR. Solo puede haber 1 radio." },
+  hospital:      { name: "Hospital",        stat: "INT", prod: null,      base: 0,   cost: 260, energy: 2, wall: "#1e4a4a", frame: "#e04a4a", desc: "Sala premium: cura mucho más rápido que la enfermería solo si hay personal presente; sin personal no cura, y consume más comida, agua y minerales por paciente. El médico y los enfermeros/as buscan a los orcos caídos y los llevan al hospital (máx. 3 caídos por hospital) si están de humor, y también atienden a los heridos de la enfermería. Personal: orcos nivel 10+ con AGI, INT y CAR mínimo 6. Construirla y mejorarla cuesta hierro y oro." },
+  radio:         { name: "Radio",           stat: "CAR", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#14524a", frame: "#73eff7", desc: "Atrae candidatos a la tribu (máx. 5 esperando; un orco CAR 5 tarda ~20 min por candidato en nv1 y ~5 min en nv5: cada nivel acelera la señal x1,4). Rinde con CAR. Solo puede haber 1 radio." },
   almacen:       { name: "Almacén",         stat: null,  prod: null,      base: 0,   cost: 70,  energy: 0, wall: "#5a4314", frame: "#a7f070", desc: "+50 de almacenamiento por nivel. Sin puestos." },
   mina:          { name: "Mina",            stat: "FUE", prod: "minerales", base: 1.6, cost: 250, energy: 2, wall: "#2e2440", frame: "#5ce1ff", desc: "Extrae minerales. Rinde con FUE. Véndelos en el mercado por monedas de hierro." },
   // Fundición (v0.157, orden del usuario): sala tardía y única que
@@ -87,10 +87,10 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   estar:         { name: "Sala de estar",   stat: "CAR", prod: null,      base: 0,   cost: 110, energy: 1, wall: "#4a2438", frame: "#ff9e64", desc: "No es un trabajo y no se asignan orcos: los de break y los sin sala vienen solos aquí a sentarse y dialogar (se reparten con la taberna): recuperan cansancio y felicidad más rápido según el nivel y caben más orcos (nv1: 4, nv5: 12). Al terminar el break vuelven a su puesto anterior; si ya no está disponible, quedan sin trabajo." },
   // Salas v0.242 (orden del usuario «todas»): cada una con mecánica
   // propia en su panel o en el tick; coste en hierro, nv5 hierro+oro.
-  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tarda según el nivel (nv1: 45 min; nv5: 20 min; máx. 3/día, con orco trabajando) y sale común, no común o raro. Avisa cuando un ítem está listo y cuando queda libre para seguir fabricando. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  torre:         { name: "Estación de vigilancia",stat: "CAR", prod: null,      base: 0,   cost: 140, energy: 1, wall: "#2c3a5e", frame: "#ffcd75", desc: "Los vigías patrullan pasillos y salas buscando enemigos ocultos y detectan invasiones antes (más aviso según nivel). Su CAR mejora la patrulla: más probabilidad de hallar escondites, más hierro por hallazgo y rondas más seguidas. Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla; si ya hay defensores, ayudan desde la estación Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  armeria:       { name: "Armería",         stat: "FUE", prod: null,      base: 0,   cost: 180, energy: 1, wall: "#4a2c1e", frame: "#c8c8d8", desc: "Fabrica equipo al azar con hierro y minerales: tiempo base según el nivel con 1 trabajador (nv1: 24 h; nv2: 18 h; nv3: 12 h; nv4: 9 h; nv5: 6 h; máx. 3/día) y cada trabajador presente con buena FUE acelera la fabricación; sin personal se pausa sin perder el avance. Sale común, no común o raro. Avisa cuando un ítem está listo y cuando queda libre para seguir fabricando. Épico, legendario y mítico solo se venden en la tienda por oro, salvo en nv5, donde hay una probabilidad muy baja de épico o legendario Sala premium: construirla y mejorarla cuesta hierro y oro." },
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco) Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia. Solo trabajan orcos nivel 15+ con INT mínimo 8. Avisa cuando una poción está lista y cuando queda libre para seguir produciendo Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas con tiempo base según el nivel con 1 trabajador (nv1: cada 24 h; nv2: 18 h; nv3: 12 h; nv4: 9 h; nv5: 6 h; consume minerales y comida, máx. 4/día) y cada trabajador presente con buen INT acelera la producción; sin personal se pausa sin perder el avance. Las guarda en el inventario: vigor, alegría, producción y guardia. Solo trabajan orcos nivel 15+ con INT mínimo 8. Avisa cuando una poción está lista y cuando queda libre para seguir produciendo Sala premium: construirla y mejorarla cuesta hierro y oro." },
   tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel). Solo trabaja 1 orco: el banquero. Solo puede haber 1 tesorería Sala premium: construirla y mejorarla cuesta hierro y oro." },
   guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Con niñeras presentes el embarazo es más probable (+6% por niñera), la gestación y la crianza tardan menos (-15% con 1, -30% con 2) y el bebé nace con mejores habilidades (+1 en 2 habilidades por niñera). Solo trabajan 2 niñeras. Sala premium: construirla y mejorarla cuesta hierro y oro." },
   templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos, y con el padre presente +4 más por nivel del templo. Con el padre, las visitas son más frecuentes y salen más felices (+4). Solo trabaja 1 orco: el padre. Sala premium: construirla y mejorarla cuesta hierro y oro." },
@@ -2101,6 +2101,10 @@ export interface GameState {
   labDay?: string;
   labPotionsToday?: number;
   labNextAtByCell?: Record<string, number>;
+  /** Avance del laboratorio por celda (v0.581): minutos de
+   *  trabajo base acumulados hacia la próxima poción. Sin
+   *  personal se pausa y el avance no se pierde. */
+  labProgressByCell?: Record<string, number>;
   treasuryIronDay?: string;
   treasuryIronPaidToday?: number;
   templeBlessingUntil?: number;
@@ -2200,7 +2204,15 @@ export interface GameState {
   } | null;
   /** Fabricación en curso en la armería (v0.268): equipo al
    *  azar al terminar, rareza según el nivel guardado. */
-  armoryJob?: { startedAt: number; endsAt: number; level: number } | null;
+  armoryJob?: {
+    startedAt: number; endsAt: number; level: number;
+    /** Avance acumulado (v0.581) en minutos de trabajo base;
+     *  ausente en fabricaciones empezadas antes, que terminan
+     *  a su endsAt como antes. */
+    progressMin?: number;
+    /** Tiempo base total de esta fabricación (v0.581). */
+    baseMin?: number;
+  } | null;
   /** Aviso «armería libre» ya dado (v0.384): no repetir el log
    *  cada tick; se rearma al empezar a fabricar. */
   armoryIdleWarned?: boolean;
@@ -3340,6 +3352,23 @@ export function ensureState(s: GameState): GameState {
       logEvent(s, `${orc.name} no cumple los requisitos de la Fundición (nivel ${FUNDICION_ORC_LEVEL}+ y mínimo ${FUNDICION_SKILL_MIN} en ${FUNDICION_SKILLS_NEEDED} habilidades) y queda sin sala.`);
     }
   }
+  // Dormitorio sin puestos (v0.581): un orco despierto
+  // asignado a un dormitorio (partida anterior) queda sin
+  // sala. Durmiendo, de break, en romance, defendiendo o
+  // caído/paciente en la sala no se toca.
+  for (const orc of s.orcs) {
+    if (orc.room === null) continue;
+    const room = s.cells[orc.room];
+    if (room?.type !== "dormitorio") continue;
+    if (orcSleeping(orc) || orcOnBreak(orc) || orc.down ||
+        orc.medical || orcMothering(orc) || orc.defending ||
+        orc.meleePost != null || orc.templeVisitUntil != null ||
+        orc.patrolCell != null || orc.expeditionId != null ||
+        orc.digCell != null || orcRomance(s, orc.id)) continue;
+    orc.room = null;
+    orc.arrivesAt = null;
+    logEvent(s, `${orc.name} queda sin sala: el dormitorio es para dormir, no tiene puestos.`);
+  }
   s.upgrades ??= {};
   // Mayordomo (v0.470): ajustes saneados y personal válido.
   sanitizeButler(s);
@@ -3651,6 +3680,7 @@ export function ensureState(s: GameState): GameState {
     if (!s.cells.some((r) => r?.type === "laboratorio" && !r.ruined)) {
       s.labNextAt = undefined;
       s.labNextAtByCell = {};
+      s.labProgressByCell = {};
     }
     if (!s.cells.some((r) => r?.type === "templo" && !r.ruined)) s.nextTempleVisitAt = undefined;
     const nowMs = Date.now();
@@ -4203,7 +4233,10 @@ export function infirmaryHealPerMin(
   // curan más que un médico de enfermería.
   const nurses = s.orcs.filter((o) =>
     o.room === cell && o.nurseHomeCell != null && !o.down &&
-    orcArrived(o, now));
+    !orcOnBreak(o) && orcArrived(o, now));
+  // v0.581: sin personal presente la enfermería no cura; la
+  // base por nivel solo suma cuando hay quien atienda.
+  if (medics.length === 0 && nurses.length === 0) return 0;
   // Enfermería nivel 5 sin oro: cura a la mitad (mantenimiento).
   const goldFactor =
     goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01 ? 0.5 : 1;
@@ -4253,6 +4286,9 @@ export function hospitalHealPerMin(
   const staff = roomWorkers(s, cell).filter(
     (o) => orcArrived(o, now) && !orcOnBreak(o),
   );
+  // v0.581: sin personal presente el hospital no cura; la
+  // base por nivel solo suma cuando hay quien atienda.
+  if (staff.length === 0) return 0;
   const goldFactor =
     goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01 ? 0.5 : 1;
   const supplyFactor =
@@ -5646,6 +5682,14 @@ export const ORC_XP_PER_MIN = 5;
 // sube trabajando, como manda la puerta de nivel.
 export const TRAIN_XP_PER_MIN = 0.5;
 
+/** Aceleración de la radio por nivel (v0.581): cada nivel
+ *  multiplica la señal x1,4, igual que la producción
+ *  (UPGRADE_PROD_MULT). Nv1 x1, nv5 x3,84: un orco CAR 5 pasa
+ *  de ~20 min/candidato a ~5 min. */
+export function radioLevelMult(level: number): number {
+  return Math.pow(UPGRADE_PROD_MULT, Math.max(1, Math.min(5, level)) - 1);
+}
+
 /** Puntos de señal por segundo que suma la radio AHORA: solo los
  *  trabajadores que ya llegaron a la radio, con energía y sin
  *  estar bajo ataque. Es la misma tasa que usa el tick y la que
@@ -5666,7 +5710,8 @@ export function radioRatePerSec(
       goldUpkeepPerMin(room) > 0 && s.resources.oro <= 0.01 ? 0.5 : 1;
     for (const o of roomWorkers(s, cell)) {
       if (!orcArrived(o, now) || orcOnBreak(o)) continue;
-      rate += goldFactor * (0.5 + 0.05 * effectiveStat(o, "CAR")) *
+      rate += goldFactor * radioLevelMult(room.level) *
+        (0.5 + 0.05 * effectiveStat(o, "CAR")) *
         efficiencyFactor(o) * healthFactor(o) * fatigueFactor(o);
     }
   });
@@ -6478,9 +6523,9 @@ export function tick(s: GameState, dt: number, now: number) {
   advanceFloorBreak(s, dt / 60, now);
   resolveExpeditions(s, now);
   // Salas con reloj propio (v0.268): armería, laboratorio y bebé.
-  resolveArmoryCraft(s, now);
+  resolveArmoryCraft(s, now, Math.random, dt / 60);
   armoryIdleTick(s, now);
-  resolveLabProduction(s, now);
+  resolveLabProduction(s, now, Math.random, dt / 60);
   resolveNurseryBaby(s, now);
   resolveRomance(s, now);
   // Vigilancia patrulla / corre a defender y visitas al templo.
@@ -8159,6 +8204,16 @@ export function applyOffline(
   }
   const ironSnap = ironLedgerSnap(s);
   ensureState(s);
+  // Armería/laboratorio offline (v0.581): avanzan con el
+  // personal que había al salir, al mismo ritmo capado que
+  // la producción (3 h al 50%). Se captura antes de simular,
+  // porque al volver los orcos pueden estar durmiendo.
+  const armorySpeed0 = armorySpeedInfo(s, s.lastSeen).speed;
+  const labSpeed0: Record<string, number> = {};
+  s.cells.forEach((room, cell) => {
+    if (room?.type === "laboratorio" && !room.ruined)
+      labSpeed0[String(cell)] = labSpeedInfo(s, cell, s.lastSeen).speed;
+  });
   const slept = awayMin > OFFLINE_CAP_MIN;
   const minutes = Math.min(awayMin, OFFLINE_CAP_MIN);
   const before = { ...s.resources };
@@ -8490,16 +8545,16 @@ export function applyOffline(
   advanceDigs(s, minutes * OFFLINE_RATE, now);
   advanceFloorBreak(s, minutes * OFFLINE_RATE, now);
   resolveExpeditions(s, now, OFFLINE_RATE);
-  // Armería y bebé siguen su reloj offline (v0.268); el
-  // laboratorio produce como mucho una poción al volver.
-  resolveArmoryCraft(s, now);
+  // Armería y laboratorio avanzan offline con el personal
+  // de al salir (v0.581); el bebé sigue su reloj (v0.268).
+  resolveArmoryCraft(s, now, rand, minutes * OFFLINE_RATE, armorySpeed0);
+  resolveLabProduction(s, now, rand, minutes * OFFLINE_RATE, labSpeed0);
   resolveNurseryBaby(s, now);
   // Un romance en curso se resuelve al volver; ninguno nuevo
   // empieza offline y la próxima oportunidad se reprograma.
   resolveRomance(s, now, Math.random, false);
   if (!s.romance && (s.nextRomanceAt ?? 0) < now)
     s.nextRomanceAt = now + (2 + Math.random() * 4) * 60 * 60_000;
-  if (s.labNextAt != null && s.labNextAt < now) s.labNextAt = now;
   if (offlineIronGain > 0) {
     recordIron(s, offlineIronGain,
       "Producción de salas sin conexión (forja/taller)", now);
@@ -9499,6 +9554,7 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
   if (room.type === "laboratorio" &&
       !s.cells.some((r, i) => i !== cell && r?.type === "laboratorio" && !r.ruined)) {
     s.labNextAt = undefined; s.labNextAtByCell = {};
+    s.labProgressByCell = {};
   }
   if (room.type === "tesoreria" &&
       !s.cells.some((r, i) => i !== cell && r?.type === "tesoreria" && !r.ruined)) {
@@ -9582,9 +9638,10 @@ export function dualPurposeOptions(
         ? { workLabel: "Trabajar de padre", serviceLabel: "Visitar el templo" }
         : null;
     case "dormitorio":
-      return canWork && restOccupants(s, cell, orc.id) < dormSleepSpots(s, cell)
-        ? { workLabel: "Quedarse asignado", serviceLabel: "Dormir" }
-        : null;
+      // v0.581: el dormitorio no tiene puestos; asignar a un
+      // orco aquí lo manda a dormir directamente (assignOrc),
+      // sin opción de quedarse asignado despierto.
+      return null;
     default:
       return null;
   }
@@ -9597,6 +9654,9 @@ export function assignOrcPurpose(
   s: GameState, orcId: number, cell: number,
   purpose: "work" | "service", now: number = Date.now(),
 ): ActionResult {
+  if (purpose === "work" && s.cells[cell]?.type === "dormitorio") {
+    return { ok: false, msg: "El dormitorio no tiene puestos: los orcos vienen a dormir, no a trabajar." };
+  }
   if (purpose === "work") return assignOrc(s, orcId, cell, now);
   const orc = s.orcs.find((o) => o.id === orcId);
   const room = s.cells[cell];
@@ -9727,6 +9787,16 @@ export function assignOrc(
   }
   if (room.type === "almacen") return { ok: false, msg: "El almacén no tiene puestos." };
   if (room.type === "estar") return { ok: false, msg: "La sala de estar es para los breaks: los orcos vienen solos a descansar." };
+  if (room.type === "dormitorio") {
+    // v0.581: sin puestos en el dormitorio. Mandar un orco
+    // aquí es mandarlo a dormir (si hay cama libre); al
+    // despertar vuelve a su puesto anterior.
+    if (orc.room !== cell &&
+        restOccupants(s, cell, orc.id) >= dormSleepSpots(s, cell)) {
+      return { ok: false, msg: "Dormitorio lleno: no hay cama libre para dormir." };
+    }
+    return assignOrcPurpose(s, orcId, cell, "service", now);
+  }
   if (room.type === "fundicion") {
     const check = fundicionOrcCheck(orc);
     if (!check.ok) {
@@ -10038,6 +10108,7 @@ export function returnFromBreak(
   if (
     back !== null && back !== undefined && backRoom && !backRoom.ruined &&
     backRoom.type !== "almacen" && backRoom.type !== "estar" &&
+    backRoom.type !== "dormitorio" &&
     occupied < roomWorkerCap(backRoom.type) && hasPower &&
     !roomRequirementMsg(backRoom.type, orc)
   ) {
@@ -11740,6 +11811,32 @@ export const PATROL_LOOT_CHANCE = 0.02;
 export const PATROL_LOOT_MIN = 10;
 export const PATROL_LOOT_MAX = 30;
 export const PATROL_DAILY_LOOT_CAP = 200;
+/** Patrulla con CAR (v0.581): antes el CAR del vigía no
+ *  cambiaba nada. Ahora, con CAR 5 en nv1 todo queda como
+ *  estaba (2% por sala revisada, 10-30 de hierro, ronda cada
+ *  3-5 min); más CAR y más nivel de estación suben la
+ *  probabilidad de hallazgo, el hierro por hallazgo (+1 por
+ *  punto de CAR) y la frecuencia de las rondas. */
+export function patrolLootChanceFor(orc: Orc, level: number): number {
+  const car = Math.max(0, effectiveStat(orc, "CAR"));
+  const lv = Math.max(1, Math.min(5, level));
+  return PATROL_LOOT_CHANCE * (0.5 + 0.1 * car) * (1 + 0.1 * (lv - 1));
+}
+export function patrolLootFor(
+  orc: Orc, rand: () => number = Math.random,
+): number {
+  const car = Math.max(0, Math.round(effectiveStat(orc, "CAR")));
+  return PATROL_LOOT_MIN + car +
+    Math.floor(rand() * (PATROL_LOOT_MAX - PATROL_LOOT_MIN + 1));
+}
+/** Espera entre rondas: CAR 5 = 3-5 min como antes; CAR 10
+ *  patrulla ~30% más seguido y CAR 0 ~40% menos. */
+export function patrolNextDelayMs(
+  orc: Orc, rand: () => number = Math.random,
+): number {
+  const car = Math.max(0, effectiveStat(orc, "CAR"));
+  return Math.round(((180 + rand() * 120) / (0.7 + 0.06 * car)) * 1000);
+}
 export function prisonCaptureChance(level: number, police = 0): number {
   // v0.571: cada policía presente +8% de captura (máx. 2).
   return level > 0
@@ -11793,13 +11890,88 @@ function dailyCounter(s: GameState, dayField: "patrolDay"|"armoryDay"|"labDay", 
   return s[countField] ?? 0;
 }
 
-/** Armería (v0.268): fabricación aleatoria y tardía según el
- *  nivel. Una pieza cada vez; al terminar sale equipo al azar de
- *  rareza común, no común o raro (mejores probabilidades con el
- *  nivel). Épico, legendario y mítico quedan para la tienda en
- *  oro, salvo en nv5: 1% épico y 0,1% legendario. */
+/** Velocidad de fabricación de UN trabajador presente
+ *  (v0.581): 1,0 exacto con habilidad 5, sano y descansado,
+ *  así el tiempo base es el de 1 trabajador; cada trabajador
+ *  presente suma lo suyo y mejor habilidad acelera más. */
+export function craftWorkerFactor(orc: Orc, stat: Stat): number {
+  return ((0.5 + 0.05 * effectiveStat(orc, stat)) / 0.75) *
+    efficiencyFactor(orc) * healthFactor(orc) * fatigueFactor(orc) *
+    sleepFactor(orc);
+}
+/** Velocidad total de una sala de fabricación ahora: suma de
+ *  los trabajadores ya presentes y sin break (0 sin personal:
+ *  el avance se pausa, no se pierde). */
+export function craftSpeedFactor(
+  s: GameState, cell: number, stat: Stat, now: number = Date.now(),
+): { speed: number; workers: number } {
+  const present = roomWorkers(s, cell).filter(
+    (o) => orcArrived(o, now) && !orcOnBreak(o),
+  );
+  return {
+    speed: present.reduce((acc, o) => acc + craftWorkerFactor(o, stat), 0),
+    workers: present.length,
+  };
+}
+/** Armería que fabrica ahora (v0.581): la de mayor nivel con
+ *  personal presente; a igual nivel, la más rápida. Sin
+ *  personal, speed 0 y el nivel de la mejor armería. */
+export function armorySpeedInfo(
+  s: GameState, now: number = Date.now(),
+): { cell: number; level: number; speed: number; workers: number } {
+  let best = { cell: -1, level: roomLevelOf(s, "armeria"), speed: 0, workers: 0 };
+  s.cells.forEach((room, cell) => {
+    if (!room || room.type !== "armeria" || room.ruined) return;
+    const { speed, workers } = craftSpeedFactor(s, cell, "FUE", now);
+    if (workers === 0) return;
+    if (best.workers === 0 || room.level > best.level ||
+        (room.level === best.level && speed > best.speed)) {
+      best = { cell, level: room.level, speed, workers };
+    }
+  });
+  return best;
+}
+/** Estado de producción de un laboratorio (v0.581) para su
+ *  panel: velocidad con el personal presente, avance y
+ *  minutos estimados hasta la próxima poción (null sin
+ *  personal: pausado). */
+export function labSpeedInfo(
+  s: GameState, cell: number, now: number = Date.now(),
+): { speed: number; workers: number; baseMin: number;
+     progressMin: number; etaMin: number | null } {
+  const room = s.cells[cell];
+  const baseMin = LAB_POTION_MIN[room?.level ?? 1] ?? 1440;
+  const { speed, workers } = room?.type === "laboratorio" && !room.ruined
+    ? craftSpeedFactor(s, cell, "INT", now)
+    : { speed: 0, workers: 0 };
+  const progressMin = Math.max(0, Math.min(baseMin,
+    s.labProgressByCell?.[String(cell)] ?? 0));
+  return {
+    speed, workers, baseMin, progressMin,
+    etaMin: speed > 0 ? Math.max(0, (baseMin - progressMin) / speed) : null,
+  };
+}
+/** Duración de fabricación legible: «~45 min», «~5,5 h», «~24 h». */
+export function craftDurationText(minutes: number): string {
+  if (!Number.isFinite(minutes)) return "—";
+  if (minutes < 120) return `~${Math.max(1, Math.round(minutes))} min`;
+  const hours = minutes / 60;
+  const text = hours >= 10
+    ? String(Math.round(hours))
+    : hours.toFixed(1).replace(".", ",").replace(/,0$/, "");
+  return `~${text} h`;
+}
+
+/** Armería: fabricación aleatoria según el nivel. Una pieza
+ *  cada vez; al terminar sale equipo al azar de rareza común,
+ *  no común o raro (mejores probabilidades con el nivel).
+ *  Épico, legendario y mítico quedan para la tienda en oro,
+ *  salvo en nv5: 1% épico y 0,1% legendario.
+ *  Tiempo base (v0.581, orden del usuario): nv1 24 h y nv5
+ *  6 h con 1 trabajador; cada trabajador presente acelera
+ *  (craftWorkerFactor) y sin personal el avance se pausa. */
 export const ARMORY_CRAFT_MIN: Record<number, number> = {
-  1: 45, 2: 38, 3: 30, 4: 24, 5: 20,
+  1: 1440, 2: 1080, 3: 720, 4: 540, 5: 360,
 };
 export function armoryCraftCost(level: number): { hierro: number; minerales: number } {
   const discount = 1 - 0.08 * (Math.max(1, Math.min(5, level)) - 1);
@@ -11835,44 +12007,65 @@ export function armoryPool(rarity: Rarity): ShopItem[] {
 export function startArmoryCraft(
   s: GameState, now: number = Date.now(),
 ): ActionResult {
-  const staffed = s.cells
-    .map((room, cell) => ({ room, cell }))
-    .filter(({ room, cell }) => room?.type === "armeria" && !room.ruined &&
-      roomWorkers(s, cell).some((o) => orcArrived(o, now) && !orcOnBreak(o)));
-  const level = Math.max(0, ...staffed.map(({ room }) => room!.level));
+  const info = armorySpeedInfo(s, now);
   if (!roomLevelOf(s, "armeria")) return { ok: false, msg: "Necesitas una armería." };
-  if (!level) return { ok: false, msg: "La armería necesita un orco trabajando para fabricar." };
+  if (info.workers === 0) return { ok: false, msg: "La armería necesita un orco trabajando para fabricar." };
   if (dailyCounter(s, "armoryDay", "armoryCraftsToday", now) >= ARMORY_DAILY_CAP) {
     return { ok: false, msg: `La armería ya fabricó ${ARMORY_DAILY_CAP} piezas hoy.` };
   }
   if (s.armoryJob) {
     return { ok: false, msg: "La armería ya está fabricando una pieza." };
   }
-  const cost = armoryCraftCost(level);
+  const cost = armoryCraftCost(info.level);
   if (s.resources.hierro < cost.hierro || s.resources.minerales < cost.minerales) {
     return { ok: false, msg: `Faltan recursos: ${cost.hierro} hierro y ${cost.minerales} minerales.` };
   }
   addIron(s, -cost.hierro, "Fabricación en la armería", now);
   s.resources.minerales -= cost.minerales;
-  const minutes = ARMORY_CRAFT_MIN[level] ?? 30;
+  const baseMin = ARMORY_CRAFT_MIN[info.level] ?? 1440;
+  const etaMin = baseMin / Math.max(0.01, info.speed);
   s.armoryCraftsToday = (s.armoryCraftsToday ?? 0) + 1;
   s.armoryIdleWarned = false;
-  s.armoryJob = { startedAt: now, endsAt: now + minutes * 60_000, level };
-  logEvent(s, `La armería empieza a fabricar una pieza al azar (-${cost.hierro} hierro, -${cost.minerales} minerales). Tarda ~${minutes} min.`);
-  return { ok: true, msg: `Fabricando… listo en ~${minutes} min.` };
+  s.armoryJob = {
+    startedAt: now, endsAt: now + etaMin * 60_000, level: info.level,
+    progressMin: 0, baseMin,
+  };
+  logEvent(s, `La armería empieza a fabricar una pieza al azar (-${cost.hierro} hierro, -${cost.minerales} minerales). Base ${craftDurationText(baseMin)} con 1 trabajador; con tu personal, ${craftDurationText(etaMin)}.`);
+  return { ok: true, msg: `Fabricando… listo en ${craftDurationText(etaMin)} con el personal actual.` };
 }
-/** Termina la fabricación si venció: pieza al azar al inventario. */
+/** Avanza la fabricación dtMin minutos con el personal
+ *  presente y la entrega al completar el tiempo base
+ *  (v0.581). Sin personal se pausa sin perder avance.
+ *  Fabricaciones empezadas antes de v0.581 (sin progressMin)
+ *  terminan a su endsAt como antes. speedOverride es la
+ *  velocidad capturada al salir para el avance offline. */
 export function resolveArmoryCraft(
   s: GameState, now: number, rand: () => number = Math.random,
+  dtMin = 0, speedOverride?: number,
 ): boolean {
   const job = s.armoryJob;
-  if (!job || now < job.endsAt) return false;
-  const staffed = s.cells.some((room, cell) => room?.type === "armeria" && !room.ruined &&
-    roomWorkers(s, cell).some((o) => orcArrived(o, now) && !orcOnBreak(o)));
-  if (!staffed) {
-    // Sin herrero no se entrega gratis: se pausa hasta que vuelva.
-    job.endsAt = now + 5 * 60_000;
-    return false;
+  if (!job) return false;
+  const speed = speedOverride ?? armorySpeedInfo(s, now).speed;
+  if (job.progressMin == null || job.baseMin == null) {
+    if (now < job.endsAt) return false;
+    if (speed <= 0) {
+      // Sin herrero no se entrega gratis: se pausa hasta que vuelva.
+      job.endsAt = now + 5 * 60_000;
+      return false;
+    }
+  } else {
+    if (speed > 0 && dtMin > 0) {
+      job.progressMin = Math.min(job.baseMin,
+        job.progressMin + dtMin * speed);
+    }
+    if (job.progressMin < job.baseMin) {
+      if (speed > 0) {
+        job.endsAt = now +
+          ((job.baseMin - job.progressMin) / speed) * 60_000;
+      }
+      return false;
+    }
+    if (speed <= 0) return false; // lista, esperando personal
   }
   s.armoryJob = null;
   const rarity = rollArmoryRarity(job.level, rand);
@@ -11919,10 +12112,18 @@ export function craftInArmory(s: GameState, _itemId?: string): ActionResult {
   return startArmoryCraft(s);
 }
 
-/** Laboratorio (v0.268): produce pociones de varios tipos cada
- *  cierto tiempo según el nivel y las guarda en el inventario.
- *  Necesita al menos un orco trabajando en la sala. */
+/** Laboratorio: produce pociones de varios tipos y las
+ *  guarda en el inventario. Necesita personal presente.
+ *  Tiempo base (v0.581, orden del usuario): nv1 cada 24 h y
+ *  nv5 cada 6 h con 1 trabajador; cada trabajador presente
+ *  acelera (craftWorkerFactor) y sin personal el avance se
+ *  pausa sin perderse. */
 export const LAB_POTION_MIN: Record<number, number> = {
+  1: 1440, 2: 1080, 3: 720, 4: 540, 5: 360,
+};
+/** Intervalos anteriores a v0.581, solo para convertir el
+ *  avance de una poción ya en curso al nuevo tiempo base. */
+const LEGACY_LAB_POTION_MIN: Record<number, number> = {
   1: 90, 2: 75, 3: 60, 4: 50, 5: 40,
 };
 /** Pociones que puede producir según el nivel (se desbloquean). */
@@ -11959,61 +12160,84 @@ export function labIdleReason(
 }
 export function resolveLabProduction(
   s: GameState, now: number, rand: () => number = Math.random,
+  dtMin = 0, speedByCellOverride?: Record<string, number>,
 ): boolean {
   s.labNextAtByCell ??= {};
+  s.labProgressByCell ??= {};
   let produced = false;
   for (let cell = 0; cell < s.cells.length; cell++) {
     const room = s.cells[cell];
     if (!room || room.type !== "laboratorio" || room.ruined) continue;
-    const workers = roomWorkers(s, cell).filter(
-      (o) => orcArrived(o, now) && !orcOnBreak(o),
-    );
-    const interval = (LAB_POTION_MIN[room.level] ?? 90) * 60_000;
-    if (workers.length === 0) {
-      s.labNextAtByCell[String(cell)] = now + interval;
-      continue;
+    const key = String(cell);
+    const baseMin = LAB_POTION_MIN[room.level] ?? 1440;
+    if (s.labProgressByCell[key] == null) {
+      // Conversión v0.581: la poción en curso conserva la
+      // fracción avanzada de su intervalo anterior.
+      const legacyNext = s.labNextAtByCell[key] ?? s.labNextAt;
+      const legacyMin = LEGACY_LAB_POTION_MIN[room.level] ?? 90;
+      s.labProgressByCell[key] = legacyNext == null ? 0
+        : baseMin * Math.max(0, Math.min(1,
+            1 - (legacyNext - now) / (legacyMin * 60_000)));
     }
-    const nextAt = s.labNextAtByCell[String(cell)] ?? s.labNextAt;
-    if (nextAt == null) {
-      s.labNextAtByCell[String(cell)] = now + interval;
-      continue;
+    const info = labSpeedInfo(s, cell, now);
+    const speed = speedByCellOverride?.[key] ?? info.speed;
+    let progress = Math.max(0, s.labProgressByCell[key] ?? 0);
+    if (speed > 0 && dtMin > 0) progress += dtMin * speed;
+    let guard = 0;
+    while (progress >= baseMin && guard++ < 8) {
+      if (speed <= 0) break; // lista, esperando personal
+      if (dailyCounter(s, "labDay", "labPotionsToday", now) >= LAB_DAILY_CAP) {
+        labIdleWarn(s, cell, "El laboratorio ya produjo su tope de pociones de hoy y queda libre hasta mañana.");
+        break;
+      }
+      if (s.resources.minerales < LAB_INPUT.minerales || s.resources.comida < LAB_INPUT.comida) {
+        labIdleWarn(s, cell, `El laboratorio está libre para seguir produciendo, pero faltan recursos (${LAB_INPUT.minerales} minerales y ${LAB_INPUT.comida} comida).`);
+        break;
+      }
+      s.resources.minerales -= LAB_INPUT.minerales;
+      s.resources.comida -= LAB_INPUT.comida;
+      const pool = labPotionPool(room.level);
+      const itemId = pool[Math.floor(rand() * pool.length)] ?? pool[0]!;
+      s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
+      s.labPotionsToday = (s.labPotionsToday ?? 0) + 1;
+      recordRoomEvent(s, "laboratorio", "pocion", now,
+        roomWorkers(s, cell).find((o) => orcArrived(o, now) && !orcOnBreak(o)) ?? null,
+        cell);
+      const item = SHOP.find((i) => i.id === itemId);
+      if (s.labIdleWarnedByCell) delete s.labIdleWarnedByCell[key];
+      logEvent(s, `¡Poción lista en el laboratorio: ${item?.name ?? itemId} al inventario (-${LAB_INPUT.minerales} minerales, -${LAB_INPUT.comida} comida)! Queda libre para seguir produciendo.`);
+      progress -= baseMin;
+      produced = true;
     }
-    if (now < nextAt) continue;
-    if (dailyCounter(s, "labDay", "labPotionsToday", now) >= LAB_DAILY_CAP) {
-      s.labNextAtByCell[String(cell)] = now + interval;
-      labIdleWarn(s, cell, "El laboratorio ya produjo su tope de pociones de hoy y queda libre hasta mañana.");
-      continue;
+    // Lista pero bloqueada (tope, recursos o sin personal):
+    // el avance se queda en el tope, no se pierde ni crece.
+    s.labProgressByCell[key] = Math.min(progress, baseMin);
+    if (speed > 0) {
+      s.labNextAtByCell[key] = now +
+        Math.max(0, (baseMin - s.labProgressByCell[key]) / speed) * 60_000;
+    } else {
+      delete s.labNextAtByCell[key];
     }
-    if (s.resources.minerales < LAB_INPUT.minerales || s.resources.comida < LAB_INPUT.comida) {
-      // Reintento corto: en cuanto haya recursos sigue solo.
-      s.labNextAtByCell[String(cell)] = now + 60_000;
-      labIdleWarn(s, cell, `El laboratorio está libre para seguir produciendo, pero faltan recursos (${LAB_INPUT.minerales} minerales y ${LAB_INPUT.comida} comida).`);
-      continue;
-    }
-    s.resources.minerales -= LAB_INPUT.minerales;
-    s.resources.comida -= LAB_INPUT.comida;
-    const pool = labPotionPool(room.level);
-    const itemId = pool[Math.floor(rand() * pool.length)] ?? pool[0]!;
-    s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
-    s.labPotionsToday = (s.labPotionsToday ?? 0) + 1;
-    recordRoomEvent(s, "laboratorio", "pocion", now, workers[0] ?? null, cell);
-    const item = SHOP.find((i) => i.id === itemId);
-    if (s.labIdleWarnedByCell) delete s.labIdleWarnedByCell[String(cell)];
-    logEvent(s, `¡Poción lista en el laboratorio: ${item?.name ?? itemId} al inventario (-${LAB_INPUT.minerales} minerales, -${LAB_INPUT.comida} comida)! Queda libre para seguir produciendo.`);
-    s.labNextAtByCell[String(cell)] = now + interval;
-    produced = true;
   }
   const nextValues = Object.values(s.labNextAtByCell);
   s.labNextAt = nextValues.length ? Math.min(...nextValues) : undefined;
   return produced;
 }
-/** Compatibilidad: ya no se elabora a mano (v0.268). */
+/** Compatibilidad: ya no se elabora a mano (v0.268). Solo
+ *  entrega si la poción ya completó su tiempo base. */
 export function brewLabPotion(s: GameState, now: number = Date.now()): ActionResult {
   if (!roomLevelOf(s, "laboratorio")) return { ok: false, msg: "Necesitas un laboratorio." };
-  s.labNextAt = Math.min(s.labNextAt ?? now, now);
-  return resolveLabProduction(s, now)
-    ? { ok: true, msg: "Poción producida y guardada en el inventario." }
-    : { ok: false, msg: "El laboratorio necesita un orco trabajando para producir pociones." };
+  if (resolveLabProduction(s, now)) {
+    return { ok: true, msg: "Poción producida y guardada en el inventario." };
+  }
+  const cell = s.cells.findIndex((r) => r?.type === "laboratorio" && !r.ruined);
+  const info = cell >= 0 ? labSpeedInfo(s, cell, now) : null;
+  return {
+    ok: false,
+    msg: info && info.etaMin != null
+      ? `La poción estará lista en ${craftDurationText(info.etaMin)} con el personal actual.`
+      : "El laboratorio necesita un orco trabajando para producir pociones.",
+  };
 }
 
 /** Templo (v0.242): bendición por oro quemado en el Banco. */
@@ -12475,9 +12699,11 @@ export function updatePatrols(s: GameState, now: number) {
       ) {
         orc.patrolSearched = true;
         const patrolToday = dailyCounter(s, "patrolDay", "patrolLootToday", now);
-        if (patrolToday < PATROL_DAILY_LOOT_CAP && Math.random() < PATROL_LOOT_CHANCE) {
+        const torreLevel = s.cells[torreCell]?.level ?? 1;
+        if (patrolToday < PATROL_DAILY_LOOT_CAP &&
+            Math.random() < patrolLootChanceFor(orc, torreLevel)) {
           const loot = Math.min(PATROL_DAILY_LOOT_CAP - patrolToday,
-            PATROL_LOOT_MIN + Math.floor(Math.random() * (PATROL_LOOT_MAX - PATROL_LOOT_MIN + 1)));
+            patrolLootFor(orc));
           s.patrolLootToday = patrolToday + loot;
           addIron(s, loot, `Patrulla de ${orc.name}: escondite de saqueadores`, now);
           addGeneratedIron(s, loot);
@@ -12489,7 +12715,7 @@ export function updatePatrols(s: GameState, now: number) {
       if (now >= (orc.patrolBackAt ?? 0)) {
         clearPatrol(orc);
         orc.patrolSearched = false;
-        orc.patrolNextAt = now + (180 + Math.random() * 120) * 1000;
+        orc.patrolNextAt = now + patrolNextDelayMs(orc);
       }
       continue;
     }

@@ -1419,7 +1419,26 @@
 // bono policial). Es grande:
 // +0,01 => 0.571, anuncio 24 h exacto «v0.571 — Salas» /
 // «Cargos con función real.»
-export const GAME_VERSION = "0.571";
+// Salas ajustadas (2026-12-24, orden del usuario «hazlo pero
+// armería y laboratorio que en tiempo base nivel 1 sea cada
+// 24h y nivel 5 cada 6» tras validar en código que la Radio
+// no aceleraba por nivel, Armería/Laboratorio no aceleraban
+// con trabajadores, Enfermería/Hospital curaban sin
+// personal, Vigilancia ignoraba el CAR y el Dormitorio se
+// podía asignar despierto). Ahora: Radio x1,4 de señal por
+// nivel (CAR 5: ~20 min nv1, ~5 min nv5); Armería y
+// Laboratorio con tiempo base 24/18/12/9/6 h en nv1-5 con 1
+// trabajador, cada trabajador presente acelera según su
+// habilidad y sin personal el avance se pausa sin perderse
+// (también offline con el personal de al salir, tope 3 h al
+// 50%); Enfermería/Hospital sin personal presente curan 0;
+// el CAR del vigía mejora probabilidad y botín de patrulla
+// y la frecuencia de rondas; el Dormitorio no tiene puestos
+// (asignar manda a dormir y los despiertos heredados quedan
+// sin sala). Es grande:
+// +0,01 => 0.581, anuncio 24 h exacto «v0.581 — Salas» /
+// «Salas ajustadas.»
+export const GAME_VERSION = "0.581";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

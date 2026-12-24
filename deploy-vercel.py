@@ -433,7 +433,21 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # Sin SQL nuevo ni variables nuevas. Web regenerada
 # version.json 0.571.
 # Anuncio 24 h exacto v0.571 Salas / Cargos con funcion real.
-assert json.loads(version_json).get('version') == '0.571', f'version.json no es 0.571: {version_json}'
+# v0.581 (Salas ajustadas, grande +0,01): orden del usuario
+# «hazlo pero armeria y laboratorio que en tiempo base nivel
+# 1 sea cada 24h y nivel 5 cada 6». Radio x1,4 de senal por
+# nivel (CAR 5: ~20 min nv1, ~5 min nv5); Armeria y
+# Laboratorio base 24/18/12/9/6 h nv1-5 con 1 trabajador,
+# cada trabajador presente acelera segun su habilidad y sin
+# personal el avance se pausa sin perderse (offline con el
+# personal de al salir, tope 3 h al 50%); Enfermeria y
+# Hospital sin personal presente curan 0; el CAR del vigia
+# mejora probabilidad/botin de patrulla y frecuencia de
+# rondas; el Dormitorio no tiene puestos (asignar manda a
+# dormir). Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.581.
+# Anuncio 24 h exacto v0.581 Salas / Salas ajustadas.
+assert json.loads(version_json).get('version') == '0.581', f'version.json no es 0.581: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
