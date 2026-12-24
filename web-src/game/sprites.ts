@@ -1971,12 +1971,7 @@ function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, 
     for (let x = 12; x < SW; x += 28) R(c, x, 14, 4, 5, "#48596a");
   }
   for (const cx of [30 + (seed % 4) * 18, 92 - (seed % 3) * 14]) {
-    const links = 3 + (seed % 3);
-    for (let i = 0; i < links; i++) {
-      ell(c, cx, 16 + i * 5, 2, 3, i % 2 ? "#6b7f8f" : "#9fb4c4");
-      ell(c, cx, 16 + i * 5, 1, 1, "#241a4d");
-    }
-    R(c, cx - 1, 16 + links * 5, 3, 4, "#48596a");
+    ironChain(c, cx, 13, 3 + (seed % 3), 0.8, true, seed + cx);
   }
   // Columnas de roca índigo en los laterales: la sala está excavada
   // en la cueva, como en la referencia.
@@ -2034,11 +2029,7 @@ function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, 
     tri(c, x + w * 0.3, 0, w * 0.35, len * 0.7, "#241a4d");
   }
   const chainX = seed % 2 === 0 ? SW - 20 : 20;
-  for (let i = 0; i < 5; i++) {
-    ell(c, chainX, 4 + i * 6, 3, 4, i % 2 ? "#48596a" : "#6b7f8f");
-    ell(c, chainX, 4 + i * 6, 1, 2, "#120e2e");
-  }
-  limb(c, chainX, 34, chainX + 3, 40, 2, "#48596a");
+  ironChain(c, chainX, 0, 5, 1, true, seed);
 }
 
 function platform(c: Ctx, seed: number) {
@@ -2185,6 +2176,51 @@ function mushroom(c: Ctx, x: number, y: number, s: number, col: string, light: s
   ell(c, x - 5 * s, y - 16 * s, 2 * s, 1 * s, "#f2e8ff");
   ell(c, x + 4 * s, y - 14 * s, 2 * s, 1 * s, "#f2e8ff");
   ell(c, x, y - 18 * s, 2 * s, 1 * s, "#f2e8ff");
+}
+
+
+/** Cadena de hierro pixel art (v0.531): eslabones gruesos
+ *  alternos de frente y de canto, con contorno oscuro, luz,
+ *  sombra y óxido; gancho opcional al final. Sustituye las
+ *  elipses finas que no encajaban con la cueva. */
+function ironChain(c: Ctx, cx: number, y0: number, links: number, u = 1, hook = true, seed = 0) {
+  const ring = (cy: number, w: number, h: number, col: string, ox = 0, oy = 0) => {
+    const t = Math.max(1.6 * u, 1.4);
+    R(c, cx + ox - w / 2 + t * 0.6, cy + oy - h / 2, w - t * 1.2, t, col);
+    R(c, cx + ox - w / 2 + t * 0.6, cy + oy + h / 2 - t, w - t * 1.2, t, col);
+    R(c, cx + ox - w / 2, cy + oy - h / 2 + t * 0.6, t, h - t * 1.2, col);
+    R(c, cx + ox + w / 2 - t, cy + oy - h / 2 + t * 0.6, t, h - t * 1.2, col);
+  };
+  let cy = y0 + 4.5 * u;
+  for (let i = 0; i < links; i++) {
+    const w = (i % 2 === 0 ? 7 : 4.2) * u;
+    const h = 9.5 * u;
+    ring(cy, w + 1.6 * u, h + 1.6 * u, "#120e2e");
+    ring(cy, w, h, "#5a6a7a");
+    // Luz arriba-izquierda y sombra abajo-derecha, con el
+    // hueco del eslabón abierto.
+    const t = Math.max(1.6 * u, 1.4);
+    R(c, cx - w / 2 + t * 0.6, cy - h / 2, w - t * 1.2, t * 0.45, "#c9d9e6");
+    R(c, cx - w / 2, cy - h / 2 + t * 0.6, t * 0.45, h - t * 1.2, "#c9d9e6");
+    R(c, cx - w / 2 + t * 0.6, cy + h / 2 - t * 0.45, w - t * 1.2, t * 0.45, "#2e3a47");
+    R(c, cx + w / 2 - t * 0.45, cy - h / 2 + t * 0.6, t * 0.45, h - t * 1.2, "#2e3a47");
+    if ((i + seed) % 3 === 1) {
+      R(c, cx + w / 2 - 2 * u, cy + h / 4, 1.6 * u, 1.6 * u, "#8a4a20");
+      R(c, cx - w / 2 + 0.6 * u, cy - h / 5, 1.3 * u, 1.3 * u, "#8a4a20");
+    }
+    cy += 7.2 * u;
+  }
+  if (hook) {
+    const hy = cy + 1 * u;
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI * (0.15 + (i / 10) * 1.35);
+      const hx = cx + Math.cos(a) * 4.2 * u;
+      const hyy = hy + Math.sin(a) * 4.6 * u;
+      R(c, hx - 1.7 * u, hyy - 1.7 * u, 3.4 * u, 3.4 * u, "#120e2e");
+      R(c, hx - 1.1 * u, hyy - 1.1 * u, 2.2 * u, 2.2 * u, i > 7 ? "#9fb4c4" : "#5a6a7a");
+    }
+  }
+  return cy;
 }
 
 const TINTS: Record<RoomType, string> = {
@@ -3170,7 +3206,7 @@ export function roomSceneCanvas(
   seed: number,
 ): HTMLCanvasElement {
   const f = ((frame % 2) + 2) % 2;
-  return cachedCanvas(`room7-${type}-${level}-${f}-${seed}`, SW, SH, (c) => {
+  return cachedCanvas(`room8-${type}-${level}-${f}-${seed}`, SW, SH, (c) => {
     cave(c, seed, TINTS[type], f, level, type);
     roomBackdrop(c, type, seed);
     platform(c, seed);

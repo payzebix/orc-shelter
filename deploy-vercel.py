@@ -359,7 +359,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # nivel real como el HUD, historicos con suelo en lo actual
 # y hierro con Tesoreria. Web regenerada version.json 0.530.
 # Anuncio 24 h exacto v0.530 Estadisticas / Datos corregidos.
-assert json.loads(version_json).get('version') == '0.530', f'version.json no es 0.530: {version_json}'
+# v0.531 (Hongos y cadenas nuevos, normal +0,001): orden del
+# usuario con captura «esos hongos y esas cadenas no tienen el
+# diseno correcto». Hongos de la roca sin excavar redisenados
+# en pixel art (racimo con sombrero abovedado, laminas, tallo
+# sombreado, crias y resplandor suave) y cadenas de eslabones
+# gruesos de hierro alternos con placa remachada, oxido y
+# gancho, tambien en el fondo procedural de las salas. Web
+# regenerada version.json 0.531.
+# Anuncio 24 h exacto v0.531 Cueva / Hongos y cadenas nuevos.
+assert json.loads(version_json).get('version') == '0.531', f'version.json no es 0.531: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

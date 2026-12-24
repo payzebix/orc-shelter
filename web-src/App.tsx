@@ -11816,6 +11816,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "14:02",
+    title: { es: "v0.531 — Cueva", en: "v0.531 — Cave" },
+    body: {
+      es: "Hongos y cadenas nuevos.",
+      en: "New mushrooms and chains.",
+    },
+  },
+  {
     date: "2026-12-24", time: "12:52",
     title: { es: "v0.530 — Estadísticas", en: "v0.530 — Statistics" },
     body: {

@@ -112,6 +112,153 @@ const smooth01 = (v: number) => {
   const k = Math.max(0, Math.min(1, v));
   return k * k * (3 - 2 * k);
 };
+// v0.531 (orden del usuario: «esos hongos y esas cadenas no
+// tienen el diseño correcto»): los hongos de la roca eran una
+// «T» magenta plana y las cadenas elipses finas de un solo
+// trazo, muy por debajo del arte detallado de la cueva. Ahora
+// son pixel art de verdad, con la paleta de la cueva (índigo,
+// magenta bioluminiscente, hierro azulado): hongo con sombrero
+// abovedado por pasos, manchas, láminas bajo el sombrero, tallo
+// sombreado y una cría al lado; cadena de eslabones gruesos de
+// hierro alternos (de frente y de canto) con contorno oscuro,
+// luz, sombra, óxido, placa con remaches y gancho.
+const MUSHROOM_MAP = [
+  ".....KKKKKK.....",
+  "...KKLLLLLLKK...",
+  "..KLLWMMMMDDK...",
+  ".KLLMMMMMMDDDK..",
+  "KMMMMWMMMMMDDDK.",
+  "KDDDDDDDDDDDDDK.",
+  ".KGGgGGgGGgGGK..",
+  "......KSSsK.....",
+  "......KSSsK.....",
+  "......KSssK.....",
+  ".....KSSSSsK....",
+  "....KKKKKKKK....",
+];
+const MUSHROOM_PALS = [
+  { L: "#f472d0", M: "#c026d3", D: "#701a75", W: "#fdf4ff", G: "#86198f", g: "#e879f9" },
+  { L: "#c084fc", M: "#9333ea", D: "#581c87", W: "#f5f3ff", G: "#6b21a8", g: "#d8b4fe" },
+  { L: "#fda4af", M: "#e11d78", D: "#881337", W: "#fff1f2", G: "#9f1239", g: "#fda4af" },
+] as const;
+function drawCaveMushroom(
+  ctx: CanvasRenderingContext2D, x: number, y: number, u: number,
+  pulse: number, variant: number,
+) {
+  const pal = MUSHROOM_PALS[variant % MUSHROOM_PALS.length] ?? MUSHROOM_PALS[0];
+  // Resplandor bioluminiscente suave (antes: círculo sólido).
+  const glow = ctx.createRadialGradient(x, y - 8 * u, 1, x, y - 8 * u, 15 * u);
+  glow.addColorStop(0, `rgba(217,70,239,${0.30 * pulse})`);
+  glow.addColorStop(1, "rgba(217,70,239,0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(x, y - 8 * u, 15 * u, 0, Math.PI * 2); ctx.fill();
+  // Sombra de contacto sobre la roca.
+  ctx.globalAlpha = 0.45;
+  ctx.fillStyle = "#0b0820";
+  ctx.beginPath(); ctx.ellipse(x, y + 0.5 * u, 9 * u, 1.8 * u, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+  const paint = (ox: number, oy: number, s: number) => {
+    for (let r = 0; r < MUSHROOM_MAP.length; r++) {
+      const row = MUSHROOM_MAP[r] ?? "";
+      for (let col = 0; col < row.length; col++) {
+        const ch = row[col];
+        if (!ch || ch === ".") continue;
+        ctx.fillStyle =
+          ch === "K" ? "#2a0a3a" :
+          ch === "S" ? "#f2e4c8" :
+          ch === "s" ? "#c9a8c8" :
+          pal[ch as keyof typeof pal] ?? pal.M;
+        ctx.fillRect(
+          Math.round(ox + (col - 8) * s), Math.round(oy + (r - 12) * s),
+          Math.ceil(s), Math.ceil(s),
+        );
+      }
+    }
+  };
+  paint(x, y, u);
+  // Cría pequeña creciendo al lado, como en la roca de fondo.
+  paint(x + 9.5 * u, y + 0.5 * u, u * 0.52);
+  paint(x - 9 * u, y + 0.5 * u, u * 0.38);
+}
+
+/** Eslabón de hierro pixelado: anillo grueso con contorno,
+ *  luz arriba-izquierda y sombra abajo-derecha. */
+function drawChainLink(
+  ctx: CanvasRenderingContext2D, cx: number, cy: number,
+  w: number, h: number, u: number, rust: boolean,
+) {
+  const ring = (ox: number, oy: number, ww: number, hh: number, col: string) => {
+    ctx.fillStyle = col;
+    const t = Math.max(1.6 * u, 1.5); // grosor del hierro
+    // Barras con esquinas recortadas (pasos pixel, no elipse suave).
+    ctx.fillRect(cx + ox - ww / 2 + t * 0.6, cy + oy - hh / 2, ww - t * 1.2, t);
+    ctx.fillRect(cx + ox - ww / 2 + t * 0.6, cy + oy + hh / 2 - t, ww - t * 1.2, t);
+    ctx.fillRect(cx + ox - ww / 2, cy + oy - hh / 2 + t * 0.6, t, hh - t * 1.2);
+    ctx.fillRect(cx + ox + ww / 2 - t, cy + oy - hh / 2 + t * 0.6, t, hh - t * 1.2);
+  };
+  ring(0, 0, w + 1.6 * u, h + 1.6 * u, "#120e2e"); // contorno
+  ring(0, 0, w, h, "#5a6a7a"); // hierro
+  // Luz arriba-izquierda y sombra abajo-derecha sobre el hierro,
+  // dejando el hueco del eslabón abierto (se ve la roca detrás).
+  const t = Math.max(1.6 * u, 1.5);
+  ctx.fillStyle = "#c9d9e6";
+  ctx.fillRect(cx - w / 2 + t * 0.6, cy - h / 2, w - t * 1.2, t * 0.45);
+  ctx.fillRect(cx - w / 2, cy - h / 2 + t * 0.6, t * 0.45, h - t * 1.2);
+  ctx.fillStyle = "#2e3a47";
+  ctx.fillRect(cx - w / 2 + t * 0.6, cy + h / 2 - t * 0.45, w - t * 1.2, t * 0.45);
+  ctx.fillRect(cx + w / 2 - t * 0.45, cy - h / 2 + t * 0.6, t * 0.45, h - t * 1.2);
+  if (rust) {
+    ctx.fillStyle = "#8a4a20";
+    ctx.fillRect(cx + w / 2 - 2 * u, cy + h / 4, 1.6 * u, 1.6 * u);
+    ctx.fillRect(cx - w / 2 + 0.6 * u, cy - h / 5, 1.3 * u, 1.3 * u);
+  }
+}
+
+/** Cadena colgando de una placa remachada, con gancho al final.
+ *  Se balancea desde la placa (pivote arriba). */
+function drawIronChain(
+  ctx: CanvasRenderingContext2D, x: number, topY: number,
+  links: number, u: number, sway: number, seed: number,
+) {
+  // Placa de anclaje clavada en la roca, con remaches.
+  ctx.fillStyle = "#120e2e";
+  ctx.fillRect(x - 6 * u, topY - 1 * u, 12 * u, 5.5 * u);
+  ctx.fillStyle = "#48596a";
+  ctx.fillRect(x - 5 * u, topY, 10 * u, 4 * u);
+  ctx.fillStyle = "#9fb4c4";
+  ctx.fillRect(x - 5 * u, topY, 10 * u, 1.2 * u);
+  ctx.fillStyle = "#2e3a47";
+  ctx.fillRect(x - 5 * u, topY + 3 * u, 10 * u, 1 * u);
+  for (const bx of [-3.6, 3.6]) {
+    ctx.fillStyle = "#c9d9e6";
+    ctx.fillRect(x + bx * u - 0.8 * u, topY + 1.4 * u, 1.6 * u, 1.6 * u);
+    ctx.fillStyle = "#33424f";
+    ctx.fillRect(x + bx * u + 0.2 * u, topY + 2.2 * u, 0.8 * u, 0.8 * u);
+  }
+  ctx.save();
+  ctx.translate(x, topY + 4 * u);
+  ctx.rotate(sway);
+  let cy = 4.5 * u;
+  for (let i = 0; i < links; i++) {
+    // Eslabones alternos: de frente (ancho) y de canto (estrecho).
+    const front = i % 2 === 0;
+    drawChainLink(ctx, 0, cy, (front ? 7 : 4.2) * u, 9.5 * u, u, (i + seed) % 3 === 1);
+    cy += 7.2 * u;
+  }
+  // Gancho grueso de hierro con punta hacia arriba.
+  const hy = cy + 1 * u;
+  for (let i = 0; i <= 10; i++) {
+    const a = Math.PI * (0.15 + (i / 10) * 1.35);
+    const hx = Math.cos(a) * 4.2 * u;
+    const hyy = hy + Math.sin(a) * 4.6 * u;
+    ctx.fillStyle = "#120e2e";
+    ctx.fillRect(hx - 1.7 * u, hyy - 1.7 * u, 3.4 * u, 3.4 * u);
+    ctx.fillStyle = i > 7 ? "#9fb4c4" : "#5a6a7a";
+    ctx.fillRect(hx - 1.1 * u, hyy - 1.1 * u, 2.2 * u, 2.2 * u);
+  }
+  ctx.restore();
+}
+
 /** Fase del ciclo de golpe anclada al último impacto real
  *  (combatFx/enemyFx): p=0 justo al impactar y p→1 en el
  *  siguiente golpe, así la anticipación y el tajo caen sobre
@@ -723,14 +870,11 @@ export const Shelter = memo(function Shelter({
             const my = cellY + cellH * (0.72 + frac2 * 0.2);
             const pulse = 0.55 + 0.45 * Math.sin(t * 0.002 + cell + i * 1.7);
             if (i % 2 === 0) {
-              // Hongo magenta: tallo + sombrero pixelado + brillo.
-              ctx.globalAlpha = 0.5 * pulse;
-              ctx.fillStyle = "#c026d3";
-              ctx.beginPath(); ctx.arc(mx, my - 5, 7, 0, Math.PI * 2); ctx.fill();
-              ctx.globalAlpha = 1;
-              ctx.fillStyle = "#e8d9f5"; ctx.fillRect(mx - 1.5, my - 4, 3, 6);
-              ctx.fillStyle = "#c026d3"; ctx.fillRect(mx - 5, my - 8, 10, 4);
-              ctx.fillStyle = "#ff9df5"; ctx.fillRect(mx - 3, my - 7, 2, 2); ctx.fillRect(mx + 2, my - 6, 2, 2);
+              // Hongo de cueva pixel art (v0.531): racimo con
+              // sombrero abovedado, láminas y crías, a escala
+              // de la celda y variante de color por posición.
+              const mu = Math.max(1.05, Math.min(2.1, cellW * 0.0135));
+              drawCaveMushroom(ctx, mx, my + 2, mu, pulse, cell + i);
             } else {
               // Cristal cian: rombo pixelado con filo claro.
               ctx.globalAlpha = 0.45 * pulse;
@@ -2755,17 +2899,15 @@ export const Shelter = memo(function Shelter({
         const rockCol = Array.from({ length: cols }, (_, cI) => cI)
           .find((cI) => row * cols + cI < visibleCells && !g.cells[row * cols + cI]);
         if (rockCol === undefined) continue;
-        const chainX = (rockCol + 0.72) * cellW + Math.sin(t * 0.0011 + row * 2) * 3;
-        ctx.strokeStyle = "#48596a";
-        ctx.lineWidth = 2.5;
-        for (let i = 0; i < 4; i++) {
-          ctx.beginPath();
-          ctx.ellipse(chainX, topY + 5 + i * 7, 2.6, 3.8, 0, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.beginPath();
-        ctx.arc(chainX + 2, topY + 36, 4, Math.PI * 0.2, Math.PI * 1.5);
-        ctx.stroke();
+        // Cadena de hierro pixel art (v0.531): placa remachada,
+        // eslabones gruesos alternos y gancho, balanceándose
+        // desde la placa en vez de deslizarse de lado.
+        const chainX = (rockCol + 0.72) * cellW;
+        const cu = Math.max(0.85, Math.min(1.5, cellW * 0.0095));
+        drawIronChain(
+          ctx, chainX, topY, 4, cu,
+          Math.sin(t * 0.0011 + row * 2) * 0.055, row,
+        );
       }
       // Excavaciones (v0.242): barra de progreso y pico sobre
       // la celda que se está picando, con el % y la sala que

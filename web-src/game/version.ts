@@ -1322,7 +1322,22 @@
 // realidad cuentan lo tenido/actual y se renombran. Es
 // normal: +0,001 => 0.530, anuncio 24 h exacto
 // «v0.530 — Estadísticas» / «Datos corregidos.»
-export const GAME_VERSION = "0.530";
+// Hongos y cadenas nuevos (2026-12-24, orden del usuario con
+// captura: «esos hongos y esas cadenas no tienen el diseño
+// correcto»): los hongos de las celdas sin excavar eran una
+// «T» magenta plana con círculo sólido y las cadenas elipses
+// finas de un trazo, muy por debajo del arte de la cueva.
+// Rediseñados en pixel art con la paleta de la cueva: racimo
+// de hongos con sombrero abovedado por pasos, manchas,
+// láminas, tallo sombreado, crías y resplandor suave (tres
+// variantes de color), y cadena de eslabones gruesos de
+// hierro alternos de frente y de canto con contorno, luz,
+// sombra, óxido, placa remachada y gancho, balanceándose
+// desde la placa; las cadenas de las salas (fondo procedural)
+// usan el mismo diseño. Es normal:
+// +0,001 => 0.531, anuncio 24 h exacto «v0.531 — Cueva» /
+// «Hongos y cadenas nuevos.»
+export const GAME_VERSION = "0.531";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
