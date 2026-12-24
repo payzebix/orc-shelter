@@ -1770,9 +1770,8 @@ export interface OneClickState {
   enabled: boolean;
   /** BankV6 desplegado y activo en servidor. */
   bankV6Active: boolean;
-  /** Minter aún en BankV5 (timelock 7 días, v0.495): la
-   *  autorización ya vive en BankV6, pero el gasto lo
-   *  sigue firmando el jugador contra BankV5. */
+  /** Solo si el flag volviera a true; el BankV6 fresco
+   *  (v0.505) nace con minter y respalda el saldo ya. */
   bankV6MinterPending: boolean;
   /** Autorización onchain restante (oro); null sin BankV6. */
   allowance: number | null;
@@ -1807,8 +1806,8 @@ export async function fetchSpendAllowanceOnChain(
   walletAddress: string,
 ): Promise<number | null> {
   if (!bankV6Active()) return null;
-  // La autorización vive en BankV6 aunque la economía aún
-  // respalde en BankV5 (minter pendiente, v0.495).
+  // La autorización vive en BankV6, que respalda el saldo
+  // desde el despliegue fresco (v0.505).
   const wei = await ethCallWord(
     GOLD_PURCHASE_CONFIG.bankV6Address,
     BANK_V6_SELECTORS.spendAllowance + addressArg(walletAddress),
@@ -1822,8 +1821,7 @@ export async function setSpendAllowanceOnChain(
   goldAmount: number,
 ): Promise<string> {
   if (!bankV6Active()) throw new Error("bank_v6_not_deployed");
-  // setSpendAllowance solo existe en BankV6: se firma ahí
-  // aunque el saldo aún respalde en BankV5 (v0.495).
+  // setSpendAllowance solo existe en BankV6 (v0.505).
   return signEconomyTx(
     GOLD_PURCHASE_CONFIG.bankV6Address,
     bankSetSpendAllowanceCalldata(goldToWei(Math.max(0, goldAmount))),
@@ -2198,6 +2196,8 @@ export interface BankTransaction {
   at: number;
   blockNumber: number;
   logIndex: number;
+  /** Contrato que emitió el evento (caché/dedupe v0.505). */
+  source?: string;
 }
 
 const BANK_TOPICS: Record<string, BankTxKind> = {
@@ -2282,46 +2282,163 @@ async function bankLogsRange(
   }
 }
 
-/** Todas las transacciones del Banco de esta wallet: la V7
- *  activa sobre el token nuevo más las economías anteriores
- *  legacy (V6 y V5), de la más reciente a la más antigua. */
+/** Todas las transacciones del Banco de esta wallet: el
+ *  Banco activo más las economías anteriores legacy, de la
+ *  más reciente a la más antigua.
+ *  v0.505 (historial lento en el teléfono): antes cada
+ *  apertura escaneaba TODA la cadena desde el despliegue
+ *  de cada economía legacy (~80 eth_getLogs en tandas de
+ *  4). Ahora el historial se cachea en el dispositivo por
+ *  wallet y fuente (localStorage): se pinta al instante
+ *  desde caché y solo se escanea el delta de bloques
+ *  nuevo, con los tramos en paralelo (8 a la vez, del más
+ *  reciente al más antiguo) y pintado progresivo vía
+ *  onPartial. La primera vez sigue escaneando todo, pero
+ *  las filas aparecen en cuanto llega el primer tramo. */
+const BANK_HISTORY_CACHE_KEY = "ghorzun-bank-history-v1:";
+
+interface BankHistoryCache {
+  sources: Record<string, { to: number; txs: BankTransaction[] }>;
+}
+
+function readBankHistoryCache(wallet: string): BankHistoryCache {
+  try {
+    const raw = window.localStorage.getItem(
+      BANK_HISTORY_CACHE_KEY + wallet.toLowerCase());
+    if (!raw || raw.length > 4_000_000) return { sources: {} };
+    const parsed = JSON.parse(raw) as BankHistoryCache;
+    if (!parsed || typeof parsed !== "object" ||
+        !parsed.sources || typeof parsed.sources !== "object")
+      return { sources: {} };
+    for (const entry of Object.values(parsed.sources)) {
+      if (!entry || typeof entry.to !== "number" ||
+          !Array.isArray(entry.txs)) return { sources: {} };
+      entry.txs = entry.txs.filter((tx) =>
+        tx && typeof tx.txHash === "string" &&
+        typeof tx.gold === "number" &&
+        typeof tx.blockNumber === "number");
+    }
+    return parsed;
+  } catch {
+    return { sources: {} };
+  }
+}
+
+function writeBankHistoryCache(
+  wallet: string, cache: BankHistoryCache,
+): void {
+  try {
+    window.localStorage.setItem(
+      BANK_HISTORY_CACHE_KEY + wallet.toLowerCase(),
+      JSON.stringify(cache));
+  } catch {
+    // Sin espacio: el historial se vuelve a escanear.
+  }
+}
+
+function parseBankLog(
+  log: ChainLog, source: string,
+): BankTransaction | null {
+  let kind = BANK_TOPICS[(log.topics?.[0] ?? "").toLowerCase()];
+  if (!kind || !log.transactionHash ||
+      !/^0x[0-9a-fA-F]{64}$/.test(log.transactionHash)) return null;
+  const words = String(log.data ?? "0x").replace(/^0x/, "");
+  const word = (i: number) =>
+    BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
+  // GoldSpent del Banco: la categoría (word 1) decide la
+  // etiqueta gasto ítems / mejoras / premium.
+  if (
+    (log.topics?.[0] ?? "").toLowerCase() ===
+    "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539"
+  ) {
+    const category = Number(word(1));
+    kind = category === 0
+      ? "gasto_item"
+      : category === 1
+        ? "gasto_mejora"
+        : category === 2
+          ? "gasto_premium"
+          : "gasto_otro";
+  }
+  const topic = (log.topics?.[0] ?? "").toLowerCase();
+  const isV6Sell = // V6/V7: mismo evento con desglose 30%
+    topic ===
+    "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2";
+  const isUsdc =
+    topic ===
+      "0x1927284c4f16f80428cacc663f1908f7920a37ca03a9d2a35b26163b0841d8fa" ||
+    topic ===
+      "0xefb2164090baedd49757dce22712caf557b4ac3c41c101fa0fbbd41bce343c0a";
+  const netEth = isUsdc
+    ? null
+    : kind === "retiro"
+      ? Number(word(isV6Sell ? 3 : 1)) / 1e18
+      : kind === "compra"
+        ? Number(word(1)) / 1e18
+        : null;
+  return {
+    kind,
+    gold: weiToGold(word(0)),
+    eth: netEth,
+    grossEth: !isUsdc && kind === "retiro"
+      ? isV6Sell
+        ? Number(word(1)) / 1e18
+        : (netEth ?? 0) / 0.99
+      : null,
+    feeEth: !isUsdc && kind === "retiro"
+      ? isV6Sell
+        ? Number(word(2)) / 1e18
+        : (netEth ?? 0) / 0.99 - (netEth ?? 0)
+      : null,
+    usdc: isUsdc
+      ? Number(word(kind === "retiro" ? 3 : 1)) / 1e6
+      : null,
+    grossUsdc: isUsdc && kind === "retiro"
+      ? Number(word(1)) / 1e6 : null,
+    feeUsdc: isUsdc && kind === "retiro"
+      ? Number(word(2)) / 1e6 : null,
+    txHash: log.transactionHash,
+    at: log.blockTimestamp
+      ? Number(BigInt(log.blockTimestamp)) * 1000
+      : 0,
+    blockNumber: Number(BigInt(log.blockNumber ?? "0x0")),
+    logIndex: Number(BigInt(log.logIndex ?? "0x0")),
+    source,
+  };
+}
+
+const sortBankTxs = (txs: BankTransaction[]): BankTransaction[] =>
+  [...txs].sort(
+    (a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex,
+  );
+
 export async function fetchBankTransactions(
   walletAddress: string,
+  onPartial?: (txs: BankTransaction[]) => void,
 ): Promise<BankTransaction[]> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) return [];
   const playerTopic =
     "0x" + "0".repeat(24) + walletAddress.slice(2).toLowerCase();
-  const latestHex = await rpc<string>("eth_blockNumber", []);
-  const latest = Number(BigInt(latestHex || "0x0"));
-  // v0.336 (bajo 112): latest implausible se rechaza.
-  if (!Number.isFinite(latest) || latest <= 0 || latest > 500_000_000)
-    throw new Error("bad_latest_block");
-  const CHUNK = 45_000;
-  // V7 activa (token nuevo) + economías anteriores legacy
-  // (V6 y V5): el historial no se pierde al cambiar de token.
+  // Banco activo + economías anteriores legacy: el
+  // historial no se pierde al cambiar de token/Banco.
   const sources: [string, number][] = [
-    // Banco (v0.223) solo cuando esté desplegado y activo:
-    // su historial (compra/venta/gasto/consumo/ganancia/
-    // fundición/migración) se fusiona con el legacy.
     ...(GOLD_PURCHASE_CONFIG.bankActive && GOLD_PURCHASE_CONFIG.bankAddress
       ? [[
           GOLD_PURCHASE_CONFIG.bankAddress,
           GOLD_PURCHASE_CONFIG.bankDeployBlock,
         ] as [string, number]]
       : []),
-    // BankV6 activo (v0.495): su historial (autorizaciones
-    // y, al pasar la economía, gastos del operador) se
-    // fusiona con el de BankV5, que sigue respaldando el
-    // saldo mientras el minter espera su timelock.
+    // BankV6 fresco (v0.505): su historial se fusiona con
+    // el de BankV5 legacy.
     ...(bankV6Active()
       ? [[
           GOLD_PURCHASE_CONFIG.bankV6Address,
           GOLD_PURCHASE_CONFIG.bankV6DeployBlock,
         ] as [string, number]]
       : []),
-    // BankV5 activo (v0.394): su historial manda; el Banco
-    // anterior (arriba) queda legacy. Nunca BankV4: nunca se
-    // activó y su bloque 0 escanearía toda la cadena.
+    // BankV5 (v0.394): legacy tras BankV6. Nunca BankV4:
+    // nunca se activó y su
+    // bloque 0 escanearía toda la cadena.
     ...(bankV5Active()
       ? [[
           GOLD_PURCHASE_CONFIG.bankV5Address,
@@ -2337,117 +2454,102 @@ export async function fetchBankTransactions(
     [GOLD_PURCHASE_CONFIG.v6EconomyAddress, GOLD_PURCHASE_CONFIG.v6EconomyDeployBlock],
     [GOLD_PURCHASE_CONFIG.v5EconomyAddress, GOLD_PURCHASE_CONFIG.v5EconomyDeployBlock],
   ];
+  const cache = readBankHistoryCache(walletAddress);
+  const byKey = new Map<string, BankTransaction>();
+  const keyOf = (tx: BankTransaction) =>
+    `${tx.source ?? ""}|${tx.txHash.toLowerCase()}|${tx.logIndex}`;
+  for (const [address] of sources) {
+    const entry = cache.sources[address.toLowerCase()];
+    if (entry) for (const tx of entry.txs) byKey.set(keyOf(tx), tx);
+  }
+  // Pintado instantáneo desde caché mientras llega el delta.
+  if (onPartial && byKey.size > 0)
+    onPartial(sortBankTxs([...byKey.values()]));
+  const latestHex = await rpc<string>("eth_blockNumber", []);
+  const latest = Number(BigInt(latestHex || "0x0"));
+  // v0.336 (bajo 112): latest implausible se rechaza.
+  if (!Number.isFinite(latest) || latest <= 0 || latest > 500_000_000)
+    throw new Error("bad_latest_block");
+  const CHUNK = 45_000;
   const ranges: [string, number, number][] = [];
-  for (const [address, start] of sources)
-    for (let from = start; from <= latest; from += CHUNK)
+  const scannedTo = new Map<string, number>();
+  for (const [address, start] of sources) {
+    const cachedTo =
+      cache.sources[address.toLowerCase()]?.to ?? start - 1;
+    const from0 = Math.max(start, cachedTo + 1);
+    scannedTo.set(address.toLowerCase(), Math.max(cachedTo, latest));
+    for (let from = from0; from <= latest; from += CHUNK)
       ranges.push([address, from, Math.min(latest, from + CHUNK - 1)]);
-  const logs: ChainLog[] = [];
-  // Tramos en tandas para no saturar el RPC público.
-  for (let i = 0; i < ranges.length; i += 4) {
-    const batch = await Promise.all(
-      ranges.slice(i, i + 4).map(([address, a, b]) =>
-        bankLogsRange(address, a, b, playerTopic)),
-    );
-    for (const part of batch) {
+  }
+  // Del tramo más reciente al más antiguo: la primera
+  // página (10 filas) se pinta sin esperar el escaneo
+  // completo de las economías legacy.
+  ranges.sort((a, b) => b[1] - a[1]);
+  let next = 0;
+  let lastEmitted = byKey.size;
+  const worker = async (): Promise<void> => {
+    while (next < ranges.length) {
+      const range = ranges[next++];
+      if (!range) return;
+      const [address, a, b] = range;
+      const part = await bankLogsRange(address, a, b, playerTopic);
       if (!Array.isArray(part) || part.length > 10_000)
         throw new Error("too_many_logs");
-      logs.push(...part);
-      if (logs.length > 20_000) throw new Error("too_many_logs");
+      for (const log of part) {
+        const tx = parseBankLog(log, address.toLowerCase());
+        if (tx) byKey.set(keyOf(tx), tx);
+      }
+      if (byKey.size > 20_000) throw new Error("too_many_logs");
+      if (onPartial && byKey.size !== lastEmitted) {
+        lastEmitted = byKey.size;
+        onPartial(sortBankTxs([...byKey.values()]));
+      }
     }
-  }
-  const txs: BankTransaction[] = [];
-  for (const log of logs) {
-    let kind = BANK_TOPICS[(log.topics?.[0] ?? "").toLowerCase()];
-    if (!kind || !log.transactionHash ||
-        !/^0x[0-9a-fA-F]{64}$/.test(log.transactionHash)) continue;
-    const words = String(log.data ?? "0x").replace(/^0x/, "");
-    const word = (i: number) =>
-      BigInt("0x" + (words.slice(i * 64, i * 64 + 64) || "0"));
-    // GoldSpent del Banco: la categoría (word 1) decide la
-    // etiqueta gasto ítems / mejoras / premium.
-    if (
-      (log.topics?.[0] ?? "").toLowerCase() ===
-      "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539"
-    ) {
-      const category = Number(word(1));
-      kind = category === 0
-        ? "gasto_item"
-        : category === 1
-          ? "gasto_mejora"
-          : category === 2
-            ? "gasto_premium"
-            : "gasto_otro";
-    }
-    const topic = (log.topics?.[0] ?? "").toLowerCase();
-    const isV6Sell = // V6/V7: mismo evento con desglose 30%
-      topic ===
-      "0xd7b6ba0a3a9d00ddd37c58e435fc2644bbae4a3a03438ffdd08fa9ea723bf1d2";
-    const isUsdc =
-      topic ===
-        "0x1927284c4f16f80428cacc663f1908f7920a37ca03a9d2a35b26163b0841d8fa" ||
-      topic ===
-        "0xefb2164090baedd49757dce22712caf557b4ac3c41c101fa0fbbd41bce343c0a";
-    const netEth = isUsdc
-      ? null
-      : kind === "retiro"
-        ? Number(word(isV6Sell ? 3 : 1)) / 1e18
-        : kind === "compra"
-          ? Number(word(1)) / 1e18
-          : null;
-    txs.push({
-      kind,
-      gold: weiToGold(word(0)),
-      eth: netEth,
-      grossEth: !isUsdc && kind === "retiro"
-        ? isV6Sell
-          ? Number(word(1)) / 1e18
-          : (netEth ?? 0) / 0.99
-        : null,
-      feeEth: !isUsdc && kind === "retiro"
-        ? isV6Sell
-          ? Number(word(2)) / 1e18
-          : (netEth ?? 0) / 0.99 - (netEth ?? 0)
-        : null,
-      usdc: isUsdc
-        ? Number(word(kind === "retiro" ? 3 : 1)) / 1e6
-        : null,
-      grossUsdc: isUsdc && kind === "retiro"
-        ? Number(word(1)) / 1e6 : null,
-      feeUsdc: isUsdc && kind === "retiro"
-        ? Number(word(2)) / 1e6 : null,
-      txHash: log.transactionHash,
-      at: log.blockTimestamp
-        ? Number(BigInt(log.blockTimestamp)) * 1000
-        : 0,
-      blockNumber: Number(BigInt(log.blockNumber ?? "0x0")),
-      logIndex: Number(BigInt(log.logIndex ?? "0x0")),
-    });
-  }
-  // Fecha de bloque para los logs sin blockTimestamp (RPC sin
-  // ese campo): una lectura por bloque distinto.
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(8, ranges.length) }, worker),
+  );
+  const txs = sortBankTxs([...byKey.values()]);
+  // Fecha de bloque para los logs sin blockTimestamp (RPC
+  // sin ese campo): una lectura por bloque distinto, en
+  // paralelo acotado; queda cacheada para la próxima vez.
   const missing = [...new Set(
     txs.filter((tx) => tx.at === 0).map((tx) => tx.blockNumber),
   )];
   if (missing.length > 0) {
     const stamps = new Map<number, number>();
-    // Concurrencia acotada para timestamps (bajo 112).
-    for (let i = 0; i < missing.length; i += 4)
-    await Promise.all(missing.slice(i, i + 4).map(async (block) => {
-      try {
-        const found = await rpc<{ timestamp?: string } | null>(
-          "eth_getBlockByNumber",
-          [`0x${block.toString(16)}`, false],
-        );
-        if (found?.timestamp)
-          stamps.set(block, Number(BigInt(found.timestamp)) * 1000);
-      } catch {
-        // Sin fecha: la fila muestra solo el tipo y el hash.
+    let cursor = 0;
+    const stampWorker = async (): Promise<void> => {
+      while (cursor < missing.length) {
+        const block = missing[cursor++];
+        if (block === undefined) return;
+        try {
+          const found = await rpc<{ timestamp?: string } | null>(
+            "eth_getBlockByNumber",
+            [`0x${block.toString(16)}`, false],
+          );
+          if (found?.timestamp)
+            stamps.set(block, Number(BigInt(found.timestamp)) * 1000);
+        } catch {
+          // Sin fecha: la fila muestra solo el tipo y el hash.
+        }
       }
-    }));
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(8, missing.length) }, stampWorker),
+    );
     for (const tx of txs)
       if (tx.at === 0) tx.at = stamps.get(tx.blockNumber) ?? 0;
   }
-  return txs.sort(
-    (a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex,
-  );
+  // Guardar caché por fuente con su bloque escaneado: la
+  // próxima apertura solo pide el delta.
+  for (const [address] of sources) {
+    const lower = address.toLowerCase();
+    cache.sources[lower] = {
+      to: scannedTo.get(lower) ?? latest,
+      txs: txs.filter((tx) => tx.source === lower),
+    };
+  }
+  writeBankHistoryCache(walletAddress, cache);
+  return txs;
 }

@@ -1187,7 +1187,28 @@
 // autorización de 1 solo clic ya se firma/lee en BankV6.
 // Es normal: +0,001 => 0.495, anuncio 24 h exacto
 // «v0.495 — Banco» / «Banco nuevo activo.»
-export const GAME_VERSION = "0.495";
+// Actívalo de una vez (2026-12-24, orden del usuario
+// «activalo de una vez»): GGOLD nuevo + BankV6 fresco en un
+// solo despliegue, sin esperar el timelock de minter de 7
+// días ni el de registro de migración de 2 días: minter
+// fijado en el mismo broadcast y snapshot de saldos de
+// BankV5 registrado en el constructor. Economía completa
+// en BankV6 y 1 solo clic activo desde la primera tx;
+// BankV5 y el BankV6 anterior quedan legacy pausados.
+// Historial del Banco optimizado: caché en el dispositivo
+// por wallet/fuente, escaneo solo del delta, tramos en
+// paralelo del más reciente al más antiguo y pintado
+// progresivo. Desplegado por el principal: GGOLD
+// 0xf5D5Dd85Bfa2BEEad84Fa0b120fc14E179721bFb (bloque
+// 75990902) y BankV6
+// 0x9fE936e5b75680680EDbbd66FA38B36AEC4390A2 (bloque
+// 75990927), minter = BankV6, spot 5000, pool 10.000
+// USDC, despausado, migración 5708,5 registrada; las
+// direcciones/bloques van pegados en cliente y servidor.
+// Es grande:
+// +0,01 => 0.505, anuncio 24 h exacto «v0.505 — Banco» /
+// «1 solo clic activo.»
+export const GAME_VERSION = "0.505";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

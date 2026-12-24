@@ -9761,11 +9761,20 @@ function BankHistory({
     let alive = true;
     setChainTxs(null);
     setChainError(null);
-    fetchBankTransactions(walletAddress)
+    // v0.505: pintado progresivo (caché al instante y
+    // tramos recientes primero); no esperar el escaneo
+    // completo de las economías legacy.
+    let gotPartial = false;
+    fetchBankTransactions(walletAddress, (txs) => {
+      gotPartial = true;
+      if (alive) setChainTxs(txs);
+    })
       .then((txs) => { if (alive) setChainTxs(txs); })
       .catch((e) => {
         if (alive) {
-          setChainTxs([]);
+          // Con filas ya pintadas (caché/parcial) se quedan:
+          // el error solo avisa, no borra el historial.
+          if (!gotPartial) setChainTxs([]);
           setChainError(clearErrorText(lang, e));
         }
       });
@@ -11550,6 +11559,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "09:30",
+    title: { es: "v0.505 — Banco", en: "v0.505 — Bank" },
+    body: {
+      es: "1 solo clic activo.",
+      en: "1-click active.",
+    },
+  },
   {
     date: "2026-12-24", time: "09:19",
     title: { es: "v0.495 — Banco", en: "v0.495 — Bank" },

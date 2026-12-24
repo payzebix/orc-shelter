@@ -280,7 +280,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # respalda en BankV5 y cada gasto lo firma el jugador; la
 # autorizacion de 1 solo clic ya vive en BankV6.
 # Anuncio 24 h exacto v0.495 Banco / Banco nuevo activo.
-assert json.loads(version_json).get('version') == '0.495', f'version.json no es 0.495: {version_json}'
+# v0.505 (Banco, grande +0,01): orden del usuario «activalo
+# de una vez». GGOLD nuevo + BankV6 fresco en un despliegue
+# sin timelocks (minter inmediato, snapshot de BankV5 en el
+# constructor), economia completa en BankV6 y 1 solo clic
+# activo; historial optimizado (cache + delta + progresivo).
+# ANTES de redesplegar: el principal despliega con firma del
+# owner (contracts/BANK-V6-OPERATOR.md), pega token/bank/
+# bloques en gold-config.ts y api/gold.js y regenera la web.
+# Anuncio 24 h exacto v0.505 Banco / 1 solo clic activo.
+assert json.loads(version_json).get('version') == '0.505', f'version.json no es 0.505: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

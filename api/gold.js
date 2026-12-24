@@ -456,27 +456,26 @@ const GOLD_CONFIG = {
   bankV5Active: true,
   bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1",
   bankV5DeployBlock: 75681565,
-  // Banco V6 con operador (v0.494, 1 solo clic onchain):
-  // DESPLEGADO y activo en v0.495
-  // (0x8d0150e668E6e9F2722BdF9859287C4AB72D4186, bloque
-  // 75982311, spot 5000, 5 paquetes, pool sembrado con
-  // 10.000 USDC y despausado; verificado en cadena).
-  // El minter de GGOLD está propuesto a BankV6 con
-  // timelock de 7 días: hasta ejecutarlo, acreditar en
-  // BankV6 revierte (sin minter no hay respaldo 1:1), así
-  // que la economía (saldo, compra/venta, crédito del
-  // operador y gasto) sigue en BankV5 como respaldo y
-  // cada gasto lo firma el jugador; la autorización de
-  // 1 solo clic ya se firma y se lee en BankV6. Al
-  // ejecutarse el minter y registrarse/reclamarse la
-  // migración de saldos, poner bankV6MinterPending=false
-  // aquí y en gold-config.ts y la economía pasa entera a
-  // BankV6. Ver contracts/BANK-V6-OPERATOR.md.
+  // Banco V6 con operador (v0.505, orden del usuario
+  // «activalo de una vez»): GGOLD NUEVO + BankV6 fresco en
+  // un solo despliegue, sin timelocks: minter fijado a
+  // BankV6 en el mismo broadcast y snapshot de saldos de
+  // BankV5 registrado en el constructor. Economía completa
+  // en BankV6 y 1 solo clic activo desde la primera tx; el
+  // BankV6 anterior (0x8d0150e668E6e9F2722BdF9859287C4AB72D4186,
+  // bloque 75982311) y BankV5 quedan legacy pausados.
+  // PEGAR TRAS DESPLEGAR (principal, firma del owner;
+  // script contracts/script/DeployBankV6.s.sol, secuencia
+  // en contracts/BANK-V6-OPERATOR.md): bankV6Address,
+  // bankV6DeployBlock, ggoldTokenAddress y
+  // ggoldTokenDeployBlock, aquí y en gold-config.ts.
+  // bankV6MinterPending ya va en false: al pegar las
+  // direcciones la economía pasa entera a BankV6.
   bankV6Deployed: true,
   bankV6Active: true,
-  bankV6Address: "0x8d0150e668E6e9F2722BdF9859287C4AB72D4186",
-  bankV6DeployBlock: 75982311,
-  bankV6MinterPending: true,
+  bankV6Address: "0x9fE936e5b75680680EDbbd66FA38B36AEC4390A2",
+  bankV6DeployBlock: 75990927,
+  bankV6MinterPending: false,
   ggoldTokenDeployed: true,
   ggoldTokenAddress: "0xa355BF5488C1a671896E5E1903362f6C10b81A29",
   ggoldTokenDeployBlock: 75681555,
@@ -697,10 +696,9 @@ function bankV6Active() {
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
 }
 
-/** BankV6 manda en la economía solo cuando además es el
- *  minter de GGOLD (v0.495): con el timelock de 7 días sin
- *  ejecutar, acreditar en V6 revertiría y el saldo sigue
- *  en BankV5, que respalda saldo/compra/crédito/gasto. */
+/** BankV6 manda en la economía cuando su dirección está
+ *  pegada tras el despliegue fresco (v0.505): minter del
+ *  GGOLD nuevo desde la primera tx, sin timelock. */
 function bankV6EconomyActive() {
   return bankV6Active() && GOLD_CONFIG.bankV6MinterPending !== true;
 }
@@ -727,9 +725,9 @@ function bankUsdcActive() {
  *  si no BankV4, si no el Banco actual. Todo lo demás
  *  (operator, saldo, verificación) apunta aquí. */
 function activeBankAddress() {
-  // v0.495: con el minter aún en BankV5 (timelock 7 días)
-  // la economía respalda en BankV5; BankV6 solo recibe la
-  // autorización de 1 solo clic hasta que se ejecute.
+  // v0.505: BankV6 fresco es minter del GGOLD nuevo desde
+  // el despliegue; al pegar su dirección manda en toda la
+  // economía. Hasta entonces respalda BankV5.
   if (bankV6EconomyActive()) return GOLD_CONFIG.bankV6Address;
   if (bankV5Active()) return GOLD_CONFIG.bankV5Address;
   return bankV4Active()
@@ -7204,13 +7202,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // una tx en vuelo se reemite tal cual (misma rawTx).
     if (!bankV6Active())
       throw new Error("bank_v6_not_deployed: el Banco nuevo aún no está activo");
-    // v0.495: con el minter aún en BankV5 el saldo vive
-    // ahí y spendGoldFor en BankV6 no puede debitarlo:
-    // respaldo a firma del jugador sin gastar gas del
-    // operador (el cliente firma spendGold en BankV5).
+    // v0.505: solo si el flag volviera a true (despliegue
+    // sin minter); el fresco nace con minter y no pasa.
     if (bankV6MinterPending())
       throw new Error(
-        "one_click_minter_pending: el Banco nuevo espera su minter; firma con tu wallet");
+        "one_click_minter_pending: el Banco nuevo aún no respalda el saldo; firma con tu wallet");
     const now = Date.now();
     const { db: db0 } = await docRead({ cached: true });
     const intent0 = ownBurnIntent(db0, userId, body.intentId);
@@ -7313,8 +7309,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     }
     // v0.494: 1 solo clic si BankV6 activo, interruptor
     // encendido y autorización onchain que cubre el importe.
-    // v0.495: con el minter pendiente el saldo respalda en
-    // BankV5 y la intención nace normal: firma el jugador.
+    // v0.505: con BankV6 fresco pegado la intención nace
+    // de 1 solo clic si la autorización cubre el importe.
     let oneClick = false;
     if (bankV6EconomyActive()) {
       const { db: dbAuth } = await docRead({ cached: true });

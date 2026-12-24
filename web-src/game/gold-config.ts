@@ -454,31 +454,36 @@ export const GOLD_PURCHASE_CONFIG = {
    *  actual y la UI muestra el token como próximo. */
   bankV5Deployed: true,
   bankV5Active: true,
-  /** Banco V6 con operador (v0.494, 1 solo clic onchain):
-   *  DESPLEGADO y activo en v0.495
-   *  (0x8d0150e668E6e9F2722BdF9859287C4AB72D4186, bloque
-   *  75982311, spot 5000, 5 paquetes, pool sembrado con
-   *  10.000 USDC y despausado; verificado en cadena).
-   *  El minter de GGOLD está propuesto a BankV6 con
-   *  timelock de 7 días: hasta ejecutarlo, acreditar en
-   *  BankV6 revierte (sin minter no hay respaldo 1:1), así
-   *  que la economía (saldo, compra/venta, crédito y gasto)
-   *  sigue en BankV5 como respaldo y cada gasto firma el
-   *  jugador; la autorización de 1 solo clic ya se firma y
-   *  se lee en BankV6. Al ejecutarse el minter y
-   *  registrarse/reclamarse la migración de saldos, poner
-   *  bankV6MinterPending=false aquí y en api/gold.js y la
-   *  economía pasa entera a BankV6. */
+  /** Banco V6 con operador (v0.505, orden del usuario
+   *  «activalo de una vez»): GGOLD NUEVO + BankV6 fresco en
+   *  un solo despliegue, sin esperar timelocks: el minter
+   *  del token nuevo se fija a BankV6 en el mismo broadcast
+   *  (primera fijación) y el snapshot de saldos de BankV5
+   *  se registra en el constructor. Economía completa en
+   *  BankV6 y 1 solo clic activo desde la primera tx; el
+   *  BankV6 anterior (0x8d0150e668E6e9F2722BdF9859287C4AB72D4186,
+   *  bloque 75982311, v0.495, con el minter en timelock de
+   *  7 días) y BankV5 quedan legacy pausados, y las
+   *  autorizaciones firmadas en el anterior no valen: cada
+   *  jugador autoriza otra vez en el nuevo.
+   *  DESPLEGADO (2026-12-24, principal): GGOLD nuevo
+   *  0xf5D5Dd85Bfa2BEEad84Fa0b120fc14E179721bFb (bloque
+   *  75990902) y BankV6 fresco
+   *  0x9fE936e5b75680680EDbbd66FA38B36AEC4390A2 (bloque
+   *  75990927), minter = BankV6, spot 5000, pool sembrado
+   *  con 10.000 USDC, despausado y migración de 5708,5 de
+   *  oro registrada. La economía pasa entera a BankV6 y
+   *  1 solo clic queda activo desde la primera tx. */
   bankV6Deployed: true,
   bankV6Active: true,
-  bankV6Address: "0x8d0150e668E6e9F2722BdF9859287C4AB72D4186" as string,
-  bankV6DeployBlock: 75982311,
-  bankV6MinterPending: true,
+  bankV6Address: "0x9fE936e5b75680680EDbbd66FA38B36AEC4390A2" as string,
+  bankV6DeployBlock: 75990927,
+  bankV6MinterPending: false,
   bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1" as string,
   bankV5DeployBlock: 75681565,
   ggoldTokenDeployed: true,
-  ggoldTokenAddress: "0xa355BF5488C1a671896E5E1903362f6C10b81A29" as string,
-  ggoldTokenDeployBlock: 75681555,
+  ggoldTokenAddress: "0xf5D5Dd85Bfa2BEEad84Fa0b120fc14E179721bFb" as string,
+  ggoldTokenDeployBlock: 75990902,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -560,9 +565,9 @@ export function explorerTxUrl(txHash: string): string {
 /** Contrato activo: el Banco GhorzunBank (v0.232), un solo
  *  saldo en cadena. La V7, la V6 y el V5 son legacy. */
 export function activeGoldContract(): string {
-  // v0.495: con el minter aún en BankV5 (timelock 7 días)
-  // la economía respalda en BankV5; BankV6 solo recibe la
-  // autorización de 1 solo clic hasta que se ejecute.
+  // v0.505: BankV6 fresco es minter del GGOLD nuevo desde
+  // el despliegue y manda en toda la economía; BankV5
+  // queda legacy (solo historial).
   if (bankV6EconomyActive()) return GOLD_PURCHASE_CONFIG.bankV6Address;
   if (bankV5Active()) return GOLD_PURCHASE_CONFIG.bankV5Address;
   return GOLD_PURCHASE_CONFIG.bankV4Active &&
@@ -598,10 +603,9 @@ export function bankV6Active(): boolean {
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.ggoldTokenAddress);
 }
 
-/** BankV6 manda en la economía solo cuando además es el
- *  minter de GGOLD (v0.495): con el timelock de 7 días sin
- *  ejecutar, acreditar en V6 revertiría y el saldo sigue
- *  en BankV5, que respalda saldo/compra/crédito/gasto. */
+/** BankV6 manda en la economía cuando su dirección está
+ *  pegada tras el despliegue fresco (v0.505): es minter
+ *  del GGOLD nuevo desde la primera tx, sin timelock. */
 export function bankV6EconomyActive(): boolean {
   return bankV6Active() && !GOLD_PURCHASE_CONFIG.bankV6MinterPending;
 }
