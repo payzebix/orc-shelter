@@ -11361,6 +11361,14 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "00:10",
+    title: { es: "v0.472 — Fundición", en: "v0.472 — Smeltery" },
+    body: {
+      es: "Reclamo completo.",
+      en: "Complete claim.",
+    },
+  },
+  {
     date: "2026-12-23", time: "23:42",
     title: { es: "v0.471 — Historial", en: "v0.471 — History" },
     body: {

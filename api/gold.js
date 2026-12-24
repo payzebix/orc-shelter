@@ -3793,14 +3793,17 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     }
   }
   const smelteryVerified = eco.smelteryVerified === true;
-  // Verificada reciente: tope graduado 3/día la primera
-  // semana (v0.326): pagar la construcción ya no desbloquea
-  // 12/día por Sybil al instante. Verificadas de antes sin
-  // fecha cuentan desde el alta de la cuenta.
+  // v0.472 (capturas del usuario: reclamó 3,00 y quedaron
+  // 8,16 acumulados; el segundo reclamo decía que los topes
+  // no cubrían 1 oro): fuera el tope graduado de 3/día la
+  // primera semana tras verificar (v0.326). Contradecía el
+  // tope diario por nivel que muestra el juego (nv5 = 12) y
+  // partía el reclamo de una fundición ya verificada
+  // (construcción pagada + 24 h de continuidad). Verificada
+  // reclama todo lo acumulado válido hasta el tope diario
+  // de su nivel; sin verificar sigue el tope Sybil de 1/día.
   const verifiedCap = smelteryVerified
-    ? (nowMs - (typeof eco.smelteryVerifiedAt === "number"
-        ? eco.smelteryVerifiedAt : (ledger.initialAt || 0)) <
-        7 * 24 * 3600_000 ? 3 : Infinity)
+    ? Infinity
     : SMELTERY_UNVERIFIED_DAILY_CAP;
   const dailyCap = fundValid
     ? Math.min(FUNDICION_DAILY_CAP[fundLevel] || 3, verifiedCap)
@@ -3847,10 +3850,20 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // Claim de Fundición (v0.209, orden del usuario): el oro
   // producido se acumula en la partida y solo se acepta/mintea
   // al reclamar explícitamente desde 1 oro. Sin claim, o con
-  // menos de 1 reportado, o si los topes/allowance no cubren
-  // 1 entero, no se acepta nada: sigue acumulándose. Cada
-  // reclamo aceptado es >= 1 y pasa los topes de siempre
-  // (diario por nivel, allowance de tiempo, global 240/día).
+  // menos de 1 reportado, o si los topes no cubren 1 entero,
+  // no se acepta nada: sigue acumulándose. Cada reclamo
+  // aceptado es >= 1 y pasa el tope diario por nivel y el
+  // global 240/día (y el tope en cadena al mintear).
+  // v0.472: la allowance de tiempo ya no parte el reclamo de
+  // una fundición verificada. Solo crecía en syncs con
+  // snapshot válido (tope 4 h por sync, tasa del menor
+  // nivel/orcos entre snapshots), así que quedaba por detrás
+  // de lo ya producido y acumulado válidamente (offline,
+  // huecos de sync, cambios de orcos) y bloqueaba el resto.
+  // Lo acumulado ya nació bajo el tope diario del motor; el
+  // servidor lo acepta entero hasta el tope diario por nivel
+  // que quede hoy. Sin verificar, la allowance y el tope de
+  // 1/día siguen frenando el snapshot autodeclarado.
   const smelteryClaim = body.smelteryClaim === true;
   db.globalCaps.smelteryUnverifiedByDay =
     db.globalCaps.smelteryUnverifiedByDay &&
@@ -3861,7 +3874,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const claimCandidate = round2(Math.max(0, Math.min(
     reportedSmeltery,
     Math.max(0, dailyCap - acceptedToday),
-    Math.max(0, eco.fundicionAllowance || 0),
+    // v0.472: allowance solo para no verificadas (ver arriba).
+    smelteryVerified
+      ? Infinity
+      : Math.max(0, eco.fundicionAllowance || 0),
     Math.max(0, SMELTERY_GLOBAL_DAILY_CAP - smelteryGlobalToday),
     smelteryVerified
       ? Infinity

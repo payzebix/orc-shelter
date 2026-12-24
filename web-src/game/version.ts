@@ -1110,7 +1110,17 @@
 // +0,001 => 0.471, anuncio
 // 24 h exacto «v0.471 — Historial» / «Historial de hierro
 // completo.»
-export const GAME_VERSION = "0.471";
+// Reclamo completo de Fundición (2026-12-24, capturas del
+// usuario: reclamó 3,00 y quedaron 8,16 acumulados; el
+// segundo reclamo decía que los topes del servidor no
+// cubrían 1 oro): fuera el tope graduado de 3/día la
+// primera semana tras verificar y la allowance de tiempo
+// ya no parte el reclamo verificado; se reclama todo lo
+// acumulado válido hasta el tope diario por nivel (nv5 =
+// 12) y el global 240/día. Sin verificar sigue 1/día con
+// allowance. Es normal: +0,001 => 0.472, anuncio 24 h
+// exacto «v0.472 — Fundición» / «Reclamo completo.»
+export const GAME_VERSION = "0.472";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -206,7 +206,17 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # 0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 para que el
 # reclamo minte. Anuncio 24 h exacto v0.471 Historial /
 # Historial de hierro completo.
-assert json.loads(version_json).get('version') == '0.471', f'version.json no es 0.471: {version_json}'
+# v0.472 (Fundicion, normal +0,001): reclamo completo de
+# lo acumulado valido. Fuera el tope graduado de 3/dia la
+# primera semana tras verificar y la allowance de tiempo
+# ya no parte el reclamo verificado (capturas: reclamo
+# 3,00, quedaron 8,16 y el segundo reclamo decia que los
+# topes no cubrian 1 oro); manda el tope diario por nivel
+# (nv5 = 12) y el global 240/dia, con el tope en cadena al
+# mintear. Sin verificar sigue 1/dia con allowance y
+# subtope global. Sin SQL nuevo. Anuncio 24 h exacto
+# v0.472 Fundicion / Reclamo completo.
+assert json.loads(version_json).get('version') == '0.472', f'version.json no es 0.472: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
