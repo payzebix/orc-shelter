@@ -1262,7 +1262,20 @@
 // comercio; también botón en Ajustes). Es normal:
 // +0,001 => 0.508, anuncio 24 h exacto «v0.508 — Tienda» /
 // «Compra corregida.»
-export const GAME_VERSION = "0.508";
+// Compra sin cuelgues (2026-12-24, captura del usuario:
+// compra de 475 de oro con 1 solo clic quedó gris mucho
+// tiempo y nunca se confirmó): el overlay de progreso
+// (z70) quedaba DETRÁS de la ventana de tienda (z80), el
+// cliente cortaba operatorBurnIntent a los 30 s mientras
+// el servidor esperaba el recibo hasta 45 s, y antes de la
+// intención podía gastar decenas de segundos en sync +
+// lectura RPC de saldo. Overlay visible con segundos,
+// timeouts alineados (operador 50 s cliente / ~20 s
+// servidor), sondeo de la intención si la respuesta se
+// pierde y esperas previas acotadas. Es normal:
+// +0,001 => 0.509, anuncio 24 h exacto «v0.509 — Tienda» /
+// «Compra sin cuelgues.»
+export const GAME_VERSION = "0.509";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

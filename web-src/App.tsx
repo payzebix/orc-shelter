@@ -2018,9 +2018,22 @@ export function App() {
   // que nada cambie el saldo entre quemar y entregar.
   const burnBusyRef = useRef(false);
   const [burnBusy, setBurnBusy] = useState(false);
-  const [burnPhase, setBurnPhase] = useState<"preparing" | "signing">(
-    "preparing",
-  );
+  const [burnPhase, setBurnPhase] = useState<
+    "preparing" | "signing" | "operator"
+  >("preparing");
+  // v0.509: segundos visibles en el overlay de compra; la
+  // ventana de tienda quedaba gris sin ninguna señal de
+  // progreso y parecía colgada aunque siguiera trabajando.
+  const [burnElapsed, setBurnElapsed] = useState(0);
+  useEffect(() => {
+    if (!burnBusy) { setBurnElapsed(0); return; }
+    const started = Date.now();
+    const timer = window.setInterval(
+      () => setBurnElapsed(Math.floor((Date.now() - started) / 1000)),
+      500,
+    );
+    return () => window.clearInterval(timer);
+  }, [burnBusy]);
   // Confirmación de transacción en ventana emergente centrada
   // (v0.186): el llamador espera la respuesta del jugador.
   const [txConfirm, setTxConfirm] = useState<TxConfirmRequest | null>(null);
@@ -2411,9 +2424,15 @@ export function App() {
       try {
         // Saldo coherente antes de quemar: espera la sync en
         // curso y sincroniza (el tick ya está pausado).
-        for (let i = 0; i < 150 && goldSyncBusyRef.current; i++)
+        // v0.509: esperar la sync en curso como mucho ~8 s y
+        // saltar la forzada si hubo una hace <45 s (la
+        // intención del servidor lee el saldo real del Banco
+        // igual). Antes: hasta 30 s esperando + sync de hasta
+        // 30 s antes siquiera de emitir la intención.
+        for (let i = 0; i < 40 && goldSyncBusyRef.current; i++)
           await new Promise((r) => window.setTimeout(r, 200));
-        await syncGoldLedger(true);
+        if (Date.now() - lastGoldSyncAtRef.current > 45_000)
+          await syncGoldLedger(true);
         const g = gameRef.current;
         if (!g) return false;
         // Validación previa en un clon: si la compra no se
@@ -2433,7 +2452,14 @@ export function App() {
         // cobertura.
         let ggold = Math.max(0, g.ggoldBalance ?? 0);
         try {
-          ggold = Math.max(ggold, (await fetchBankBalance(wallet)) ?? 0);
+          // v0.509: pista acotada a 6 s; la lectura RPC con
+          // reintentos podía tardar decenas de segundos y la
+          // compra ni llegaba a la intención.
+          const hint = await Promise.race([
+            fetchBankBalance(wallet),
+            new Promise<null>((r) => window.setTimeout(() => r(null), 6_000)),
+          ]);
+          ggold = Math.max(ggold, hint ?? 0);
         } catch {
           // Sin lectura local se sigue con el espejo: el
           // servidor lee el saldo real al emitir la intención.
@@ -2593,7 +2619,7 @@ export function App() {
           createdAt: Date.now(),
         });
         if (onChain > 0.000001) {
-          setBurnPhase("signing");
+          setBurnPhase(intent.oneClick ? "operator" : "signing");
           showToast(intent.oneClick
             ? t(lang, "oneClickSigning", { n: fmt(onChain, lang) })
             : t(lang, "burnSigning", { n: fmt(onChain, lang) }));
@@ -2621,14 +2647,26 @@ export function App() {
               try {
                 hash = await operatorBurnIntent(intent.id);
               } catch (operatorError) {
-                const server = (await fetchBurnIntents()
-                  .catch(() => []))
-                  .find((i) => i.id === intent.id);
-                if (server?.status === "burned" && server.txHash) {
+                // v0.509: si la respuesta se pierde o tarda
+                // (timeout/mint_pending), la tx puede estar ya
+                // emitida o confirmada en el servidor: se
+                // sondea la intención hasta ~45 s y, con hash,
+                // se sigue esperando su recibo abajo en vez de
+                // abandonar la compra sin confirmar.
+                let server;
+                for (let attempt = 0; attempt < 15; attempt++) {
+                  server = (await fetchBurnIntents().catch(() => []))
+                    .find((i) => i.id === intent.id);
+                  if (server?.txHash) break;
+                  if (!/timeout|mint_pending|network_error/i.test(
+                      operatorError instanceof Error
+                        ? operatorError.message
+                        : String(operatorError))) break;
+                  await new Promise((r) =>
+                    window.setTimeout(r, 3_000));
+                }
+                if (server?.txHash) {
                   hash = server.txHash;
-                } else if (server?.txHash) {
-                  throw new Error(
-                    `tx_pending_timeout: ${server.txHash}`);
                 } else if (/one_click_allowance/i.test(
                     operatorError instanceof Error
                       ? operatorError.message
@@ -2668,7 +2706,7 @@ export function App() {
               createdAt: intent.createdAt || Date.now(),
               txHash: hash,
             });
-            await waitForReceipt(hash);
+            await waitForReceipt(hash, 75_000);
           } catch (error) {
             const message =
               error instanceof Error ? error.message : String(error);
@@ -4047,7 +4085,7 @@ export function App() {
 
       {toast && (
         <div
-          className={`px-frame font-pixel fixed inset-x-4 top-[8.5rem] z-[60] mx-auto max-w-md bg-[#2c2360] px-3 py-3 text-center text-[9px] leading-4 text-white transition-opacity duration-500 min-[760px]:top-24 ${toastFading ? "opacity-0" : "opacity-100"}`}
+          className={`px-frame font-pixel fixed inset-x-4 top-[8.5rem] z-[110] mx-auto max-w-md bg-[#2c2360] px-3 py-3 text-center text-[9px] leading-4 text-white transition-opacity duration-500 min-[760px]:top-24 ${toastFading ? "opacity-0" : "opacity-100"}`}
           style={{ ["--frame" as string]: "#5ce1ff" }}
           role="status"
         >
@@ -4154,7 +4192,7 @@ export function App() {
 
       {burnBusy && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#0b0820]/70 px-5"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-[#0b0820]/70 px-5"
           role="alertdialog"
           aria-label={t(lang, "burnOverlayTitle")}
           aria-busy="true"
@@ -4166,11 +4204,19 @@ export function App() {
             <PxIcon name="oro" size={40} className="mx-auto" />
             <h2 className="font-pixel px-blink mt-3 text-[12px] leading-6 text-white">
               {pxText(t(lang, burnPhase === "preparing"
-                ? "burnPreparingTitle" : "burnOverlayTitle"))}
+                ? "burnPreparingTitle"
+                : burnPhase === "operator"
+                  ? "burnOperatorTitle" : "burnOverlayTitle"))}
             </h2>
             <p className="mt-3 text-xl leading-6 text-[#cdbcf5]">
               {t(lang, burnPhase === "preparing"
-                ? "burnPreparingBody" : "burnOverlayBody")}
+                ? "burnPreparingBody"
+                : burnPhase === "operator"
+                  ? "burnOperatorBody" : "burnOverlayBody")}
+            </p>
+            <p className="font-pixel mt-3 text-[10px] text-[#ffcd75]"
+              aria-live="polite">
+              {burnElapsed}s
             </p>
           </div>
         </div>
@@ -4178,7 +4224,7 @@ export function App() {
 
       {txConfirm && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#0b0820]/75 px-3 py-3"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0b0820]/75 px-3 py-3"
           role="alertdialog"
           aria-modal="true"
           aria-label={txConfirm.title}
@@ -11734,6 +11780,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "11:20",
+    title: { es: "v0.509 — Tienda", en: "v0.509 — Shop" },
+    body: {
+      es: "Compra sin cuelgues.",
+      en: "No more stuck purchases.",
+    },
+  },
   {
     date: "2026-12-24", time: "11:05",
     title: { es: "v0.508 — Tienda", en: "v0.508 — Shop" },

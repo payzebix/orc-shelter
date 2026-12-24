@@ -1993,7 +1993,12 @@ async function rpc(method, params, deps = {}) {
       return JSON.stringify(v);
     };
     const hasPair = () => {
-      const canon = oks.map(canonOf);
+      // v0.509: en recibo/tx el par debe ser de valores
+      // presentes; null/null no corta la consulta al resto.
+      const vals = quorumExact
+        ? oks.filter((v) => v !== null && v !== undefined)
+        : oks;
+      const canon = vals.map(canonOf);
       return canon.some((c) => canon.filter((x) => x === c).length >= 2);
     };
     if (!hasPair() && urls.length > 2) {
@@ -2002,6 +2007,19 @@ async function rpc(method, params, deps = {}) {
         .map((r) => r.value));
     }
     if (oks.length >= 2) {
+      // v0.509: en recibo/tx un null es «aún no lo veo», no
+      // un valor en conflicto: dos null ya no forman quórum
+      // que tape un recibo real de otro endpoint, y un solo
+      // recibo sin pareja sigue sin acreditar (se reintenta).
+      if (quorumExact) {
+        const present = oks.filter((v) => v !== null && v !== undefined);
+        if (present.length === 0) return null;
+        const canonP = present.map(canonOf);
+        for (let i = 0; i < canonP.length; i++)
+          if (canonP.filter((c) => c === canonP[i]).length >= 2)
+            return present[i];
+        throw new Error(`rpc_quorum: endpoints en desacuerdo en ${method}`);
+      }
       const canon = oks.map(canonOf);
       for (let i = 0; i < canon.length; i++)
         if (canon.filter((c) => c === canon[i]).length >= 2)
@@ -2754,7 +2772,8 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
     throw new MintError(
       "mint_operator_mismatch: la clave configurada no es la del operator del Banco",
     );
-  const chainHex = await rpc("eth_chainId", [], deps).catch((e) => {
+  const fastDeps = { ...deps, rpcTimeoutMs: deps.rpcTimeoutMs ?? 5000 };
+  const chainHex = await rpc("eth_chainId", [], fastDeps).catch((e) => {
     throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
   });
   if (parseInt(chainHex, 16) !== GOLD_CONFIG.chainId)
@@ -2798,11 +2817,11 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
   }
   try {
     const [nonceHex, gasPriceHex, gasHex] = await Promise.all([
-      rpc("eth_getTransactionCount", [operator, "pending"], deps),
-      rpc("eth_gasPrice", [], deps),
+      rpc("eth_getTransactionCount", [operator, "pending"], fastDeps),
+      rpc("eth_gasPrice", [], fastDeps),
       rpc("eth_estimateGas", [{
         from: operator, to: activeBankAddress(), data,
-      }], deps),
+      }], fastDeps),
     ]);
     const gasLimit = (BigInt(gasHex) * 120n) / 100n + 5000n;
     if (gasLimit > OPERATOR_MAX_GAS_LIMIT)
@@ -3091,10 +3110,15 @@ async function mintSmelteryOnChain(args, deps = {}) {
 async function waitMintReceipt(txHash, deps = {}) {
   const deadline = Date.now() + (deps.mintTimeoutMs ?? 45_000);
   const pollMs = deps.mintPollMs ?? 1_500;
+  // v0.509: cada sondeo acotado a 4 s por endpoint; con 8 s
+  // un RPC lento estiraba cada vuelta y el plazo total se
+  // pasaba de largo sin que el cliente viera confirmación.
+  const pollDeps = { ...deps,
+    rpcTimeoutMs: Math.min(deps.rpcTimeoutMs ?? 4000, 4000) };
   for (;;) {
     let receipt = null;
     try {
-      receipt = await rpc("eth_getTransactionReceipt", [txHash], deps);
+      receipt = await rpc("eth_getTransactionReceipt", [txHash], pollDeps);
     } catch {
       receipt = null;
     }
@@ -3104,7 +3128,7 @@ async function waitMintReceipt(txHash, deps = {}) {
           "mint_reverted: la transacción de mint falló en cadena; el oro sigue reclamable",
           { txHash: lower(txHash), sent: false },
         );
-      if (await receiptConfirmed(receipt, deps)) return receipt;
+      if (await receiptConfirmed(receipt, pollDeps)) return receipt;
       // Recibo bueno pero aún sin confirmaciones seguras: se
       // sigue esperando hasta el plazo; pasado este, el recibo
       // exitoso ya es confirmación suficiente para acreditar.
@@ -7458,11 +7482,17 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         return null;
       });
     }
+    // v0.509: esperar el recibo ~20 s, no 45: el cliente
+    // cortaba a los 30 s y la compra quedaba sin confirmar
+    // en pantalla aunque la tx ya estaba minada. Si pasa el
+    // plazo, mint_pending y el cliente sondea la intención
+    // (tx ya persistida) hasta confirmarla sin doble cobro.
     const sent = await broadcastBankOperatorTx(prepared, (receipt) => {
       verifyBankEventReceipt(receipt,
         "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539",
         userId, intent0.onChainAmount);
-    }, deps);
+    }, { ...deps, mintTimeoutMs: deps.mintTimeoutMs ?? 20_000,
+      mintPollMs: deps.mintPollMs ?? 1_000 });
     const result = await mutateDb((db) => {
       const intent = ownBurnIntent(db, userId, body.intentId);
       if (!intent) throw new Error("bad_burn_intent");
@@ -8968,6 +8998,7 @@ module.exports._test = {
   IRON_ALLOWANCE_INITIAL,
   V5_PACKAGE_CREDIT_CUTOFF_MS,
   rpc,
+  waitMintReceipt,
   receiptConfirmed,
   clientIp,
   rpc,

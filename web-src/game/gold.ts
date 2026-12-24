@@ -1448,13 +1448,16 @@ export async function waitForReceipt(
 ): Promise<void> {
   const started = Date.now();
   for (;;) {
-    const receipt = await rpc<{
-      status?: string;
-      blockNumber?: string;
-    } | null>(
-      "eth_getTransactionReceipt",
-      [txHash],
-    ).catch(() => null);
+    // v0.509: cada lectura del recibo va acotada a 8 s; antes
+    // rpc() podía probar 3 endpoints x 2 rondas x 12 s y el
+    // plazo de espera ni se revisaba hasta que volviera, así
+    // que la compra parecía colgada minutos sin confirmarse.
+    const receipt = await Promise.race([
+      rpc<{ status?: string; blockNumber?: string } | null>(
+        "eth_getTransactionReceipt", [txHash],
+      ).catch(() => null),
+      new Promise<null>((r) => window.setTimeout(() => r(null), 8_000)),
+    ]);
     if (receipt) {
       if (receipt.status !== "0x1")
         throw new Error(`tx_reverted: ${txHash}`);
@@ -1470,7 +1473,7 @@ export async function waitForReceipt(
     }
     if (Date.now() - started > timeoutMs)
       throw new Error(`tx_pending_timeout: ${txHash}`);
-    await new Promise((r) => window.setTimeout(r, 2_500));
+    await new Promise((r) => window.setTimeout(r, 1_500));
   }
 }
 
@@ -1511,7 +1514,13 @@ async function callGoldApiOnce(
   const legacy = legacyClaim();
   if (legacy) extra = { ...extra, legacyUserId: legacy.userId, legacyWallet: legacy.wallet, legacyProof: legacy.proof };
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 30_000);
+  // v0.509: el operador firma Y espera el recibo en el
+  // servidor (hasta ~20 s) tras preparar la tx; con el corte
+  // genérico de 30 s el cliente abortaba antes de que el
+  // servidor confirmara y la compra quedaba «sin confirmar»
+  // aunque la tx ya estaba minada. Esa acción tiene 50 s.
+  const timeoutMs = action === "operatorBurnIntent" ? 50_000 : 30_000;
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   try {
     res = await fetch(GOLD_API_URL, {
@@ -1526,7 +1535,7 @@ async function callGoldApiOnce(
   } catch (error) {
     throw new Error(
       controller.signal.aborted
-        ? "timeout_30s: el servidor de compras no respondió"
+        ? `timeout_${timeoutMs / 1000}s: el servidor de compras no respondió`
         : `network_error: ${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
