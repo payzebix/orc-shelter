@@ -523,11 +523,16 @@ import {
 } from "./game/gold";
 import {
   BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankUsdcActive, bankV5Active,
+  bankV6Active,
   purchasesUsdcOnly,
   ethAmountWei, usdcAmountUnits,
   type GoldPackage,
 } from "./game/gold-config";
-import { migrateWalletGoldOnChain } from "./game/gold";
+import {
+  fetchOneClick, migrateWalletGoldOnChain, operatorBurnIntent,
+  setOneClickEnabled, setSpendAllowanceOnChain,
+  type OneClickState,
+} from "./game/gold";
 import ggoldLogo from "./assets/ggold-logo.png";
 import {
   buyTradeListing, cancelTradeListing, claimClanMission, confirmSocialDeliveries,
@@ -2461,10 +2466,14 @@ export function App() {
               {
                 label: t(lang, "txWhatSign"),
                 value: onChain > 0.000001
-                  ? t(lang, "txBurnSignLine", {
-                      fn: "spendGold",
-                      n: fmtGoldAmount(onChain, lang),
-                    })
+                  ? intent.oneClick
+                    ? t(lang, "txOneClickLine", {
+                        n: fmtGoldAmount(onChain, lang),
+                      })
+                    : t(lang, "txBurnSignLine", {
+                        fn: "spendGold",
+                        n: fmtGoldAmount(onChain, lang),
+                      })
                   : t(lang, "txNoSignLine"),
               },
               {
@@ -2517,13 +2526,26 @@ export function App() {
                   descriptor.type === "upgrade"
                 ? BANK_SPEND_CATEGORY.upgrade
                 : BANK_SPEND_CATEGORY.premium;
-            hash = await burnGoldOnChain(kind, onChain, wallet, {
-              category,
-              itemCount: descriptor.type === "buyItem"
-                ? Math.min(5, Math.max(1, descriptor.qty))
-                : 1,
-              refId: intent.id,
-            });
+            // 1 solo clic (v0.494): con autorización onchain
+            // el operador firma spendGoldFor; si falla, firma
+            // el jugador como siempre.
+            hash = "";
+            if (intent.oneClick) {
+              try {
+                hash = await operatorBurnIntent(intent.id);
+              } catch {
+                hash = "";
+              }
+            }
+            if (!hash) {
+              hash = await burnGoldOnChain(kind, onChain, wallet, {
+                category,
+                itemCount: descriptor.type === "buyItem"
+                  ? Math.min(5, Math.max(1, descriptor.qty))
+                  : 1,
+                refId: intent.id,
+              });
+            }
             savePendingBurnDelivery({
               intentId: intent.id,
               descriptor,
@@ -11529,6 +11551,22 @@ interface NewsEntry {
 }
 const NEWS: NewsEntry[] = [
   {
+    date: "2026-12-24", time: "09:19",
+    title: { es: "v0.495 — Banco", en: "v0.495 — Bank" },
+    body: {
+      es: "Banco nuevo activo.",
+      en: "New Bank active.",
+    },
+  },
+  {
+    date: "2026-12-24", time: "09:05",
+    title: { es: "v0.494 — Banco", en: "v0.494 — Bank" },
+    body: {
+      es: "1 solo clic onchain.",
+      en: "1-click on-chain.",
+    },
+  },
+  {
     date: "2026-12-24", time: "09:00",
     title: { es: "v0.484 — Banco", en: "v0.484 — Bank" },
     body: {
@@ -13095,6 +13133,87 @@ type WalletPanelProps = {
 };
 
 
+// 1 solo clic (v0.494, Banco nuevo con operador): autorizas
+// una vez onchain (setSpendAllowance) y el operador firma
+// tus gastos de oro (spendGoldFor). Sin BankV6 activo se
+// muestra pendiente de despliegue, sin cobrar nada.
+function OneClickPanel({ lang }: { lang: Lang }) {
+  const [state, setState] = useState<OneClickState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchOneClick()
+      .then((st) => { if (alive) setState(st); })
+      .catch(() => { if (alive) setState(null); });
+    return () => { alive = false; };
+  }, []);
+  const active = bankV6Active() && state?.bankV6Active === true;
+  const enabled = active && state?.enabled === true;
+  const toggle = async () => {
+    if (busy || !active) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      if (!enabled) {
+        setMsg(t(lang, "oneClickSignAuth"));
+        const hash = await setSpendAllowanceOnChain(2000);
+        await waitForReceipt(hash);
+        setState(await setOneClickEnabled(true));
+        setMsg(t(lang, "oneClickDone"));
+      } else {
+        setMsg(t(lang, "oneClickSignAuth"));
+        const hash = await setSpendAllowanceOnChain(0);
+        await waitForReceipt(hash);
+        setState(await setOneClickEnabled(false));
+        setMsg(t(lang, "oneClickRevoked"));
+      }
+    } catch {
+      setMsg(t(lang, "oneClickFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">
+        {pxText(t(lang, "oneClickTitle"))}
+      </h3>
+      <div className="border-[3px] border-black bg-[#100c26] px-3 py-3">
+        <p className="text-lg leading-5 text-[#cdbcf5]">
+          {active
+            ? t(lang, state?.bankV6MinterPending
+                ? "oneClickMinterPending" : "oneClickBody")
+            : t(lang, "oneClickPending")}
+        </p>
+        {enabled && state?.allowance !== null && state?.allowance !== undefined && (
+          <p className="mt-1 text-lg leading-5 text-[#ffcd75]">
+            {t(lang, "oneClickAllowance", {
+              n: fmtGoldAmount(state.allowance, lang),
+            })}
+          </p>
+        )}
+        <button
+          type="button"
+          disabled={busy || !active}
+          onClick={() => void toggle()}
+          aria-pressed={enabled}
+          aria-label={t(lang, enabled ? "oneClickOn" : "oneClickOff")}
+          className={`px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 py-2.5 text-[9px] ${enabled ? "bg-[#38b764] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
+        >
+          {pxText(t(lang, enabled ? "oneClickOn" : "oneClickOff"))}
+        </button>
+        {msg && (
+          <p className="mt-2 text-lg leading-5 text-[#cdbcf5]" role="status">
+            {msg}
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
+
 // Panel del engranaje: Configuración/Ajustes (pausa, rendimiento
 // y registro). Sin reinicio de partida: no se puede borrar desde
 // la UI (orden del usuario 2026-12-21).
@@ -13204,6 +13323,8 @@ function AjustesSheet({
         onDisconnect={onDisconnectWallet}
         onSwitchChain={onSwitchChain}
       />
+
+      <OneClickPanel lang={lang} />
 
       <DocsLink lang={lang} />
 

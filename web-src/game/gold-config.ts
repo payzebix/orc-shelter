@@ -454,6 +454,26 @@ export const GOLD_PURCHASE_CONFIG = {
    *  actual y la UI muestra el token como próximo. */
   bankV5Deployed: true,
   bankV5Active: true,
+  /** Banco V6 con operador (v0.494, 1 solo clic onchain):
+   *  DESPLEGADO y activo en v0.495
+   *  (0x8d0150e668E6e9F2722BdF9859287C4AB72D4186, bloque
+   *  75982311, spot 5000, 5 paquetes, pool sembrado con
+   *  10.000 USDC y despausado; verificado en cadena).
+   *  El minter de GGOLD está propuesto a BankV6 con
+   *  timelock de 7 días: hasta ejecutarlo, acreditar en
+   *  BankV6 revierte (sin minter no hay respaldo 1:1), así
+   *  que la economía (saldo, compra/venta, crédito y gasto)
+   *  sigue en BankV5 como respaldo y cada gasto firma el
+   *  jugador; la autorización de 1 solo clic ya se firma y
+   *  se lee en BankV6. Al ejecutarse el minter y
+   *  registrarse/reclamarse la migración de saldos, poner
+   *  bankV6MinterPending=false aquí y en api/gold.js y la
+   *  economía pasa entera a BankV6. */
+  bankV6Deployed: true,
+  bankV6Active: true,
+  bankV6Address: "0x8d0150e668E6e9F2722BdF9859287C4AB72D4186" as string,
+  bankV6DeployBlock: 75982311,
+  bankV6MinterPending: true,
   bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1" as string,
   bankV5DeployBlock: 75681565,
   ggoldTokenDeployed: true,
@@ -540,6 +560,10 @@ export function explorerTxUrl(txHash: string): string {
 /** Contrato activo: el Banco GhorzunBank (v0.232), un solo
  *  saldo en cadena. La V7, la V6 y el V5 son legacy. */
 export function activeGoldContract(): string {
+  // v0.495: con el minter aún en BankV5 (timelock 7 días)
+  // la economía respalda en BankV5; BankV6 solo recibe la
+  // autorización de 1 solo clic hasta que se ejecute.
+  if (bankV6EconomyActive()) return GOLD_PURCHASE_CONFIG.bankV6Address;
   if (bankV5Active()) return GOLD_PURCHASE_CONFIG.bankV5Address;
   return GOLD_PURCHASE_CONFIG.bankV4Active &&
       GOLD_PURCHASE_CONFIG.bankV4Address
@@ -556,15 +580,40 @@ export function bankV4Active(): boolean {
  *  despliegue firmado por el principal y la migración
  *  registrada; sin dirección nunca se cobra contra él. */
 export function bankV5Active(): boolean {
+  // BankV6 es superconjunto de BankV5 (v0.494): con V6 activo
+  // todas las rutas V5 (compra/venta USDC, spot, pools) valen
+  // contra activeGoldContract(), que ya apunta a V6.
+  if (bankV6Active()) return true;
   return GOLD_PURCHASE_CONFIG.bankV5Active &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV5Address) &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.ggoldTokenAddress);
 }
 
-/** Banco con USDC (BankV5 o BankV4): compra/venta USDC y
- *  buyPackage con minGoldOut solo existen ahí. */
+/** BankV6 activo solo con dirección real pegada tras el
+ *  despliegue firmado por el principal y la migración
+ *  registrada; sin dirección nunca se cobra contra él. */
+export function bankV6Active(): boolean {
+  return GOLD_PURCHASE_CONFIG.bankV6Active &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.bankV6Address) &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_PURCHASE_CONFIG.ggoldTokenAddress);
+}
+
+/** BankV6 manda en la economía solo cuando además es el
+ *  minter de GGOLD (v0.495): con el timelock de 7 días sin
+ *  ejecutar, acreditar en V6 revertiría y el saldo sigue
+ *  en BankV5, que respalda saldo/compra/crédito/gasto. */
+export function bankV6EconomyActive(): boolean {
+  return bankV6Active() && !GOLD_PURCHASE_CONFIG.bankV6MinterPending;
+}
+
+export function bankV6MinterPending(): boolean {
+  return bankV6Active() && GOLD_PURCHASE_CONFIG.bankV6MinterPending;
+}
+
+/** Banco con USDC (BankV6, BankV5 o BankV4): compra/venta
+ *  USDC y buyPackage con minGoldOut solo existen ahí. */
 export function bankUsdcActive(): boolean {
-  return bankV5Active() || bankV4Active();
+  return bankV6Active() || bankV5Active() || bankV4Active();
 }
 
 /** Compras solo en USDC (v0.384): con la flag activa ninguna
@@ -860,6 +909,14 @@ export const BANK_V4_SELECTORS = {
 
 /** Selectores BankV5 (v0.370): token GGOLD nuevo, spot en
  *  USDC y pools de liquidez separados ETH/USDC. */
+/** Selectores BankV6 (v0.494, 1 solo clic): autorización
+ *  onchain del jugador y gasto firmado por el operador. */
+export const BANK_V6_SELECTORS = {
+  setSpendAllowance: "0x852f3a19", // setSpendAllowance(uint256)
+  spendGoldFor: "0x61154604", // spendGoldFor(address,uint256,uint8,uint8,bytes32)
+  spendAllowance: "0x026cbaf2", // spendAllowance(address)
+} as const;
+
 export const BANK_V5_SELECTORS = {
   goldToken: "0x94002b57", // goldToken()
   spotPriceUsdc: "0xcf80c88e", // spotPriceUsdc()
@@ -969,4 +1026,13 @@ export function bankApproveWalletGoldCalldata(amountWei: bigint): string {
     addressWord(activeGoldContract()) +
     word256(amountWei)
   );
+}
+
+/** Calldata de setSpendAllowance(cantidad) de BankV6: el
+ *  jugador firma UNA vez cuánto puede gastar el operador de
+ *  su saldo (1 solo clic); 0 revoca la autorización. */
+export function bankSetSpendAllowanceCalldata(
+  amountWei: bigint,
+): string {
+  return BANK_V6_SELECTORS.setSpendAllowance + word256(amountWei);
 }

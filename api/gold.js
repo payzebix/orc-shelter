@@ -456,6 +456,27 @@ const GOLD_CONFIG = {
   bankV5Active: true,
   bankV5Address: "0x14062907aAa16a3090aBb8c3701a89A0081ABbB1",
   bankV5DeployBlock: 75681565,
+  // Banco V6 con operador (v0.494, 1 solo clic onchain):
+  // DESPLEGADO y activo en v0.495
+  // (0x8d0150e668E6e9F2722BdF9859287C4AB72D4186, bloque
+  // 75982311, spot 5000, 5 paquetes, pool sembrado con
+  // 10.000 USDC y despausado; verificado en cadena).
+  // El minter de GGOLD está propuesto a BankV6 con
+  // timelock de 7 días: hasta ejecutarlo, acreditar en
+  // BankV6 revierte (sin minter no hay respaldo 1:1), así
+  // que la economía (saldo, compra/venta, crédito del
+  // operador y gasto) sigue en BankV5 como respaldo y
+  // cada gasto lo firma el jugador; la autorización de
+  // 1 solo clic ya se firma y se lee en BankV6. Al
+  // ejecutarse el minter y registrarse/reclamarse la
+  // migración de saldos, poner bankV6MinterPending=false
+  // aquí y en gold-config.ts y la economía pasa entera a
+  // BankV6. Ver contracts/BANK-V6-OPERATOR.md.
+  bankV6Deployed: true,
+  bankV6Active: true,
+  bankV6Address: "0x8d0150e668E6e9F2722BdF9859287C4AB72D4186",
+  bankV6DeployBlock: 75982311,
+  bankV6MinterPending: true,
   ggoldTokenDeployed: true,
   ggoldTokenAddress: "0xa355BF5488C1a671896E5E1903362f6C10b81A29",
   ggoldTokenDeployBlock: 75681555,
@@ -670,7 +691,28 @@ function bankV4Active() {
 /** BankV5 activo solo con direcciones reales de BankV5 y
  *  del token GGOLD nuevo pegadas tras el despliegue firmado
  *  y la migración registrada. */
+function bankV6Active() {
+  return GOLD_CONFIG.bankV6Active === true &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV6Address || "") &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
+}
+
+/** BankV6 manda en la economía solo cuando además es el
+ *  minter de GGOLD (v0.495): con el timelock de 7 días sin
+ *  ejecutar, acreditar en V6 revertiría y el saldo sigue
+ *  en BankV5, que respalda saldo/compra/crédito/gasto. */
+function bankV6EconomyActive() {
+  return bankV6Active() && GOLD_CONFIG.bankV6MinterPending !== true;
+}
+
+function bankV6MinterPending() {
+  return bankV6Active() && GOLD_CONFIG.bankV6MinterPending === true;
+}
+
 function bankV5Active() {
+  // BankV6 es superconjunto de BankV5 (v0.494): con V6 activo
+  // todas las rutas V5 valen contra activeBankAddress().
+  if (bankV6Active()) return true;
   return GOLD_CONFIG.bankV5Active === true &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV5Address || "") &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
@@ -685,12 +727,17 @@ function bankUsdcActive() {
  *  si no BankV4, si no el Banco actual. Todo lo demás
  *  (operator, saldo, verificación) apunta aquí. */
 function activeBankAddress() {
+  // v0.495: con el minter aún en BankV5 (timelock 7 días)
+  // la economía respalda en BankV5; BankV6 solo recibe la
+  // autorización de 1 solo clic hasta que se ejecute.
+  if (bankV6EconomyActive()) return GOLD_CONFIG.bankV6Address;
   if (bankV5Active()) return GOLD_CONFIG.bankV5Address;
   return bankV4Active()
     ? GOLD_CONFIG.bankV4Address : GOLD_CONFIG.bankAddress;
 }
 
 function activeBankDeployBlock() {
+  if (bankV6EconomyActive()) return GOLD_CONFIG.bankV6DeployBlock || 0;
   if (bankV5Active()) return GOLD_CONFIG.bankV5DeployBlock || 0;
   if (bankV4Active()) return GOLD_CONFIG.bankV4DeployBlock || 0;
   return GOLD_CONFIG.bankDeployBlock || 0;
@@ -2592,6 +2639,9 @@ function allocateOperatorNonce(chainNonce) {
     const inFlight = new Set();
     for (const c of Object.values(db.smelteryClaims || {}))
       if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
+    for (const i of Object.values(db.burnIntents || {}))
+      if (i && typeof i.operatorNonce === "number")
+        inFlight.add(i.operatorNonce);
     for (const ledger of Object.values(db.balances || {})) {
       const eco = ledger && ledger.economy;
       if (!eco) continue;
@@ -2628,6 +2678,9 @@ async function abandonOperatorNonce(nonce) {
     const inFlight = new Set();
     for (const c of Object.values(db.smelteryClaims || {}))
       if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
+    for (const i of Object.values(db.burnIntents || {}))
+      if (i && typeof i.operatorNonce === "number")
+        inFlight.add(i.operatorNonce);
     for (const ledger of Object.values(db.balances || {})) {
       const eco = ledger && ledger.economy;
       if (!eco) continue;
@@ -2649,7 +2702,7 @@ async function abandonOperatorNonce(nonce) {
  *  (v0.232): valida clave/operator/cadena/gas, asigna nonce
  *  con el asignador persistente y devuelve {txHash, rawTx,
  *  nonce, operator} para persistirlo ANTES de broadcast. */
-async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
+async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = false }, deps = {}) {
   const priv = operatorPrivateKey(deps);
   if (!priv)
     throw new MintError(
@@ -2680,7 +2733,7 @@ async function prepareBankOperatorTx({ data, allocateNonce }, deps = {}) {
       economyUint(selectorOf("paused()"), deps),
       economyUint(selectorOf("sellPaused()"), deps),
     ]);
-    if (pausedWord !== 0n || sellPausedWord !== 0n)
+    if (pausedWord !== 0n || (!allowSellPaused && sellPausedWord !== 0n))
       throw new MintError(
         "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
       );
@@ -5186,6 +5239,35 @@ function oneClickAuth(db, userId) {
     ? db.oneClick[userId] : null;
   return raw && raw.enabled === true ? raw : null;
 }
+/** Autorización onchain restante del jugador en BankV6
+ *  (oro); null sin BankV6 activo o sin lectura. */
+async function fetchSpendAllowanceOnChain(userId, deps = {}) {
+  if (!bankV6Active()) return null;
+  try {
+    // La autorización vive en BankV6 aunque la economía aún
+    // respalde en BankV5 (minter pendiente, v0.495): lectura
+    // explícita a BankV6, no al Banco activo.
+    const hex = await rpc("eth_call", [{
+      to: GOLD_CONFIG.bankV6Address,
+      data: selectorOf("spendAllowance(address)") +
+        bankAddressWord(userId),
+    }, "latest"], deps);
+    return Number(BigInt(hex || "0x0")) / 1e18;
+  } catch { return null; }
+}
+
+async function oneClickState(db, userId, deps = {}) {
+  const status = await operatorStatus(deps);
+  const allowance = await fetchSpendAllowanceOnChain(userId, deps);
+  return {
+    enabled: Boolean(oneClickAuth(db, userId)) && bankV6Active(),
+    bankV6Active: bankV6Active(),
+    bankV6MinterPending: bankV6MinterPending(),
+    allowance,
+    ...status,
+  };
+}
+
 async function operatorStatus(deps = {}) {
   const priv = operatorPrivateKey(deps);
   const operator = priv
@@ -6329,17 +6411,15 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
         Number.isFinite(opts.spendAllowance)
       ? Math.max(0, opts.spendAllowance) : Infinity,
   );
-  // v0.484 (orden del usuario: las transacciones deben
-  // realizarse onchain realmente): fuera la reserva de
-  // 1 solo clic de v0.483. El Banco actual no deja al
-  // operador debitar al jugador (spendGold es solo
-  // msg.sender; debitConsumption es consumo con tope
-  // 30/día), así que reservar no era una transacción.
-  // Cada gasto firma spendGold onchain al momento por la
-  // parte que respalda el saldo del Banco; solo el resto
-  // que choca el tope diario queda diferido (v0.473).
-  const oneClick = false;
-  const onChainAmount = oneClick ? 0 : round2(Math.min(
+  // v0.494 (Banco nuevo con operador): 1 solo clic real.
+  // Con BankV6 activo, interruptor encendido y autorización
+  // onchain del jugador (setSpendAllowance) que cubre el
+  // importe, el operador firma spendGoldFor al confirmar el
+  // jugador (operatorBurnIntent): la transacción se realiza
+  // onchain igual, solo cambia quién firma. Sin eso, cada
+  // gasto firma spendGold como en v0.484.
+  const oneClick = opts.oneClick === true;
+  const onChainAmount = round2(Math.min(
     spendCap,
     freshBank !== null
       ? Math.min(amount, bankAvailable)
@@ -6375,7 +6455,7 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const intent = {
     id, userId, kind, amount, onChainAmount, deferredBurn, descriptor,
     subjectId: subjectIdForDescriptor(descriptor),
-    ...(oneClick ? { oneClick: true, operatorConfirmedAt: nowMs } : {}),
+    ...(oneClick ? { oneClick: true } : {}),
     status: onChainAmount > 0 ? "issued" : "no_burn_required",
     createdAt: nowMs,
     expiresAt: nowMs + BURN_INTENT_ISSUED_TTL_MS,
@@ -6470,6 +6550,13 @@ function bankStatus() {
         usdcAddress: GOLD_CONFIG.usdcAddress,
         ethUsdFeedAddress: GOLD_CONFIG.ethUsdFeedAddress,
         goldBasePriceUsdc: GOLD_CONFIG.goldBasePriceUsdc,
+      },
+      bankV6: {
+        deployed: GOLD_CONFIG.bankV6Deployed === true,
+        active: bankV6Active(),
+        address: GOLD_CONFIG.bankV6Address || null,
+        deployBlock: GOLD_CONFIG.bankV6DeployBlock || null,
+        minterPending: bankV6MinterPending(),
       },
       ggoldToken: {
         deployed: GOLD_CONFIG.ggoldTokenDeployed === true,
@@ -7035,6 +7122,7 @@ const GOLD_ACTIONS = new Set([
   "syncTradeInventory",
   "syncBalance", "confirmApplied", "verify", "verifyEconomyTx",
   "bankStatus", "verifyBankTx", "oneClick", "setOneClick",
+  "operatorBurnIntent",
 ]);
 
 async function handleActionInner(userId, body, session = null, deps = {}) {
@@ -7085,20 +7173,111 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     return mutateDb((db) => revokeSessionDb(db, session, body.all === true));
   }
   if (action === "oneClick" || action === "setOneClick") {
-    // v0.484: 1 solo clic retirado; cada gasto firma
-    // spendGold onchain al momento. La acción queda solo
-    // para clientes viejos: siempre apagado y revoca la
-    // autorización guardada.
+    // v0.494 (Banco nuevo con operador): interruptor 1 solo
+    // clic por wallet + autorización onchain restante. La
+    // autorización la firma el jugador en BankV6
+    // (setSpendAllowance); aquí solo se guarda el interruptor.
+    // Sin BankV6 activo siempre apagado.
+    if (action === "oneClick") {
+      const { db } = await docRead({ cached: true });
+      return { ...(await oneClickState(db, userId, deps)),
+        ...clockFields(Date.now()) };
+    }
+    const enabled = body.enabled === true && bankV6Active();
     const status = await operatorStatus(deps);
-    if (action === "oneClick")
-      return { enabled: false, ...status, ...clockFields(Date.now()) };
+    const allowance = await fetchSpendAllowanceOnChain(userId, deps);
     return mutateDb((db) => {
       if (!db.oneClick || typeof db.oneClick !== "object") db.oneClick = {};
       const now = Date.now();
-      db.oneClick[userId] = { enabled: false,
-        operator: status.operator, updatedAt: now, revokedAt: now };
-      return { enabled: false, ...status, ...clockFields(now) };
+      db.oneClick[userId] = { enabled,
+        operator: status.operator, updatedAt: now,
+        ...(enabled ? {} : { revokedAt: now }) };
+      return { enabled, bankV6Active: bankV6Active(),
+        bankV6MinterPending: bankV6MinterPending(), allowance,
+        ...status, ...clockFields(now) };
     });
+  }
+  if (action === "operatorBurnIntent") {
+    // v0.494: el jugador confirmó con 1 clic; el operador
+    // firma spendGoldFor contra su autorización onchain.
+    // Idempotente: intención ya quemada devuelve su hash y
+    // una tx en vuelo se reemite tal cual (misma rawTx).
+    if (!bankV6Active())
+      throw new Error("bank_v6_not_deployed: el Banco nuevo aún no está activo");
+    // v0.495: con el minter aún en BankV5 el saldo vive
+    // ahí y spendGoldFor en BankV6 no puede debitarlo:
+    // respaldo a firma del jugador sin gastar gas del
+    // operador (el cliente firma spendGold en BankV5).
+    if (bankV6MinterPending())
+      throw new Error(
+        "one_click_minter_pending: el Banco nuevo espera su minter; firma con tu wallet");
+    const now = Date.now();
+    const { db: db0 } = await docRead({ cached: true });
+    const intent0 = ownBurnIntent(db0, userId, body.intentId);
+    if (!intent0) throw new Error("bad_burn_intent");
+    if (intent0.status === "burned" && intent0.txHash)
+      return { txHash: intent0.txHash, intent: publicBurnIntent(intent0),
+        ...clockFields(now) };
+    if (intent0.status !== "issued" || intent0.oneClick !== true ||
+        !(intent0.onChainAmount > 0))
+      throw new Error("one_click_not_eligible: este gasto se firma con tu wallet");
+    if (intent0.expiresAt && now > intent0.expiresAt)
+      throw new Error("burn_intent_expired");
+    const allowance = await fetchSpendAllowanceOnChain(userId, deps);
+    if (allowance === null || allowance + 0.001 < intent0.onChainAmount)
+      throw new Error(
+        "one_click_allowance: tu autorización de 1 solo clic no cubre este gasto; firma con tu wallet");
+    const descriptor = intent0.descriptor || {};
+    const category = descriptor.type === "buyItem" ? 0
+      : descriptor.type === "build" || descriptor.type === "floorBreak" ||
+          descriptor.type === "upgrade" ? 1 : 2;
+    const itemCount = descriptor.type === "buyItem"
+      ? Math.min(5, Math.max(1, Math.floor(descriptor.qty) || 1)) : 1;
+    const refId = String(intent0.id).replace(/-/g, "").padStart(64, "0");
+    let prepared = intent0.operatorRawTx && intent0.txHash
+      ? { txHash: intent0.txHash, rawTx: intent0.operatorRawTx,
+          nonce: intent0.operatorNonce }
+      : null;
+    if (!prepared) {
+      const data = selectorOf(
+        "spendGoldFor(address,uint256,uint8,uint8,bytes32)") +
+        bankAddressWord(userId) +
+        wordHex(BigInt(Math.round(intent0.onChainAmount * 1e6)) * 10n ** 12n) +
+        wordHex(category) + wordHex(itemCount) + refId;
+      prepared = await prepareBankOperatorTx(
+        { data, allocateNonce: allocateOperatorNonce,
+          allowSellPaused: true }, deps);
+      // Persistir la tx firmada ANTES de emitir: un crash no
+      // puede gastar dos veces (refId idempotente en cadena).
+      await mutateDb((db) => {
+        const intent = ownBurnIntent(db, userId, body.intentId);
+        if (!intent || intent.status !== "issued")
+          throw new Error("bad_burn_intent");
+        intent.operatorRawTx = prepared.rawTx;
+        intent.operatorNonce = prepared.nonce;
+        intent.txHash = prepared.txHash;
+        return null;
+      });
+    }
+    const sent = await broadcastBankOperatorTx(prepared, (receipt) => {
+      verifyBankEventReceipt(receipt,
+        "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539",
+        userId, intent0.onChainAmount);
+    }, deps);
+    const result = await mutateDb((db) => {
+      const intent = ownBurnIntent(db, userId, body.intentId);
+      if (!intent) throw new Error("bad_burn_intent");
+      if (intent.status === "issued") {
+        intent.status = "burned";
+        intent.burnedAt = Date.now();
+        intent.txHash = sent.txHash;
+        intent.operatorConfirmedAt = Date.now();
+        delete intent.operatorRawTx;
+      }
+      return { txHash: intent.txHash,
+        intent: publicBurnIntent(intent) };
+    });
+    return { ...result, ...clockFields(Date.now()) };
   }
   if (action === "burnIntent") {
     const now = Date.now();
@@ -7132,9 +7311,22 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       if (!seller) throw new Error("listing_gone");
       body = { ...body, descriptor: { ...body.descriptor, seller } };
     }
+    // v0.494: 1 solo clic si BankV6 activo, interruptor
+    // encendido y autorización onchain que cubre el importe.
+    // v0.495: con el minter pendiente el saldo respalda en
+    // BankV5 y la intención nace normal: firma el jugador.
+    let oneClick = false;
+    if (bankV6EconomyActive()) {
+      const { db: dbAuth } = await docRead({ cached: true });
+      if (oneClickAuth(dbAuth, userId)) {
+        const allowance = await fetchSpendAllowanceOnChain(userId, deps);
+        oneClick = allowance !== null &&
+          allowance + 0.001 >= (Number(body.amount) || 0);
+      }
+    }
     return mutateDb((db) => ({
       intent: createBurnIntentDb(db, userId, body, now,
-        { bankBalance, serverSave, spendAllowance,
+        { bankBalance, serverSave, spendAllowance, oneClick,
           variablePriceStrict: Boolean(supabaseConfig()) }),
       bankBalance,
       ...clockFields(now),
@@ -8521,6 +8713,11 @@ module.exports._test = {
   bankUsdcPackageIndex,
   bankV4Active,
   bankV5Active,
+  bankV6Active,
+  bankV6EconomyActive,
+  bankV6MinterPending,
+  fetchSpendAllowanceOnChain,
+  oneClickState,
   bankUsdcActive,
   activeBankAddress,
   activeBankDeployBlock,

@@ -262,7 +262,25 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # actual no deja al operador debitar al jugador), cada
 # gasto de oro firma spendGold onchain al momento.
 # Anuncio 24 h exacto v0.484 Banco / Historial limpio.
-assert json.loads(version_json).get('version') == '0.484', f'version.json no es 0.484: {version_json}'
+# v0.494 (Banco nuevo con operador, grande +0,01): orden del
+# usuario 2026-12-24. GhorzunBankV6 = BankV5 +
+# setSpendAllowance (autorizacion onchain del jugador) y
+# spendGoldFor (el operador firma los gastos, 1 solo clic).
+# Contrato/tests/script/migracion preparados
+# (contracts/BANK-V6-OPERATOR.md); cliente y servidor
+# cableados e inactivos hasta que el principal despliegue
+# con firma del owner y pegue la direccion. Ajustes:
+# interruptor 1 solo clic.
+# Anuncio 24 h exacto v0.494 Banco / 1 solo clic onchain.
+# v0.495 (Banco, normal +0,001): BankV6 desplegado
+# 0x8d0150e668E6e9F2722BdF9859287C4AB72D4186 (spot 5000,
+# 5 paquetes, 10.000 USDC sembrados, despausado) y
+# bankV6Active=true en cliente y servidor. Minter propuesto
+# con timelock de 7 dias: hasta ejecutarlo la economia
+# respalda en BankV5 y cada gasto lo firma el jugador; la
+# autorizacion de 1 solo clic ya vive en BankV6.
+# Anuncio 24 h exacto v0.495 Banco / Banco nuevo activo.
+assert json.loads(version_json).get('version') == '0.495', f'version.json no es 0.495: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

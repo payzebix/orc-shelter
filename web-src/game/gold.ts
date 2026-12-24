@@ -104,11 +104,13 @@ import {
 } from "./wallet";
 import {
   BANK_SELECTORS, BANK_SPEND_CATEGORY, BANK_V4_SELECTORS,
-  BANK_V5_SELECTORS,
+  BANK_V5_SELECTORS, BANK_V6_SELECTORS,
   GGOLD_SELECTORS, GOLD_PURCHASE_CONFIG,
   activeGoldContract, approveUsdcCalldata,
   bankApproveWalletGoldCalldata, bankClaimMigrationCalldata,
-  bankMigrateWalletGoldCalldata, bankSpendCalldata, bankUsdcActive, bankV5Active,
+  bankMigrateWalletGoldCalldata, bankSetSpendAllowanceCalldata,
+  bankSpendCalldata, bankUsdcActive, bankV5Active, bankV6Active,
+  bankV6MinterPending,
   buyPackageCalldata, buyPackageUsdcCalldata, ethAmountWei,
   explorerTxUrl, goldToWei, sellGoldCalldata,
   sellGoldUsdcCalldata, usdcAmountUnits,
@@ -1695,6 +1697,10 @@ export interface BurnIntent {
   deferredBurn: number;
   /** ID exacto de lo comprado/mejorado (v0.483), solo BD. */
   subjectId: string;
+  /** 1 solo clic (v0.494): el operador puede firmar este
+   *  gasto con spendGoldFor contra la autorización onchain
+   *  del jugador; sin firmar cada vez. */
+  oneClick: boolean;
 }
 
 function parseBurnIntent(raw: unknown): BurnIntent | null {
@@ -1716,6 +1722,7 @@ function parseBurnIntent(raw: unknown): BurnIntent | null {
     txHash: typeof i.txHash === "string" ? i.txHash : null,
     deferredBurn: Math.max(0, Number(i.deferredBurn) || 0),
     subjectId: typeof i.subjectId === "string" ? i.subjectId : "",
+    oneClick: i.oneClick === true,
   };
 }
 
@@ -1751,6 +1758,89 @@ export async function claimBurnIntent(intentId: string): Promise<void> {
 
 export async function cancelBurnIntent(intentId: string): Promise<void> {
   await callGoldApi("cancelBurnIntent", { intentId }).catch(() => undefined);
+}
+
+// ------------------------------------------------------------ 1 solo clic
+// v0.494 (Banco nuevo con operador): el jugador autoriza una
+// vez onchain (setSpendAllowance) y el operador firma los
+// gastos (spendGoldFor) sin firma por gasto. Solo con BankV6
+// activo; hasta su despliegue el interruptor no se ofrece.
+
+export interface OneClickState {
+  enabled: boolean;
+  /** BankV6 desplegado y activo en servidor. */
+  bankV6Active: boolean;
+  /** Minter aún en BankV5 (timelock 7 días, v0.495): la
+   *  autorización ya vive en BankV6, pero el gasto lo
+   *  sigue firmando el jugador contra BankV5. */
+  bankV6MinterPending: boolean;
+  /** Autorización onchain restante (oro); null sin BankV6. */
+  allowance: number | null;
+  operator: string;
+  operatorReady: boolean;
+}
+
+function parseOneClick(data: Record<string, unknown>): OneClickState {
+  return {
+    enabled: data.enabled === true,
+    bankV6Active: data.bankV6Active === true,
+    bankV6MinterPending: data.bankV6MinterPending === true ||
+      bankV6MinterPending(),
+    allowance: typeof data.allowance === "number" ? data.allowance : null,
+    operator: typeof data.operator === "string" ? data.operator : "",
+    operatorReady: data.ready === true,
+  };
+}
+
+export async function fetchOneClick(): Promise<OneClickState> {
+  return parseOneClick(await callGoldApi("oneClick"));
+}
+
+export async function setOneClickEnabled(
+  enabled: boolean,
+): Promise<OneClickState> {
+  return parseOneClick(await callGoldApi("setOneClick", { enabled }));
+}
+
+/** Autorización onchain restante leída de BankV6 (oro). */
+export async function fetchSpendAllowanceOnChain(
+  walletAddress: string,
+): Promise<number | null> {
+  if (!bankV6Active()) return null;
+  // La autorización vive en BankV6 aunque la economía aún
+  // respalde en BankV5 (minter pendiente, v0.495).
+  const wei = await ethCallWord(
+    GOLD_PURCHASE_CONFIG.bankV6Address,
+    BANK_V6_SELECTORS.spendAllowance + addressArg(walletAddress),
+  );
+  return weiToGold(wei);
+}
+
+/** Firma setSpendAllowance: una sola firma autoriza al
+ *  operador hasta `goldAmount` de oro; 0 revoca. */
+export async function setSpendAllowanceOnChain(
+  goldAmount: number,
+): Promise<string> {
+  if (!bankV6Active()) throw new Error("bank_v6_not_deployed");
+  // setSpendAllowance solo existe en BankV6: se firma ahí
+  // aunque el saldo aún respalde en BankV5 (v0.495).
+  return signEconomyTx(
+    GOLD_PURCHASE_CONFIG.bankV6Address,
+    bankSetSpendAllowanceCalldata(goldToWei(Math.max(0, goldAmount))),
+  );
+}
+
+/** El operador firma spendGoldFor por esta intención (1 solo
+ *  clic) y devuelve el hash; la intención queda quemada en
+ *  servidor. Si falla, el cliente firma spendGold. */
+export async function operatorBurnIntent(
+  intentId: string,
+): Promise<string> {
+  const data = await callGoldApi("operatorBurnIntent", { intentId });
+  const hash = typeof data.txHash === "string" ? data.txHash : "";
+  if (!/^0x[0-9a-fA-F]{64}$/.test(hash))
+    throw new Error("operator_burn_failed");
+  return hash;
 }
 
 // Inventario comerciable servidor (v0.255): procedencia
@@ -2217,6 +2307,16 @@ export async function fetchBankTransactions(
       ? [[
           GOLD_PURCHASE_CONFIG.bankAddress,
           GOLD_PURCHASE_CONFIG.bankDeployBlock,
+        ] as [string, number]]
+      : []),
+    // BankV6 activo (v0.495): su historial (autorizaciones
+    // y, al pasar la economía, gastos del operador) se
+    // fusiona con el de BankV5, que sigue respaldando el
+    // saldo mientras el minter espera su timelock.
+    ...(bankV6Active()
+      ? [[
+          GOLD_PURCHASE_CONFIG.bankV6Address,
+          GOLD_PURCHASE_CONFIG.bankV6DeployBlock,
         ] as [string, number]]
       : []),
     // BankV5 activo (v0.394): su historial manda; el Banco

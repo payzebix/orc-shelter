@@ -1165,7 +1165,29 @@
 // momento y su hash queda en el historial. Es normal:
 // +0,001 => 0.484, anuncio 24 h exacto «v0.484 — Banco» /
 // «Historial limpio.»
-export const GAME_VERSION = "0.484";
+// Banco nuevo con operador (2026-12-24, orden del usuario
+// «Sí, Banco nuevo con operador»): GhorzunBankV6 = BankV5 +
+// setSpendAllowance (autorización onchain del jugador, una
+// firma, revocable) y spendGoldFor (el operador firma los
+// gastos sin firma por gasto, mismos topes e idempotencia).
+// Contrato, tests, script de despliegue y migración desde
+// BankV5 preparados (contracts/BANK-V6-OPERATOR.md); cliente
+// y servidor cableados e inactivos hasta que el principal
+// despliegue con firma del owner y pegue la dirección.
+// Ajustes: interruptor 1 solo clic. Es grande:
+// +0,01 => 0.494, anuncio 24 h exacto «v0.494 — Banco» /
+// «1 solo clic onchain.»
+// BankV6 desplegado (2026-12-24, principal): dirección
+// 0x8d0150e668E6e9F2722BdF9859287C4AB72D4186 pegada y
+// bankV6Active=true en cliente y servidor (spot 5000, 5
+// paquetes, 10.000 USDC sembrados, despausado). Minter
+// propuesto con timelock de 7 días: hasta ejecutarlo el
+// crédito en V6 revertiría, así que la economía respalda
+// en BankV5 y cada gasto lo firma el jugador; la
+// autorización de 1 solo clic ya se firma/lee en BankV6.
+// Es normal: +0,001 => 0.495, anuncio 24 h exacto
+// «v0.495 — Banco» / «Banco nuevo activo.»
+export const GAME_VERSION = "0.495";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
