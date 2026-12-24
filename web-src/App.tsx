@@ -508,7 +508,7 @@ import {
   estimateTransferGasWei, explorerTxUrl,
   fetchBankTransactions, fetchBurnIntents, fetchContractPackages,
   fetchBankBalance, fetchEconomyChainState, fetchGgoldBalance, fetchGoldHistory,
-  fetchOneClick, setOneClick, fetchWalletBalances, loadPendingBurnDeliveries,
+  fetchWalletBalances, loadPendingBurnDeliveries,
   loadPendingBurnVerifies, loadPendingGoldPurchase,
   payGoldPackage, payGoldPackageUsdc, quoteSellDetailedGold,
   quoteSellDetailedUsdcGold, registerGoldIntent,
@@ -519,7 +519,7 @@ import {
   verifyGoldPurchase, waitForReceipt,
   type BankTransaction, type BurnDescriptor,
   type EconomyChainState, type GoldEconomyServerState,
-  type GoldMovement, type GoldPurchase, type OneClickStatus, type PurchaseLedgerEntry,
+  type GoldMovement, type GoldPurchase, type PurchaseLedgerEntry,
 } from "./game/gold";
 import {
   BANK_SPEND_CATEGORY, GOLD_PURCHASE_CONFIG, bankUsdcActive, bankV5Active,
@@ -2435,10 +2435,6 @@ export function App() {
             amount: price,
             onChainAmount: hintOnChain,
             descriptor,
-            // 1 solo clic (v0.483): el servidor comprueba la
-            // autorización guardada; si no está activa, el
-            // gasto sigue el camino de firma de siempre.
-            oneClick: settingsRef.current.oneClick,
           });
         } catch (error) {
           showToast(burnErrorText(lang, error));
@@ -2455,8 +2451,7 @@ export function App() {
         // v0.473: con resto diferido por el tope diario se
         // confirma también desde la tienda: se firma menos
         // hoy y el resto queda pendiente en el Banco.
-        if (!intent.oneClick &&
-            (!opts?.skipConfirm || intent.deferredBurn > 0.000001)) {
+        if (!opts?.skipConfirm || intent.deferredBurn > 0.000001) {
           const remainder = price - onChain;
           const netted = Math.max(0, remainder - intent.deferredBurn);
           const ok = await requestTxConfirm({
@@ -9870,6 +9865,37 @@ function BankHistory({
     }
     return Math.max(0, need);
   };
+  // Nombre legible desde el subjectId guardado en BD
+  // (v0.484): el ID no se muestra, solo qué fue.
+  const subjectLabel = (l: Lang, subjectId: string): string => {
+    const es = l === "es";
+    const parts = subjectId.split(":");
+    const head = parts[0] ?? "";
+    const roomLabel = (type: string) =>
+      type in ROOMS ? roomName(l, type as RoomType) : type;
+    if (head === "upgrade")
+      return `${es ? "Mejorar" : "Upgrade"} ${roomLabel(parts[1] ?? "")} NV${(parts[2] ?? "").split("-")[1] ?? ""}`.trim();
+    if (head === "build")
+      return `${es ? "Construir" : "Build"} ${roomLabel(parts[1] ?? "")}`;
+    if (head === "floor_break")
+      return `${es ? "Romper piso" : "Break floor"} ${parts[1] ?? ""}`;
+    if (head === "accelerate_dig")
+      return es ? "Acelerar excavación" : "Speed up digging";
+    if (head === "item")
+      return shopName(l, parts[1] ?? "");
+    const service = parts[1] ?? "";
+    const services: Record<string, [string, string]> = {
+      reroll_missions: ["Renovar misiones", "Reroll missions"],
+      rerollCandidates: ["Nuevos candidatos", "New candidates"],
+      revive: ["Revivir orco", "Revive orc"],
+      finish_train: ["Terminar entrenamiento", "Finish training"],
+      templeBlessing: ["Bendición del templo", "Temple blessing"],
+      renamePlayer: ["Cambiar nombre", "Rename"],
+    };
+    const known = services[service];
+    if (known) return es ? known[0] : known[1];
+    return es ? "Gasto de oro" : "Gold spend";
+  };
   // Libro de compras/ventas con ID exacto (v0.483): qué
   // ítem o mejora fue, guardado en BD. Cubre su fila del
   // diario para no duplicar el mismo gasto.
@@ -9887,9 +9913,11 @@ function BankHistory({
       if (c.left < (beforeLeft[i] ?? 0) - 0.001)
         ledgerCoveredJournal.add(c.entry.id);
     });
+    // v0.484: el ID exacto queda en BD, nunca en pantalla;
+    // la fila muestra el nombre legible de lo comprado.
     const label = e.itemId
       ? `${shopName(lang, e.itemId)}${e.qty > 1 ? ` x${e.qty}` : ""}`
-      : e.subjectId;
+      : subjectLabel(lang, e.subjectId);
     ledgerRows.push({
       kind: sell ? "ganancia" as const
         : e.subjectId.startsWith("upgrade:") || e.subjectId.startsWith("build:")
@@ -10015,11 +10043,6 @@ function BankHistory({
                       ? t(lang, tx.labelKey as Parameters<typeof t>[1])
                       : kindLabel(tx.kind))).toUpperCase())}
                   </span>
-                  {tx.subjectId && (
-                    <span className="min-w-0 truncate text-base text-[#8fa3c9]">
-                      ID {tx.subjectId}
-                    </span>
-                  )}
                   {tx.at > 0 && (
                     <span className="shrink-0 text-[#cdbcf5]">
                       {new Date(tx.at).toLocaleDateString(
@@ -11505,6 +11528,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "09:00",
+    title: { es: "v0.484 — Banco", en: "v0.484 — Bank" },
+    body: {
+      es: "Historial limpio.",
+      en: "Clean history.",
+    },
+  },
   {
     date: "2026-12-24", time: "08:32",
     title: { es: "v0.483 — Mejoras", en: "v0.483 — Improvements" },
@@ -13080,36 +13111,6 @@ function AjustesSheet({
   paused: boolean;
   onTogglePause: () => void;
 } & WalletPanelProps) {
-  const [oneClickStatus, setOneClickStatus] =
-    useState<OneClickStatus | null>(null);
-  const [oneClickBusy, setOneClickBusy] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    fetchOneClick()
-      .then((status) => {
-        if (!alive) return;
-        setOneClickStatus(status);
-        if (status.enabled !== settings.oneClick)
-          onSettings({ oneClick: status.enabled });
-      })
-      .catch(() => { if (alive) setOneClickStatus(null); });
-    return () => { alive = false; };
-    // Solo al abrir ajustes: el servidor manda la autorización.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const toggleOneClick = async () => {
-    if (oneClickBusy) return;
-    setOneClickBusy(true);
-    try {
-      const status = await setOneClick(!settings.oneClick);
-      setOneClickStatus(status);
-      onSettings({ oneClick: status.enabled });
-    } catch {
-      setOneClickStatus(null);
-    } finally {
-      setOneClickBusy(false);
-    }
-  };
   const sliders: { key: "music" | "sfx"; label: string; icon: string }[] = [
     { key: "music", label: t(lang, "musicVol"), icon: "sonido" },
     { key: "sfx", label: t(lang, "sfxVol"), icon: "martillo" },
@@ -13192,44 +13193,6 @@ function AjustesSheet({
             {label}
           </button>
         ))}
-      </div>
-
-      <h3 className="font-pixel mb-2 mt-6 text-[9px] text-[#5ce1ff]">
-        {pxText(t(lang, "oneClickTitle"))}
-      </h3>
-      <div className="border-[3px] border-black bg-[#100c26] px-3 py-3">
-        <p className="text-lg leading-5 text-[#cdbcf5]">
-          {t(lang, "oneClickDesc")}
-        </p>
-        <button
-          type="button"
-          disabled={oneClickBusy}
-          onClick={() => void toggleOneClick()}
-          aria-pressed={settings.oneClick}
-          aria-label={t(lang, "oneClickTitle")}
-          className={`px-btn font-pixel mt-2.5 flex w-full items-center justify-center gap-2 py-3 text-[9px] ${settings.oneClick ? "bg-[#38b764] text-[#100c26]" : "bg-[#3b5dc9] text-white"}`}
-        >
-          <PxIcon name="oro" size={20} />
-          {pxText(t(lang, settings.oneClick ? "oneClickOn" : "oneClickOff").toUpperCase())}
-        </button>
-        {oneClickStatus?.operator ? (
-          <p className="mt-2 break-all text-base leading-5 text-[#8fa3c9]">
-            {t(lang, "oneClickOperator", {
-              addr: oneClickStatus.operator,
-              gas: oneClickStatus.operatorGasEth === null
-                ? "?" : oneClickStatus.operatorGasEth.toFixed(4),
-            })}
-            {!oneClickStatus.ready && (
-              <span className="block text-[#ffcd75]">
-                {t(lang, "oneClickNotReady")}
-              </span>
-            )}
-          </p>
-        ) : (
-          <p className="mt-2 text-base leading-5 text-[#ffcd75]">
-            {t(lang, "oneClickNotReady")}
-          </p>
-        )}
       </div>
 
       <WalletPanel

@@ -1156,7 +1156,16 @@
 // compras/ventas) y el historial lo muestra. Es grande:
 // +0,01 => 0.483, anuncio 24 h exacto «v0.483 — Mejoras» /
 // «Combate, expedición y 1 clic.»
-export const GAME_VERSION = "0.483";
+// Banco (2026-12-24, captura del usuario: el historial
+// mostraba el ID y las transacciones no se realizaban
+// onchain): el ID exacto queda solo en BD y el historial
+// muestra el nombre legible; fuera la reserva de 1 solo
+// clic (el Banco actual no deja al operador debitar al
+// jugador), cada gasto de oro firma spendGold onchain al
+// momento y su hash queda en el historial. Es normal:
+// +0,001 => 0.484, anuncio 24 h exacto «v0.484 — Banco» /
+// «Historial limpio.»
+export const GAME_VERSION = "0.484";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

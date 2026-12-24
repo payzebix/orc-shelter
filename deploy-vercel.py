@@ -254,7 +254,15 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # en BD (subjectId + purchaseLedger en el doc gold de
 # Supabase, sin SQL nuevo). Anuncio 24 h exacto
 # v0.483 Mejoras / Combate, expedicion y 1 clic.
-assert json.loads(version_json).get('version') == '0.483', f'version.json no es 0.483: {version_json}'
+# v0.484 (Banco, normal +0,001): captura del usuario
+# 2026-12-24, el historial mostraba el ID y las
+# transacciones no se realizaban onchain. El ID exacto
+# queda solo en BD y el historial muestra el nombre
+# legible; fuera la reserva de 1 solo clic (el Banco
+# actual no deja al operador debitar al jugador), cada
+# gasto de oro firma spendGold onchain al momento.
+# Anuncio 24 h exacto v0.484 Banco / Historial limpio.
+assert json.loads(version_json).get('version') == '0.484', f'version.json no es 0.484: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

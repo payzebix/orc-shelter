@@ -249,33 +249,6 @@ function parsePurchaseLedger(raw: unknown): PurchaseLedgerEntry[] {
     }];
   });
 }
-export interface OneClickStatus {
-  enabled: boolean;
-  operator: string | null;
-  operatorGasEth: number | null;
-  ready: boolean;
-}
-export async function fetchOneClick(): Promise<OneClickStatus> {
-  const data = await callGoldApi("oneClick");
-  return {
-    enabled: data.enabled === true,
-    operator: typeof data.operator === "string" ? data.operator : null,
-    operatorGasEth: typeof data.operatorGasEth === "number"
-      ? data.operatorGasEth : null,
-    ready: data.ready === true,
-  };
-}
-export async function setOneClick(enabled: boolean): Promise<OneClickStatus> {
-  const data = await callGoldApi("setOneClick", { enabled });
-  return {
-    enabled: data.enabled === true,
-    operator: typeof data.operator === "string" ? data.operator : null,
-    operatorGasEth: typeof data.operatorGasEth === "number"
-      ? data.operatorGasEth : null,
-    ready: data.ready === true,
-  };
-}
-
 export interface GoldHistory {
   purchases: GoldPurchase[];
   ledger: PurchaseLedgerEntry[];
@@ -1720,10 +1693,8 @@ export interface BurnIntent {
    *  puede firmar por el tope diario (v0.473): queda como
    *  quema pendiente y se liquida después. */
   deferredBurn: number;
-  /** ID exacto de lo comprado/mejorado (v0.483). */
+  /** ID exacto de lo comprado/mejorado (v0.483), solo BD. */
   subjectId: string;
-  /** Confirmado por el operador con 1 solo clic (v0.483). */
-  oneClick: boolean;
 }
 
 function parseBurnIntent(raw: unknown): BurnIntent | null {
@@ -1745,7 +1716,6 @@ function parseBurnIntent(raw: unknown): BurnIntent | null {
     txHash: typeof i.txHash === "string" ? i.txHash : null,
     deferredBurn: Math.max(0, Number(i.deferredBurn) || 0),
     subjectId: typeof i.subjectId === "string" ? i.subjectId : "",
-    oneClick: i.oneClick === true,
   };
 }
 
@@ -1754,7 +1724,6 @@ export async function createBurnIntent(args: {
   amount: number;
   onChainAmount: number;
   descriptor: BurnDescriptor;
-  oneClick?: boolean;
 }): Promise<BurnIntent> {
   const data = await callGoldApi("burnIntent", { ...args });
   const intent = parseBurnIntent(data.intent);

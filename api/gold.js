@@ -6329,14 +6329,16 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
         Number.isFinite(opts.spendAllowance)
       ? Math.max(0, opts.spendAllowance) : Infinity,
   );
-  // 1 solo clic (v0.483): con autorización activa en BD el
-  // operador confirma sin firma del jugador: no se firma
-  // spendGold ahora, la parte del Banco queda reservada como
-  // quema pendiente (deferredBurn) y se liquida después con
-  // una sola firma. Comercio entre jugadores sigue firmando
-  // (el vendedor cobra de la quema verificada).
-  const oneClick = body.oneClick === true &&
-    descriptor.type !== "trade" && Boolean(oneClickAuth(db, userId));
+  // v0.484 (orden del usuario: las transacciones deben
+  // realizarse onchain realmente): fuera la reserva de
+  // 1 solo clic de v0.483. El Banco actual no deja al
+  // operador debitar al jugador (spendGold es solo
+  // msg.sender; debitConsumption es consumo con tope
+  // 30/día), así que reservar no era una transacción.
+  // Cada gasto firma spendGold onchain al momento por la
+  // parte que respalda el saldo del Banco; solo el resto
+  // que choca el tope diario queda diferido (v0.473).
+  const oneClick = false;
   const onChainAmount = oneClick ? 0 : round2(Math.min(
     spendCap,
     freshBank !== null
@@ -7083,23 +7085,19 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     return mutateDb((db) => revokeSessionDb(db, session, body.all === true));
   }
   if (action === "oneClick" || action === "setOneClick") {
+    // v0.484: 1 solo clic retirado; cada gasto firma
+    // spendGold onchain al momento. La acción queda solo
+    // para clientes viejos: siempre apagado y revoca la
+    // autorización guardada.
     const status = await operatorStatus(deps);
-    if (action === "oneClick") {
-      const { db } = await docRead({ cached: true });
-      return { enabled: Boolean(oneClickAuth(db, userId)),
-        ...status, ...clockFields(Date.now()) };
-    }
-    const enabled = body.enabled === true;
+    if (action === "oneClick")
+      return { enabled: false, ...status, ...clockFields(Date.now()) };
     return mutateDb((db) => {
       if (!db.oneClick || typeof db.oneClick !== "object") db.oneClick = {};
       const now = Date.now();
-      db.oneClick[userId] = enabled
-        ? { enabled: true, operator: status.operator,
-            createdAt: db.oneClick[userId]?.createdAt || now,
-            updatedAt: now }
-        : { enabled: false, operator: status.operator,
-            updatedAt: now, revokedAt: now };
-      return { enabled, ...status, ...clockFields(now) };
+      db.oneClick[userId] = { enabled: false,
+        operator: status.operator, updatedAt: now, revokedAt: now };
+      return { enabled: false, ...status, ...clockFields(now) };
     });
   }
   if (action === "burnIntent") {
