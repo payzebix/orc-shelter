@@ -589,6 +589,16 @@ function burnErrorText(lang: Lang, error: unknown): string {
     return t(lang, "oneClickSpendFailed");
   if (/timeout_30s/i.test(message))
     return t(lang, "burnTimeout");
+  // v0.508: ningún fallo del servidor sale ya con el texto
+  // genérico sin decir qué pasó (captura del usuario:
+  // «todavía no se puede» sin causa). Cada familia de código
+  // tiene su texto claro y accionable.
+  if (/burn_intent_limit|rate_limited|doc_conflict/i.test(message))
+    return t(lang, "burnDuplicate");
+  if (/mint_not_configured|mint_operator_mismatch|mint_gas_too_high|mint_wrong_event|mint_reverted/i.test(message))
+    return t(lang, "oneClickSpendFailed");
+  if (/mint_|supabase|backend_unavailable|network_error|http_|sync_required|session_revoked|bad_burn_intent|burn_intent_not_burned|burn_intent_expired|no_session|stale_session/i.test(message))
+    return t(lang, "burnRetryLater");
   return t(lang, "burnFailed");
 }
 
@@ -2452,9 +2462,71 @@ export function App() {
           gameAudio.play("error");
           return false;
         }
-        const onChain = Math.min(price, Math.max(0, intent.onChainAmount));
+        let onChain = Math.min(price, Math.max(0, intent.onChainAmount));
         if (typeof intent.bankBalance === "number")
           ggold = intent.bankBalance;
+        // Tope 1 solo clic (v0.508, orden del usuario): al
+        // llegar al tope de la autorización debe volver a
+        // pedir una firma para aumentar el tope, no fallar ni
+        // caer a firmar cada gasto con la wallet. Se pide la
+        // firma (setSpendAllowance a 2.000) y la compra sigue
+        // sola con 1 solo clic; si el jugador no firma, el
+        // gasto se firma con su wallet como siempre.
+        const raiseOneClickCap = async (
+          allowanceLeft: number,
+        ): Promise<boolean> => {
+          const ok = await requestTxConfirm({
+            title: t(lang, "oneClickTopUpTitle"),
+            confirmLabel: t(lang, "oneClickTopUpBtn"),
+            confirmColor: "#38b764",
+            lines: [{
+              label: t(lang, "txWhatSign"),
+              value: t(lang, "oneClickTopUpLine", {
+                n: fmtGoldAmount(Math.max(0, allowanceLeft), lang),
+              }),
+            }],
+          });
+          if (!ok) return false;
+          showToast(t(lang, "oneClickSignAuth"));
+          const hash = await setSpendAllowanceOnChain(2000);
+          await waitForReceipt(hash);
+          await setOneClickEnabled(true);
+          showToast(t(lang, "oneClickTopUpDone"));
+          return true;
+        };
+        if (!intent.oneClick && intent.oneClickEnabled &&
+            onChain > 0.000001 &&
+            typeof intent.oneClickAllowance === "number" &&
+            intent.oneClickAllowance + 0.001 < onChain) {
+          let raised = false;
+          try {
+            raised = await raiseOneClickCap(intent.oneClickAllowance);
+          } catch {
+            showToast(t(lang, "oneClickFailed"));
+            gameAudio.play("error");
+          }
+          if (raised) {
+            // Intención nueva ya con el tope subido: nace de
+            // 1 solo clic y el operador firma el gasto.
+            await cancelBurnIntent(intent.id);
+            try {
+              intent = await createBurnIntent({
+                kind: kind === "item" ? "burnItem" : "burnUpgrade",
+                amount: price,
+                onChainAmount: hintOnChain,
+                descriptor,
+              });
+            } catch (error) {
+              showToast(burnErrorText(lang, error));
+              gameAudio.play("error");
+              return false;
+            }
+            onChain = Math.min(
+              price, Math.max(0, intent.onChainAmount));
+            if (typeof intent.bankBalance === "number")
+              ggold = intent.bankBalance;
+          }
+        }
         // Ventana emergente centrada de confirmación (v0.186):
         // qué se firma, coste exacto y saldos resultantes, sin
         // subir ni hacer scroll. Cancelar borra la intención
@@ -2557,6 +2629,21 @@ export function App() {
                 } else if (server?.txHash) {
                   throw new Error(
                     `tx_pending_timeout: ${server.txHash}`);
+                } else if (/one_click_allowance/i.test(
+                    operatorError instanceof Error
+                      ? operatorError.message
+                      : String(operatorError))) {
+                  // Tope alcanzado entre emitir y firmar
+                  // (v0.508): se pide la firma para aumentar
+                  // el tope y se reintenta esta misma compra
+                  // con 1 solo clic, sin cobrar dos veces (la
+                  // intención no tiene tx todavía).
+                  const left = typeof intent.oneClickAllowance ===
+                      "number"
+                    ? intent.oneClickAllowance : 0;
+                  if (!await raiseOneClickCap(left))
+                    throw operatorError;
+                  hash = await operatorBurnIntent(intent.id);
                 } else {
                   throw operatorError;
                 }
@@ -4874,7 +4961,7 @@ export function App() {
             />
           )}
           {sheet.kind === "social" && (
-            <SocialSheet game={game} lang={lang} onGame={(fn) => update(fn, { sfx: "objective" })} />
+            <SocialSheet game={game} lang={lang} onRequestTxConfirm={requestTxConfirm} onGame={(fn) => update(fn, { sfx: "objective" })} />
           )}
           {sheet.kind === "anuncios" && <AnunciosSheet lang={lang} />}
           {sheet.kind === "hierro" && (
@@ -5339,11 +5426,14 @@ function fundicionMissingText(lang: Lang, orc: Orc): string {
  *  comprador se quema en el Banco y el vendedor recibe el
  *  precio menos la comisión como entrega idempotente. */
 function SocialSheet({
-  game, lang, onGame, mode = "trade",
+  game, lang, onGame, mode = "trade", onRequestTxConfirm,
 }: {
   game: GameState;
   lang: Lang;
   onGame: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
+  /** Confirmación centrada (v0.508): pedir firma para
+   *  aumentar el tope 1 clic al llegar a él en comercio. */
+  onRequestTxConfirm?: RequestTxConfirm;
   /** v0.349: el botón es solo comercio; clan y expedición
    *  viven en sus salas y reutilizan este panel por modo. */
   mode?: "trade" | "clan" | "expedition";
@@ -5653,7 +5743,7 @@ function SocialSheet({
                         throw new Error(es
                           ? "Saldo del Banco insuficiente para pagar el precio entero."
                           : "Bank balance is not enough to pay the full price.");
-                      const intent = await createBurnIntent({
+                      let intent = await createBurnIntent({
                         kind: "burnItem",
                         amount: listing.priceGold,
                         onChainAmount: listing.priceGold,
@@ -5661,6 +5751,46 @@ function SocialSheet({
                           seller: listing.seller, itemId: listing.itemId,
                           priceGold: listing.priceGold },
                       });
+                      // Tope 1 solo clic (v0.508, orden del
+                      // usuario): al llegar al tope se pide una
+                      // firma para aumentarlo y la compra sigue
+                      // con 1 solo clic.
+                      if (!intent.oneClick && intent.oneClickEnabled &&
+                          typeof intent.oneClickAllowance === "number" &&
+                          intent.oneClickAllowance + 0.001 <
+                            listing.priceGold &&
+                          onRequestTxConfirm) {
+                        const ok = await onRequestTxConfirm({
+                          title: t(lang, "oneClickTopUpTitle"),
+                          confirmLabel: t(lang, "oneClickTopUpBtn"),
+                          confirmColor: "#38b764",
+                          lines: [{
+                            label: t(lang, "txWhatSign"),
+                            value: t(lang, "oneClickTopUpLine", {
+                              n: fmtGoldAmount(
+                                Math.max(0, intent.oneClickAllowance),
+                                lang),
+                            }),
+                          }],
+                        });
+                        if (ok) {
+                          const authHash =
+                            await setSpendAllowanceOnChain(2000);
+                          await waitForReceipt(authHash);
+                          await setOneClickEnabled(true);
+                          await cancelBurnIntent(intent.id);
+                          intent = await createBurnIntent({
+                            kind: "burnItem",
+                            amount: listing.priceGold,
+                            onChainAmount: listing.priceGold,
+                            descriptor: { type: "trade",
+                              listingId: listing.id,
+                              seller: listing.seller,
+                              itemId: listing.itemId,
+                              priceGold: listing.priceGold },
+                          });
+                        }
+                      }
                       try {
                         // 1 solo clic (v0.506): en comercio el
                         // operador también firma spendGoldFor;
@@ -11044,6 +11174,11 @@ function TiendaSheet({
   // para mostrar el gasto exacto en la ventana emergente.
   const [qty, setQty] = useState(1);
   const [ggold, setGgold] = useState<number | null>(null);
+  // 1 solo clic (v0.508): la ventana decía siempre «Firmas
+  // spendGold» aunque el operador firmara spendGoldFor
+  // (captura del usuario); ahora dice la verdad según el
+  // interruptor y la autorización restante.
+  const [oneClick, setOneClick] = useState<OneClickState | null>(null);
   useEffect(() => {
     if (!confirmId || !walletAddress) return;
     let alive = true;
@@ -11051,6 +11186,9 @@ function TiendaSheet({
     fetchBankBalance(walletAddress)
       .then((value) => { if (alive) setGgold(value ?? 0); })
       .catch(() => { if (alive) setGgold(null); });
+    fetchOneClick()
+      .then((st) => { if (alive) setOneClick(st); })
+      .catch(() => { if (alive) setOneClick(null); });
     return () => { alive = false; };
   }, [confirmId, walletAddress]);
   const gold = displayGold(game);
@@ -11163,10 +11301,16 @@ function TiendaSheet({
                     {confirmOnChain === null
                       ? t(lang, "shopConfirmBurn", { price: fmt(confirmPrice, lang) })
                       : confirmOnChain > 0.000001
-                        ? t(lang, "txBurnSignLine", {
-                            fn: "spendGold",
-                            n: fmtGoldAmount(confirmOnChain, lang),
-                          })
+                        ? oneClick?.enabled &&
+                            (oneClick.allowance === null ||
+                              oneClick.allowance + 0.001 >= confirmOnChain)
+                          ? t(lang, "txOneClickLine", {
+                              n: fmtGoldAmount(confirmOnChain, lang),
+                            })
+                          : t(lang, "txBurnSignLine", {
+                              fn: "spendGold",
+                              n: fmtGoldAmount(confirmOnChain, lang),
+                            })
                         : t(lang, "txNoSignLine")}
                   </dd>
                 </div>
@@ -11590,6 +11734,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "11:05",
+    title: { es: "v0.508 — Tienda", en: "v0.508 — Shop" },
+    body: {
+      es: "Compra corregida.",
+      en: "Purchase fixed.",
+    },
+  },
   {
     date: "2026-12-24", time: "10:40",
     title: { es: "v0.507 — Tienda", en: "v0.507 — Shop" },
@@ -13267,6 +13419,36 @@ function OneClickPanel({ lang }: { lang: Lang }) {
         >
           {pxText(t(lang, enabled ? "oneClickOn" : "oneClickOff"))}
         </button>
+        {/* Tope (v0.508, orden del usuario): con la
+            autorización por debajo de 2.000 se puede volver
+            a firmar para aumentar el tope sin apagar el
+            1 solo clic; al llegar al tope en una compra el
+            juego también pide esta firma solo. */}
+        {enabled && typeof state?.allowance === "number" &&
+          state.allowance < 2000 && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={t(lang, "oneClickTopUpBtn")}
+            onClick={() => void (async () => {
+              setBusy(true);
+              setMsg(t(lang, "oneClickSignAuth"));
+              try {
+                const hash = await setSpendAllowanceOnChain(2000);
+                await waitForReceipt(hash);
+                setState(await setOneClickEnabled(true));
+                setMsg(t(lang, "oneClickTopUpDone"));
+              } catch {
+                setMsg(t(lang, "oneClickFailed"));
+              } finally {
+                setBusy(false);
+              }
+            })()}
+            className="px-btn font-pixel mt-2 flex w-full items-center justify-center gap-2 bg-[#f2b83b] py-2.5 text-[9px] text-[#100c26]"
+          >
+            {pxText(t(lang, "oneClickTopUpBtn"))}
+          </button>
+        )}
         {msg && (
           <p className="mt-2 text-lg leading-5 text-[#cdbcf5]" role="status">
             {msg}

@@ -1701,6 +1701,13 @@ export interface BurnIntent {
    *  gasto con spendGoldFor contra la autorización onchain
    *  del jugador; sin firmar cada vez. */
   oneClick: boolean;
+  /** Interruptor 1 solo clic activo en servidor (v0.508):
+   *  si está activo pero la autorización no cubre el gasto
+   *  (tope alcanzado), el cliente pide una firma para
+   *  aumentar el tope y reintenta la compra. */
+  oneClickEnabled?: boolean;
+  /** Autorización onchain restante al emitir (oro). */
+  oneClickAllowance?: number | null;
 }
 
 function parseBurnIntent(raw: unknown): BurnIntent | null {
@@ -1740,6 +1747,10 @@ export async function createBurnIntent(args: {
   // intención manda sobre la estimación del cliente.
   intent.bankBalance =
     typeof data.bankBalance === "number" ? data.bankBalance : null;
+  intent.oneClickEnabled = data.oneClickEnabled === true;
+  intent.oneClickAllowance =
+    typeof data.oneClickAllowance === "number"
+      ? data.oneClickAllowance : null;
   return intent;
 }
 

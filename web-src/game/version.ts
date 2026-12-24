@@ -1241,7 +1241,28 @@
 // autorización. Es normal:
 // +0,001 => 0.507, anuncio 24 h exacto «v0.507 — Tienda» /
 // «Compras seguidas corregidas.»
-export const GAME_VERSION = "0.507";
+// Compra corregida (2026-12-24, capturas del usuario:
+// «todavía no se puede», Hacha de guerra 18 de oro con
+// error genérico): compra real simulada onchain contra
+// Base Sepolia —saldo Banco 6.115,5, autorización 1.067,
+// tope diario restante 7, spendGoldFor de 7 simulado OK y
+// de 18 CapExceeded, estimateGas 137.033, intención 7 +
+// 11 diferidos de 1 solo clic preparada sin emitir— así
+// que el fallo era de estado del servidor, no de cadena:
+// intenciones viejas bloqueaban por límite genérico,
+// mutaciones sobre copia cacheada rechazaban intenciones
+// recién creadas en otra instancia, la lectura de pausa
+// exigía quórum RPC y una tx del operador atascada
+// bloqueaba el nonce. Todo eso corregido, errores con
+// texto claro por código y la ventana de tienda dice
+// spendGoldFor con 1 solo clic. Orden del usuario: al
+// llegar al tope de la autorización se vuelve a pedir
+// una firma para aumentarlo (a 2.000) y la compra sigue
+// sola con 1 solo clic (tienda, mejoras, premium y
+// comercio; también botón en Ajustes). Es normal:
+// +0,001 => 0.508, anuncio 24 h exacto «v0.508 — Tienda» /
+// «Compra corregida.»
+export const GAME_VERSION = "0.508";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -1962,8 +1962,38 @@ async function rpc(method, params, deps = {}) {
     let settled = await Promise.allSettled(urls.slice(0, 2).map(callOne));
     let oks = settled.filter((r) => r.status === "fulfilled")
       .map((r) => r.value);
+    // v0.508: el acuerdo se juzga por los campos que
+    // acreditan valor, no por el JSON entero: cada RPC
+    // añade campos propios al recibo/tx (daFootprint…,
+    // l1Fee…) y comparar todo hacía que el quórum no
+    // acordara nunca y la compra 1 clic quedara «pendiente»
+    // hasta agotar el plazo aunque la tx ya estaba minada.
+    const canonOf = (v) => {
+      if (!v || typeof v !== "object")
+        return JSON.stringify(v ?? null);
+      if (method === "eth_getTransactionReceipt")
+        return JSON.stringify({
+          transactionHash: lower(v.transactionHash || ""),
+          blockNumber: v.blockNumber || null,
+          status: v.status || null,
+          from: lower(v.from || ""), to: lower(v.to || ""),
+          logs: (Array.isArray(v.logs) ? v.logs : []).map((l) => ({
+            address: lower(l.address || ""),
+            topics: (l.topics || []).map((t) => lower(t)),
+            data: lower(l.data || "0x"),
+          })),
+        });
+      if (method === "eth_getTransactionByHash")
+        return JSON.stringify({
+          hash: lower(v.hash || ""), from: lower(v.from || ""),
+          to: lower(v.to || ""), value: v.value || null,
+          input: lower(v.input || v.data || "0x"),
+          blockNumber: v.blockNumber || null,
+        });
+      return JSON.stringify(v);
+    };
     const hasPair = () => {
-      const canon = oks.map((v) => JSON.stringify(v ?? null));
+      const canon = oks.map(canonOf);
       return canon.some((c) => canon.filter((x) => x === c).length >= 2);
     };
     if (!hasPair() && urls.length > 2) {
@@ -1972,7 +2002,7 @@ async function rpc(method, params, deps = {}) {
         .map((r) => r.value));
     }
     if (oks.length >= 2) {
-      const canon = oks.map((v) => JSON.stringify(v ?? null));
+      const canon = oks.map(canonOf);
       for (let i = 0; i < canon.length; i++)
         if (canon.filter((c) => c === canon[i]).length >= 2)
           return oks[i];
@@ -2638,7 +2668,16 @@ function allocateOperatorNonce(chainNonce) {
     for (const c of Object.values(db.smelteryClaims || {}))
       if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
     for (const i of Object.values(db.burnIntents || {}))
-      if (i && typeof i.operatorNonce === "number")
+      // v0.508: una tx del operador atascada (emitida y nunca
+      // minada) no bloquea el nonce para siempre: pasados
+      // 15 min el hueco se reutiliza y la compra siguiente
+      // puede minar; si la atascada minara antes, la nueva
+      // falla por nonce y el reintento ya va con el nonce de
+      // cadena avanzado. Sin esto, un solo atasco dejaba el
+      // 1 solo clic muerto aunque todo lo demás estuviera bien.
+      if (i && typeof i.operatorNonce === "number" &&
+          i.status === "issued" &&
+          now - (i.createdAt || 0) <= 15 * 60_000)
         inFlight.add(i.operatorNonce);
     for (const ledger of Object.values(db.balances || {})) {
       const eco = ledger && ledger.economy;
@@ -2734,15 +2773,28 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
   // ventas se detecta abajo por el revert Paused() de
   // estimateGas y se responde en lenguaje simple.
   void allowSellPaused;
-  try {
-    const pausedWord = await economyUint(selectorOf("paused()"), deps);
-    if (pausedWord !== 0n)
+  // v0.508: esta lectura no acredita valor y estimateGas de
+  // abajo revierte Paused() si el Banco está en pausa, así
+  // que no exige quórum de 2 endpoints: basta uno que
+  // responda y, si ninguno responde, se sigue hasta
+  // estimateGas en vez de abortar la compra 1 clic con
+  // mint_rpc genérico (un RPC caído bastaba para eso).
+  {
+    const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
+      ? deps.rpcUrls : GOLD_CONFIG.rpcUrls;
+    let pausedWord = null;
+    for (const url of urls) {
+      try {
+        pausedWord = await economyUint(selectorOf("paused()"),
+          { ...deps, rpcUrls: [url], rpcSingle: true,
+            rpcTimeoutMs: deps.rpcTimeoutMs ?? 5000 });
+        break;
+      } catch { /* siguiente endpoint */ }
+    }
+    if (pausedWord !== null && pausedWord !== 0n)
       throw new MintError(
         "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
       );
-  } catch (error) {
-    if (error instanceof MintError) throw error;
-    throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
   }
   try {
     const [nonceHex, gasPriceHex, gasHex] = await Promise.all([
@@ -4980,8 +5032,9 @@ async function mutateDbInner(mutator) {
     // v0.314: base cacheada si es reciente (CAS protege) y
     // copia nativa; antes cada mutación releía el documento
     // entero de Supabase y lo stringificaba/parseaba 3 veces.
-    const read = attempt === 0 && docCache.db &&
-        Date.now() - docCache.at < 2_500
+    const usedCache = attempt === 0 && docCache.db &&
+      Date.now() - docCache.at < 2_500;
+    const read = usedCache
       ? { db: docCache.db, etag: docCache.etag, backend: docCache.backend }
       : await docRead();
     const { etag, backend } = read;
@@ -4994,7 +5047,21 @@ async function mutateDbInner(mutator) {
     const activeSession = sessionContext.getStore();
     if (activeSession && sessionRevoked(db, activeSession))
       throw new Error("session_revoked");
-    const result = mutator(db);
+    let result;
+    try {
+      result = mutator(db);
+    } catch (error) {
+      // v0.508: decidir sobre la copia cacheada puede
+      // rechazar de verdad una compra válida (la intención
+      // se creó en otra instancia hace <2,5 s y aquí aún no
+      // existe: bad_burn_intent genérico al reclamar/persistir
+      // la tx del operador). El CAS solo protege la escritura,
+      // no el rechazo. Con base cacheada se reintenta UNA vez
+      // con lectura fresca antes de propagar el error.
+      if (!usedCache) throw error;
+      docCache = { db: null, etag: null, backend: null, at: 0 };
+      continue;
+    }
     if (result && result.__noWrite) return result.value;
     // v0.460 (run-7 #36): re-chequeo de revocación en el
     // commit final, no solo al empezar la mutación.
@@ -6378,6 +6445,34 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       delete db.burnIntents[id];
     }
   }
+  // v0.508 (captura del usuario: «todavía no se puede» con
+  // saldo, autorización y tope diario comprobados en cadena
+  // —Banco 6.115,5, autorizado 1.067, quedaban 7 del tope— y
+  // la compra simulada onchain OK): las intenciones propias
+  // viejas ya no bloquean comprar. Una «issued» sin tx de
+  // hace >30 min no reserva ni se pagó (cancelar la borra;
+  // si el cliente no pudo cancelar, quedaba 24 h contando
+  // para el límite de 100 propias y el gasto salía con el
+  // error genérico burn_intent_limit). Reclamadas de hace
+  // >1 h tampoco hacen falta aquí: la entrega ya se aplicó
+  // y el libro de compras guarda el ID exacto (romper piso
+  // conserva sus 24 h de recuperación). Con txHash nunca se
+  // borra: puede estar pagada y su entrega se recupera.
+  for (const [id, intent] of Object.entries(db.burnIntents)) {
+    if (!intent || intent.userId !== userId || intent.txHash)
+      continue;
+    const age = nowMs - (intent.createdAt || 0);
+    if ((intent.status === "issued" ||
+        intent.status === "no_burn_required") &&
+        age > BURN_INTENT_RESERVE_MS)
+      delete db.burnIntents[id];
+    else if (intent.status === "claimed" &&
+        !(intent.descriptor &&
+          intent.descriptor.type === "floorBreak") &&
+        nowMs - (intent.claimedAt || intent.createdAt || 0) >
+          3600_000)
+      delete db.burnIntents[id];
+  }
   const mine = Object.values(db.burnIntents)
     .filter((i) => i && i.userId === userId);
   // Acelerar (v0.256): si ya hay una intención activa para esa
@@ -6401,14 +6496,24 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       i.descriptor.floor === descriptor.floor &&
       burnIntentReserving(i, nowMs)))
     throw new Error("burn_intent_duplicate: ya hay un gasto pagado o en curso para romper ese piso");
-  const active = mine.filter((i) => burnIntentReserving(i, nowMs));
+  // v0.508: el tope anti-abuso cuenta solo intenciones que
+  // reservan saldo sin pagar (issued recientes y
+  // no_burn_required). Una «burned» ya pagó en cadena: su
+  // oro ya salió del Banco y contarla para siempre (hasta
+  // reclamar + 24 h) bloqueaba comprar tras muchas compras
+  // seguidas con error genérico. El total propio tampoco
+  // bloquea: la poda de arriba deja solo lo vivo/reciente.
+  const active = mine.filter((i) =>
+    i.status === "no_burn_required" ||
+    (i.status === "issued" &&
+      nowMs - (i.createdAt || 0) <= BURN_INTENT_RESERVE_MS));
   // Cuota justa (v0.326, medio 41): con el pool global casi
   // lleno, cuentas sin progreso verificado reservan menos.
   const globalCount = Object.keys(db.burnIntents).length;
   const fairCap = globalCount > 15000 &&
       !hasVerifiedProgress(ledger, ensureEconomy(ledger))
     ? 5 : BURN_INTENT_MAX_ACTIVE_PER_WALLET;
-  if (active.length >= fairCap || mine.length >= 100)
+  if (active.length >= fairCap)
     throw new Error("burn_intent_limit");
   if (globalCount >= BURN_INTENT_MAX_TOTAL) {
     // Desalojo de no pagadas viejas: Sybils ya no bloquean
@@ -7287,8 +7392,18 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       throw new Error(
         "one_click_minter_pending: el Banco nuevo aún no respalda el saldo; firma con tu wallet");
     const now = Date.now();
-    const { db: db0 } = await docRead({ cached: true });
-    const intent0 = ownBurnIntent(db0, userId, body.intentId);
+    let { db: db0 } = await docRead({ cached: true });
+    let intent0 = ownBurnIntent(db0, userId, body.intentId);
+    if (!intent0) {
+      // v0.508: la intención puede haberse creado en otra
+      // instancia hace <1 s y la copia cacheada aún no la
+      // trae; antes eso rechazaba la compra 1 clic con el
+      // error genérico bad_burn_intent. Lectura fresca y
+      // solo entonces se rechaza de verdad.
+      docCache = { db: null, etag: null, backend: null, at: 0 };
+      ({ db: db0 } = await docRead());
+      intent0 = ownBurnIntent(db0, userId, body.intentId);
+    }
     if (!intent0) throw new Error("bad_burn_intent");
     if (intent0.status === "burned" && intent0.txHash)
       return { txHash: intent0.txHash, intent: publicBurnIntent(intent0),
@@ -7423,6 +7538,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           oneClickAllowance: oneClickState.allowance,
           variablePriceStrict: Boolean(supabaseConfig()) }),
       bankBalance,
+      // v0.508 (orden del usuario): al llegar al tope de la
+      // autorización 1 clic, el cliente debe volver a pedir
+      // una firma para aumentarlo; para decidirlo necesita
+      // saber si el interruptor está activo y cuánto queda.
+      oneClickEnabled: oneClickState.enabled,
+      oneClickAllowance: oneClickState.allowance,
       ...clockFields(now),
     }));
   }
