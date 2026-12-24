@@ -106,7 +106,7 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // salen de la barra (el botón queda solo para comercio).
   clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Solo trabaja 1 orco: el Heraldo del clan (un orco sin sala ocupa el puesto si está libre). Solo puede haber 1 sala de clanes." },
   expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición." },
-  mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado." },
+  mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Los mercaderes venden solos parte del excedente cuando el precio está bueno: según el nivel, desde +25% sobre el precio base en nv1 hasta +5% en nv5, y venden del 10% al 30% del excedente (más con 2 mercaderes), una vez por hora y recurso, sin tocar la reserva de la tribu. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
   // Mayordomo (v0.470, orden del usuario): sala premium única
   // de automatización. cost=500 solo alimenta el oro premium
@@ -2139,6 +2139,21 @@ export interface GameState {
   roomUseSince?: number;
   /** Próxima revisión de la IA de orcos sin sala (v0.551). */
   nextIdleAiAt?: number;
+  /** Venta automática del Mercado (v0.561): última hora de
+   *  precio (epoch/3.600.000) en que los mercaderes ya
+   *  vendieron cada recurso, para vender una sola vez por
+   *  hora buena y no vaciar el almacén a trozos. Ausente en
+   *  partidas anteriores. */
+  marketAutoHour?: Partial<Record<"comida" | "agua" | "energia" | "minerales", number>>;
+  /** Última venta automática (v0.561), para enseñarla en el
+   *  panel del Mercado. */
+  marketAutoLast?: {
+    at: number;
+    resource: "comida" | "agua" | "energia" | "minerales";
+    qty: number;
+    iron: number;
+    premiumPct: number;
+  };
   /** Cap diario de prisión (v0.311): capturas y ventas por día UTC. */
   prisonerDay?: string;
   prisonersCapturedToday?: number;
@@ -4926,11 +4941,20 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
   return warnings;
 }
 
-/** Precio de mercado determinista por hora: base ±35%. */
+export type MarketResource = "comida" | "agua" | "energia" | "minerales";
+export const MARKET_RESOURCES: MarketResource[] = [
+  "minerales", "comida", "agua", "energia",
+];
+
+/** Precio de mercado determinista por hora: base ±35%.
+ *  trend = cambio absoluto contra la hora anterior;
+ *  changePct = ese cambio en % (v0.561, se enseña al lado de
+ *  «subiendo/bajando»); premiumPct = % sobre el precio base
+ *  (lo que decide si es buen precio para vender solo). */
 export function marketPrice(
-  resource: "comida" | "agua" | "energia" | "minerales",
+  resource: MarketResource,
   now: number,
-): { price: number; trend: number } {
+): { price: number; trend: number; changePct: number; premiumPct: number } {
   const seed = resource === "comida" ? 1 : resource === "agua" ? 2 : resource === "energia" ? 3 : 4;
   const factor = (hour: number) => {
     const x = Math.sin(hour * 12.9898 + seed * 78.233) * 43758.5453;
@@ -4940,7 +4964,137 @@ export function marketPrice(
   const hour = Math.floor(now / 3_600_000);
   const price = MARKET_BASE[resource] * factor(hour);
   const prev = MARKET_BASE[resource] * factor(hour - 1);
-  return { price, trend: price - prev };
+  return {
+    price,
+    trend: price - prev,
+    changePct: prev > 0 ? ((price - prev) / prev) * 100 : 0,
+    premiumPct: (price / MARKET_BASE[resource] - 1) * 100,
+  };
+}
+
+// ------------------------------------------------- venta automática
+// v0.561 (orden del usuario: los trabajadores de mercado no
+// hacían nada). Los mercaderes presentes venden solos PARTE
+// del excedente cuando el precio está bueno, según el nivel
+// del Mercado: a más nivel, detectan buen precio antes
+// (umbral más bajo) y venden una parte mayor. Una venta por
+// recurso y hora de precio, nunca por debajo de la reserva
+// de la tribu y nunca si el recurso se está consumiendo más
+// de lo que se produce (neto negativo): no dejan sin comida,
+// agua ni energía por vender.
+export const MARKET_AUTO_MIN_PREMIUM_PCT = [25, 20, 15, 10, 5];
+export const MARKET_AUTO_SURPLUS_PCT = [10, 15, 20, 25, 30];
+export const MARKET_AUTO_MIN_QTY = 5;
+
+/** Reserva que los mercaderes nunca venden: comida/agua para
+ *  ~8 min de consumo de toda la tribu (mín. 50), energía para
+ *  10 min de consumo total (mín. 40) y 30 minerales para la
+ *  forja/fundición. */
+export function marketAutoReserve(
+  s: GameState, resource: MarketResource, d: Derived,
+): number {
+  if (resource === "comida" || resource === "agua") {
+    return Math.max(50, s.orcs.length * 2);
+  }
+  if (resource === "energia") return Math.max(40, d.energyUseTotal * 10);
+  return 30;
+}
+
+export interface MarketAutoInfo {
+  /** Nivel del Mercado (0 si no hay o está arruinado). */
+  level: number;
+  /** Mercaderes presentes y trabajando ahora. */
+  workers: number;
+  /** % mínimo sobre el precio base para vender solo. */
+  minPremiumPct: number;
+  /** % del excedente que venden por hora buena (con 2
+   *  mercaderes, x1,5; tope 45%). */
+  surplusPct: number;
+  /** true si ahora mismo pueden vender (sala con energía,
+   *  sin ataque y con al menos 1 mercader presente). */
+  active: boolean;
+}
+
+export function marketAutoInfo(
+  s: GameState, now: number, d: Derived = derived(s, now),
+): MarketAutoInfo {
+  const cell = s.cells.findIndex((r) => r?.type === "mercado" && !r.ruined);
+  const level = cell >= 0 ? (s.cells[cell]?.level ?? 0) : 0;
+  const idx = Math.max(0, Math.min(4, level - 1));
+  const workers = cell >= 0
+    ? roomWorkers(s, cell).filter((o) =>
+        orcArrived(o, now) && !orcOnBreak(o) && o.templeVisitUntil == null,
+      ).length
+    : 0;
+  const basePct = MARKET_AUTO_SURPLUS_PCT[idx] ?? 10;
+  return {
+    level,
+    workers,
+    minPremiumPct: MARKET_AUTO_MIN_PREMIUM_PCT[idx] ?? 25,
+    surplusPct: Math.min(45, basePct * (workers >= 2 ? 1.5 : 1)),
+    active: level > 0 && workers > 0 && d.powered.has(cell) &&
+      !d.attacked.has(cell),
+  };
+}
+
+export interface MarketAutoSale {
+  resource: MarketResource;
+  qty: number;
+  iron: number;
+  premiumPct: number;
+}
+
+/** Venta automática de los mercaderes (v0.561). rate < 1
+ *  offline (como la producción, 50%). Devuelve las ventas
+ *  hechas en esta revisión; cada una queda en el historial
+ *  de hierro, en los contadores de venta y, en línea, en el
+ *  registro de la tribu. */
+export function marketAutoSell(
+  s: GameState, now: number, d: Derived,
+  rate = 1, opts: { log?: boolean } = {},
+): MarketAutoSale[] {
+  const info = marketAutoInfo(s, now, d);
+  if (!info.active) return [];
+  const hour = Math.floor(now / 3_600_000);
+  const sales: MarketAutoSale[] = [];
+  for (const resource of MARKET_RESOURCES) {
+    if (s.marketAutoHour?.[resource] === hour) continue;
+    const { price, premiumPct } = marketPrice(resource, now);
+    if (premiumPct < info.minPremiumPct) continue;
+    // Si se consume más de lo que se produce, no se vende:
+    // ese excedente es la reserva de supervivencia.
+    if (d.net[resource] < -0.01) continue;
+    const surplus = Math.floor(
+      s.resources[resource] - marketAutoReserve(s, resource, d),
+    );
+    if (surplus <= 0) continue;
+    const qty = Math.min(
+      Math.floor((surplus * info.surplusPct * rate) / 100),
+      50 * info.level,
+    );
+    if (qty < MARKET_AUTO_MIN_QTY) continue;
+    const iron = qty * price;
+    s.resources[resource] -= qty;
+    addIron(
+      s, iron,
+      `Venta automática del mercado: ${qty} de ${RESOURCE_NAMES[resource].toLowerCase()}`,
+      now,
+    );
+    addGeneratedIron(s, iron);
+    addEarnedIron(s, iron);
+    s.counters.soldUnits += qty;
+    if (!s.marketAutoHour) s.marketAutoHour = {};
+    s.marketAutoHour[resource] = hour;
+    s.marketAutoLast = { at: now, resource, qty, iron, premiumPct };
+    if (opts.log !== false) {
+      logEvent(
+        s,
+        `Los mercaderes vendieron ${qty} de ${RESOURCE_NAMES[resource].toLowerCase()} a buen precio (+${Math.round(premiumPct)}% sobre el precio base) por ${iron.toFixed(1)} de hierro.`,
+      );
+    }
+    sales.push({ resource, qty, iron, premiumPct });
+  }
+  return sales;
 }
 
 // ------------------------------------------------- entrenamiento/estudio
@@ -6358,6 +6512,10 @@ export function tick(s: GameState, dt: number, now: number) {
     );
     s.overflowGoldPending = 0;
   }
+  // Mercaderes (v0.561): venden solos parte del excedente a
+  // buen precio según el nivel del Mercado (una vez por
+  // recurso y hora; la propia función pone los frenos).
+  marketAutoSell(s, now, d);
   refreshLevelFloor(s);
 
   const hungry = s.resources.comida <= 0.01;
@@ -7847,6 +8005,9 @@ export function applyOffline(
   let overflowGold = 0;
   let offlineIronGain = 0;
   let offlineIronUse = 0;
+  // Ventas automáticas de los mercaderes sin conexión (v0.561).
+  let offlineAutoQty = 0;
+  let offlineAutoIron = 0;
   const notes: string[] = [];
   const noted = new Set<string>();
   const note = (key: string, msg: string) => {
@@ -7981,6 +8142,14 @@ export function applyOffline(
     }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
     addEarnedIron(s, d.prod.hierro * step * OFFLINE_RATE);
+    // Mercaderes sin conexión (v0.561): también venden solos a
+    // buen precio, a la mitad de parte como la producción
+    // offline; el resumen lo cuenta al volver (sin inundar el
+    // registro de la tribu con una línea por venta).
+    for (const sale of marketAutoSell(s, simStart, d, OFFLINE_RATE, { log: false })) {
+      offlineAutoQty += sale.qty;
+      offlineAutoIron += sale.iron;
+    }
 
     // Orcos: XP solo trabajando (sala con energía, no dormitorio)
     // al 50%, hambre/sed, curación y felicidad como en el tick.
@@ -8294,6 +8463,15 @@ export function applyOffline(
     s.nextIncidentAt = now +
       (OFFLINE_ATTACK_MIN_MIN +
         rand() * (OFFLINE_ATTACK_MAX_MIN - OFFLINE_ATTACK_MIN_MIN)) * 60_000;
+  }
+  if (offlineAutoQty > 0) {
+    notes.push(
+      `Los mercaderes vendieron ${offlineAutoQty} u. de recursos a buen precio (+${offlineAutoIron.toFixed(1)} de hierro).`,
+    );
+    logEvent(
+      s,
+      `Mientras no estabas, los mercaderes vendieron ${offlineAutoQty} u. de recursos a buen precio por ${offlineAutoIron.toFixed(1)} de hierro.`,
+    );
   }
   // Log de uso de salas (v0.541): minutos simulados offline.
   trackRoomUseOffline(s, minutes, now);

@@ -1380,7 +1380,29 @@
 // servicio/entrenamiento. Es grande:
 // +0,01 => 0.551, anuncio 24 h exacto «v0.551 — Salas» /
 // «Orcos usando salas.»
-export const GAME_VERSION = "0.551";
+// Mercado con función (2026-12-24, orden del usuario:
+// «agrega esas funciones que se venda parte de los recursos
+// cuando esté a buen precio según el nivel; agrega también
+// al lado de subida y bajada el % que cambió»). Causa: los
+// mercaderes solo ocupaban el puesto; vender recursos solo
+// exigía tener el Mercado construido. Ahora los mercaderes
+// presentes (sala con energía, sin ataque) venden solos
+// parte del excedente a buen precio según el nivel del
+// Mercado: umbral +25/+20/+15/+10/+5% sobre el precio base
+// y parte 10/15/20/25/30% del excedente en nv1-5 (x1,5 con
+// 2 mercaderes, tope 45% y 50·nivel u.), una vez por recurso
+// y hora de precio, sin tocar la reserva (comida/agua ~8 min
+// de consumo de la tribu, energía 10 min, 30 minerales) y
+// sin vender lo que se consume más de lo que se produce.
+// También sin conexión, a mitad de parte, contado en el
+// resumen. Cada venta queda en historial de hierro,
+// contadores y registro. El panel del Mercado enseña el %
+// que cambió al lado de subiendo/bajando, marca «★ buen
+// precio» con su % sobre la base y la última venta
+// automática. Es grande:
+// +0,01 => 0.561, anuncio 24 h exacto «v0.561 — Mercado» /
+// «Venta automática de recursos.»
+export const GAME_VERSION = "0.561";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -403,7 +403,21 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # al limite. Sin SQL nuevo ni variables nuevas. Web
 # regenerada version.json 0.551.
 # Anuncio 24 h exacto v0.551 Salas / Orcos usando salas.
-assert json.loads(version_json).get('version') == '0.551', f'version.json no es 0.551: {version_json}'
+# v0.561 (Mercado con funcion, grande +0,01): orden del
+# usuario «se venda parte de los recursos cuando este a buen
+# precio segun el nivel; al lado de subida y bajada el % que
+# cambio». Los mercaderes presentes venden solos parte del
+# excedente a buen precio segun nivel del Mercado (umbral
+# +25/+20/+15/+10/+5% sobre precio base y parte
+# 10/15/20/25/30% del excedente nv1-5, x1,5 con 2
+# mercaderes tope 45%, una vez por recurso y hora, sin tocar
+# la reserva ni vender neto negativo; offline a mitad de
+# parte con resumen). Panel: % junto a subiendo/bajando,
+# marca buen precio con % sobre base y ultima venta
+# automatica. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.561.
+# Anuncio 24 h exacto v0.561 Mercado / Venta automatica de recursos.
+assert json.loads(version_json).get('version') == '0.561', f'version.json no es 0.561: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

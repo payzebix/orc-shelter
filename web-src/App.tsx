@@ -442,7 +442,7 @@ import {
   demolishRefund, demolishRefundGold, demolishRoom, demolishWarnings, digRequiredLevel,
   buildGoldCost, FUNDICION_CLAIM_MIN, fundicionAccumulated, fundicionClaimable, fundicionOrcCheck, fundicionSimulation, fundicionToday, roomInvestedGold, upgradeGoldCost,
   derived, displayGold, setUnifiedGold, effectiveStat, enemyOf, ensureMissions, ensureState, equipItem, forjaMineralPerWorker, goldUpkeepPerMin, incidentCombatStarted,
-  isTrainingRoom, isValidCellCount, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, playerLevelProgress, pxText,
+  isTrainingRoom, isValidCellCount, marketAutoInfo, marketPrice, nextDailyReset, nextWeeklyReset, orcLocked, playerLevel, playerLevelProgress, pxText,
   saveProgress, wouldOverwriteProgress,
   rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
   newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
@@ -11896,19 +11896,50 @@ function MercadoSheet({
 }) {
   const resources = ["minerales", "comida", "agua", "energia"] as const;
   const nextHour = 60 - new Date(now).getMinutes();
+  // Venta automática (v0.561): nivel, umbral y parte según el
+  // Mercado y los mercaderes presentes; última venta si hubo.
+  const auto = marketAutoInfo(game, now);
+  const last = game.marketAutoLast;
+  const dec = (v: number) =>
+    v.toFixed(1).replace(".", lang === "es" ? "," : ".");
+  const pctText = (v: number) =>
+    `${v >= 0 ? "+" : "-"}${dec(Math.abs(v))}%`;
+  const numText = (v: number) =>
+    Number.isInteger(v) ? String(v) : dec(v);
   return (
     <div>
-      <p className="mb-3 text-xl leading-6 text-[#cdbcf5]">
+      <p className="mb-2 text-xl leading-6 text-[#cdbcf5]">
         {t(lang, "marketIntro", { min: nextHour })}{" "}
         <span className="inline-flex items-center gap-1.5 align-middle">
           <PxIcon name="hierro" size={18} />
           <span className="font-pixel text-[11px] text-[#dbe4ff]">{fmt(game.resources.hierro, lang)}</span>
         </span>
       </p>
+      <p className="mb-3 text-lg leading-5 text-[#a7f070]">
+        {auto.workers > 0
+          ? t(lang, "marketAuto", {
+              level: auto.level, min: auto.minPremiumPct,
+              pct: numText(auto.surplusPct),
+            })
+          : t(lang, "marketAutoNoWorkers", {
+              level: auto.level, min: auto.minPremiumPct,
+            })}
+        {last && (
+          <span className="block text-[#cdbcf5]">
+            {t(lang, "marketAutoLast", {
+              qty: last.qty,
+              resource: resourceName(lang, last.resource).toLowerCase(),
+              iron: dec(last.iron),
+              premium: Math.round(last.premiumPct),
+            })}
+          </span>
+        )}
+      </p>
       <ul className="space-y-2">
         {resources.map((r) => {
-          const { price, trend } = marketPrice(r, now);
+          const { price, trend, changePct, premiumPct } = marketPrice(r, now);
           const stock = Math.floor(game.resources[r]);
+          const goodPrice = premiumPct >= auto.minPremiumPct;
           return (
             <li key={r} className="border-[3px] border-black bg-[#100c26] px-2 py-2">
               <div className="flex items-center gap-3">
@@ -11920,8 +11951,13 @@ function MercadoSheet({
                   <p className="text-lg leading-5 text-[#cdbcf5]">
                     {t(lang, "priceLine")} <span className="text-[#dbe4ff]">{t(lang, "goldPerUnit", { price: price.toFixed(2) })}</span>{" "}
                     <span className={trend >= 0 ? "text-[#a7f070]" : "text-[#ef7d57]"}>
-                      {t(lang, trend >= 0 ? "rising" : "falling")}
+                      {t(lang, trend >= 0 ? "rising" : "falling")} {pctText(changePct)}
                     </span>
+                    {goodPrice && (
+                      <span className="text-[#ffcd75]">
+                        {" "}· {t(lang, "marketGoodPrice")} ({pctText(premiumPct)})
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -12164,6 +12200,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "16:38",
+    title: { es: "v0.561 — Mercado", en: "v0.561 — Market" },
+    body: {
+      es: "Venta automática de recursos.",
+      en: "Automatic resource sales.",
+    },
+  },
   {
     date: "2026-12-24", time: "16:25",
     title: { es: "v0.551 — Salas", en: "v0.551 — Rooms" },

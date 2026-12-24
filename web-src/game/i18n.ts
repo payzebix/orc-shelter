@@ -505,6 +505,13 @@ const STR: Record<Lang, Record<string, string>> = {
     goldPerUnit: "{price} iron/u",
     rising: "▲ rising",
     falling: "▼ falling",
+    marketAuto:
+      "Merchants sell on their own at a good price (LV {level}: from +{min}% over base, {pct}% of the surplus, once per hour and resource, keeping the tribe reserve).",
+    marketAutoNoWorkers:
+      "No merchant at work: assign orcs here so they sell the surplus on their own at a good price (LV {level}: from +{min}% over base).",
+    marketAutoLast:
+      "Last auto sale: {qty} {resource} for {iron} iron (+{premium}% over base).",
+    marketGoodPrice: "★ good price",
     sellAll: "ALL ({n})",
     sellQty: "SELL {n}",
     sellAria: "Sell {qty} {resource} for {gold} iron",
@@ -1239,6 +1246,13 @@ const STR: Record<Lang, Record<string, string>> = {
     goldPerUnit: "{price} hierro/u",
     rising: "▲ subiendo",
     falling: "▼ bajando",
+    marketAuto:
+      "Los mercaderes venden solos a buen precio (nv{level}: desde +{min}% sobre el precio base, {pct}% del excedente, una vez por hora y recurso, sin tocar la reserva de la tribu).",
+    marketAutoNoWorkers:
+      "Sin mercaderes trabajando: asigna orcos aquí para que vendan solos el excedente a buen precio (nv{level}: desde +{min}% sobre el precio base).",
+    marketAutoLast:
+      "Última venta automática: {qty} de {resource} por {iron} de hierro (+{premium}% sobre el precio base).",
+    marketGoodPrice: "★ buen precio",
     sellAll: "TODO ({n})",
     sellQty: "VENDER {n}",
     sellAria: "Vender {qty} de {resource} por {gold} de hierro",
@@ -1605,7 +1619,7 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   estar: { name: "Lounge", desc: "Not a job and orcs are not assigned here: orcs on break come on their own to sit and chat: they recover fatigue and happiness faster by level and more of them fit (lv1: 4, lv5: 12). When the break ends they return to their previous post; if it is no longer available, they stay unassigned.", short: "LOUNGE" },
   clanes: { name: "Clan Hall", desc: "All clan management lives in this room: create a clan or join one, see the members' shelters, the clan level, its resources and its medals. Members add ally defense and complete the weekly clan quest for iron together. Only 1 orc works here: the Clan Herald. Only 1 clan hall allowed.", short: "CLAN HALL" },
   expedicion: { name: "Expedition Hall", desc: "Expeditions leave from here: send up to 4 orcs out for loot and track in its panel where they went, how long they have been out, how long is left, what they have found and their health. No hall, no expeditions. Only 1 orc works here: the Guide. Only 1 expedition hall allowed.", short: "EXPEDITION" },
-  mercado: { name: "Market", desc: "Resources are traded here: sell minerals, food, water and energy for iron at the hourly price. Without this room resources cannot be sold; item trade between players keeps its own button. Only 2 orcs work here. Only 1 market allowed.", short: "MARKET" },
+  mercado: { name: "Market", desc: "Resources are traded here: sell minerals, food, water and energy for iron at the hourly price. Merchants sell part of the surplus on their own when the price is good: by level, from +25% over base price at LV1 down to +5% at LV5, selling 10% to 30% of the surplus (more with 2 merchants), once per hour and resource, never touching the tribe reserve. Without this room resources cannot be sold; item trade between players keeps its own button. Only 2 orcs work here. Only 1 market allowed.", short: "MARKET" },
   mayordomo: { name: "Butler", desc: "Unique premium room: building it costs 1,000 iron + 50 gold and, while active, it uses 1 gold/day. The butler auto-assigns orcs by skill, watches food, water, sleep and health, brings defenders and makes the wounded flee at the health % you choose. Priorities and settings in its panel. Only 1 orc LV 5+ with INT and CHA at least 5 works here. Only 1 butler allowed.", short: "BUTLER" },
   fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 10+ with at least 8 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
 };
@@ -1659,7 +1673,7 @@ const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
   estar: { es: "Descanso en el break", en: "Rest during breaks" },
   clanes: { es: "Gestión de clanes · CAR", en: "Clan management · CHA" },
   expedicion: { es: "Expediciones por botín · SUE", en: "Loot expeditions · LCK" },
-  mercado: { es: "Vende recursos por hierro · CAR", en: "Sell resources for iron · CHA" },
+  mercado: { es: "Vende el excedente a buen precio · CAR", en: "Sells surplus at a good price · CHA" },
   fundicion: { es: "Refina oro · solo una · nv15+", en: "Refines gold · one only · LV15+" },
   mayordomo: { es: "Premium · auto-asigna y cuida · 1 oro/día", en: "Premium · auto-assigns and cares · 1 gold/day" },
 };
@@ -2106,6 +2120,8 @@ const RULES_EN: Rule[] = [
     (m) => `${m[1]} patrol: raider hideout`],
   [/^Venta en el mercado: (\d+) de (.+)$/,
     (m) => `Market sale: ${m[1]} ${resEn(m[2] ?? "")}`],
+  [/^Venta automática del mercado: (\d+) de (.+)$/,
+    (m) => `Market auto sale: ${m[1]} ${resEn(m[2] ?? "")}`],
   [/^Objetivo cumplido: (.+)$/, (m) => `Objective done: ${m[1]}`],
   [/^Misión cumplida: (.+)$/, (m) => `Mission done: ${m[1]}`],
   [/^Devolución: (.+) no pudo (entrenar|estudiar)$/,
@@ -2174,6 +2190,13 @@ const RULES_EN: Rule[] = [
     (m) => `${m[1]}, without a room, takes a ${m[2]} min break in the lounge.`],
   [/^(.+) despierta descansado\.$/,
     (m) => `${m[1]} wakes up rested.`],
+  // v0.561: venta automática de los mercaderes.
+  [/^Los mercaderes vendieron (\d+) de (.+) a buen precio \(\+(\d+)% sobre el precio base\) por ([\d.]+) de hierro\.$/,
+    (m) => `The merchants sold ${m[1]} ${resEn(m[2] ?? "")} at a good price (+${m[3]}% over base price) for ${m[4]} iron.`],
+  [/^Mientras no estabas, los mercaderes vendieron (\d+) u\. de recursos a buen precio por ([\d.]+) de hierro\.$/,
+    (m) => `While you were away, the merchants sold ${m[1]} u. of resources at a good price for ${m[2]} iron.`],
+  [/^Los mercaderes vendieron (\d+) u\. de recursos a buen precio \(\+([\d.]+) de hierro\)\.$/,
+    (m) => `The merchants sold ${m[1]} u. of resources at a good price (+${m[2]} iron).`],
   [/^(.+) se toma un break de (\d+) min en un dormitorio\.$/,
     (m) => `${m[1]} takes a ${m[2]} min break in a dormitory.`],
   [/^(.+) quiere descansar (\d+) min pero no hay sitio en la sala de estar, la taberna ni los dormitorios: descansa en su puesto, molesto\. Construye o mejora salas de estar y dormitorios\.$/,

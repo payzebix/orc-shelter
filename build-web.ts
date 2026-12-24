@@ -25,7 +25,8 @@ import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_mod
 // Constantes reales del juego para generar /docs sin números a mano.
 // @ts-expect-error ruta absoluta al cliente del Space
 import {
-  BUILD_ORDER, buildGoldCost, ENEMY_ATTACKS, MAX_WORKERS, MAYORDOMO_IRON_COST,
+  BUILD_ORDER, buildGoldCost, ENEMY_ATTACKS, MARKET_AUTO_MIN_PREMIUM_PCT,
+  MARKET_AUTO_SURPLUS_PCT, MAX_WORKERS, MAYORDOMO_IRON_COST,
   OFFLINE_CAP_MIN, PRICE_MULT,
   ROOMS, ROOM_MAX_LEVEL, SHOP, START, STATS,
   type EnemyType, type RoomType,
@@ -1361,8 +1362,11 @@ function pageBody(lang: Lang, id: string): string {
     case "market": return [
       h3(T(lang, "Market", "Mercado")),
       p(T(lang,
-        "Resources are traded in the <b>Market room</b>: build it and sell surplus food, water, energy and minerals for iron there. Prices change every hour, so sell when the price is good. Minerals usually pay best.",
-        "Los recursos se comercializan en la <b>sala de Mercado</b>: constrúyela y vende allí el excedente de comida, agua, energía y minerales por hierro. Los precios cambian cada hora, así que vende cuando el precio esté bueno. Los minerales suelen pagar mejor.")),
+        "Resources are traded in the <b>Market room</b>: build it and sell surplus food, water, energy and minerals for iron there. Prices change every hour (the panel shows the % change next to rising/falling), so sell when the price is good. Minerals usually pay best.",
+        "Los recursos se comercializan en la <b>sala de Mercado</b>: constrúyela y vende allí el excedente de comida, agua, energía y minerales por hierro. Los precios cambian cada hora (el panel enseña el % que cambió al lado de subiendo/bajando), así que vende cuando el precio esté bueno. Los minerales suelen pagar mejor.")),
+      p(T(lang,
+        `Merchants also sell on their own: with orcs working in the Market, they sell part of the surplus when the price is good, by Market level — from +${MARKET_AUTO_MIN_PREMIUM_PCT[0]}% over base price selling ${MARKET_AUTO_SURPLUS_PCT[0]}% of the surplus at LV1, down to +${MARKET_AUTO_MIN_PREMIUM_PCT[4]}% selling ${MARKET_AUTO_SURPLUS_PCT[4]}% at LV5 (half again as much with 2 merchants), once per hour and resource. They never touch the tribe reserve (food/water for ~8 min of consumption, energy for 10 min, 30 minerals) and never sell a resource that is being consumed faster than it is produced. It also works offline, at half the share.`,
+        `Los mercaderes también venden solos: con orcos trabajando en el Mercado, venden parte del excedente cuando el precio está bueno, según el nivel del Mercado: desde +${MARKET_AUTO_MIN_PREMIUM_PCT[0]}% sobre el precio base vendiendo el ${MARKET_AUTO_SURPLUS_PCT[0]}% del excedente en nv1, hasta +${MARKET_AUTO_MIN_PREMIUM_PCT[4]}% vendiendo el ${MARKET_AUTO_SURPLUS_PCT[4]}% en nv5 (mitad más con 2 mercaderes), una vez por hora y recurso. Nunca tocan la reserva de la tribu (comida/agua para ~8 min de consumo, energía para 10 min, 30 minerales) ni venden un recurso que se consume más de lo que se produce. También funciona sin conexión, a mitad de parte.`)),
       h3(T(lang, "Trade with players", "Comercio entre jugadores")),
       p(T(lang,
         "The TRADE button is only for trading: list your items for gold and buy other players' items. A 10% commission is burned on each sale, and the game shows what you will receive before you confirm.",
