@@ -298,7 +298,19 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # firmaba con la wallet. Fuera esa lectura, sin fallback a
 # la wallet con 1 solo clic y comercio por operador.
 # Anuncio 24 h exacto v0.506 Banco / 1 clic sin firmas.
-assert json.loads(version_json).get('version') == '0.506', f'version.json no es 0.506: {version_json}'
+# v0.507 (Tienda, normal +0,001): capturas del usuario,
+# compro 1 Hacha de la montana por 95 de oro y ya no dejo
+# comprar mas. Verificado en cadena: tope diario de gasto
+# (2.000/dia) en 7 de oro; la segunda compra debia firmar
+# 7 y diferir 88, pero la simulacion del allowance probaba
+# los 3 RPC en cada paso (>17 s, a veces null) y la
+# intencion nacia por los 95 enteros sin 1 solo clic,
+# revirtiendo CapExceeded con error generico. Simulacion
+# por endpoint definitivo, lecturas en paralelo,
+# autorizacion contra lo firmado y errores claros.
+# Anuncio 24 h exacto v0.507 Tienda / Compras seguidas
+# corregidas.
+assert json.loads(version_json).get('version') == '0.507', f'version.json no es 0.507: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

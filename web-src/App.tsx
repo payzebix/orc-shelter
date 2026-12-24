@@ -587,6 +587,8 @@ function burnErrorText(lang: Lang, error: unknown): string {
     return t(lang, "oneClickAllowanceLow");
   if (/one_click|operator_burn/i.test(message))
     return t(lang, "oneClickSpendFailed");
+  if (/timeout_30s/i.test(message))
+    return t(lang, "burnTimeout");
   return t(lang, "burnFailed");
 }
 
@@ -11588,6 +11590,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "10:40",
+    title: { es: "v0.507 — Tienda", en: "v0.507 — Shop" },
+    body: {
+      es: "Compras seguidas corregidas.",
+      en: "Back-to-back purchases fixed.",
+    },
+  },
   {
     date: "2026-12-24", time: "10:00",
     title: { es: "v0.506 — Banco", en: "v0.506 — Bank" },

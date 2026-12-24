@@ -1226,7 +1226,22 @@
 // autorización 2.000 y spendGoldFor simulado OK. Es normal:
 // +0,001 => 0.506, anuncio 24 h exacto «v0.506 — Banco» /
 // «1 clic sin firmas.»
-export const GAME_VERSION = "0.506";
+// Compras seguidas (2026-12-24, capturas del usuario:
+// compró 1 Hacha de la montaña por 95 de oro y ya no dejó
+// comprar más, gasto rechazado genérico): verificado en
+// cadena, el tope diario de gasto (2.000/día) quedaba en
+// 7 de oro y la segunda compra debía firmar 7 y diferir
+// 88 (v0.473), pero la simulación del allowance probaba
+// los 3 RPC en cada paso de la bisección (>17 s, a veces
+// null) y la intención nacía por los 95 enteros sin 1 solo
+// clic, revirtiendo CapExceeded con error genérico.
+// Simulación por endpoint definitivo, lecturas de la
+// intención en paralelo, autorización comparada contra lo
+// firmado (no el precio) y errores claros de tope/
+// autorización. Es normal:
+// +0,001 => 0.507, anuncio 24 h exacto «v0.507 — Tienda» /
+// «Compras seguidas corregidas.»
+export const GAME_VERSION = "0.507";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

@@ -2700,7 +2700,7 @@ async function abandonOperatorNonce(nonce) {
  *  (v0.232): valida clave/operator/cadena/gas, asigna nonce
  *  con el asignador persistente y devuelve {txHash, rawTx,
  *  nonce, operator} para persistirlo ANTES de broadcast. */
-async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = false }, deps = {}) {
+async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = false, revertErrors = null }, deps = {}) {
   const priv = operatorPrivateKey(deps);
   if (!priv)
     throw new MintError(
@@ -2795,6 +2795,19 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
       throw new MintError(
         "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
       );
+    // v0.507: CapExceeded (0xa4875a49, tope diario de gasto)
+    // e Insufficient (0x1dc930eb) ya no salen como error
+    // genérico «no se pudo completar el gasto»: cada ruta
+    // puede dar su texto (revertErrors) y si no, el claro
+    // por defecto. La captura del usuario era justo esto:
+    // segunda compra con el tope diario agotado.
+    const revertMessage = String(error && error.message || error);
+    if (/0xa4875a49/i.test(revertMessage))
+      throw new MintError(revertErrors?.cap ||
+        "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe");
+    if (/0x1dc930eb/i.test(revertMessage))
+      throw new MintError(revertErrors?.insufficient ||
+        "insufficient_gold: no tienes oro suficiente en el Banco para este gasto");
     // v0.471: nunca el error crudo del RPC al jugador.
     throw new MintError(
       "mint_failed: el Banco rechazó el movimiento en cadena; no se movió nada, inténtalo de nuevo en un rato",
@@ -5254,17 +5267,36 @@ function oneClickAuth(db, userId) {
  *  (oro); null sin BankV6 activo o sin lectura. */
 async function fetchSpendAllowanceOnChain(userId, deps = {}) {
   if (!bankV6Active()) return null;
+  // La autorización vive en BankV6 aunque la economía aún
+  // respalde en BankV5 (minter pendiente, v0.495): lectura
+  // explícita a BankV6, no al Banco activo.
+  const call = {
+    to: GOLD_CONFIG.bankV6Address,
+    data: selectorOf("spendAllowance(address)") +
+      bankAddressWord(userId),
+  };
   try {
-    // La autorización vive en BankV6 aunque la economía aún
-    // respalde en BankV5 (minter pendiente, v0.495): lectura
-    // explícita a BankV6, no al Banco activo.
-    const hex = await rpc("eth_call", [{
-      to: GOLD_CONFIG.bankV6Address,
-      data: selectorOf("spendAllowance(address)") +
-        bankAddressWord(userId),
-    }, "latest"], deps);
+    const hex = await rpc("eth_call", [call, "latest"], deps);
     return Number(BigInt(hex || "0x0")) / 1e18;
-  } catch { return null; }
+  } catch { /* sigue el respaldo por endpoint */ }
+  // v0.507: si el quórum de 2 endpoints falla (uno agota su
+  // plan gratuito, otro tarda), la lectura devolvía null y
+  // la compra repetida nacía sin 1 solo clic y pedía firma
+  // de wallet (captura: «Firmas spendGold…» con el 1 clic
+  // ON). Esta lectura no acredita valor —el contrato impone
+  // la autorización en spendGoldFor— así que basta un
+  // endpoint que responda.
+  const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
+    ? deps.rpcUrls : GOLD_CONFIG.rpcUrls;
+  for (const url of urls) {
+    try {
+      const hex = await rpc("eth_call", [call, "latest"],
+        { ...deps, rpcUrls: [url], rpcSingle: true,
+          rpcTimeoutMs: deps.rpcTimeoutMs ?? 5000 });
+      return Number(BigInt(hex || "0x0")) / 1e18;
+    } catch { /* siguiente endpoint */ }
+  }
+  return null;
 }
 
 async function oneClickState(db, userId, deps = {}) {
@@ -6142,37 +6174,58 @@ async function fetchSpendAllowance(userId, descriptor, amount, deps = {}) {
   const itemCount = descriptor.type === "buyItem"
     ? Math.min(5, Math.max(1, Math.floor(descriptor.qty) || 1)) : 1;
   const refId = crypto.randomBytes(32).toString("hex");
-  const simulate = async (cents) => {
+  const hiCents = Math.floor(Math.min(amount, 1000) * 100);
+  if (hiCents <= 0) return 0;
+  // v0.507 (captura del usuario: compró 1 Hacha de la
+  // montaña por 95 y ya no dejó comprar más): con el tope
+  // diario casi agotado (quedaban 7 de 2.000) la simulación
+  // anterior probaba los 3 RPC en CADA paso de la bisección
+  // —un revert CapExceeded se trataba como fallo del
+  // endpoint y se seguía con el siguiente, incluido uno que
+  // agota su plan gratuito—: tardaba >17 s y, si el último
+  // error no traía el selector, devolvía null. La intención
+  // nacía entonces por los 95 enteros y la firma revertía
+  // con error genérico, sin diferir el resto. Ahora cada
+  // endpoint se prueba solo: el primero que responde de
+  // forma definitiva (éxito o revert CapExceeded) manda y
+  // la bisección sigue en ese mismo endpoint; solo un error
+  // inconcluyente (timeout, rate limit) pasa al siguiente.
+  const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
+    ? deps.rpcUrls : GOLD_CONFIG.rpcUrls;
+  const simulateOn = async (url, cents) => {
     const data = selectorOf("spendGold(uint256,uint8,uint8,bytes32)") +
       wordHex(BigInt(cents) * 10n ** 16n) +
       wordHex(category) + wordHex(itemCount) + refId;
     await rpc("eth_call", [
       { from: lower(userId), to: bank, data }, "latest",
-    ], { ...deps, rpcSingle: true });
+    ], { ...deps, rpcUrls: [url], rpcSingle: true,
+      rpcTimeoutMs: deps.rpcTimeoutMs ?? 5000 });
   };
-  const hiCents = Math.floor(Math.min(amount, 1000) * 100);
-  if (hiCents <= 0) return 0;
-  try {
-    await simulate(hiCents);
-    return hiCents / 100;
-  } catch (error) {
-    const message = String(error && error.message || error);
-    if (!/0xa4875a49/.test(message)) return null;
-  }
-  let lo = 0;
-  let hi = hiCents;
-  for (let i = 0; i < 18 && hi - lo > 1; i++) {
-    const mid = Math.floor((lo + hi) / 2);
+  const isCap = (error) =>
+    /0xa4875a49/.test(String(error && error.message || error));
+  for (const url of urls) {
     try {
-      await simulate(mid);
-      lo = mid;
+      await simulateOn(url, hiCents);
+      return hiCents / 100;
     } catch (error) {
-      const message = String(error && error.message || error);
-      if (!/0xa4875a49/.test(message)) return null;
-      hi = mid;
+      if (!isCap(error)) continue;
     }
+    let lo = 0;
+    let hi = hiCents;
+    let conclusive = true;
+    for (let i = 0; i < 18 && hi - lo > 1; i++) {
+      const mid = Math.floor((lo + hi) / 2);
+      try {
+        await simulateOn(url, mid);
+        lo = mid;
+      } catch (error) {
+        if (!isCap(error)) { conclusive = false; break; }
+        hi = mid;
+      }
+    }
+    if (conclusive) return lo / 100;
   }
-  return lo / 100;
+  return null;
 }
 
 function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
@@ -6429,13 +6482,26 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // jugador (operatorBurnIntent): la transacción se realiza
   // onchain igual, solo cambia quién firma. Sin eso, cada
   // gasto firma spendGold como en v0.484.
-  const oneClick = opts.oneClick === true;
   const onChainAmount = round2(Math.min(
     spendCap,
     freshBank !== null
       ? Math.min(amount, bankAvailable)
       : Math.min(amount, Math.max(bankAvailable, requestedOnChain)),
   ));
+  // v0.507: la autorización debe cubrir lo que se firma
+  // (onChainAmount), no el precio entero: con el tope
+  // diario casi agotado se firman 7 y se difieren 88, y
+  // exigir 95 de autorización apagaba el 1 solo clic en la
+  // compra repetida. Si la lectura de autorización falló
+  // (null) con el interruptor encendido, la intención nace
+  // de 1 solo clic igual: operatorBurnIntent re-verifica
+  // contra la cadena y el contrato impone la autorización,
+  // así que nunca se firma de más ni se cae a la wallet.
+  const oneClick = opts.oneClick === true ||
+    (opts.oneClickEnabled === true && onChainAmount > 0.000001 &&
+      (opts.oneClickAllowance === null ||
+        opts.oneClickAllowance === undefined ||
+        opts.oneClickAllowance + 0.001 >= onChainAmount));
   const remainder = round2(amount - onChainAmount);
   const deferredBurn = descriptor.type === "trade"
     ? 0
@@ -7233,7 +7299,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     if (intent0.expiresAt && now > intent0.expiresAt)
       throw new Error("burn_intent_expired");
     const allowance = await fetchSpendAllowanceOnChain(userId, deps);
-    if (allowance === null || allowance + 0.001 < intent0.onChainAmount)
+    // v0.507: lectura fallida (null) ya no rechaza la compra
+    // repetida: el contrato impone la autorización en
+    // spendGoldFor y estimateGas revierte Insufficient si no
+    // alcanza (texto claro vía revertErrors). Solo una
+    // lectura firme insuficiente rechaza aquí.
+    if (allowance !== null && allowance + 0.001 < intent0.onChainAmount)
       throw new Error(
         "one_click_allowance: tu autorización de 1 solo clic no cubre este gasto; firma con tu wallet");
     const descriptor = intent0.descriptor || {};
@@ -7255,7 +7326,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         wordHex(category) + wordHex(itemCount) + refId;
       prepared = await prepareBankOperatorTx(
         { data, allocateNonce: allocateOperatorNonce,
-          allowSellPaused: true }, deps);
+          allowSellPaused: true,
+          revertErrors: {
+            cap: "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe",
+            insufficient: "one_click_allowance: tu autorización de 1 solo clic no cubre este gasto; firma con tu wallet",
+          } }, deps);
       // Persistir la tx firmada ANTES de emitir: un crash no
       // puede gastar dos veces (refId idempotente en cadena).
       await mutateDb((db) => {
@@ -7293,18 +7368,39 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // Saldo real del Banco leído en cadena (v0.257): el
     // gasto se cubre con él directamente, sin depender del
     // ledger off-chain ni de la lectura del cliente.
-    const bankState = await fetchBankState(userId, deps);
-    const bankBalance = bankState.ok ? bankState.balance : null;
-    const serverSave = await fetchServerSave(userId, deps);
-    // v0.473: allowance diario de spendGold que queda hoy,
-    // para firmar solo lo que no revertirá por el tope.
+    // v0.507: las cuatro lecturas van en paralelo (saldo,
+    // partida, allowance diario y autorización de 1 clic):
+    // en serie, con RPC lentos, la intención tardaba más
+    // que el timeout del cliente y la compra repetida
+    // salía rechazada con error genérico.
     const spendDescriptor = sanitizeBurnDescriptor(body.descriptor);
-    const spendAllowance = spendDescriptor
-      ? await fetchSpendAllowance(
-          userId, spendDescriptor,
-          Math.max(0, Number(body.amount) || 0), deps,
-        ).catch(() => null)
-      : null;
+    const [bankState, serverSave, spendAllowance, oneClickState] =
+      await Promise.all([
+        fetchBankState(userId, deps),
+        fetchServerSave(userId, deps),
+        // v0.473: allowance diario de spendGold que queda
+        // hoy, para firmar solo lo que no revertirá.
+        spendDescriptor
+          ? fetchSpendAllowance(
+              userId, spendDescriptor,
+              Math.max(0, Number(body.amount) || 0), deps,
+            ).catch(() => null)
+          : Promise.resolve(null),
+        (async () => {
+          // v0.494/v0.505: 1 solo clic si BankV6 activo e
+          // interruptor encendido; la autorización se lee
+          // aquí y createBurnIntentDb la compara contra lo
+          // que se firma, no contra el precio (v0.507).
+          if (!bankV6EconomyActive())
+            return { enabled: false, allowance: null };
+          const { db: dbAuth } = await docRead({ cached: true });
+          if (!oneClickAuth(dbAuth, userId))
+            return { enabled: false, allowance: null };
+          return { enabled: true,
+            allowance: await fetchSpendAllowanceOnChain(userId, deps) };
+        })().catch(() => ({ enabled: false, allowance: null })),
+      ]);
+    const bankBalance = bankState.ok ? bankState.balance : null;
     if (spendDescriptor && spendDescriptor.type === "trade" &&
         spendAllowance !== null &&
         spendAllowance + 0.001 < (Number(body.amount) || 0))
@@ -7320,22 +7416,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       if (!seller) throw new Error("listing_gone");
       body = { ...body, descriptor: { ...body.descriptor, seller } };
     }
-    // v0.494: 1 solo clic si BankV6 activo, interruptor
-    // encendido y autorización onchain que cubre el importe.
-    // v0.505: con BankV6 fresco pegado la intención nace
-    // de 1 solo clic si la autorización cubre el importe.
-    let oneClick = false;
-    if (bankV6EconomyActive()) {
-      const { db: dbAuth } = await docRead({ cached: true });
-      if (oneClickAuth(dbAuth, userId)) {
-        const allowance = await fetchSpendAllowanceOnChain(userId, deps);
-        oneClick = allowance !== null &&
-          allowance + 0.001 >= (Number(body.amount) || 0);
-      }
-    }
     return mutateDb((db) => ({
       intent: createBurnIntentDb(db, userId, body, now,
-        { bankBalance, serverSave, spendAllowance, oneClick,
+        { bankBalance, serverSave, spendAllowance,
+          oneClickEnabled: oneClickState.enabled,
+          oneClickAllowance: oneClickState.allowance,
           variablePriceStrict: Boolean(supabaseConfig()) }),
       bankBalance,
       ...clockFields(now),
@@ -8829,6 +8914,7 @@ module.exports._test = {
   shopGrowthExactTotal,
   bankBytes32Word,
   fetchSpendAllowance,
+  fetchSpendAllowanceOnChain,
   reservedBurnCoverage,
   reservedBurnOnChain,
   subjectIdForDescriptor,
