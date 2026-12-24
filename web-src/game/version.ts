@@ -1306,7 +1306,23 @@
 // agregado de partidas de Supabase). Es grande:
 // +0,01 => 0.529, anuncio 24 h exacto «v0.529 — Estadísticas» /
 // «Nueva página /statistics.»
-export const GAME_VERSION = "0.529";
+// Estadísticas corregidas (2026-12-24, orden del usuario
+// «hay algunas estadísticas que no son correctas»): auditadas
+// /api/statistics contra cadena (contadores y eventos de
+// todos los contratos, vía RPC y Blockscout) y BD. Faltaban
+// las dos BankV5 anteriores, las economías V5/V6/V7 y las
+// tiendas legacy (comprado 26.500 -> 32.540, vendido 21 ->
+// 280,09, gastado 9.668,67 -> 12.172,58, quemado 9.749,22
+// -> 12.512,22); la migración sumaba generaciones y contaba
+// el mismo oro dos veces (13.033 -> 7.308,5 del Banco
+// actual); el nivel salía del suelo guardado y no del real
+// del HUD (30 -> 31); salas creadas/mejoras salían por
+// debajo de lo actual; el hierro no contaba la Tesorería;
+// «ítems más comprados» y «salas más construidas» en
+// realidad cuentan lo tenido/actual y se renombran. Es
+// normal: +0,001 => 0.530, anuncio 24 h exacto
+// «v0.530 — Estadísticas» / «Datos corregidos.»
+export const GAME_VERSION = "0.530";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

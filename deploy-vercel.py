@@ -350,7 +350,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # version.json 0.529.
 # Anuncio 24 h exacto v0.529 Estadisticas / Nueva pagina
 # /statistics.
-assert json.loads(version_json).get('version') == '0.529', f'version.json no es 0.529: {version_json}'
+# v0.530 (Estadisticas corregidas, normal +0,001): orden del
+# usuario «hay algunas estadisticas que no son correctas».
+# Auditoria de /api/statistics contra cadena y BD: se suman
+# las dos BankV5 anteriores, las economias V5/V6/V7 y las
+# tiendas legacy (comprado/vendido/gastado/quemado de toda
+# la historia), la migracion deja de sumar generaciones,
+# nivel real como el HUD, historicos con suelo en lo actual
+# y hierro con Tesoreria. Web regenerada version.json 0.530.
+# Anuncio 24 h exacto v0.530 Estadisticas / Datos corregidos.
+assert json.loads(version_json).get('version') == '0.530', f'version.json no es 0.530: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
