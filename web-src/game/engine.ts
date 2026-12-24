@@ -92,9 +92,9 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   invernadero:   { name: "Invernadero",     stat: "AGI", prod: "comida",  base: 1.1, cost: 130, energy: 1, wall: "#1e4a2e", frame: "#a7f070", desc: "Cultiva comida e hierbas con luz de cristal. Rinde con AGI y consume agua (0,3/min por orco) Sala premium: construirla y mejorarla cuesta hierro y oro." },
   laboratorio:   { name: "Laboratorio",     stat: "INT", prod: null,      base: 0,   cost: 200, energy: 2, wall: "#2e5a4a", frame: "#73eff7", desc: "Produce pociones variadas cada cierto tiempo según el nivel (nv1: cada 90 min; nv5: cada 40 min; consume minerales y comida, máx. 4/día) y las guarda en el inventario: vigor, alegría, producción y guardia. Solo trabajan orcos nivel 15+ con INT mínimo 8. Avisa cuando una poción está lista y cuando queda libre para seguir produciendo Sala premium: construirla y mejorarla cuesta hierro y oro." },
   tesoreria:     { name: "Tesorería",       stat: "CAR", prod: null,      base: 0,   cost: 220, energy: 1, wall: "#5a4a14", frame: "#ffcd75", desc: "Deposita y retira hierro desde su panel: el depositado está protegido del robo y genera interés lento. También interés sobre tu oro guardado y protección contra el robo goblin (20% por nivel). Solo trabaja 1 orco: el banquero. Solo puede haber 1 tesorería Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Solo trabajan 2 niñeras Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos. Solo trabaja 1 orco: el padre Sala premium: construirla y mejorarla cuesta hierro y oro." },
-  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Solo trabajan 2 policías y los orcos sin sala ocupan los puestos libres solos. Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  guarderia:     { name: "Guardería",       stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#5e2c4a", frame: "#ffb3d9", desc: "Los orcos son mamíferos y el embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. Si hay bebé, la madre no trabaja hasta dar a luz y cuidarlo en la cuna hasta que tenga edad adecuada. El bebé hereda cada habilidad al azar: de la madre, del padre, de ambos o una propia. Con niñeras presentes el embarazo es más probable (+6% por niñera), la gestación y la crianza tardan menos (-15% con 1, -30% con 2) y el bebé nace con mejores habilidades (+1 en 2 habilidades por niñera). Solo trabajan 2 niñeras. Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  templo:        { name: "Templo",          stat: "CAR", prod: null,      base: 0,   cost: 170, energy: 1, wall: "#3a2c5e", frame: "#d8b98a", desc: "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices. Bendición por oro quemado en el Banco: +20 de felicidad a todos, y con el padre presente +4 más por nivel del templo. Con el padre, las visitas son más frecuentes y salen más felices (+4). Solo trabaja 1 orco: el padre. Sala premium: construirla y mejorarla cuesta hierro y oro." },
+  prision:       { name: "Prisión",         stat: "FUE", prod: null,      base: 0,   cost: 150, energy: 1, wall: "#2e2e3e", frame: "#8a8aa8", desc: "Captura saqueadores que entran a robar (goblin u orco saqueador) al derrotarlos: conviértelos en orcos o véndelos por hierro desde su panel. Cada policía presente sube la captura (+8%), encarece la venta (+15%) y reduce las fugas (sin policías 3%/h por prisionero, con 1 el 1%/h, con 2 no se fuga nadie). Solo trabajan 2 policías y los orcos sin sala ocupan los puestos libres solos. Sala premium: construirla y mejorarla cuesta hierro y oro." },
   // v0.384: la cervecería ahora es la Taberna (mismo id
   // interno «cerveceria» para no romper partidas): 1
   // tabernero y hasta 3 orcos de break tomando y
@@ -104,8 +104,8 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   // Salas v0.349 (orden del usuario): clanes, expedición y
   // mercado viven en salas propias; los botones CLAN y MERCADO
   // salen de la barra (el botón queda solo para comercio).
-  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Solo trabaja 1 orco: el Heraldo del clan (un orco sin sala ocupa el puesto si está libre). Solo puede haber 1 sala de clanes." },
-  expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición." },
+  clanes:        { name: "Sala de clanes",  stat: "CAR", prod: null,      base: 0,   cost: 160, energy: 1, wall: "#3a2c5e", frame: "#c026d3", desc: "Toda la gestión de clanes en esta sala: crea un clan o únete a uno, ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa aliada y completan juntos la misión semanal de clan por hierro. Con el Heraldo presente la defensa aliada suma +2% por nivel de la sala y la misión semanal rinde +10% de hierro por nivel al reclamarla. Solo trabaja 1 orco: el Heraldo del clan (un orco sin sala ocupa el puesto si está libre). Solo puede haber 1 sala de clanes." },
+  expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Con el Guía presente al salir, la expedición trae +10% de botín por nivel de la sala y tiene menos heridos (-10% de probabilidad por nivel). Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición." },
   mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Los mercaderes venden solos parte del excedente cuando el precio está bueno: según el nivel, desde +25% sobre el precio base en nv1 hasta +5% en nv5, y venden del 10% al 30% del excedente (más con 2 mercaderes), una vez por hora y recurso, sin tocar la reserva de la tribu. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
   // Mayordomo (v0.470, orden del usuario): sala premium única
@@ -1717,6 +1717,10 @@ export interface Expedition {
   tier: number; // 1..3
   startedAt: number;
   endsAt: number;
+  /** Nivel de la Sala de expedición con Guía presente al
+   *  salir (v0.571): +10% de botín y -10% de heridos por
+   *  nivel. 0/ausente = salió sin Guía. */
+  guideLevel?: number;
 }
 /** Entrada del diario de oro (v0.350): cada gasto/ganancia se
  *  registra al momento con su concepto, sin esperar a que el
@@ -2158,6 +2162,10 @@ export interface GameState {
   prisonerDay?: string;
   prisonersCapturedToday?: number;
   prisonersSoldToday?: number;
+  /** Próxima revisión horaria de fugas de prisioneros
+   *  (v0.571). Ausente en partidas anteriores: arranca a
+   *  una hora vista, sin fuga instantánea al actualizar. */
+  prisonEscapeCheckAt?: number;
   labBoostUntil?: number;
   /** Elixir de guardia activo hasta este instante (+25% daño). */
   guardBoostUntil?: number;
@@ -5097,6 +5105,156 @@ export function marketAutoSell(
   return sales;
 }
 
+// ------------------------------------------- cargos con función
+// v0.571 (orden del usuario «hazlo» tras validar en código que
+// Niñera, Padre, Policía, Heraldo y Guía solo ocupaban el
+// puesto, como los mercaderes antes de la v0.561). Cada cargo
+// actúa solo si está PRESENTE en su sala (llegado, sin break,
+// sin visita al templo, ni caído/paciente/dormido), igual que
+// los mercaderes; el nivel que cuenta es el de la sala con
+// personal más alta de ese tipo.
+export interface RoleStaffInfo {
+  /** Nivel de la sala con personal más alta (0 si nadie). */
+  level: number;
+  /** Trabajadores presentes en salas de ese tipo. */
+  workers: number;
+  /** Celda de esa sala (-1 si nadie). */
+  cell: number;
+}
+export function roleStaffInfo(
+  s: GameState, type: RoomType, now: number = Date.now(),
+): RoleStaffInfo {
+  let level = 0;
+  let workers = 0;
+  let cell = -1;
+  s.cells.forEach((room, i) => {
+    if (!room || room.type !== type || room.ruined) return;
+    const present = roomStaff(s, i).filter((o) => orcArrived(o, now)).length;
+    if (present === 0) return;
+    workers += present;
+    if (room.level > level) {
+      level = room.level;
+      cell = i;
+    }
+  });
+  return { level, workers, cell };
+}
+
+// Niñera (guardería, máx. 2): embarazo más probable,
+// gestación+crianza más cortas y bebé con mejores habilidades.
+export function nannyPregnancyChance(workers: number): number {
+  return PREGNANCY_CHANCE + 0.06 * Math.min(2, Math.max(0, workers));
+}
+export function nannyGrowFactor(workers: number): number {
+  return workers >= 2 ? 0.7 : workers >= 1 ? 0.85 : 1;
+}
+/** +1 en 2 habilidades al azar por niñera presente (topes:
+ *  10, EFI 5). Muta y devuelve las stats del bebé. */
+export function applyNannyStatBonus(
+  stats: Record<Stat, number>, workers: number,
+  rand: () => number = Math.random,
+): Record<Stat, number> {
+  const picks = 2 * Math.min(2, Math.max(0, workers));
+  for (let n = 0; n < picks; n++) {
+    // Reintenta si cae en una habilidad ya al tope.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const stat = STATS[Math.floor(rand() * STATS.length)]!;
+      const cap = stat === "EFI" ? 5 : 10;
+      if ((stats[stat] ?? 0) < cap) {
+        stats[stat] = (stats[stat] ?? 0) + 1;
+        break;
+      }
+    }
+  }
+  return stats;
+}
+
+// Padre (templo, 1): bendición más fuerte y visitas más
+// frecuentes y con más felicidad.
+export function priestBlessingHappiness(level: number, present: boolean): number {
+  return 20 + (present ? 4 * Math.max(1, Math.min(5, level)) : 0);
+}
+export function priestVisitHappiness(level: number, present: boolean): number {
+  return 8 + 2 * Math.max(1, Math.min(5, level)) + (present ? 4 : 0);
+}
+/** Con padre las visitas llegan cada 3-7 min x0,6. */
+export const PRIEST_VISIT_INTERVAL_FACTOR = 0.6;
+
+// Policía (prisión, máx. 2): más captura, venta más cara y
+// menos fugas. Las fórmulas de captura/venta viven con las
+// constantes de prisión (prisonCaptureChance/prisonerSellPrice
+// con el nº de policías presentes).
+/** Fuga por prisionero y hora según policías presentes. */
+export function prisonerEscapeChancePerHour(police: number): number {
+  return police >= 2 ? 0 : police >= 1 ? 0.01 : 0.03;
+}
+/** Revisión horaria de fugas (v0.571): solo en línea (el
+ *  tick); sin conexión nadie se fuga. La primera revisión
+ *  queda a una hora vista para no castigar al actualizar. */
+export function updatePrisonEscapes(
+  s: GameState, now: number, rand: () => number = Math.random,
+): number {
+  if ((s.prisoners ?? 0) < 1) {
+    s.prisonEscapeCheckAt = undefined;
+    return 0;
+  }
+  if (s.prisonEscapeCheckAt == null) {
+    s.prisonEscapeCheckAt = now + 60 * 60_000;
+    return 0;
+  }
+  if (now < s.prisonEscapeCheckAt) return 0;
+  s.prisonEscapeCheckAt = now + 60 * 60_000;
+  const police = roleStaffInfo(s, "prision", now).workers;
+  const chance = prisonerEscapeChancePerHour(police);
+  if (chance <= 0) return 0;
+  let escaped = 0;
+  for (let i = 0; i < (s.prisoners ?? 0); i++) {
+    if (rand() < chance) escaped++;
+  }
+  if (escaped > 0) {
+    s.prisoners = Math.max(0, (s.prisoners ?? 0) - escaped);
+    logEvent(s, escaped === 1
+      ? "¡Un prisionero se ha fugado de la prisión! Con policías presentes se fugan menos (con 2, nadie)."
+      : `¡${escaped} prisioneros se han fugado de la prisión! Con policías presentes se fugan menos (con 2, nadie).`);
+  }
+  return escaped;
+}
+
+// Heraldo del clan (clanes, 1): defensa aliada más fuerte y
+// misión semanal que rinde más hierro al reclamarla.
+export function heraldDefenseBonusPct(level: number, present: boolean): number {
+  return present ? 2 * Math.max(1, Math.min(5, level)) : 0;
+}
+/** Defensa aliada efectiva en combate: la del clan (tope
+ *  +10%, como ya era) más el bono del Heraldo presente. */
+export function effectiveClanDefensePct(
+  s: GameState, now: number = Date.now(),
+): number {
+  const herald = roleStaffInfo(s, "clanes", now);
+  return Math.min(10, Math.max(0, s.clanDefensePct ?? 0)) +
+    heraldDefenseBonusPct(herald.level, herald.workers > 0);
+}
+export function heraldMissionBonusPct(level: number, present: boolean): number {
+  return present ? 10 * Math.max(1, Math.min(5, level)) : 0;
+}
+/** Hierro extra al reclamar la misión semanal con Heraldo. */
+export function heraldMissionBonusIron(
+  s: GameState, missionIron: number, now: number = Date.now(),
+): number {
+  const herald = roleStaffInfo(s, "clanes", now);
+  const pct = heraldMissionBonusPct(herald.level, herald.workers > 0);
+  return Math.round(Math.max(0, missionIron) * pct / 100);
+}
+
+// Guía (expedición, 1): más botín y menos heridos según el
+// nivel de la sala con Guía presente al salir.
+export function guideLootBonusPct(guideLevel: number): number {
+  return 10 * Math.max(0, Math.min(5, guideLevel));
+}
+export function guideInjuryFactor(guideLevel: number): number {
+  return 1 - 0.1 * Math.max(0, Math.min(5, guideLevel));
+}
+
 // ------------------------------------------------- entrenamiento/estudio
 // Al mandar un orco a entrenar/estudiar se cobra el oro DE UNA VEZ
 // según el valor actual de sus habilidades elegibles (el nivel de
@@ -6329,6 +6487,7 @@ export function tick(s: GameState, dt: number, now: number) {
   updateGuardDefense(s, now);
   updatePatrols(s, now);
   updateTempleVisits(s, now);
+  updatePrisonEscapes(s, now);
   s.combatFx = (s.combatFx ?? []).filter((fx) => now - fx.at < 2500);
   s.enemyFx = (s.enemyFx ?? []).filter((fx) => now - fx.at < 2500);
   s.roomFx = (s.roomFx ?? []).filter((fx) => now - fx.at < 2500);
@@ -7118,6 +7277,9 @@ export function tick(s: GameState, dt: number, now: number) {
     // El fx lleva la hora exacta de SU golpe, así la animación
     // y el número salen desfasados entre orcos.
     inc.orcHitAt ??= {};
+    // Defensa aliada del clan + Heraldo presente (v0.571):
+    // se calcula una vez por tick de combate, no por golpe.
+    const clanDefenseMult = 1 + effectiveClanDefensePct(s, now) / 100;
     for (const o of attackers) {
       if (inc.hp <= 0) break;
       const period = 820 + ((o.id * 53) % 260);
@@ -7134,9 +7296,9 @@ export function tick(s: GameState, dt: number, now: number) {
           1,
           Math.round(orcDamage(o) * (period / 900) *
             (0.85 + Math.random() * 0.3) *
-            // Defensa aliada del clan (v0.242): +1% por miembro
-            // aliado hasta +20%, fijado por el servidor social.
-            (1 + Math.min(10, Math.max(0, s.clanDefensePct ?? 0)) / 100) *
+            // Defensa aliada del clan (v0.242, tope +10% en
+            // combate) + Heraldo presente (v0.571: +2%/nivel).
+            clanDefenseMult *
             // Elixir de guardia del laboratorio (v0.268).
             ((s.guardBoostUntil ?? 0) > now ? 1.25 : 1)),
         );
@@ -7541,7 +7703,7 @@ export function tick(s: GameState, dt: number, now: number) {
           roomLevelOf(s, "prision") > 0 &&
           (s.prisonersCapturedToday ?? 0) < PRISON_CAPTURE_DAILY_CAP &&
           (s.prisoners ?? 0) < prisonerCapacity(roomLevelOf(s, "prision")) &&
-          Math.random() < prisonCaptureChance(roomLevelOf(s, "prision"))) {
+          Math.random() < prisonCaptureChance(roomLevelOf(s, "prision"), roleStaffInfo(s, "prision", now).workers)) {
         s.prisoners = (s.prisoners ?? 0) + 1;
         s.prisonersCapturedToday = (s.prisonersCapturedToday ?? 0) + 1;
         logEvent(s, "¡Saqueador capturado! Está en la prisión: conviértelo en orco o véndelo por hierro.");
@@ -7937,7 +8099,7 @@ function resolveOfflineAttack(
         roomLevelOf(s, "prision") > 0 &&
         (s.prisonersCapturedToday ?? 0) < PRISON_CAPTURE_DAILY_CAP &&
         (s.prisoners ?? 0) < prisonerCapacity(roomLevelOf(s, "prision")) &&
-        rand() < prisonCaptureChance(roomLevelOf(s, "prision"))) {
+        rand() < prisonCaptureChance(roomLevelOf(s, "prision"), roleStaffInfo(s, "prision", simNow).workers)) {
       s.prisoners = (s.prisoners ?? 0) + 1;
       s.prisonersCapturedToday = (s.prisonersCapturedToday ?? 0) + 1;
       acc.prisoners++;
@@ -9137,9 +9299,13 @@ export function startExpedition(
   s.resources.comida -= foodCost;
   s.expeditionsToday = (s.expeditionsToday ?? 0) + 1;
   const id = now + Math.floor(Math.random() * 100000);
+  // Guía presente al salir (v0.571): su nivel queda fijado
+  // en la expedición (+10% botín, -10% heridos por nivel).
+  const guide = roleStaffInfo(s, "expedicion", now);
   const exp: Expedition = {
     id, orcIds: party.map((o) => o.id), tier,
     startedAt: now, endsAt: now + def.minutes * 60_000,
+    guideLevel: guide.workers > 0 ? guide.level : 0,
   };
   s.expeditions = [...(s.expeditions ?? []), exp];
   for (const orc of party) {
@@ -9171,10 +9337,16 @@ export function resolveExpeditions(s: GameState, now: number, lootFactor = 1) {
       continue;
     }
     const luck = 0.8 + Math.random() * 0.5;
-    const mult = Math.min(EXPEDITION_POWER_MULT_CAP, 1 + power) * Math.max(0, Math.min(1, lootFactor));
+    // Guía (v0.571): nivel fijado al salir; expediciones de
+    // partidas anteriores usan el Guía presente al volver.
+    const guideLevel = exp.guideLevel ??
+      (() => { const g = roleStaffInfo(s, "expedicion", now);
+        return g.workers > 0 ? g.level : 0; })();
+    const guideMult = 1 + guideLootBonusPct(guideLevel) / 100;
+    const mult = Math.min(EXPEDITION_POWER_MULT_CAP, 1 + power) * Math.max(0, Math.min(1, lootFactor)) * guideMult;
     const iron = Math.round(def.iron * mult * luck);
     const minerals = Math.round(def.minerals * mult * luck);
-    const food = Math.round(def.food * luck * Math.max(0, Math.min(1, lootFactor)));
+    const food = Math.round(def.food * luck * Math.max(0, Math.min(1, lootFactor)) * guideMult);
     addIron(s, iron, `Botín de expedición nivel ${exp.tier}`, now);
     addGeneratedIron(s, iron);
     addEarnedIron(s, iron);
@@ -9195,14 +9367,14 @@ export function resolveExpeditions(s: GameState, now: number, lootFactor = 1) {
         EXPEDITION_GATES[exp.tier]?.xpCap ?? 30,
       ));
       const gearGuard = Math.min(0.1, orcDamage(orc) * 0.004);
-      if (Math.random() < Math.max(0.02, def.injuryChance - gearGuard)) {
+      if (Math.random() < Math.max(0.02, (def.injuryChance - gearGuard) * guideInjuryFactor(guideLevel))) {
         const dmg = Math.round(orc.maxHealth * (0.15 + Math.random() * 0.25));
         orc.health = Math.max(1, orc.health - dmg);
         hurt.push(`${orc.name} (-${dmg} vida)`);
       }
     }
     s.counters.expeditionsDone = (s.counters.expeditionsDone ?? 0) + 1;
-    logEvent(s, `Expedición nivel ${exp.tier} de vuelta: +${iron} hierro, +${minerals} minerales, +${food} comida.${hurt.length ? ` Heridos: ${hurt.join(", ")}.` : " Sin heridos."} Los orcos quedan sin sala: reasígnalos.`);
+    logEvent(s, `Expedición nivel ${exp.tier} de vuelta: +${iron} hierro, +${minerals} minerales, +${food} comida.${guideLevel > 0 ? ` El Guía sumó +${guideLootBonusPct(guideLevel)}% de botín y menos heridos.` : ""}${hurt.length ? ` Heridos: ${hurt.join(", ")}.` : " Sin heridos."} Los orcos quedan sin sala: reasígnalos.`);
   }
 }
 
@@ -11568,8 +11740,11 @@ export const PATROL_LOOT_CHANCE = 0.02;
 export const PATROL_LOOT_MIN = 10;
 export const PATROL_LOOT_MAX = 30;
 export const PATROL_DAILY_LOOT_CAP = 200;
-export function prisonCaptureChance(level: number): number {
-  return level > 0 ? 0.10 + 0.03 * Math.min(5, level) : 0;
+export function prisonCaptureChance(level: number, police = 0): number {
+  // v0.571: cada policía presente +8% de captura (máx. 2).
+  return level > 0
+    ? 0.10 + 0.03 * Math.min(5, level) + 0.08 * Math.min(2, Math.max(0, police))
+    : 0;
 }
 export function prisonerCapacity(level: number): number {
   return 2 * Math.max(0, Math.min(5, level));
@@ -11586,10 +11761,12 @@ export function prisonerDayReset(s: GameState, now: number) {
     s.prisonersSoldToday = 0;
   }
 }
-export function prisonerSellPrice(level: number): number {
+export function prisonerSellPrice(level: number, police = 0): number {
   // v0.301: la prisión rendía ~22% menos que su coste de
   // oportunidad; vender sube a 80+20/nivel.
-  return level > 0 ? 80 + 20 * Math.min(5, level) : 40;
+  // v0.571: cada policía presente encarece la venta +15%.
+  const base = level > 0 ? 80 + 20 * Math.min(5, level) : 40;
+  return Math.round(base * (1 + 0.15 * Math.min(2, Math.max(0, police))));
 }
 export const EXPEDITION_MAX_SIMULTANEOUS = 2;
 export const EXPEDITION_FOOD_PER_ORC: Record<number, number> = { 1: 20, 2: 50, 3: 120 };
@@ -11849,9 +12026,13 @@ export function templeBlessing(s: GameState, paidOnChain = 0, now: number = Date
   if (displayGold(s) < cost) return { ok: false, msg: `La bendición cuesta ${cost} de oro.` };
   burnGold(s, cost, "item", paidOnChain, undefined, "templeBlessing", undefined, now);
   s.templeBlessingUntil = now + TEMPLE_BLESSING_COOLDOWN_MS;
-  for (const o of s.orcs) if (!o.down) o.happiness = clamp(o.happiness + 20, 0, 100);
-  logEvent(s, `Bendición del templo: +20 de felicidad para toda la tribu (-${cost} de oro).`);
-  return { ok: true, msg: "Toda la tribu gana +20 de felicidad." };
+  // Padre presente (v0.571): bendición más fuerte, +4 por
+  // nivel del templo sobre los +20 de siempre.
+  const priest = roleStaffInfo(s, "templo", now);
+  const happiness = priestBlessingHappiness(priest.level, priest.workers > 0);
+  for (const o of s.orcs) if (!o.down) o.happiness = clamp(o.happiness + happiness, 0, 100);
+  logEvent(s, `Bendición del templo: +${happiness} de felicidad para toda la tribu (-${cost} de oro).${priest.workers > 0 ? " El padre la hizo más fuerte." : ""}`);
+  return { ok: true, msg: `Toda la tribu gana +${happiness} de felicidad.` };
 }
 
 /** Guardería y romance (v0.278): los orcos son mamíferos y el
@@ -11939,7 +12120,12 @@ function startPregnancy(
     .sort((a, b) => b.r!.level - a.r!.level);
   const cell = nurseries[0]?.i ?? -1;
   const level = cell >= 0 ? s.cells[cell]!.level : 1;
-  const totalMin = NURSERY_GROW_MIN[level] ?? 180;
+  // Niñeras presentes (v0.571): gestación y crianza más
+  // cortas (-15% con 1, -30% con 2) y bebé con mejores
+  // habilidades (+1 en 2 por niñera).
+  const nannies = roleStaffInfo(s, "guarderia", now).workers;
+  const totalMin = Math.round(
+    (NURSERY_GROW_MIN[level] ?? 180) * nannyGrowFactor(nannies));
   const pregnantMin = Math.round(totalMin / 2);
   const bornAt = now + pregnantMin * 60_000;
   const readyAt = now + totalMin * 60_000;
@@ -11950,7 +12136,7 @@ function startPregnancy(
     born: false,
     motherId: mother.id,
     parents: [mother.name, father.name],
-    stats: inheritBabyStats(mother, father, rand),
+    stats: applyNannyStatBonus(inheritBabyStats(mother, father, rand), nannies, rand),
     skin: rand() < 0.5 ? mother.skin : father.skin,
     hair: rand() < 0.5 ? mother.hair : father.hair,
   };
@@ -11969,7 +12155,7 @@ function startPregnancy(
   mother.caringUntil = readyAt;
   recordRoomEvent(s, "guarderia", "embarazo", now, mother,
     cell >= 0 ? cell : undefined);
-  logEvent(s, `¡${mother.name} está embarazada de ${father.name}! Deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.`);
+  logEvent(s, `¡${mother.name} está embarazada de ${father.name}! Deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.${nannies > 0 ? ` Las niñeras acortan la espera y el bebé nacerá con mejores habilidades.` : ""}`);
 }
 
 /** Avanza el romance (v0.278). Con allowStart=false (offline)
@@ -12036,7 +12222,7 @@ export function resolveRomance(
     const canConceive = nursery && !s.nurseryBaby &&
       now >= (s.nurseryReadyAt ?? 0) && s.orcs.length < d.cap &&
       s.resources.comida >= PREGNANCY_FOOD_COST;
-    if (canConceive && rand() < PREGNANCY_CHANCE) {
+    if (canConceive && rand() < nannyPregnancyChance(roleStaffInfo(s, "guarderia", now).workers)) {
       returnToPost(s, father, now);
       startPregnancy(s, mother, father, now, rand);
     } else {
@@ -12155,7 +12341,7 @@ export function prisonerSell(
     return { ok: false, msg: `La prisión ya vendió ${PRISON_SELL_DAILY_CAP} prisioneros hoy. Mañana más.` };
   s.prisoners = (s.prisoners ?? 0) - 1;
   s.prisonersSoldToday = (s.prisonersSoldToday ?? 0) + 1;
-  const iron = prisonerSellPrice(roomLevelOf(s, "prision"));
+  const iron = prisonerSellPrice(roomLevelOf(s, "prision"), roleStaffInfo(s, "prision", now).workers);
   addIron(s, iron, "Prisionero vendido", now);
   addGeneratedIron(s, iron);
   addEarnedIron(s, iron);
@@ -12461,7 +12647,10 @@ export function updateTempleVisits(s: GameState, now: number) {
     const kind = orc.templeVisitKind;
     const level = orc.room !== null ? (s.cells[orc.room]?.level ?? 1) : 1;
     if (!s.incident && orcArrived(orc, now)) {
-      orc.happiness = clamp(orc.happiness + 8 + 2 * level, 0, 100);
+      // Padre presente (v0.571): la visita deja +4 extra.
+      const priestHere = roleStaffInfo(s, "templo", now).workers > 0;
+      orc.happiness = clamp(
+        orc.happiness + priestVisitHappiness(level, priestHere), 0, 100);
       logEvent(s, kind === "confesion"
         ? `${orc.name} se confesó en el templo y vuelve más tranquilo.`
         : kind === "pedir"
@@ -12485,12 +12674,15 @@ export function updateTempleVisits(s: GameState, now: number) {
     }
   }
   if (temploCell < 0 || s.incident) return;
+  // Padre presente (v0.571): visitas más frecuentes (x0,6).
+  const priestFactor = roleStaffInfo(s, "templo", now).workers > 0
+    ? PRIEST_VISIT_INTERVAL_FACTOR : 1;
   if (s.nextTempleVisitAt == null) {
-    s.nextTempleVisitAt = now + (2 + Math.random() * 3) * 60_000;
+    s.nextTempleVisitAt = now + (2 + Math.random() * 3) * 60_000 * priestFactor;
     return;
   }
   if (now < s.nextTempleVisitAt) return;
-  s.nextTempleVisitAt = now + (3 + Math.random() * 4) * 60_000;
+  s.nextTempleVisitAt = now + (3 + Math.random() * 4) * 60_000 * priestFactor;
   const freeTemple = templeCells.find(({ i }) => roomOrcs(s, i).length < MAX_WORKERS);
   if (!freeTemple) return;
   const targetTemple = freeTemple.i;

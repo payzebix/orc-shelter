@@ -1068,24 +1068,32 @@ const ROOM_NOTES: Partial<Record<RoomType, { en: string; es: string }>> = {
     es: "Deposita hierro desde su panel: queda protegido del robo y genera interés lento. Puedes retirarlo cuando quieras.",
   },
   guarderia: {
-    en: "Orcs are mammals. Pregnancy is rare and cannot be forced: two orcs flirt, go to a dormitory, and maybe she gets pregnant — or maybe not. The mother rests until the baby is old enough, and the baby inherits skills from its parents.",
-    es: "Los orcos son mamíferos. El embarazo es raro y no se puede forzar: dos orcos se coquetean, van a un dormitorio y puede que ella quede embarazada… o puede que no. La madre descansa hasta que el bebé tenga edad adecuada, y el bebé hereda habilidades de sus padres.",
+    en: "Orcs are mammals. Pregnancy is rare and cannot be forced: two orcs flirt, go to a dormitory, and maybe she gets pregnant — or maybe not. The mother rests until the baby is old enough, and the baby inherits skills from its parents. Nannies present make pregnancy more likely (+6% each), gestation and care shorter (-15% with 1, -30% with 2) and the baby stronger (+1 in 2 skills per nanny).",
+    es: "Los orcos son mamíferos. El embarazo es raro y no se puede forzar: dos orcos se coquetean, van a un dormitorio y puede que ella quede embarazada… o puede que no. La madre descansa hasta que el bebé tenga edad adecuada, y el bebé hereda habilidades de sus padres. Con niñeras presentes el embarazo es más probable (+6% por niñera), la gestación y la crianza tardan menos (-15% con 1, -30% con 2) y el bebé nace con mejores habilidades (+1 en 2 por niñera).",
   },
   torre: {
     en: "Lookouts patrol corridors and rooms. If a room with no defenders is attacked, they run there armed to defend it.",
     es: "Los vigías patrullan pasillos y salas. Si atacan una sala sin defensores, salen corriendo con sus armas a defenderla.",
   },
   prision: {
-    en: "Defeated goblin and orc raiders are captured here: recruit them into your tribe or sell them for iron.",
-    es: "Los goblins y orcos saqueadores derrotados quedan capturados aquí: únelos a tu tribu o véndelos por hierro.",
+    en: "Defeated goblin and orc raiders are captured here: recruit them into your tribe or sell them for iron. Each police orc present raises capture (+8%), raises the sale price (+15%) and cuts escapes (3%/h per prisoner with no police, 1%/h with 1, none with 2).",
+    es: "Los goblins y orcos saqueadores derrotados quedan capturados aquí: únelos a tu tribu o véndelos por hierro. Cada policía presente sube la captura (+8%), encarece la venta (+15%) y reduce las fugas (3%/h por prisionero sin policías, 1%/h con 1, ninguna con 2).",
   },
   estar: {
     en: "Not a job: orcs on break come here on their own to sit, chat and recover faster.",
     es: "No es un trabajo: los orcos de break vienen solos a sentarse, charlar y recuperarse más rápido.",
   },
   templo: {
-    en: "Orcs come to confess, pray or attend mass and leave happier.",
-    es: "Los orcos vienen a confesarse, pedir o asistir a misa y salen más felices.",
+    en: "Orcs come to confess, pray or attend mass and leave happier. With the priest present visits are more frequent and happier (+4), and the blessing gives +20 plus 4 per temple level.",
+    es: "Los orcos vienen a confesarse, pedir o asistir a misa y salen más felices. Con el padre presente las visitas son más frecuentes y dan +4 de felicidad, y la bendición da +20 más 4 por nivel del templo.",
+  },
+  clanes: {
+    en: "With the Herald present, ally defense gains +2% per hall level and the weekly clan quest pays +10% more iron per level when claimed.",
+    es: "Con el Heraldo presente, la defensa aliada suma +2% por nivel de la sala y la misión semanal de clan rinde +10% de hierro por nivel al reclamarla.",
+  },
+  expedicion: {
+    en: "With the Guide present at departure, expeditions bring +10% loot per hall level and have fewer wounds (-10% chance per level).",
+    es: "Con el Guía presente al salir, las expediciones traen +10% de botín por nivel de la sala y tienen menos heridos (-10% de probabilidad por nivel).",
   },
   mayordomo: {
     en: "Unique premium room: 1,000 iron + 50 gold to build, 1 gold per active day. The butler auto-assigns orcs by skill, watches food, water, sleep and health, brings defenders and makes the wounded flee at the health % you choose. Set priorities in its panel. Staff: 1 orc LV 5+ with INT and CHA at least 5.",
@@ -1373,10 +1381,10 @@ function pageBody(lang: Lang, id: string): string {
         "El botón COMERCIO es solo para comercio: pon tus ítems a la venta por oro y compra los de otros jugadores. En cada venta se quema una comisión del 10%, y el juego te muestra cuánto recibes antes de confirmar.")),
       h3(T(lang, "Clan & expeditions", "Clan y expediciones")),
       ul([
-        T(lang, "Clans live in the <b>Clan Hall</b>: create or join a clan there and see the members' shelters, the clan level, its resources and its medals. Members add defense and complete a weekly clan quest for iron together.",
-          "Los clanes viven en la <b>Sala de clanes</b>: crea o únete a un clan allí y ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa y completan juntos una misión semanal de clan por hierro."),
-        T(lang, "Expeditions leave from the <b>Expedition Hall</b>: send orcs out for loot and track where they went, how long they have been out, how long is left, what they have found and their health. They take food for the trip.",
-          "Las expediciones salen de la <b>Sala de expedición</b>: manda orcos por botín y sigue a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Llevan comida para el viaje."),
+        T(lang, "Clans live in the <b>Clan Hall</b>: create or join a clan there and see the members' shelters, the clan level, its resources and its medals. Members add defense and complete a weekly clan quest for iron together. With the Herald present, ally defense gains +2% per hall level and the quest pays +10% more iron per level when claimed.",
+          "Los clanes viven en la <b>Sala de clanes</b>: crea o únete a un clan allí y ve los refugios de los miembros, el nivel del clan, sus recursos y sus medallas. Los miembros suman defensa y completan juntos una misión semanal de clan por hierro. Con el Heraldo presente, la defensa aliada suma +2% por nivel de la sala y la misión rinde +10% de hierro por nivel al reclamarla."),
+        T(lang, "Expeditions leave from the <b>Expedition Hall</b>: send orcs out for loot and track where they went, how long they have been out, how long is left, what they have found and their health. They take food for the trip. With the Guide present at departure, loot is +10% per hall level and wounds are less likely (-10% per level).",
+          "Las expediciones salen de la <b>Sala de expedición</b>: manda orcos por botín y sigue a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Llevan comida para el viaje. Con el Guía presente al salir, el botín sube +10% por nivel de la sala y los heridos bajan (-10% por nivel)."),
       ]),
     ].join("");
     case "bank": {

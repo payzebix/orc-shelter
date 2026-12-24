@@ -460,6 +460,11 @@ import {
   patientHealPerMin, armoryIdle, labIdleReason, tavernGuests,
   TAVERN_GUESTS, HOSPITAL_MAX_PATIENTS,
   templeBlessing, prisonerConvert, prisonerSell,
+  roleStaffInfo, nannyPregnancyChance, nannyGrowFactor,
+  priestBlessingHappiness, prisonCaptureChance, prisonerSellPrice,
+  prisonerEscapeChancePerHour, heraldDefenseBonusPct,
+  heraldMissionBonusPct, heraldMissionBonusIron, effectiveClanDefensePct,
+  guideLootBonusPct,
   butlerStatus, sanitizeButler, mayordomoIntervalSec, mayordomoManagedCap,
   MAYORDOMO_GOLD_PER_DAY, type ButlerPriority,
   ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
@@ -5964,7 +5969,7 @@ function SocialSheet({
                           <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Refugios" : "Shelters"}</p>
                         </div>
                         <div>
-                          <p className="font-pixel text-[11px] text-[#a7f070]">+{state.clan.defensePct}%</p>
+                          <p className="font-pixel text-[11px] text-[#a7f070]">+{effectiveClanDefensePct(game)}%</p>
                           <p className="text-base leading-4 text-[#8fa3c9]">{es ? "Defensa aliada" : "Ally defense"}</p>
                         </div>
                         <div>
@@ -6006,12 +6011,53 @@ function SocialSheet({
                   ? `${state.clan.mission.kills}/${state.clan.mission.target} enemigos entre todos → ${state.clan.mission.iron} de hierro`
                   : `${state.clan.mission.kills}/${state.clan.mission.target} enemies together → ${state.clan.mission.iron} iron`}
               </p>
+              {(() => {
+                const herald = roleStaffInfo(game, "clanes");
+                const bonusPct = heraldMissionBonusPct(herald.level, herald.workers > 0);
+                const defenseBonus = heraldDefenseBonusPct(herald.level, herald.workers > 0);
+                return (
+                  <p className={`text-lg leading-5 ${herald.workers > 0 ? "text-[#7bf0a0]" : "text-[#8fa3c9]"}`} role="status">
+                    {herald.workers > 0
+                      ? (es
+                          ? `Heraldo presente: defensa aliada +${defenseBonus}% y misión +${bonusPct}% de hierro al reclamarla.`
+                          : `Herald present: ally defense +${defenseBonus}% and quest +${bonusPct}% iron when claimed.`)
+                      : (es
+                          ? "Sin Heraldo: defensa y misión normales. Asigna un Heraldo en la Sala de clanes para más."
+                          : "No Herald: normal defense and quest. Assign a Herald in the Clan Hall for more.")}
+                  </p>
+                );
+              })()}
               <Bar value={state.clan.mission.kills} max={Math.max(1, state.clan.mission.target)}
                 color={state.clan.mission.kills >= state.clan.mission.target ? "#a7f070" : "#41a6f6"} />
               <div className="mt-3 flex gap-2">
                 <button type="button" disabled={busy || state.clan.mission.claimed || state.clan.mission.kills < state.clan.mission.target}
                   aria-label={es ? "Reclamar misión de clan" : "Claim clan mission"}
-                  onClick={() => void run(() => claimClanMission())}
+                  onClick={() => void (async () => {
+                    // Heraldo presente (v0.571): hierro extra al
+                    // reclamar, solo si el reclamo del servidor
+                    // salió bien y no estaba ya reclamada.
+                    const missionIron = state.clan?.mission.iron ?? 0;
+                    const wasClaimed = state.clan?.mission.claimed ?? true;
+                    const bonus = heraldMissionBonusIron(game, missionIron);
+                    setBusy(true);
+                    setError("");
+                    try {
+                      const next = await claimClanMission();
+                      applyState(next);
+                      if (!wasClaimed && bonus > 0 && next.clan?.mission.claimed) {
+                        onGame((s) => {
+                          addIron(s, bonus, "Bono del Heraldo: misión de clan");
+                          return { ok: true, msg: es
+                            ? `El Heraldo suma +${bonus} de hierro de la misión de clan.`
+                            : `The Herald adds +${bonus} iron from the clan quest.` };
+                        });
+                      }
+                    } catch (e) {
+                      setError(socialErrorText(lang, e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })()}
                   className="px-btn font-pixel flex-1 bg-[#38b764] py-2.5 text-[9px] text-[#100c26]">
                   {state.clan.mission.claimed
                     ? (es ? "RECLAMADA" : "CLAIMED")
@@ -6125,6 +6171,20 @@ function SocialSheet({
               ? "Manda hasta 4 orcos fuera por botín (hierro, minerales y comida). Más nivel y equipo, más botín; pueden volver heridos."
               : "Send up to 4 orcs out for loot (iron, minerals and food). Higher level and gear, more loot; they may return wounded."}
           </p>
+          {(() => {
+            const guide = roleStaffInfo(game, "expedicion");
+            return (
+              <p className={`text-lg leading-5 ${guide.workers > 0 ? "text-[#7bf0a0]" : "text-[#8fa3c9]"}`} role="status">
+                {guide.workers > 0
+                  ? (es
+                      ? `Guía presente: +${guideLootBonusPct(guide.level)}% de botín y -${guideLootBonusPct(guide.level)}% de heridos al salir.`
+                      : `Guide present: +${guideLootBonusPct(guide.level)}% loot and -${guideLootBonusPct(guide.level)}% wounds at departure.`)
+                  : (es
+                      ? "Sin Guía: botín y heridos normales. Asigna un Guía en la Sala de expedición para más."
+                      : "No Guide: normal loot and wounds. Assign a Guide in the Expedition Hall for more.")}
+              </p>
+            );
+          })()}
           {(game.expeditions ?? []).map((exp) => {
             // Sala de expedición (v0.349): a dónde fueron, cuánto
             // llevan, cuánto falta, qué han conseguido (estimado
@@ -7707,12 +7767,24 @@ function RoomSheet({
               </div>
             );
           })()}
-          {room.type === "templo" && (
+          {room.type === "templo" && (() => {
+            const priest = roleStaffInfo(game, "templo");
+            const blessing = priestBlessingHappiness(priest.level, priest.workers > 0);
+            return (
             <div className="mt-1">
               <p className="text-lg leading-5 text-[#cdbcf5]">
                 {lang === "en"
                   ? "Orcs come every so often to confess, pray or attend mass and leave happier."
                   : "Los orcos vienen cada cierto tiempo a confesarse, pedir o asistir a misa y salen más felices."}
+              </p>
+              <p className={`text-lg leading-5 ${priest.workers > 0 ? "text-[#7bf0a0]" : "text-[#8fa3c9]"}`} role="status">
+                {priest.workers > 0
+                  ? (lang === "en"
+                      ? `Priest present: blessing +${blessing}, visits more often and +4 happiness.`
+                      : `Padre presente: bendición +${blessing}, visitas más frecuentes y +4 de felicidad.`)
+                  : (lang === "en"
+                      ? "No priest: blessing +20 and normal visits. Assign a priest for more."
+                      : "Sin padre: bendición +20 y visitas normales. Asigna un padre para más.")}
               </p>
               {occupants.filter((o) => o.templeVisitUntil != null).map((o) => (
                 <p key={o.id} className="text-xl leading-6 text-[#ffcd75]" role="status">
@@ -7726,11 +7798,12 @@ function RoomSheet({
               {onTempleBlessing && (
                 <button type="button" className="px-btn px-btn-gold mt-2" disabled={displayGold(game) < 5 || burnBusy}
                   onClick={onTempleBlessing}>
-                  {lang === "en" ? "Blessing: +20 happiness for all (5 gold, burned in Bank)" : "Bendición: +20 felicidad a todos (5 oro, quemado en el Banco)"}
+                  {lang === "en" ? `Blessing: +${blessing} happiness for all (5 gold, burned in Bank)` : `Bendición: +${blessing} felicidad a todos (5 oro, quemado en el Banco)`}
                 </button>
               )}
             </div>
-          )}
+            );
+          })()}
           {room.type === "guarderia" && (() => {
             const baby = game.nurseryBaby;
             const romance = game.romance ?? null;
@@ -7741,12 +7814,22 @@ function RoomSheet({
             const leftMin = baby
               ? Math.max(0, Math.ceil(((baby.born ? baby.readyAt : (baby.bornAt ?? baby.readyAt)) - Date.now()) / 60_000))
               : 0;
+            const nannies = roleStaffInfo(game, "guarderia").workers;
             return (
               <div className="mt-1">
                 <p className="text-lg leading-5 text-[#cdbcf5]">
                   {lang === "en"
                     ? "Pregnancy cannot be predicted or forced: rarely, two orcs flirt, go together to a bedroom and, after a while, she may get pregnant or may not. The baby inherits each skill at random from either parent, both, or its own."
                     : "El embarazo no se puede predecir ni forzar: rara vez dos orcos se coquetean, van juntos a un dormitorio y, tras un tiempo, puede que ella quede embarazada o puede que no. El bebé hereda cada habilidad al azar: de un padre, de ambos o una propia."}
+                </p>
+                <p className={`text-lg leading-5 ${nannies > 0 ? "text-[#7bf0a0]" : "text-[#8fa3c9]"}`} role="status">
+                  {nannies > 0
+                    ? (lang === "en"
+                        ? `Nannies present: ${Math.min(2, nannies)} · pregnancy ${Math.round(nannyPregnancyChance(nannies) * 100)}%, gestation and care -${Math.round((1 - nannyGrowFactor(nannies)) * 100)}%, baby +1 in ${2 * Math.min(2, nannies)} skills.`
+                        : `Niñeras presentes: ${Math.min(2, nannies)} · embarazo ${Math.round(nannyPregnancyChance(nannies) * 100)}%, gestación y crianza -${Math.round((1 - nannyGrowFactor(nannies)) * 100)}%, bebé +1 en ${2 * Math.min(2, nannies)} habilidades.`)
+                    : (lang === "en"
+                        ? "No nannies: pregnancy 18% and normal care. Assign nannies for more."
+                        : "Sin niñeras: embarazo 18% y crianza normal. Asigna niñeras para más.")}
                 </p>
                 {baby ? (
                   <p className="mt-2 border-[3px] border-black bg-[#2c1428] px-2 py-2 text-xl leading-6 text-[#ffb3d9]" role="status">
@@ -7778,7 +7861,12 @@ function RoomSheet({
               </div>
             );
           })()}
-          {room.type === "prision" && onRoomAction && (
+          {room.type === "prision" && onRoomAction && (() => {
+            const police = roleStaffInfo(game, "prision").workers;
+            const capturePct = Math.round(prisonCaptureChance(room.level, police) * 100);
+            const escapePct = prisonerEscapeChancePerHour(police) * 100;
+            const sellPrice = prisonerSellPrice(room.level, police);
+            return (
             <div className="mt-1 flex flex-col gap-1.5">
               <p className="text-xl leading-6 text-[#cdbcf5]">
                 {lang === "en" ? `Prisoners: ${game.prisoners ?? 0}` : `Prisioneros: ${game.prisoners ?? 0}`}
@@ -7793,12 +7881,18 @@ function RoomSheet({
                 onClick={() => onRoomAction((st) => prisonerConvert(st))}>
                 {lang === "en" ? "Convert prisoner into an orc" : "Convertir prisionero en orco"}
               </button>
+              <p className={`text-lg leading-5 ${police > 0 ? "text-[#7bf0a0]" : "text-[#8fa3c9]"}`} role="status">
+                {lang === "en"
+                  ? `Police present: ${Math.min(2, police)} · capture ${capturePct}% · escapes ${escapePct}%/h per prisoner.`
+                  : `Policías presentes: ${Math.min(2, police)} · captura ${capturePct}% · fugas ${escapePct}%/h por prisionero.`}
+              </p>
               <button type="button" className="px-btn" disabled={(game.prisoners ?? 0) < 1}
                 onClick={() => onRoomAction((st) => prisonerSell(st))}>
-                {lang === "en" ? `Sell prisoner (+${150 + 50 * room.level} iron)` : `Vender prisionero (+${150 + 50 * room.level} hierro)`}
+                {lang === "en" ? `Sell prisoner (+${sellPrice} iron)` : `Vender prisionero (+${sellPrice} hierro)`}
               </button>
             </div>
-          )}
+            );
+          })()}
           {room.type === "mayordomo" && onRoomAction && (() => {
             const status = butlerStatus(game, Date.now(), d);
             const b = status.settings;
@@ -12200,6 +12294,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-24", time: "16:45",
+    title: { es: "v0.571 — Salas", en: "v0.571 — Rooms" },
+    body: {
+      es: "Cargos con función real.",
+      en: "Jobs with a real function.",
+    },
+  },
   {
     date: "2026-12-24", time: "16:38",
     title: { es: "v0.561 — Mercado", en: "v0.561 — Market" },

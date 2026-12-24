@@ -1402,7 +1402,24 @@
 // automática. Es grande:
 // +0,01 => 0.561, anuncio 24 h exacto «v0.561 — Mercado» /
 // «Venta automática de recursos.»
-export const GAME_VERSION = "0.561";
+// Cargos con función real (2026-12-24, orden del usuario
+// «hazlo» tras validar en código que Niñera, Padre, Policía,
+// Heraldo y Guía solo ocupaban el puesto). Ahora, presentes
+// en su sala: Niñera embarazo 18%+6% por niñera, gestación y
+// crianza -15%/-30% y bebé +1 en 2 habilidades por niñera;
+// Padre bendición +20+4/nivel, visitas x0,6 de intervalo y
+// +4 de felicidad; Policía captura +8% y venta +15% por
+// policía y fugas 3%/1%/0% por hora según policías (nuevo,
+// solo en línea); Heraldo defensa aliada +2%/nivel sobre el
+// tope +10% del clan y misión semanal +10%/nivel de hierro
+// al reclamarla; Guía fijado al salir, +10%/nivel de botín
+// y -10%/nivel de heridos. Paneles con el estado de cada
+// cargo y precio de venta de prisionero corregido en el
+// botón (decía 150+50/nivel; el motor paga 80+20/nivel más
+// bono policial). Es grande:
+// +0,01 => 0.571, anuncio 24 h exacto «v0.571 — Salas» /
+// «Cargos con función real.»
+export const GAME_VERSION = "0.571";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

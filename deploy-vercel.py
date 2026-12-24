@@ -417,7 +417,23 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # automatica. Sin SQL nuevo ni variables nuevas. Web
 # regenerada version.json 0.561.
 # Anuncio 24 h exacto v0.561 Mercado / Venta automatica de recursos.
-assert json.loads(version_json).get('version') == '0.561', f'version.json no es 0.561: {version_json}'
+# v0.571 (Cargos con funcion real, grande +0,01): orden del
+# usuario «hazlo» tras validar que Ninera, Padre, Policia,
+# Heraldo y Guia solo ocupaban el puesto. Presentes en su
+# sala: Ninera embarazo 18%+6% por ninera, gestacion y
+# crianza -15%/-30% y bebe +1 en 2 habilidades por ninera;
+# Padre bendicion +20+4/nivel, visitas x0,6 y +4 felicidad;
+# Policia captura +8% y venta +15% por policia y fugas
+# 3%/1%/0% por hora segun policias (solo en linea); Heraldo
+# defensa aliada +2%/nivel sobre el tope +10% del clan y
+# mision semanal +10%/nivel de hierro al reclamarla; Guia
+# fijado al salir, +10%/nivel de botin y -10%/nivel de
+# heridos. Paneles con estado de cada cargo; boton de
+# vender prisionero corregido al precio real del motor.
+# Sin SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.571.
+# Anuncio 24 h exacto v0.571 Salas / Cargos con funcion real.
+assert json.loads(version_json).get('version') == '0.571', f'version.json no es 0.571: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
