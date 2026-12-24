@@ -16,7 +16,7 @@ export type RoomType =
   | "almacen" | "mina" | "fundicion" | "estar"
   | "torre" | "armeria" | "invernadero" | "laboratorio" | "tesoreria"
   | "guarderia" | "templo" | "prision" | "cerveceria"
-  | "clanes" | "expedicion" | "mercado";
+  | "clanes" | "expedicion" | "mercado" | "mayordomo";
 
 export const STATS: Stat[] = ["FUE", "AGI", "INT", "CAR", "SUE", "EFI"];
 export const STAT_NAMES: Record<Stat, string> = {
@@ -108,6 +108,11 @@ export const ROOMS: Record<RoomType, RoomDef> = {
   expedicion:    { name: "Sala de expedición",stat: "SUE", prod: null,    base: 0,   cost: 150, energy: 1, wall: "#2e4a3a", frame: "#a7f070", desc: "Desde aquí salen las expediciones: manda hasta 4 orcos fuera por botín y sigue en su panel a dónde fueron, cuánto llevan, cuánto les falta, qué han conseguido y su vida. Sin esta sala no salen expediciones. Solo trabaja 1 orco: el Guía. Solo puede haber 1 sala de expedición." },
   mercado:       { name: "Mercado",         stat: "CAR", prod: null,      base: 0,   cost: 130, energy: 1, wall: "#5e3414", frame: "#ffcd75", desc: "Aquí se comercializan los recursos: vende minerales, comida, agua y energía por hierro al precio de la hora. Sin esta sala no se venden recursos; el comercio de ítems entre jugadores sigue en su botón. Solo trabajan 2 orcos. Solo puede haber 1 mercado." },
   fundicion:     { name: "Fundición",       stat: "INT", prod: "oro",       base: 0.0052, cost: 400, energy: 2, wall: "#6e3410", frame: "#ffcd75", desc: "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro." },
+  // Mayordomo (v0.470, orden del usuario): sala premium única
+  // de automatización. cost=500 solo alimenta el oro premium
+  // genérico (500/10=50); el hierro de construir/mejorar es
+  // tabla fija (MAYORDOMO_*), sin crecimiento por salas.
+  mayordomo:     { name: "Mayordomo",       stat: "CAR", prod: null,      base: 0,   cost: 500, energy: 1, wall: "#2a1e5e", frame: "#ffcd75", desc: "Sala premium única: construirla cuesta 1.000 de hierro + 50 de oro y, activa, consume 1 de oro/día. El mayordomo auto-asigna orcos según su habilidad, cuida comida, agua, sueño y salud, trae defensores y hace huir a los heridos según la vida que elijas. Prioridades y ajustes en su panel. Solo trabaja 1 orco nivel 5+ con INT y CAR mínimo 5. Solo puede haber 1 mayordomo." },
 };
 export const ROOM_TYPES = Object.keys(ROOMS) as RoomType[];
 
@@ -119,7 +124,7 @@ export const BUILD_ORDER: RoomType[] = [
   "granja", "mina", "entrenamiento", "forja", "biblioteca", "enfermeria", "hospital",
   "estar", "torre", "armeria", "invernadero", "laboratorio",
   "tesoreria", "guarderia", "templo", "prision", "cerveceria",
-  "clanes", "expedicion", "mercado",
+  "clanes", "expedicion", "mercado", "mayordomo",
   "almacen", "fundicion",
 ];
 
@@ -667,9 +672,41 @@ export function fundicionGoldUpgradeCost(level: number): number {
  *  guardería, templo, prisión y cervecería. Construirlas y
  *  mejorarlas cuesta hierro Y oro (coste base / 10 de oro,
  *  quemado al instante como el resto de gastos en oro). */
+/** Mayordomo (v0.470, orden del usuario): construir cuesta
+ *  1.000 de hierro + 50 de oro fijos (sin crecimiento por
+ *  salas) y activo consume 1 de oro/día prorrateado. Solo
+ *  trabaja 1 orco nivel 5+ con INT y CAR mínimo 5 (base).
+ *  Mejorar: decide más seguido y gestiona más orcos. */
+export const MAYORDOMO_IRON_COST = 1000;
+export const MAYORDOMO_GOLD_COST = 50;
+export const MAYORDOMO_GOLD_PER_DAY = 1;
+export const MAYORDOMO_ORC_LEVEL = 5;
+export const MAYORDOMO_SKILL_MIN = 5;
+/** Hierro para subir DESDE cada nivel: nv1->2 ... nv4->5. */
+export const MAYORDOMO_IRON_UPGRADE_COST: Record<number, number> = {
+  1: 600, 2: 900, 3: 1400, 4: 2000,
+};
+/** Oro para subir DESDE cada nivel: nv1->2 ... nv4->5. */
+export const MAYORDOMO_GOLD_UPGRADE_COST: Record<number, number> = {
+  1: 15, 2: 25, 3: 40, 4: 60,
+};
+/** Segundos entre revisiones según nivel de la sala. */
+export const MAYORDOMO_INTERVAL_SEC: Record<number, number> = {
+  1: 60, 2: 45, 3: 30, 4: 20, 5: 10,
+};
+/** Orcos que gestiona según nivel (nv5: toda la tribu). */
+export const MAYORDOMO_MANAGED_CAP: Record<number, number> = {
+  1: 24, 2: 40, 3: 64, 4: 96, 5: 9999,
+};
+export function mayordomoIntervalSec(level: number): number {
+  return MAYORDOMO_INTERVAL_SEC[Math.max(1, Math.min(5, level))] ?? 60;
+}
+export function mayordomoManagedCap(level: number): number {
+  return MAYORDOMO_MANAGED_CAP[Math.max(1, Math.min(5, level))] ?? 24;
+}
 export const PREMIUM_ROOMS: RoomType[] = [
   "torre", "armeria", "invernadero", "laboratorio", "tesoreria",
-  "guarderia", "templo", "prision", "cerveceria", "hospital",
+  "guarderia", "templo", "prision", "cerveceria", "hospital", "mayordomo",
 ];
 export function isPremiumRoom(type: RoomType): boolean {
   return PREMIUM_ROOMS.includes(type);
@@ -680,6 +717,7 @@ export function premiumGoldCost(type: RoomType): number {
 /** Oro que cuesta construir esta sala: la Fundición (tabla
  *  fija) y las salas premium (v0.349). */
 export function buildGoldCost(type: RoomType): number {
+  if (type === "mayordomo") return MAYORDOMO_GOLD_COST;
   if (type === "fundicion") return FUNDICION_GOLD_BUILD_COST;
   return isPremiumRoom(type) ? premiumGoldCost(type) : 0;
 }
@@ -697,6 +735,7 @@ export const ROOM_WORKER_CAP: Partial<Record<RoomType, number>> = {
   clanes: 1,
   expedicion: 1,
   mercado: 2,
+  mayordomo: 1,
 };
 export function roomWorkerCap(type: RoomType): number {
   return ROOM_WORKER_CAP[type] ?? MAX_WORKERS;
@@ -714,6 +753,7 @@ export const ROOM_ROLE: Partial<Record<RoomType, string>> = {
   hospital: "Médico / Enfermero/a",
   enfermeria: "Médico",
   torre: "Vigía",
+  mayordomo: "Mayordomo",
 };
 /** Salas de las que solo puede haber 1 (v0.384): expedición,
  *  clanes, mercado, tesorería y radio (la Fundición ya era
@@ -721,6 +761,7 @@ export const ROOM_ROLE: Partial<Record<RoomType, string>> = {
  *  pero no se puede excavar otra. */
 export const UNIQUE_ROOMS: RoomType[] = [
   "expedicion", "clanes", "mercado", "tesoreria", "radio", "fundicion",
+  "mayordomo",
 ];
 export function isUniqueRoom(type: RoomType): boolean {
   return UNIQUE_ROOMS.includes(type);
@@ -759,6 +800,18 @@ export function labOrcCheck(orc: Orc): { ok: boolean; missing: string[] } {
     missing.push(`INT ${LAB_INT_MIN} (tiene ${orc.stats.INT ?? 0})`);
   return { ok: missing.length === 0, missing };
 }
+/** Requisitos del mayordomo (v0.470): orco nivel 5+ con INT
+ *  y CAR mínimo 5 (valores base, sin equipo). */
+export function mayordomoOrcCheck(orc: Orc): { ok: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (orc.level < MAYORDOMO_ORC_LEVEL)
+    missing.push(`nivel ${MAYORDOMO_ORC_LEVEL} (es nivel ${orc.level})`);
+  for (const stat of ["INT", "CAR"] as Stat[]) {
+    if ((orc.stats[stat] ?? 0) < MAYORDOMO_SKILL_MIN)
+      missing.push(`${stat} ${MAYORDOMO_SKILL_MIN} (tiene ${orc.stats[stat] ?? 0})`);
+  }
+  return { ok: missing.length === 0, missing };
+}
 /** ¿Puede este orco trabajar en esta sala por requisitos?
  *  Null si puede; si no, el motivo en español. */
 export function roomRequirementMsg(type: RoomType, orc: Orc): string | null {
@@ -766,6 +819,11 @@ export function roomRequirementMsg(type: RoomType, orc: Orc): string | null {
     const check = hospitalOrcCheck(orc);
     return check.ok ? null
       : `${orc.name} no puede trabajar en el Hospital: necesita ${check.missing.join(", ")}.`;
+  }
+  if (type === "mayordomo") {
+    const check = mayordomoOrcCheck(orc);
+    return check.ok ? null
+      : `${orc.name} no puede ser Mayordomo: necesita ${check.missing.join(", ")}.`;
   }
   if (type === "laboratorio") {
     const check = labOrcCheck(orc);
@@ -802,6 +860,8 @@ export function level5GoldCost(type: RoomType): number {
  *  al subir a nivel 5 (v0.209). El resto de subidas, solo
  *  hierro. */
 export function upgradeGoldCost(room: Room): number {
+  if (room.type === "mayordomo")
+    return MAYORDOMO_GOLD_UPGRADE_COST[room.level] ?? 0;
   if (room.type === "fundicion") return fundicionGoldUpgradeCost(room.level);
   // Premium (v0.349): cada mejora cuesta oro, también la de nv5.
   if (isPremiumRoom(room.type)) return premiumGoldCost(room.type);
@@ -1123,6 +1183,12 @@ export interface Orc {
   restlessMin?: number;
   /** Sin sitio para descansar ahora mismo (v0.384). */
   noRestSpot?: boolean;
+  /** Puesto del que salió a defender por orden del Mayordomo
+   *  (v0.470): al terminar el ataque vuelve allí. */
+  butlerPost?: number | null;
+  /** Último traslado del Mayordomo (v0.470): enfriamiento
+   *  para no mover al mismo orco una y otra vez. */
+  butlerMovedAt?: number | null;
 }
 
 /** Vida muy baja (fracción de la máxima): al bajar a este nivel
@@ -1599,6 +1665,64 @@ export interface GoldJournalEntry {
   concept: string;
   detail?: string;
 }
+/** Prioridad principal que el jugador da al Mayordomo
+ *  (v0.470): manda en cómo reparte al personal. */
+export type ButlerPriority =
+  | "equilibrada" | "comida" | "hierro" | "defensa" | "salud"
+  | "entrenamiento";
+export interface ButlerLogEntry { at: number; text: string }
+/** Ajustes del Mayordomo (v0.470), guardados con la partida. */
+export interface ButlerSettings {
+  enabled: boolean;
+  priority: ButlerPriority;
+  /** Huir del combate con vida por debajo de este % (20/35/50). */
+  fleePct: number;
+  autoAssign: boolean;
+  optimize: boolean;
+  care: boolean;
+  lastRunAt: number;
+  /** Día UTC del contador de oro pagado hoy. */
+  day: string;
+  goldPaidToday: number;
+  log: ButlerLogEntry[];
+}
+export function defaultButlerSettings(now: number = Date.now()): ButlerSettings {
+  return {
+    enabled: true, priority: "equilibrada", fleePct: 35,
+    autoAssign: true, optimize: true, care: true,
+    lastRunAt: 0, day: utcDayKey(now), goldPaidToday: 0, log: [],
+  };
+}
+const BUTLER_PRIORITIES: ButlerPriority[] = [
+  "equilibrada", "comida", "hierro", "defensa", "salud", "entrenamiento",
+];
+/** Sanea los ajustes del Mayordomo en partidas viejas o con
+ *  valores inválidos (v0.470). Nunca pisa ajustes válidos. */
+export function sanitizeButler(s: GameState, now: number = Date.now()): ButlerSettings {
+  const raw = (s.butler ?? {}) as Partial<ButlerSettings>;
+  const d = defaultButlerSettings(now);
+  const flee = [20, 35, 50].includes(raw.fleePct as number)
+    ? (raw.fleePct as number) : d.fleePct;
+  s.butler = {
+    enabled: typeof raw.enabled === "boolean" ? raw.enabled : d.enabled,
+    priority: BUTLER_PRIORITIES.includes(raw.priority as ButlerPriority)
+      ? (raw.priority as ButlerPriority) : d.priority,
+    fleePct: flee,
+    autoAssign: typeof raw.autoAssign === "boolean" ? raw.autoAssign : d.autoAssign,
+    optimize: typeof raw.optimize === "boolean" ? raw.optimize : d.optimize,
+    care: typeof raw.care === "boolean" ? raw.care : d.care,
+    lastRunAt: Number.isFinite(raw.lastRunAt) ? Math.max(0, raw.lastRunAt as number) : 0,
+    day: typeof raw.day === "string" && raw.day ? raw.day : d.day,
+    goldPaidToday: Number.isFinite(raw.goldPaidToday)
+      ? Math.max(0, raw.goldPaidToday as number) : 0,
+    log: Array.isArray(raw.log)
+      ? raw.log.filter((e) => e && Number.isFinite(e.at) &&
+          typeof e.text === "string").slice(-12)
+      : [],
+  };
+  return s.butler;
+}
+
 export interface GameState {
   version: 1;
   resources: Record<Resource, number>;
@@ -1812,6 +1936,9 @@ export interface GameState {
   goldJournalSeq?: number;
   /** Los pendientes anteriores a v0.350 ya entraron al diario. */
   goldJournal350?: boolean;
+  /** Ajustes del Mayordomo (v0.470). Ausente en partidas
+   *  anteriores: ensureState lo crea con valores por defecto. */
+  butler?: ButlerSettings;
   nextOrcId: number;
   lastSeen: number;
   startedAt: number;
@@ -2139,7 +2266,7 @@ export function noteGoldUpkeep(s: GameState, amount: number) {
     s.goldUpkeepLogAcc = 0;
     logEvent(
       s,
-      `Mantenimiento de salas nivel 5: -${total.toFixed(2)} de oro.`,
+      `Mantenimiento (salas nivel 5 y Mayordomo activo): -${total.toFixed(2)} de oro.`,
     );
   }
 }
@@ -2609,6 +2736,17 @@ export function ensureState(s: GameState): GameState {
     }
   }
   s.upgrades ??= {};
+  // Mayordomo (v0.470): ajustes saneados y personal válido.
+  sanitizeButler(s);
+  for (const orc of s.orcs) {
+    if (orc.room === null) continue;
+    const room = s.cells[orc.room];
+    if (room?.type === "mayordomo" && !mayordomoOrcCheck(orc).ok) {
+      orc.room = null;
+      orc.arrivesAt = null;
+      logEvent(s, `${orc.name} no cumple los requisitos del Mayordomo (nivel ${MAYORDOMO_ORC_LEVEL}+ con INT y CAR mínimo ${MAYORDOMO_SKILL_MIN}) y queda sin sala.`);
+    }
+  }
   s.combatFx ??= [];
   s.enemyFx ??= [];
   s.roomFx ??= [];
@@ -3273,6 +3411,7 @@ export const WORK_CYCLE_SEC: Record<RoomType, number> = {
   torre: 120, armeria: 110, invernadero: 100, laboratorio: 130,
   tesoreria: 140, guarderia: 120, templo: 130, prision: 110,
   cerveceria: 100, clanes: 120, expedicion: 110, mercado: 100,
+  mayordomo: 90,
 };
 
 /** Segundos que tarda este orco en completar un ciclo en esta
@@ -3326,6 +3465,10 @@ export interface Derived {
    *  (forja/taller/radio/enfermería). Si no hay oro, esas salas
    *  rinden a la mitad (bloqueo "sin_oro"). */
   goldUpkeep: number;
+  /** Oro/min del Mayordomo activo (v0.470): 1/día prorrateado,
+   *  ya incluido en goldUpkeep. 0 si pausado, sin personal,
+   *  sin energía o sin oro. */
+  butlerGoldUpkeep: number;
   roomBlocks: Map<number, RoomBlock>;
   powered: Set<number>;
   happinessAvg: number;
@@ -3706,7 +3849,7 @@ const ENERGY_PRIORITY: Record<RoomType, number> = {
   taller: 2, radio: 3, entrenamiento: 3, biblioteca: 3,
   fundicion: 3, estar: 3, torre: 2, armeria: 3, invernadero: 2,
   laboratorio: 3, tesoreria: 3, guarderia: 3, templo: 3, prision: 2,
-  cerveceria: 3, clanes: 3, expedicion: 3, mercado: 2,
+  cerveceria: 3, clanes: 3, expedicion: 3, mercado: 2, mayordomo: 2,
 };
 
 export function derived(s: GameState, now: number = Date.now()): Derived {
@@ -3853,6 +3996,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   let mineralUse = 0;
   let ironUse = 0;
   let goldUpkeep = 0;
+  let butlerGoldUpkeep = 0;
   s.cells.forEach((room, i) => {
     if (!room) return;
     const def = ROOMS[room.type];
@@ -3870,8 +4014,16 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
       ironUse += status.ironUse;
       // Mantenimiento en oro de salas nivel 5 con orcos
       // presentes y con energía (misma pasada, v0.312).
-      if (!room.ruined && (workersByCell.get(i)?.length ?? 0) > 0)
+      if (!room.ruined && (workersByCell.get(i)?.length ?? 0) > 0) {
         goldUpkeep += goldUpkeepPerMin(room);
+        // Mayordomo activo (v0.470): 1 de oro/día prorrateado
+        // solo con personal presente, energía y oro en caja.
+        if (room.type === "mayordomo" && s.butler?.enabled &&
+            s.resources.oro > 0.01) {
+          butlerGoldUpkeep = MAYORDOMO_GOLD_PER_DAY / 1440;
+          goldUpkeep += butlerGoldUpkeep;
+        }
+      }
     }
   });
 
@@ -3906,7 +4058,7 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     minerales: prod.minerales - mineralUse,
   };
   const happinessAvg = pop ? happinessSum / pop : 0;
-  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse, mineralUse, ironUse, goldUpkeep, roomBlocks, roomProd, powered, happinessAvg, starved, attacked };
+  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse, mineralUse, ironUse, goldUpkeep, butlerGoldUpkeep, roomBlocks, roomProd, powered, happinessAvg, starved, attacked };
 }
 
 /** Salvamento de emergencia (v0.206, recuperación mínima
@@ -4030,6 +4182,8 @@ export function incomeSimulation(): IncomeSimulationRow[] {
 
 /** Coste de construir: base x1.12^(salas-1) x1.3 (precios +30%). */
 export function buildCost(s: GameState, type: RoomType): number {
+  // Mayordomo (v0.470): 1.000 de hierro fijos, sin crecimiento.
+  if (type === "mayordomo") return MAYORDOMO_IRON_COST;
   const rooms = s.cells.filter(Boolean).length;
   return Math.round(
     ROOMS[type].cost * PRICE_MULT * Math.pow(BUILD_COST_GROWTH, Math.max(0, rooms - 1)),
@@ -4038,6 +4192,8 @@ export function buildCost(s: GameState, type: RoomType): number {
 
 /** Coste de mejorar desde el nivel actual: base x1.9^(nivel-1) x1.3. */
 export function upgradeCost(room: Room): number {
+  if (room.type === "mayordomo")
+    return MAYORDOMO_IRON_UPGRADE_COST[room.level] ?? 0;
   return Math.round(
     ROOMS[room.type].cost * PRICE_MULT * Math.pow(UPGRADE_COST_MULT, room.level - 1),
   );
@@ -4051,6 +4207,12 @@ export const DEMOLISH_REFUND = 0.75;
  *  nivel (sin el recargo x1.12 de construcción, que no se guardó). */
 export function roomInvested(room: Room): number {
   if (room.invested !== undefined && room.invested > 0) return room.invested;
+  if (room.type === "mayordomo") {
+    let total = MAYORDOMO_IRON_COST;
+    for (let lvl = 1; lvl < room.level; lvl++)
+      total += MAYORDOMO_IRON_UPGRADE_COST[lvl] ?? 0;
+    return total;
+  }
   let total = Math.round(ROOMS[room.type].cost * PRICE_MULT);
   for (let lvl = 1; lvl < room.level; lvl++) {
     total += Math.round(
@@ -4944,6 +5106,380 @@ function gainXp(s: GameState, orc: Orc, amount: number) {
   }
 }
 
+
+/** Mayordomo (v0.470): estado para la UI. Activo solo si está
+ *  activado, la sala no está arruinada, tiene energía, el
+ *  mayordomo está presente trabajando y hay oro. Sin cumplir
+ *  todo eso no cobra ni automatiza. */
+export interface ButlerStatus {
+  cell: number | null;
+  room: Room | null;
+  orc: Orc | null;
+  active: boolean;
+  reason: "active" | "paused" | "no_room" | "ruined" | "no_staff" |
+    "no_energy" | "no_gold";
+  settings: ButlerSettings;
+}
+export function butlerStatus(
+  s: GameState, now: number = Date.now(), d?: Derived,
+): ButlerStatus {
+  const settings = sanitizeButler(s, now);
+  const cell = s.cells.findIndex((r) => r?.type === "mayordomo");
+  if (cell < 0) {
+    return { cell: null, room: null, orc: null, active: false,
+      reason: "no_room", settings };
+  }
+  const room = s.cells[cell]!;
+  const derivedNow = d ?? derived(s, now);
+  const orc = (derivedNow.workersByCell.get(cell) ?? [])[0] ?? null;
+  const reason: ButlerStatus["reason"] = !settings.enabled ? "paused"
+    : room.ruined ? "ruined"
+    : !orc ? "no_staff"
+    : !derivedNow.powered.has(cell) ? "no_energy"
+    : s.resources.oro <= 0.01 ? "no_gold"
+    : "active";
+  return { cell, room, orc, active: reason === "active", reason, settings };
+}
+
+/** Anota la parte del upkeep que pagó el Mayordomo hoy. */
+export function noteButlerGoldPaid(
+  s: GameState, d: Derived, upkeep: number, now: number,
+) {
+  if (!(upkeep > 0) || d.butlerGoldUpkeep <= 0 || d.goldUpkeep <= 0) return;
+  const settings = sanitizeButler(s, now);
+  const day = utcDayKey(now);
+  if (settings.day !== day) {
+    settings.day = day;
+    settings.goldPaidToday = 0;
+  }
+  settings.goldPaidToday += upkeep * (d.butlerGoldUpkeep / d.goldUpkeep);
+}
+
+function butlerLog(s: GameState, now: number, text: string) {
+  const settings = sanitizeButler(s, now);
+  settings.log = [...settings.log, { at: now, text }].slice(-12);
+}
+
+/** Orcos que el Mayordomo puede gestionar según su nivel:
+ *  primero los sin sala, luego por id (determinista). */
+function butlerManaged(s: GameState, butlerId: number, level: number): Orc[] {
+  return s.orcs
+    .filter((o) => o.id !== butlerId)
+    .sort((a, b) =>
+      (a.room === null ? 0 : 1) - (b.room === null ? 0 : 1) || a.id - b.id)
+    .slice(0, mayordomoManagedCap(level));
+}
+
+const BUTLER_SKIP_ROOMS: RoomType[] = [
+  "almacen", "estar", "dormitorio", "mayordomo",
+];
+const BUTLER_ESSENTIAL: Partial<Record<RoomType, number>> = {
+  generador: 90, cocina: 85, destileria: 85, granja: 70,
+  invernadero: 70, enfermeria: 65, hospital: 65, mina: 60,
+  forja: 55, taller: 55, torre: 50, radio: 45, fundicion: 40,
+  prision: 40, armeria: 35,
+};
+
+/** Puntuación de una sala para recibir personal ahora. */
+function butlerRoomScore(
+  s: GameState, cell: number, d: Derived, priority: ButlerPriority,
+): number {
+  const room = s.cells[cell];
+  if (!room || room.ruined) return -Infinity;
+  const def = ROOMS[room.type];
+  let score = BUTLER_ESSENTIAL[room.type] ?? 30;
+  const staff = roomStaff(s, cell).length;
+  const cap = roomWorkerCap(room.type);
+  if (staff === 0) score += 35;
+  score += Math.max(0, cap - staff) * 8 + room.level * 2;
+  const stockFrac = (r: "comida" | "agua" | "energia" | "minerales") =>
+    d.storage[r] > 0 ? s.resources[r] / d.storage[r] : 1;
+  if (def.prod === "comida") {
+    if (stockFrac("comida") < 0.4) score += 40;
+    if (d.net.comida < 0) score += 30;
+    if (stockFrac("comida") > 0.95 && d.net.comida > 0) score -= 35;
+  }
+  if (def.prod === "agua") {
+    if (stockFrac("agua") < 0.4) score += 40;
+    if (d.net.agua < 0) score += 30;
+    if (stockFrac("agua") > 0.95 && d.net.agua > 0) score -= 35;
+  }
+  if (room.type === "generador") {
+    if (d.net.energia < 0) score += 50;
+    if (stockFrac("energia") < 0.3) score += 30;
+  }
+  if (room.type === "mina" && d.net.minerales < 0) score += 25;
+  if ((room.type === "forja" || room.type === "taller") &&
+      d.net.hierro < 0) score += 20;
+  if (priority === "comida" &&
+      ["cocina", "granja", "invernadero", "destileria"].includes(room.type))
+    score += 45;
+  if (priority === "hierro" &&
+      ["mina", "forja", "taller", "fundicion"].includes(room.type))
+    score += 45;
+  if (priority === "defensa" &&
+      ["torre", "prision", "armeria"].includes(room.type))
+    score += 40;
+  if (priority === "salud" &&
+      ["enfermeria", "hospital", "guarderia", "cerveceria"].includes(room.type))
+    score += 40;
+  if (priority === "entrenamiento" && isTrainingRoom(room.type))
+    score += 60;
+  const block = d.roomBlocks.get(cell);
+  if (block === "sin_minerales" || block === "sin_hierro" ||
+      block === "sin_agua") score -= 60;
+  if (block === "sin_oro") score -= 20;
+  return score;
+}
+
+/** Encaje de un orco en una sala: habilidad, nivel y estado. */
+function butlerOrcScore(orc: Orc, room: Room): number {
+  const stat = ROOMS[room.type].stat;
+  const skill = stat ? effectiveStat(orc, stat) * 10 : 0;
+  return skill + orc.level * 1.5 + orc.happiness * 0.05 +
+    (orc.maxHealth > 0 ? (orc.health / orc.maxHealth) * 10 : 0) -
+    (orc.fatigue ?? 0) * 0.15 - (orc.sleepiness ?? 0) * 0.15;
+}
+
+function butlerCanMove(s: GameState, orc: Orc, now: number): boolean {
+  return !orcBusyReason(s, orc, now) && orcArrived(orc, now) &&
+    orc.health > orc.maxHealth * 0.35;
+}
+
+/** Defensa del Mayordomo (v0.470): en cada tick con combate,
+ *  hace huir a quien baje del % elegido y trae defensores
+ *  sanos y fuertes si la sala atacada está floja. */
+function butlerDefense(
+  s: GameState, now: number, d: Derived, status: ButlerStatus,
+) {
+  const settings = status.settings;
+  const inc = s.incident;
+  if (!inc || inc.phase === "arriving") {
+    // Sin ataque: los defensores del Mayordomo vuelven a su puesto.
+    for (const orc of s.orcs) {
+      if (orc.butlerPost == null || orc.down || orc.medical) continue;
+      const post = orc.butlerPost;
+      orc.butlerPost = null;
+      orc.defending = false;
+      const postRoom = s.cells[post];
+      if (postRoom && !postRoom.ruined && orc.room !== post &&
+          roomStaff(s, post).length < roomWorkerCap(postRoom.type) &&
+          !roomRequirementMsg(postRoom.type, orc)) {
+        orc.arrivesAt = now + travelMs(orc.room, post);
+        orc.room = post;
+        butlerLog(s, now, `${orc.name} vuelve a ${ROOMS[postRoom.type].name} tras defender.`);
+      } else if (orc.room !== null && d.attacked.size === 0 &&
+          orc.returnRoom === post) {
+        orc.returnRoom = null;
+      }
+    }
+    return;
+  }
+  // Huida según la vida elegida por el jugador.
+  for (const orc of s.orcs) {
+    if (orc.room === null || !d.attacked.has(orc.room)) continue;
+    if (orc.down || orc.medical || orcLocked(orc, now)) continue;
+    if (orc.id === status.orc?.id && orc.room === status.cell) continue;
+    const frac = orc.maxHealth > 0 ? (orc.health / orc.maxHealth) * 100 : 100;
+    if (frac >= settings.fleePct) continue;
+    const from = orc.room;
+    orc.defending = false;
+    if (sendToInfirmary(s, orc, from, now)) {
+      butlerLog(s, now, `${orc.name} huye a curarse (${Math.round(frac)}% de vida).`);
+      logEvent(s, `El Mayordomo retira a ${orc.name} del combate con ${Math.round(frac)}% de vida.`);
+    } else if (settings.fleePct > 20) {
+      // Sin enfermería con sitio: fuera de la sala atacada.
+      orc.room = null;
+      orc.arrivesAt = null;
+      orc.butlerPost = null;
+      butlerLog(s, now, `${orc.name} se retira del combate (${Math.round(frac)}% de vida).`);
+      logEvent(s, `El Mayordomo retira a ${orc.name} del combate con ${Math.round(frac)}% de vida.`);
+    }
+  }
+  // Refuerzos: defensores sanos y fuertes hasta el objetivo.
+  const room = s.cells[inc.cell];
+  if (!room || room.ruined) return;
+  const cap = roomWorkerCap(room.type);
+  const target = Math.min(cap, (inc.level ?? 1) >= 3 ? 4 : 3);
+  const defenders = roomWorkers(s, inc.cell).filter(
+    (o) => o.health > o.maxHealth * (settings.fleePct / 100));
+  const vacancy = cap - roomStaff(s, inc.cell).length;
+  const need = Math.min(target - defenders.length, vacancy);
+  if (need <= 0) return;
+  const managed = butlerManaged(s, status.orc?.id ?? -1, room.level);
+  const candidates = managed
+    .filter((o) => {
+      if (!butlerCanMove(s, o, now)) return false;
+      if (o.room === inc.cell) return false;
+      if (o.health < o.maxHealth * 0.6) return false;
+      if (o.room !== null && d.attacked.has(o.room)) return false;
+      // No vaciar una sala esencial con un solo trabajador,
+      // salvo prioridad defensa.
+      if (settings.priority !== "defensa" && o.room !== null) {
+        const from = s.cells[o.room];
+        if (from && ["generador", "cocina", "destileria", "enfermeria",
+            "hospital"].includes(from.type) &&
+            roomStaff(s, o.room).length <= 1) return false;
+      }
+      return true;
+    })
+    .sort((a, b) =>
+      (effectiveStat(b, "FUE") + effectiveStat(b, "AGI") + b.level) -
+      (effectiveStat(a, "FUE") + effectiveStat(a, "AGI") + a.level));
+  const sent: string[] = [];
+  for (const orc of candidates.slice(0, need)) {
+    orc.butlerPost = orc.room;
+    orc.returnRoom = orc.room;
+    orc.defending = true;
+    orc.arrivesAt = now + Math.max(900, travelMs(orc.room, inc.cell) / 1.8);
+    orc.room = inc.cell;
+    orc.butlerMovedAt = now;
+    sent.push(orc.name);
+  }
+  if (sent.length > 0) {
+    butlerLog(s, now, `${sent.join(", ")} a defender ${ROOMS[room.type].name}.`);
+    logEvent(s, `El Mayordomo manda a ${sent.join(", ")} a defender ${ROOMS[room.type].name}.`);
+  }
+}
+
+/** Mayordomo en marcha (v0.470): defensa inmediata en cada
+ *  tick y, según el nivel de la sala, revisión periódica de
+ *  cuidados, auto-asignación por habilidad y optimización. */
+export function butlerTick(s: GameState, now: number, d: Derived) {
+  const status = butlerStatus(s, now, d);
+  if (!status.active || !status.room || !status.orc) return;
+  const settings = status.settings;
+  butlerDefense(s, now, d, status);
+  const intervalMs = mayordomoIntervalSec(status.room.level) * 1000;
+  if (now - settings.lastRunAt < intervalMs) return;
+  settings.lastRunAt = now;
+  const managed = butlerManaged(s, status.orc.id, status.room.level);
+  let moves = 0;
+  const maxMoves = 4;
+
+  // Cuidados: salud, sueño y cansancio antes que el trabajo.
+  if (settings.care && !s.incident) {
+    const healthFrac = settings.priority === "salud" ? 0.7 : 0.55;
+    let cared = 0;
+    for (const orc of managed) {
+      if (cared >= 3) break;
+      if (orc.down || orc.medical || orcMothering(orc) ||
+          orcLocked(orc, now) || orc.digCell != null ||
+          orc.expeditionId != null || orc.defending) continue;
+      if (orc.health > 0 && orc.health < orc.maxHealth * healthFrac) {
+        if (sendToInfirmary(s, orc, orc.room, now)) {
+          butlerLog(s, now, `${orc.name} a curarse (${Math.round((orc.health / orc.maxHealth) * 100)}% de vida).`);
+          cared++;
+        }
+      }
+    }
+    const sleepAt = settings.priority === "salud" ? 65 : 72;
+    const fatigueAt = settings.priority === "salud" ? 70 : 78;
+    let rested = 0;
+    for (const orc of managed) {
+      if (rested >= 2) break;
+      if (!butlerCanMove(s, orc, now) || orc.room === null) continue;
+      const from = s.cells[orc.room];
+      const soleEssential = from &&
+        ["generador", "cocina", "destileria"].includes(from.type) &&
+        roomStaff(s, orc.room).length <= 1;
+      if ((orc.sleepiness ?? 0) >= sleepAt &&
+          !(soleEssential && (orc.sleepiness ?? 0) < 90)) {
+        goToSleep(s, orc, now);
+        butlerLog(s, now, `${orc.name} a dormir (sueño ${Math.round(orc.sleepiness ?? 0)}).`);
+        rested++;
+      } else if ((orc.fatigue ?? 0) >= fatigueAt && !soleEssential) {
+        if (startBreak(s, orc, now).ok) {
+          butlerLog(s, now, `${orc.name} de break (cansancio ${Math.round(orc.fatigue ?? 0)}).`);
+          rested++;
+        }
+      }
+    }
+  }
+
+  if (!settings.autoAssign || s.incident) return;
+  // Salas con vacante, de más urgente a menos.
+  const vacancies = s.cells
+    .map((room, cell) => ({ room, cell }))
+    .filter(({ room, cell }) => room && !room.ruined &&
+      !BUTLER_SKIP_ROOMS.includes(room.type) &&
+      d.powered.has(cell) && !d.attacked.has(cell) &&
+      roomStaff(s, cell).length < roomWorkerCap(room.type))
+    .sort((a, b) =>
+      butlerRoomScore(s, b.cell, d, settings.priority) -
+      butlerRoomScore(s, a.cell, d, settings.priority));
+
+  const tryAssign = (orc: Orc, cell: number): boolean => {
+    const room = s.cells[cell];
+    if (!room) return false;
+    if (roomRequirementMsg(room.type, orc)) return false;
+    if (room.type === "fundicion" &&
+        (!fundicionOrcCheck(orc).ok || s.resources.hierro < 200)) return false;
+    if (isTrainingRoom(room.type) &&
+        (settings.priority !== "entrenamiento" ||
+          s.resources.hierro < 300)) return false;
+    const res = assignOrc(s, orc.id, cell, now);
+    if (!res.ok) return false;
+    orc.butlerMovedAt = now;
+    butlerLog(s, now, `${orc.name} → ${ROOMS[room.type].name}.`);
+    return true;
+  };
+
+  // Primero los sin sala: emparejamiento global sala-orco
+  // por urgencia + encaje, para que el de AGI alto no acabe
+  // en el generador solo porque esa sala urgía más.
+  while (moves < maxMoves) {
+    let bestOrc: Orc | null = null;
+    let bestCell = -1;
+    let bestScore = -Infinity;
+    for (const { room, cell } of vacancies) {
+      if (!room) continue;
+      if (roomStaff(s, cell).length >= roomWorkerCap(room.type)) continue;
+      const roomScore = butlerRoomScore(s, cell, d, settings.priority);
+      for (const orc of managed) {
+        if (orc.room !== null || !butlerCanMove(s, orc, now)) continue;
+        if (roomRequirementMsg(room.type, orc)) continue;
+        if (room.type === "fundicion" && !fundicionOrcCheck(orc).ok) continue;
+        const score = roomScore + butlerOrcScore(orc, room);
+        if (score > bestScore) {
+          bestScore = score;
+          bestOrc = orc;
+          bestCell = cell;
+        }
+      }
+    }
+    if (!bestOrc || bestCell < 0 || !tryAssign(bestOrc, bestCell)) break;
+    moves++;
+  }
+
+  // Optimizar: mover colocados solo con ganancia clara.
+  if (!settings.optimize || moves >= maxMoves) return;
+  for (const orc of managed) {
+    if (moves >= maxMoves) break;
+    if (orc.room === null || !butlerCanMove(s, orc, now)) continue;
+    if (now - (orc.butlerMovedAt ?? 0) < 5 * 60_000) continue;
+    const from = s.cells[orc.room];
+    if (!from || BUTLER_SKIP_ROOMS.includes(from.type)) continue;
+    if (["generador", "cocina", "destileria"].includes(from.type) &&
+        roomStaff(s, orc.room).length <= 1) continue;
+    const current = butlerRoomScore(s, orc.room, d, settings.priority) +
+      butlerOrcScore(orc, from);
+    let bestCell = -1;
+    let bestScore = current + 45; // histéresis anti-traslados
+    for (const { room, cell } of vacancies) {
+      if (!room || cell === orc.room) continue;
+      if (roomStaff(s, cell).length >= roomWorkerCap(room.type)) continue;
+      const score = butlerRoomScore(s, cell, d, settings.priority) +
+        butlerOrcScore(orc, room);
+      if (score > bestScore) {
+        bestScore = score;
+        bestCell = cell;
+      }
+    }
+    if (bestCell >= 0 && tryAssign(orc, bestCell)) moves++;
+  }
+}
+
 /** Avanza la simulación dt segundos (mutando el estado). */
 export function tick(s: GameState, dt: number, now: number) {
   ensureMissions(s, now);
@@ -4972,6 +5508,8 @@ export function tick(s: GameState, dt: number, now: number) {
   // Hospital (v0.384): rescate de caídos y enfermeros en la
   // enfermería, antes de curar pacientes en el bucle.
   hospitalTick(s, now, d.powered);
+  // Mayordomo (v0.470): defensa inmediata + revisión periódica.
+  butlerTick(s, now, d);
   // Tesorería: interés lento con TOPE DIARIO REAL (v0.255,
   // auditoría: antes el acumulador crecía sin cap y componía
   // hasta 0,25%/min). Máximo 1 oro/día UTC por nivel de sala;
@@ -5083,6 +5621,7 @@ export function tick(s: GameState, dt: number, now: number) {
     const upkeep = Math.min(goldBefore, d.goldUpkeep * min);
     burnGold(s, upkeep, "upgrade", 0, "upkeep", "upkeep", undefined, now); // upkeep: consumo del Banco (v0.232)
     noteGoldUpkeep(s, upkeep);
+    noteButlerGoldPaid(s, d, upkeep, now);
   }
   addGeneratedIron(s, d.prod.hierro * min + overflowGold);
   addEarnedIron(s, d.prod.hierro * min + overflowGold);
@@ -6594,6 +7133,7 @@ export function applyOffline(
       );
       burnGold(s, upkeep, "upgrade", 0, "upkeep", "upkeep", undefined, simStart);
       noteGoldUpkeep(s, upkeep);
+      noteButlerGoldPaid(s, d, upkeep, simStart);
     }
     addGeneratedIron(s, d.prod.hierro * step * OFFLINE_RATE);
     addEarnedIron(s, d.prod.hierro * step * OFFLINE_RATE);
@@ -7976,6 +8516,7 @@ export function assignOrc(
     orc.patrolLeaveAt = null; orc.patrolBackAt = null; orc.patrolSearched = false;
   }
   if (cell === null) {
+    orc.butlerPost = null;
     orc.room = null;
     orc.arrivesAt = null;
     orc.train = 0;
@@ -8024,6 +8565,7 @@ export function assignOrc(
   // Camina hasta la sala: no produce ni defiende hasta entrar.: no defiende (ni le pegan) hasta entrar.
   orc.arrivesAt = orc.room === cell ? null : now + travelMs(orc.room, cell);
   orc.room = cell;
+  orc.butlerPost = null;
   orc.train = 0;
   orc.onBreak = false;
   orc.breakUntil = null;

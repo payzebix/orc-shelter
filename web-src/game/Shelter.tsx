@@ -89,7 +89,7 @@ const ORC_FRAME_MS: Record<string, number> = {
   destileria: 360, generador: 260, enfermeria: 400, hospital: 380, almacen: 330,
   estar: 560, torre: 620, armeria: 260, invernadero: 420,
   laboratorio: 380, tesoreria: 460, guarderia: 440, templo: 600,
-  prision: 480, cerveceria: 320, fundicion: 300,
+  prision: 480, cerveceria: 320, fundicion: 300, mayordomo: 420,
 };
 
 // v0.430 (combate): ítem equipado que manda la animación de
@@ -1077,6 +1077,18 @@ export const Shelter = memo(function Shelter({
             ctx.fillRect(px - 1, py - 2, 2, 6);
           }
           ctx.globalAlpha = 1;
+        } else if (room.type === "mayordomo") {
+          // Campana y llaves: destellos dorados sobre el escritorio.
+          for (let i = 0; i < 4; i++) {
+            const cyc = ((t * 0.0009 + i * 0.27 + phase) % 1 + 1) % 1;
+            ctx.globalAlpha = Math.sin(cyc * Math.PI);
+            ctx.fillStyle = "#ffcd75";
+            const px = sx(cell, 52 + i * 14);
+            const py = sy(cell, 44 + (i % 2) * 10);
+            ctx.fillRect(px - 3, py, 6, 2);
+            ctx.fillRect(px - 1, py - 2, 2, 6);
+          }
+          ctx.globalAlpha = 1;
         } else if (room.type === "cerveceria") {
           // Espuma y burbujas de cerveza subiendo de las jarras.
           for (let i = 0; i < (q === 0 ? 4 : 8); i++) {
@@ -1349,6 +1361,10 @@ export const Shelter = memo(function Shelter({
           case "laboratorio": // agitar el matraz en círculo
             sway = Math.sin(ph * 2.4) * 1.8;
             bob = Math.cos(ph * 2.4) * 1.0;
+            break;
+          case "mayordomo": // revisar el libro y tocar la campana
+            sway = Math.sin(ph * 1.3) * 1.4;
+            bob = Math.abs(Math.sin(ph * 2.6)) * 0.7;
             break;
           case "tesoreria": // contar monedas, cabeceo
             sway = Math.sin(ph * 2.0) * 0.8;

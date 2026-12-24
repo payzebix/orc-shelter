@@ -460,6 +460,8 @@ import {
   patientHealPerMin, armoryIdle, labIdleReason, tavernGuests,
   TAVERN_GUESTS, HOSPITAL_MAX_PATIENTS,
   templeBlessing, prisonerConvert, prisonerSell,
+  butlerStatus, sanitizeButler, mayordomoIntervalSec, mayordomoManagedCap,
+  MAYORDOMO_GOLD_PER_DAY, type ButlerPriority,
   ARMORY_CRAFT_MIN, armoryCraftCost, armoryRarityChances, startArmoryCraft,
   LAB_POTION_MIN, labPotionPool,
   depositIron, withdrawIron, treasuryIronInterestPerDay,
@@ -7054,6 +7056,110 @@ function RoomSheet({
               </button>
             </div>
           )}
+          {room.type === "mayordomo" && onRoomAction && (() => {
+            const status = butlerStatus(game, Date.now(), d);
+            const b = status.settings;
+            const es = lang === "es";
+            const stateLabel = status.active
+              ? (es ? "Activo" : "Active")
+              : status.reason === "paused" ? (es ? "Pausado" : "Paused")
+              : status.reason === "ruined" ? (es ? "Arruinada" : "Ruined")
+              : status.reason === "no_staff" ? (es ? "Sin mayordomo" : "No butler")
+              : status.reason === "no_energy" ? (es ? "Sin energía" : "No energy")
+              : (es ? "Sin oro" : "No gold");
+            const setButler = (patch: Partial<typeof b>) =>
+              onRoomAction((st) => {
+                const settings = sanitizeButler(st);
+                Object.assign(settings, patch);
+                settings.lastRunAt = 0;
+                return { ok: true, msg: "Ajustes del Mayordomo guardados." };
+              });
+            const priorities: { id: ButlerPriority; es: string; en: string }[] = [
+              { id: "equilibrada", es: "Equilibrada", en: "Balanced" },
+              { id: "comida", es: "Comida y agua", en: "Food & water" },
+              { id: "hierro", es: "Hierro", en: "Iron" },
+              { id: "defensa", es: "Defensa", en: "Defense" },
+              { id: "salud", es: "Salud y descanso", en: "Health & rest" },
+              { id: "entrenamiento", es: "Entrenamiento", en: "Training" },
+            ];
+            const toggles: { key: "autoAssign" | "optimize" | "care"; es: string; en: string }[] = [
+              { key: "autoAssign", es: "Auto-asignar", en: "Auto-assign" },
+              { key: "optimize", es: "Optimizar puestos", en: "Optimize posts" },
+              { key: "care", es: "Cuidar comida/sueño/salud", en: "Care: food/sleep/health" },
+            ];
+            return (
+              <div className="mt-1">
+                <p className="text-xl leading-6 text-[#a7f070]" role="status">
+                  {stateLabel}
+                  {status.orc ? ` · ${status.orc.name}` : ""}
+                  {" · "}
+                  {es
+                    ? `${MAYORDOMO_GOLD_PER_DAY} oro/día activo · hoy ${b.goldPaidToday.toFixed(2)}`
+                    : `${MAYORDOMO_GOLD_PER_DAY} gold/active day · today ${b.goldPaidToday.toFixed(2)}`}
+                </p>
+                <p className="text-lg leading-5 text-[#cdbcf5]">
+                  {es
+                    ? `Revisa cada ${mayordomoIntervalSec(room.level)} s · gestiona hasta ${mayordomoManagedCap(room.level) >= 9999 ? "toda la tribu" : `${mayordomoManagedCap(room.level)} orcos`}`
+                    : `Checks every ${mayordomoIntervalSec(room.level)} s · manages up to ${mayordomoManagedCap(room.level) >= 9999 ? "the whole tribe" : `${mayordomoManagedCap(room.level)} orcs`}`}
+                </p>
+                <button type="button" aria-pressed={b.enabled}
+                  className={`px-btn font-pixel mt-2 w-full px-2 py-2 text-[9px] ${b.enabled ? "bg-[#38b764] text-[#100c26]" : "bg-[#3b2d7a] text-white"}`}
+                  onClick={() => setButler({ enabled: !b.enabled })}>
+                  {b.enabled
+                    ? (es ? "ACTIVADO · TOCA PARA PAUSAR" : "ON · TAP TO PAUSE")
+                    : (es ? "PAUSADO · TOCA PARA ACTIVAR" : "PAUSED · TAP TO ENABLE")}
+                </button>
+                <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+                  {es ? "Prioridad" : "Priority"}
+                </p>
+                <div className="mt-1 grid grid-cols-3 gap-1.5">
+                  {priorities.map((pr) => (
+                    <button key={pr.id} type="button" aria-pressed={b.priority === pr.id}
+                      className={`px-btn px-1 py-1.5 text-lg leading-5 ${b.priority === pr.id ? "bg-[#f2b83b] text-[#100c26]" : "bg-[#3b2d7a] text-white"}`}
+                      onClick={() => setButler({ priority: pr.id })}>
+                      {es ? pr.es : pr.en}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-lg leading-5 text-[#cdbcf5]">
+                  {es ? "Huir del combate con vida menor que" : "Flee combat below health"}
+                </p>
+                <div className="mt-1 grid grid-cols-3 gap-1.5">
+                  {[20, 35, 50].map((pct) => (
+                    <button key={pct} type="button" aria-pressed={b.fleePct === pct}
+                      aria-label={es ? `Huir con vida menor que ${pct}%` : `Flee below ${pct}% health`}
+                      className={`px-btn px-1 py-1.5 text-lg leading-5 ${b.fleePct === pct ? "bg-[#f2b83b] text-[#100c26]" : "bg-[#3b2d7a] text-white"}`}
+                      onClick={() => setButler({ fleePct: pct })}>
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {toggles.map((tg) => (
+                    <button key={tg.key} type="button" aria-pressed={b[tg.key]}
+                      className={`px-btn px-2 py-1.5 text-left text-lg leading-5 ${b[tg.key] ? "bg-[#38b764] text-[#100c26]" : "bg-[#3b2d7a] text-white"}`}
+                      onClick={() => setButler({ [tg.key]: !b[tg.key] })}>
+                      {(es ? tg.es : tg.en)}: {b[tg.key] ? "ON" : "OFF"}
+                    </button>
+                  ))}
+                </div>
+                {b.log.length > 0 && (
+                  <div className="mt-2">
+                    <p className="text-lg leading-5 text-[#cdbcf5]">
+                      {es ? "Últimas acciones" : "Latest actions"}
+                    </p>
+                    {[...b.log].reverse().slice(0, 5).map((entry, i) => (
+                      <p key={`${entry.at}-${i}`} className="text-lg leading-5 text-[#8fa3c9]">
+                        {new Date(entry.at).toLocaleTimeString(es ? "es-ES" : "en-US", { hour: "2-digit", minute: "2-digit" })}
+                        {" · "}
+                        {engineText(lang, entry.text)}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           {room.type === "tesoreria" && onRoomAction && (() => {
             const stored = Math.floor(game.treasuryIron ?? 0);
             const loose = Math.floor(game.resources.hierro);
@@ -11217,6 +11323,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-23", time: "22:39",
+    title: { es: "v0.470 — Mayordomo", en: "v0.470 — Butler" },
+    body: {
+      es: "Nueva sala premium.",
+      en: "New premium room.",
+    },
+  },
   {
     date: "2026-12-23", time: "19:07",
     title: { es: "v0.460 — Auditoría", en: "v0.460 — Audit" },

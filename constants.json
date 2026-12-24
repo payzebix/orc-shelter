@@ -288,6 +288,15 @@
       "cost_iron": 400,
       "energy_per_level_min": 2,
       "desc": "Refina hierro, minerales y agua en oro, muy despacio y con tope diario. Solo con jugador nivel 15+. Cada subida cuesta hierro y oro. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Rinde con INT. Consume 150 de hierro + 75 minerales + 50 de agua por oro."
+    },
+    "mayordomo": {
+      "name": "Mayordomo",
+      "stat": "CAR",
+      "prod": null,
+      "base": 0,
+      "cost_iron": 500,
+      "energy_per_level_min": 1,
+      "desc": "Sala premium única: construirla cuesta 1.000 de hierro + 50 de oro y, activa, consume 1 de oro/día. El mayordomo auto-asigna orcos según su habilidad, cuida comida, agua, sueño y salud, trae defensores y hace huir a los heridos según la vida que elijas. Prioridades y ajustes en su panel. Solo trabaja 1 orco nivel 5+ con INT y CAR mínimo 5. Solo puede haber 1 mayordomo."
     }
   },
   "room_max_level": 5,
@@ -2052,6 +2061,7 @@
     "clanes",
     "expedicion",
     "mercado",
+    "mayordomo",
     "almacen",
     "fundicion"
   ],
@@ -3847,9 +3857,9 @@
     "guardado": "expectedVersion obligatorio en /api/save",
     "docs": "precios reales (desde/suben/cotizacion en Banco) y horizontal recomendado, vertical jugable con scroll"
   },
-  "version": "0.400",
+  "version": "0.470",
   "generated_from": "client/src/game/engine.ts (build-constants.ts)",
-  "room_count": 28,
+  "room_count": 29,
   "enemy_count": 10,
   "shop_count": 57,
   "storage_per_level": 50,

@@ -4995,7 +4995,7 @@ const ROOM_TYPES = new Set([
   "almacen", "mina", "estar", "torre", "armeria", "invernadero",
   "laboratorio", "tesoreria", "guarderia", "templo", "prision",
   "cerveceria", "fundicion", "clanes", "expedicion", "mercado",
-  "hospital",
+  "hospital", "mayordomo",
 ]);
 const TRADEABLE_ITEMS = new Set([
   "hacha_hierro", "amuleto_chaman", "botas_rapidas", "collar_jefe",
@@ -5127,6 +5127,7 @@ const ROOM_LEVEL5_GOLD = {
   laboratorio: 20, tesoreria: 22, guarderia: 16, templo: 17,
   prision: 15, cerveceria: 14, fundicion: 40,
   clanes: 16, expedicion: 15, mercado: 13, hospital: 26,
+  mayordomo: 50,
 };
 // Salas premium (v0.349): construir y mejorar cuesta hierro
 // y oro = ceil(coste/10), igual en cada nivel. Sin esta tabla
@@ -5138,6 +5139,12 @@ const PREMIUM_ROOM_GOLD = {
   cerveceria: 14, hospital: 26,
 };
 const FUNDICION_UPGRADE_GOLD = { 1: 10, 2: 15, 3: 25, 4: 40 };
+// Mayordomo (v0.470): construir 50 de oro exactos y mejorar
+// con tabla propia por nivel (espejo de engine.ts). No va en
+// PREMIUM_ROOM_GOLD: sus mejoras no cuestan lo mismo que
+// construir.
+const MAYORDOMO_BUILD_GOLD = 50;
+const MAYORDOMO_UPGRADE_GOLD = { 1: 15, 2: 25, 3: 40, 4: 60 };
 // [precio base, precio máximo posible] por ítem (crecientes
 // y festín según tribu incluidos).
 const SHOP_GOLD_RANGE = {
@@ -5194,6 +5201,8 @@ function shopGrowthExactTotal(itemId, owned, qty) {
 function burnDescriptorPriceRange(descriptor) {
   switch (descriptor.type) {
     case "build": {
+      if (descriptor.roomType === "mayordomo")
+        return [MAYORDOMO_BUILD_GOLD, MAYORDOMO_BUILD_GOLD];
       if (descriptor.roomType === "fundicion") return [30, 30];
       const p = Object.prototype.hasOwnProperty.call(
         PREMIUM_ROOM_GOLD, descriptor.roomType,
@@ -5201,6 +5210,10 @@ function burnDescriptorPriceRange(descriptor) {
       return typeof p === "number" && p > 0 ? [p, p] : null;
     }
     case "upgrade": {
+      if (descriptor.roomType === "mayordomo") {
+        const p = MAYORDOMO_UPGRADE_GOLD[descriptor.level];
+        return p ? [p, p] : null;
+      }
       if (descriptor.roomType === "fundicion") {
         const p = FUNDICION_UPGRADE_GOLD[descriptor.level];
         return p ? [p, p] : null;

@@ -1137,6 +1137,16 @@ function drawTool(c: Ctx, tool: RoomType | "paciente" | null, hx: number, hy: nu
       if (frame === 1) R(c, hx + 3, hy - 15, 2, 2, "#fff");
       break;
     }
+    case "mayordomo": {
+      // Bandeja de plata con campana de servicio y libro mayor.
+      R(c, hx - 4, hy - 4, 17, 3, "#c9d9e6");
+      R(c, hx - 4, hy - 4, 17, 1, "#eef6fc");
+      ell(c, hx + 4, hy - 8, 6, 4, GOLD_D);
+      ell(c, hx + 4, hy - 10, 4, 2, GOLD_L);
+      R(c, hx + 3, hy - 14, 2, 3, GOLD_D);
+      if (frame % 2 === 0) R(c, hx + 12, hy - 14, 2, 2, "#ffcd75");
+      break;
+    }
     case "dormitorio":
       break;
     default:
@@ -1177,6 +1187,7 @@ const HAND_PATHS: Record<string, [number, number][]> = {
   templo: [[36, 22], [39, 24], [36, 26], [34, 24]],
   prision: [[37, 24], [38, 22], [37, 25], [36, 23]],
   cerveceria: [[37, 24], [39, 19], [37, 24], [35, 26]],
+  mayordomo: [[37, 23], [39, 21], [37, 23], [35, 25]],
   none: [[37, 14], [40, 20], [38, 28], [35, 21]],
 };
 
@@ -1381,6 +1392,18 @@ function drawOrc(
     R(c, 17 + lean, 24 + dy, 15, 4, "#c96a3a");
     R(c, 27 + lean, 28 + dy, 4, 8, "#a8542a");
     R(c, 27 + lean, 34 + dy, 4, 2, "#ffcd75");
+  } else if (tool === "mayordomo") {
+    // Chaqué oscuro de mayordomo: camisa blanca, pajarita
+    // negra, chaleco gris y cadena del reloj de bolsillo.
+    R(c, 16 + lean, 24 + dy, 17, 15, "#1c1c2e");
+    R(c, 16 + lean, 24 + dy, 17, 2, "#2e2e44");
+    R(c, 21 + lean, 24 + dy, 7, 10, "#f4f4f4");
+    R(c, 23 + lean, 27 + dy, 3, 7, "#8a8aa8");
+    R(c, 20 + lean, 24 + dy, 3, 3, "#0b0820");
+    R(c, 26 + lean, 24 + dy, 3, 3, "#0b0820");
+    limb(c, 20 + lean, 32 + dy, 26 + lean, 37 + dy, 1, GOLD);
+    ell(c, 27 + lean, 38 + dy, 2, 2, GOLD_L);
+    R(c, 18 + lean, 35 + dy, 4, 3, "#f4f4f4");
   } else if (tool === "generador") {
     // Chaleco reflectante del electricista.
     R(c, 17 + lean, 26 + dy, 15, 12, "#d8a00c");
@@ -1838,6 +1861,7 @@ const ROOM_LIGHT: Record<RoomType, { x: number; y: number; rgb: string }> = {
   clanes: { x: 50, y: 50, rgb: "192,38,211" },
   expedicion: { x: 50, y: 50, rgb: "167,240,112" },
   mercado: { x: 50, y: 55, rgb: "255,205,117" },
+  mayordomo: { x: 64, y: 48, rgb: "255,205,117" },
 };
 
 function cave(c: Ctx, seed: number, tint: string, frame: number, level: number, type: RoomType) {
@@ -2184,7 +2208,7 @@ const TINTS: Record<RoomType, string> = {
   laboratorio: "#2e5a4a", tesoreria: "#5a4a14", guarderia: "#5e2c4a",
   templo: "#3a2c5e", prision: "#2e2e3e",
   cerveceria: "#4a3414", clanes: "#3a2c5e",
-  expedicion: "#2e4a3a", mercado: "#5e3414",
+  expedicion: "#2e4a3a", mercado: "#5e3414", mayordomo: "#2a1e5e",
 };
 
 function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
@@ -2589,6 +2613,45 @@ function roomProps(c: Ctx, type: RoomType, frame: number, seed: number) {
       R(c, 85, 35, 6, 8, frame % 2 ? "#ffcd75" : "#ffe0a0");
       c.globalAlpha = 0.25;
       ell(c, 88, 39, 13, 10, "#ffcd75");
+      c.globalAlpha = 1;
+      break;
+    }
+    case "mayordomo": {
+      // Despacho: tablero de turnos con tarjetas e hilos,
+      // escritorio con libro mayor, campana y farol ámbar.
+      R(c, 14, 16, 44, 34, "#241407");
+      R(c, 16, 18, 40, 30, "#3a2c5e");
+      for (let i = 0; i < 6; i++) {
+        const x = 19 + (i % 3) * 13;
+        const y = 21 + Math.floor(i / 3) * 14;
+        R(c, x, y, 10, 9, "#efe3c8");
+        R(c, x + 1, y + 2, 8, 1, "#8a6a3a");
+        R(c, x + 1, y + 5, 6, 1, "#b8a888");
+        R(c, x + 4, y - 1, 2, 2, ["#c22e3e", "#38b764", "#41a6f6"][i % 3]!);
+      }
+      limb(c, 24, 25, 45, 39, 1, "#c026d3");
+      limb(c, 45, 25, 24, 39, 1, "#5ce1ff");
+      // Escritorio con libro mayor abierto y campana.
+      R(c, 66, FLOOR_Y - 22, 52, 5, WOOD);
+      R(c, 66, FLOOR_Y - 22, 52, 2, WOOD_L);
+      R(c, 69, FLOOR_Y - 17, 5, 17, WOOD_D);
+      R(c, 110, FLOOR_Y - 17, 5, 17, WOOD_D);
+      R(c, 76, FLOOR_Y - 30, 24, 8, "#7a1e2e");
+      R(c, 77, FLOOR_Y - 29, 22, 6, "#efe3c8");
+      R(c, 87, FLOOR_Y - 29, 1, 6, "#c9ae74");
+      ell(c, 108, FLOOR_Y - 26, 6, 4, GOLD_D);
+      ell(c, 108, FLOOR_Y - 28, 4, 2, GOLD_L);
+      if (frame % 2 === 0) R(c, 115, FLOOR_Y - 32, 2, 2, "#ffcd75");
+      // Aro de llaves colgando y farol.
+      ell(c, 62, 30, 4, 4, "#9fb4c4");
+      R(c, 60, 33, 2, 7, GOLD_D);
+      R(c, 60, 38, 3, 2, GOLD_D);
+      R(c, 64, 33, 2, 6, "#c9d9e6");
+      R(c, 104, 14, 2, 6, "#33424f");
+      R(c, 100, 20, 10, 12, "#48596a");
+      R(c, 102, 22, 6, 8, frame % 2 ? "#ffcd75" : "#ffe0a0");
+      c.globalAlpha = 0.22;
+      ell(c, 105, 26, 14, 11, "#ffcd75");
       c.globalAlpha = 1;
       break;
     }

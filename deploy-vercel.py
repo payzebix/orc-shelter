@@ -27,7 +27,7 @@ migration = open(os.path.expanduser('~/workspace/orc-shelter/web/migration.html'
 # Version desplegada para el banner de actualizacion del juego
 # (generada por build-web.ts desde GAME_VERSION; sin cache).
 version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json'), encoding='utf-8').read()
-# v0.291 documentacion GitBook: /docs con menu lateral,
+# v0.301 documentacion GitBook: /docs con menu lateral,
 # buscador y paginas cortas con imagenes; el JS de la guia va
 # externo en /docs.js (la CSP script-src 'self' bloqueaba el
 # script inline anterior). El principal redespliega y sube a
@@ -164,9 +164,9 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # pega direcciones y redespliega. Sin SQL nuevo.
 # v0.442 (normal +0,001): Banco redesplegado con 5
 # paquetes sin timelock: GGOLD
-# 0xa355BF5488C1a671896E5E1903362f6C10b81A29 (bloque
+# 0xa355BF5488C1a671896E5E1903362f6C10b81A30 (bloque
 # 75681555) y Banco
-# 0x14062907aAa16a3090aBb8c3701a89A0081ABbB1 (bloque
+# 0x14063007aAa16a3090aBb8c3701a89A0081ABbB1 (bloque
 # 75681565), spot 5000, pool 10.000 USDC y despausado;
 # cliente (gold-config.ts) y servidor (api/gold.js)
 # apuntan a estas direcciones. Sin SQL nuevo.
@@ -190,7 +190,12 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # GHORZUN_SUPABASE_MIGRATED=1 en Vercel (config parcial de
 # Supabase falla cerrado). Anuncio 24 h exacto
 # v0.460 Auditoria / Hallazgos corregidos.
-assert json.loads(version_json).get('version') == '0.460', f'version.json no es 0.460: {version_json}'
+# v0.470 (Mayordomo, grande +0,01): sala premium unica,
+# construir 1.000 hierro + 50 oro, activo 1 oro/dia.
+# Auto-asigna por habilidad, cuida comida/sueno/salud,
+# defiende/huye segun vida, prioridades del jugador.
+# Anuncio 24 h exacto v0.470 Mayordomo / Nueva sala premium.
+assert json.loads(version_json).get('version') == '0.470', f'version.json no es 0.470: {version_json}'
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -266,7 +271,7 @@ logo_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/ro
 assert len(logo_files) == 1, f'logo GGOLD del bundle ausente o duplicado: {logo_files}: regenera con bun build-web.ts'
 # v0.258: sin Ascensor, 25 fondos (24 salas + roca); web
 # regenerada con version.json 0.258.
-assert len(room_files) == 29, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+assert len(room_files) == 30, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
 room_entries = [{
     'file': 'rooms/' + os.path.basename(f),
     'data': base64.b64encode(open(f, 'rb').read()).decode(),

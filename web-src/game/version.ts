@@ -1086,7 +1086,15 @@
 // corregidos en código, lo on-chain en plan sin firmar) es
 // GRANDE: +0,01 => 0.460, anuncio 24 h exacto
 // «v0.460 — Auditoría» / «Hallazgos corregidos.»
-export const GAME_VERSION = "0.460";
+// Mayordomo (2026-12-23, orden del usuario «agrega
+// mayordomo»): sala premium única, construir 1.000 de hierro
+// + 50 de oro fijos, activo consume 1 de oro/día prorrateado.
+// Auto-asigna orcos según habilidad, cuida comida/agua,
+// sueño y salud, trae defensores y hace huir según la vida
+// elegida, con prioridades del jugador en su panel. Es
+// GRANDE: +0,01 => 0.470, anuncio 24 h exacto
+// «v0.470 — Mayordomo» / «Nueva sala premium.»
+export const GAME_VERSION = "0.470";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {

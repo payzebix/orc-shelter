@@ -44,13 +44,14 @@ import cerveceria from "../assets/rooms/cerveceria.avif";
 import clanes from "../assets/rooms/clanes.avif";
 import expedicion from "../assets/rooms/expedicion.avif";
 import mercado from "../assets/rooms/mercado.avif";
+import mayordomo from "../assets/rooms/mayordomo.avif";
 import roca from "../assets/rooms/roca.avif";
 
 export const ROOM_BG_URL: Record<RoomType, string> = {
   cocina, destileria, generador, dormitorio, mina, forja, taller,
   radio, granja, entrenamiento, biblioteca, enfermeria, hospital, almacen, fundicion, estar,
   torre, armeria, invernadero, laboratorio, tesoreria, guarderia, templo, prision, cerveceria,
-  clanes, expedicion, mercado,
+  clanes, expedicion, mercado, mayordomo,
 };
 export const ROCK_BG_URL = roca;
 

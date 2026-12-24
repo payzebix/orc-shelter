@@ -1532,6 +1532,7 @@ const ROOM_EN: Record<RoomType, { name: string; desc: string; short: string }> =
   clanes: { name: "Clan Hall", desc: "All clan management lives in this room: create a clan or join one, see the members' shelters, the clan level, its resources and its medals. Members add ally defense and complete the weekly clan quest for iron together. Only 1 orc works here: the Clan Herald. Only 1 clan hall allowed.", short: "CLAN HALL" },
   expedicion: { name: "Expedition Hall", desc: "Expeditions leave from here: send up to 4 orcs out for loot and track in its panel where they went, how long they have been out, how long is left, what they have found and their health. No hall, no expeditions. Only 1 orc works here: the Guide. Only 1 expedition hall allowed.", short: "EXPEDITION" },
   mercado: { name: "Market", desc: "Resources are traded here: sell minerals, food, water and energy for iron at the hourly price. Without this room resources cannot be sold; item trade between players keeps its own button. Only 2 orcs work here. Only 1 market allowed.", short: "MARKET" },
+  mayordomo: { name: "Butler", desc: "Unique premium room: building it costs 1,000 iron + 50 gold and, while active, it uses 1 gold/day. The butler auto-assigns orcs by skill, watches food, water, sleep and health, brings defenders and makes the wounded flee at the health % you choose. Priorities and settings in its panel. Only 1 orc LV 5+ with INT and CHA at least 5 works here. Only 1 butler allowed.", short: "BUTLER" },
   fundicion: { name: "Gold Smeltery", desc: "Refines iron, minerals and water into gold, very slowly and with a daily cap. Player LV 15+ only, one per shelter. Building and every upgrade cost iron AND gold. Only orcs LV 10+ with at least 8 in 3 skills can work here. Scales with INT. Uses 150 iron + 75 minerals + 50 water per gold. Gold accumulates in the room: claim it from 1 gold and it mints to your wallet.", short: "SMELTERY" },
 };
 
@@ -1544,7 +1545,7 @@ const ROOM_SHORT_ES: Record<RoomType, string> = {
   invernadero: "INVERNADERO", laboratorio: "LABORATORIO", tesoreria: "TESORERIA",
   guarderia: "GUARDERIA", templo: "TEMPLO", prision: "PRISION",
   cerveceria: "TABERNA", clanes: "CLANES",
-  expedicion: "EXPEDICION", mercado: "MERCADO",
+  expedicion: "EXPEDICION", mercado: "MERCADO", mayordomo: "MAYORDOMO",
 };
 
 export function roomName(lang: Lang, type: RoomType): string {
@@ -1586,6 +1587,7 @@ const ROOM_SHORT_DESC: Record<RoomType, { es: string; en: string }> = {
   expedicion: { es: "Expediciones por botín · SUE", en: "Loot expeditions · LCK" },
   mercado: { es: "Vende recursos por hierro · CAR", en: "Sell resources for iron · CHA" },
   fundicion: { es: "Refina oro · solo una · nv15+", en: "Refines gold · one only · LV15+" },
+  mayordomo: { es: "Premium · auto-asigna y cuida · 1 oro/día", en: "Premium · auto-assigns and cares · 1 gold/day" },
 };
 export function roomShortDesc(lang: Lang, type: RoomType): string {
   return ROOM_SHORT_DESC[type][lang];
@@ -1607,6 +1609,7 @@ const ROOM_ROLE_EN: Partial<Record<RoomType, string>> = {
   hospital: "Doctor / Nurse",
   enfermeria: "Medic",
   torre: "Lookout",
+  mayordomo: "Butler",
 };
 export function roomRole(lang: Lang, type: RoomType): string | null {
   return (lang === "en" ? ROOM_ROLE_EN[type] : ROOM_ROLE[type]) ?? null;
@@ -2557,6 +2560,35 @@ const RULES_EN: Rule[] = [
     (m) => `Only ${m[1]} iron is stored.`],
   [/^Solo tienes (\d+) de hierro suelto\.$/,
     (m) => `You only have ${m[1]} loose iron.`],
+  // Mayordomo (v0.470).
+  [/^(.+) no puede ser Mayordomo: necesita (.+)\.$/,
+    (m) => `${m[1]} cannot be the Butler: needs ${m[2]}.`],
+  [/^(.+) no cumple los requisitos del Mayordomo \(nivel 5\+ con INT y CAR mínimo 5\) y queda sin sala\.$/,
+    (m) => `${m[1]} does not meet the Butler requirements (LV 5+ with INT and CHA at least 5) and is left unassigned.`],
+  [/^El Mayordomo retira a (.+) del combate con (\d+)% de vida\.$/,
+    (m) => `The Butler pulls ${m[1]} out of combat at ${m[2]}% health.`],
+  [/^El Mayordomo manda a (.+) a defender (.+)\.$/,
+    (m) => `The Butler sends ${m[1]} to defend the ${roomEn(m[2] ?? "")}.`],
+  [/^Mantenimiento \(salas nivel 5 y Mayordomo activo\): -([\d.]+) de oro\.$/,
+    (m) => `Upkeep (level 5 rooms and active Butler): -${m[1]} gold.`],
+  [/^Ajustes del Mayordomo guardados\.$/,
+    () => "Butler settings saved."],
+  [/^(.+) → (.+)\.$/,
+    (m) => `${m[1]} → ${roomEn(m[2] ?? "")}.`],
+  [/^(.+) a curarse \((\d+)% de vida\)\.$/,
+    (m) => `${m[1]} to heal (${m[2]}% health).`],
+  [/^(.+) a dormir \(sueño (\d+)\)\.$/,
+    (m) => `${m[1]} to sleep (sleepiness ${m[2]}).`],
+  [/^(.+) de break \(cansancio (\d+)\)\.$/,
+    (m) => `${m[1]} on break (fatigue ${m[2]}).`],
+  [/^(.+) huye a curarse \((\d+)% de vida\)\.$/,
+    (m) => `${m[1]} flees to heal (${m[2]}% health).`],
+  [/^(.+) se retira del combate \((\d+)% de vida\)\.$/,
+    (m) => `${m[1]} retreats from combat (${m[2]}% health).`],
+  [/^(.+) a defender (.+)\.$/,
+    (m) => `${m[1]} to defend the ${roomEn(m[2] ?? "")}.`],
+  [/^(.+) vuelve a (.+) tras defender\.$/,
+    (m) => `${m[1]} returns to the ${roomEn(m[2] ?? "")} after defending.`],
 ];
 
 /** Traduce un texto del motor (toast, registro, aviso) al idioma dado. */
@@ -2777,6 +2809,12 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Pesa bien esa caja, porfa", "Justa, ni un gramo de más."],
       ["El precio cambia cada hora", "Vende cuando esté alto."],
     ],
+    mayordomo: [
+      ["¿Ya están los turnos de hoy?", "En el tablero, como siempre."],
+      ["La cocina pide refuerzos", "Mando al de mejor AGI."],
+      ["Ese orco lleva sin dormir", "Al dormitorio, sin discutir."],
+      ["Si atacan, ¿quién defiende?", "Los sanos y fuertes, ya avisados."],
+    ],
     fundicion: [
       ["El oro fundido brilla como el sol", "Despacio, que cada gota cuenta."],
       ["¿Cuánto llevamos hoy?", "Casi el tope diario, jefe."],
@@ -2929,6 +2967,12 @@ export const CHAT_DIALOGUES: Record<Lang, Record<RoomType, [string, string][]>> 
       ["Those mushrooms sell themselves", "The tribe eats and earns iron."],
       ["Weigh that crate well, please", "Exact, not a gram over."],
       ["The price changes every hour", "Sell when it is high."],
+    ],
+    mayordomo: [
+      ["Are today's shifts ready?", "On the board, as always."],
+      ["The kitchen needs help", "Sending our best AGI orc."],
+      ["That orc has not slept", "To the dormitory, no arguing."],
+      ["If we are attacked, who defends?", "The healthy and strong, already warned."],
     ],
     fundicion: [
       ["Molten gold shines like the sun", "Slowly now, every drop counts."],

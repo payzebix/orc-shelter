@@ -25,7 +25,8 @@ import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_mod
 // Constantes reales del juego para generar /docs sin números a mano.
 // @ts-expect-error ruta absoluta al cliente del Space
 import {
-  BUILD_ORDER, buildGoldCost, ENEMY_ATTACKS, MAX_WORKERS, OFFLINE_CAP_MIN, PRICE_MULT,
+  BUILD_ORDER, buildGoldCost, ENEMY_ATTACKS, MAX_WORKERS, MAYORDOMO_IRON_COST,
+  OFFLINE_CAP_MIN, PRICE_MULT,
   ROOMS, ROOM_MAX_LEVEL, SHOP, START, STATS,
   type EnemyType, type RoomType,
 } from "/home/hatch/workspace/ts-spaces/orc-shelter/client/src/game/engine.ts";
@@ -798,7 +799,7 @@ createRoot(rootEl).render(
       if (output.path.endsWith(".avif")) roomImages++;
     } else throw new Error(`Salida inesperada del bundle: ${output.path}`);
   }
-  if (roomImages !== 29) throw new Error(`Fondos de sala esperados 29 (28 salas + roca, v0.384 hospital), salieron ${roomImages}`);
+  if (roomImages !== 30) throw new Error(`Fondos de sala esperados 30 (29 salas + roca, v0.470 mayordomo), salieron ${roomImages}`);
   console.log(`OK ${join(OUT_DIR, "rooms")}: ${roomImages} fondos de sala AVIF`);
   if (!js || !css) throw new Error("Bundle sin JS o sin CSS");
   js = js.replaceAll("</script", "<\\/script");
@@ -1075,6 +1076,10 @@ const ROOM_NOTES: Partial<Record<RoomType, { en: string; es: string }>> = {
     en: "Orcs come to confess, pray or attend mass and leave happier.",
     es: "Los orcos vienen a confesarse, pedir o asistir a misa y salen más felices.",
   },
+  mayordomo: {
+    en: "Unique premium room: 1,000 iron + 50 gold to build, 1 gold per active day. The butler auto-assigns orcs by skill, watches food, water, sleep and health, brings defenders and makes the wounded flee at the health % you choose. Set priorities in its panel. Staff: 1 orc LV 5+ with INT and CHA at least 5.",
+    es: "Sala premium única: 1.000 de hierro + 50 de oro al construirla, 1 de oro por día activo. El mayordomo auto-asigna orcos según su habilidad, cuida comida, agua, sueño y salud, trae defensores y hace huir a los heridos según la vida que elijas. Prioridades en su panel. Personal: 1 orco nivel 5+ con INT y CAR mínimo 5.",
+  },
   fundicion: {
     en: "One per shelter, player LV 15+. Only orcs LV 10+ with at least 8 in 3 skills can work here. It slowly refines iron, minerals and water into gold; claim it from 1 gold.",
     es: "Solo una por refugio, jugador nivel 15+. Solo trabajan orcos nivel 10+ con mínimo 8 en 3 habilidades. Refina hierro, minerales y agua en oro muy despacio; reclámalo desde 1 de oro.",
@@ -1085,12 +1090,15 @@ function roomsPage(lang: Lang): string {
   const cards = BUILD_ORDER.map((type) => {
     const def = ROOMS[type];
     const name = roomName(lang, type);
-    const cost = Math.round(def.cost * PRICE_MULT);
+    // Mayordomo (v0.470): hierro fijo, sin "desde".
+    const cost = type === "mayordomo"
+      ? MAYORDOMO_IRON_COST
+      : Math.round(def.cost * PRICE_MULT);
     const goldCost = buildGoldCost(type);
     const meta = [
       // v0.301: precio real = "desde": buildCost sube con cada
       // sala construida; la Fundición además cuesta oro.
-      `${icon("hierro")} ${T(lang, "from", "desde")} ${fmt(lang, cost, 0)} ${T(lang, "iron", "de hierro")}${goldCost ? ` + ${icon("oro")} ${fmt(lang, goldCost, 0)} ${T(lang, "gold", "de oro")}` : ""}`,
+      `${icon("hierro")} ${type === "mayordomo" ? "" : `${T(lang, "from", "desde")} `}${fmt(lang, cost, 0)} ${T(lang, "iron", "de hierro")}${goldCost ? ` + ${icon("oro")} ${fmt(lang, goldCost, 0)} ${T(lang, "gold", "de oro")}` : ""}`,
       def.stat ? `${T(lang, "Best with", "Rinde con")} ${statName(lang, def.stat)}` : "",
     ].filter(Boolean).join(" · ");
     const note = ROOM_NOTES[type];
@@ -1318,8 +1326,8 @@ function pageBody(lang: Lang, id: string): string {
           "<b>Cada 9 salas es un piso.</b> Cada piso requiere un nivel de refugio para romperlo (piso 2 = nivel 3, piso 3 = 5, +2 por piso): manda orcos con picos a romper su losa y, una vez roto, ya se excavan sus salas. Más profundo hay mejores minerales, enemigos más duros y un jefe guardián."),
         T(lang, "<b>If your orcs fall</b>, the enemy destroys the room and, with attack time left, moves on to another room. When the attack ends, lookouts return to their Watch Station post.",
           "<b>Si tus orcos caen</b>, el enemigo destruye la sala y, si le queda tiempo de ataque, busca otra sala. Al terminar el ataque, los vigilantes vuelven a su puesto en la Estación de vigilancia."),
-        T(lang, "<b>Premium rooms</b> (Watch Station, Armory, Greenhouse, Laboratory, Treasury, Nursery, Temple, Prison and Brewery) cost iron <b>and gold</b> to build and to upgrade.",
-          "<b>Las salas premium</b> (Estación de vigilancia, Armería, Invernadero, Laboratorio, Tesorería, Guardería, Templo, Prisión y Cervecería) cuestan hierro <b>y oro</b> al construirlas y al mejorarlas."),
+        T(lang, "<b>Premium rooms</b> (Watch Station, Armory, Greenhouse, Laboratory, Treasury, Nursery, Temple, Prison, Tavern, Hospital and Butler) cost iron <b>and gold</b> to build and to upgrade. The Butler also uses 1 gold per active day.",
+          "<b>Las salas premium</b> (Estación de vigilancia, Armería, Invernadero, Laboratorio, Tesorería, Guardería, Templo, Prisión, Taberna, Hospital y Mayordomo) cuestan hierro <b>y oro</b> al construirlas y al mejorarlas. El Mayordomo además consume 1 de oro por día activo."),
       ]),
     ].join("");
     case "coins": return [
