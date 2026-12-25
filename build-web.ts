@@ -17,9 +17,10 @@
 // (/docs: documentación estilo GitBook generada desde las
 // constantes reales del motor, con imágenes del juego.)
 
-import { cp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { acquireBuildLock, releaseBuildLock } from "./build-lock.ts";
 // @ts-expect-error ruta absoluta al plugin ya instalado en el Space
 import tailwindPlugin from "/home/hatch/workspace/ts-spaces/orc-shelter/node_modules/bun-plugin-tailwind/index.js";
 // Constantes reales del juego para generar /docs sin números a mano.
@@ -45,8 +46,48 @@ const HOME = "/home/hatch";
 const SPACE_SRC = join(HOME, "workspace/ts-spaces/orc-shelter/client/src");
 const SPACE_MODULES = join(HOME, "workspace/ts-spaces/orc-shelter/node_modules");
 const ROOT = join(HOME, "workspace/orc-shelter");
-const STAGE = join(ROOT, "web-src");
-const OUT_DIR = join(ROOT, "web");
+// Stage único por pid: antes web-src/ compartido, dos
+// builds simultáneos se borraban el stage entre sí.
+const STAGE = join(ROOT, `.web-src-${process.pid}`);
+const FINAL_DIR = join(ROOT, "web");
+// Build atómico: todo se genera en un temporal hermano y solo
+// al final, con el manifiesto verificado, se intercambia por
+// web/ (rename). Un fallo a mitad (fuentes, bundle, docs) ya
+// no deja web/ borrado o mezclando hashes viejos y nuevos.
+const OUT_DIR = join(ROOT, `.web-build-${process.pid}`);
+// Recuperación de backup huérfano (crash entre rename del
+// swap): con el lock tomado ningún build vivo usa esos
+// directorios. Si el destino falta, se restaura el backup
+// más reciente; si el destino existe, el backup quedó
+// superado por el swap completo y se limpia.
+async function recoverOrphanBackups(
+  target: string, prefix: string,
+): Promise<void> {
+  const orphans = (await readdir(ROOT)).filter((f) => f.startsWith(prefix));
+  if (!orphans.length) return;
+  if (!existsSync(target)) {
+    const withTime = await Promise.all(orphans.map(async (f) => ({
+      f, mtime: (await stat(join(ROOT, f))).mtimeMs,
+    })));
+    withTime.sort((a, b) => b.mtime - a.mtime);
+    await rename(join(ROOT, withTime[0]!.f), target);
+    console.log(`recuperado backup huérfano ${withTime[0]!.f} -> ${target}`);
+    for (const { f } of withTime.slice(1))
+      await rm(join(ROOT, f), { recursive: true, force: true });
+  } else {
+    for (const f of orphans)
+      await rm(join(ROOT, f), { recursive: true, force: true });
+    console.log(`limpiados backups huérfanos superados: ${orphans.join(", ")}`);
+  }
+}
+async function cleanupStaleDirs(prefixes: string[]): Promise<void> {
+  for (const f of await readdir(ROOT)) {
+    if (prefixes.some((p) => f.startsWith(p)) &&
+        !f.endsWith(`-${process.pid}`))
+      await rm(join(ROOT, f), { recursive: true, force: true });
+  }
+}
+
 
 function patch(source: string, from: string | RegExp, to: string, label: string): string {
   const next = source.replace(from, to);
@@ -126,6 +167,8 @@ async function embeddedFonts(): Promise<string> {
 }
 
 async function main() {
+  await rm(OUT_DIR, { recursive: true, force: true });
+  await mkdir(OUT_DIR, { recursive: true });
   // 1. Copia fresca del cliente del Space a la zona de trabajo.
   await rm(STAGE, { recursive: true, force: true });
   await mkdir(join(STAGE, "game"), { recursive: true });
@@ -951,6 +994,57 @@ createRoot(rootEl).render(
     if (/^privy-sdk-.*\.js$/.test(f))
       await rm(join(OUT_DIR, f), { force: true });
   }
+  // 8. Manifiesto + intercambio atómico con web/. Se verifica
+  // que el temporal está completo ANTES de tocar web/: si
+  // falta algo, web/ anterior queda intacto y se aborta.
+  const manifest: string[] = [];
+  async function collect(dir: string, prefix: string): Promise<void> {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await collect(join(dir, entry.name), rel);
+      else if (entry.isFile()) manifest.push(rel);
+      else throw new Error(`Entrada no regular en el build: ${rel}`);
+    }
+  }
+  await collect(OUT_DIR, "");
+  manifest.sort();
+  const required = [
+    "index.html", "docs.html", "migration.html", "statistics.html",
+    "demo.html", "docs.js", "version.json",
+    "api/referrals.js", "api/gold.js", "api/social.js",
+    "api/save.js", "api/statistics.js",
+    "token/ggold-logo.png", "token/ggold.json",
+    jsName, cssName,
+  ];
+  for (const f of required) {
+    if (!manifest.includes(f))
+      throw new Error(`Build incompleto, falta ${f}: web/ no se toca`);
+  }
+  const roomCount = manifest.filter(
+    (f) => /^rooms\/[a-z0-9-]+\.avif$/.test(f)).length;
+  if (roomCount !== 30)
+    throw new Error(`Build incompleto: ${roomCount} fondos de sala, web/ no se toca`);
+  await writeFile(join(OUT_DIR, "build-manifest.json"),
+    JSON.stringify({ version: GAME_VERSION, files: manifest }, null, 2) + "\n");
+  const backup = join(ROOT, `.web-old-${process.pid}`);
+  await rm(backup, { recursive: true, force: true });
+  let moved = false;
+  try {
+    await rename(FINAL_DIR, backup);
+    moved = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  try {
+    await rename(OUT_DIR, FINAL_DIR);
+  } catch (err) {
+    if (moved) await rename(backup, FINAL_DIR); // restaurar anterior
+    throw err;
+  }
+  await rm(backup, { recursive: true, force: true });
+  console.log(
+    `OK ${FINAL_DIR}: intercambio atómico, ${manifest.length + 1} archivos (manifiesto build-manifest.json)`,
+  );
   console.log(
     `Banco activo un solo saldo: GhorzunBank ${GOLD_PURCHASE_CONFIG.bankAddress} bloque ${GOLD_PURCHASE_CONFIG.bankDeployBlock} (Comprar/Vender/Historial en cadena, migración 16 registrada bloque ${GOLD_PURCHASE_CONFIG.bankMigrationRegisterBlock}; V7 legacy)`,
   );
@@ -1529,7 +1623,9 @@ function docsClient(): void {
     var h = location.hash.replace(/^#\/?/, "").replace(/-(en|es)$/, "");
     var ids = pages().map(function (s) { return s.dataset.page; });
     if (ids.indexOf(h) >= 0) return h;
-    if (OLD[h]) return OLD[h] as string;
+    // Object.hasOwn: #constructor/#toString heredados de
+    // Object.prototype no son alias de página.
+    if (Object.hasOwn(OLD, h)) return OLD[h] as string;
     return "welcome";
   }
   function show(): void {
@@ -1589,7 +1685,7 @@ function docsClient(): void {
   }
   function hideResults(): void {
     var box = document.getElementById("results");
-    if (box) box.innerHTML = "";
+    if (box) box.replaceChildren();
   }
   function search(q: string): void {
     var box = document.getElementById("results");
@@ -1600,15 +1696,23 @@ function docsClient(): void {
       return norm((s.dataset.title || "") + " " + (s.textContent || ""))
         .indexOf(needle) >= 0;
     }).slice(0, 8);
+    // Sin innerHTML: títulos y href por DOM/textContent, un
+    // título con < o comillas nunca se interpreta como HTML.
+    box.replaceChildren();
     if (!hits.length) {
-      box.innerHTML = "<div class=\"noresult\">" +
-        (lang() === "es" ? "Sin resultados" : "No results") + "</div>";
+      var none = document.createElement("div");
+      none.className = "noresult";
+      none.textContent = lang() === "es" ? "Sin resultados" : "No results";
+      box.appendChild(none);
       return;
     }
-    box.innerHTML = hits.map(function (s) {
-      return "<a class=\"result\" href=\"#/" + s.dataset.page + "\">" +
-        (s.dataset.title || "") + "</a>";
-    }).join("");
+    hits.forEach(function (s) {
+      var a = document.createElement("a");
+      a.className = "result";
+      a.href = "#/" + (s.dataset.page || "");
+      a.textContent = s.dataset.title || "";
+      box.appendChild(a);
+    });
   }
   var initial = "en";
   try {
@@ -1784,4 +1888,16 @@ details p{padding:0 15px 8px}
   return { html, js: `(${docsClient.toString()})();\n` };
 }
 
-await main();
+try {
+  await acquireBuildLock("build-web");
+  await recoverOrphanBackups(FINAL_DIR, ".web-old-");
+  await cleanupStaleDirs([".web-build-", ".web-src-"]);
+  await main();
+} catch (err) {
+  // web/ anterior intacto; fuera el temporal incompleto.
+  await rm(OUT_DIR, { recursive: true, force: true });
+  throw err;
+} finally {
+  await rm(STAGE, { recursive: true, force: true }).catch(() => {});
+  await releaseBuildLock();
+}

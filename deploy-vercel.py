@@ -1,25 +1,336 @@
 import sys, json, urllib.request, urllib.error, time, os, base64
+import http.client, ssl
 sys.path.insert(0, '/opt/muse/skills/custom-connector-setup/bin')
-from dynamic_credentials import add_surrogate_to_request, read_json_response
+from dynamic_credentials import (add_surrogate_to_request,
+    read_json_response, DynamicCredentialError)
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args): raise RuntimeError('redirect refused')
-def api(method, path, body=None):
+def api(method, path, body=None, soft=False):
+    # soft=True solo para sondeos GET de estado: un fallo
+    # transitorio devuelve (None, {}) y el sondeo sigue, en
+    # vez de abortar un despliegue que puede ir bien.
     req = urllib.request.Request('https://api.vercel.com' + path,
         data=json.dumps(body).encode() if body is not None else None, method=method)
     req.add_header('Content-Type', 'application/json')
     add_surrogate_to_request(req, 'custom.vercel-payzery', allowed_hosts=['api.vercel.com'])
+    # Ronda 14 (1): no solo URLError/timeout. Un cuerpo
+    # truncado (http.client.IncompleteRead y demas
+    # HTTPException), un ssl.SSLError (OSError, no
+    # ConnectionError), un cuerpo no-UTF8
+    # (UnicodeDecodeError), un JSON invalido (ValueError /
+    # JSONDecodeError) o el DynamicCredentialError que
+    # read_json_response lanza ante JSON invalido escapaban
+    # como traceback: en el POST de despliegue sin nombrar el
+    # resultado desconocido, y en un sondeo soft abortando el
+    # despliegue. Tambien el cuerpo de un HTTPError puede
+    # venir truncado o ser HTML de un proxy (no JSON): se
+    # parsea dentro del mismo try y, si no parsea, cae en el
+    # mismo manejo (soft -> (None, {}); POST -> desconocido)
+    # en vez de reventar. Un HTTPError con JSON legible sigue
+    # devolviendo (codigo, cuerpo): el servidor respondio y
+    # el llamante decide con ese codigo.
     try:
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=120) as r:
             return r.status, read_json_response(r)
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read().decode() or '{}')
+        try:
+            return e.code, json.loads(e.read().decode() or '{}')
+        except (http.client.HTTPException, ssl.SSLError,
+                UnicodeDecodeError, ValueError,
+                DynamicCredentialError, urllib.error.URLError,
+                TimeoutError, ConnectionError) as e2:
+            return _api_failure(method, path, soft, e2)
+    except (http.client.HTTPException, ssl.SSLError,
+            UnicodeDecodeError, ValueError,
+            DynamicCredentialError, urllib.error.URLError,
+            TimeoutError, ConnectionError) as e:
+        return _api_failure(method, path, soft, e)
+
+def _api_failure(method, path, soft, e):
+    # soft: sondeo sin respuesta legible; se sigue sondeando.
+    if soft:
+        print(f'sondeo {method} {path} sin respuesta '
+              f'({type(e).__name__}); se sigue sondeando')
+        return None, {}
+    # Ronda 13 (6) + ronda 14 (1): un fallo tras enviar NO es
+    # un fallo confirmado. En el POST de despliegue la
+    # peticion puede haber llegado y el despliegue puede
+    # pasar a produccion aunque aqui no se vea respuesta ni
+    # id (timeout, red, SSL, cuerpo truncado o ilegible):
+    # reportar "fallo" invitaba a re-desplegar a ciegas
+    # encima. Se sale nombrando el resultado DESCONOCIDO y
+    # que hay que verificar (alias de produccion, version
+    # servida y despliegues recientes) antes de reintentar.
+    if method == 'POST' and path.startswith('/v13/deployments'):
+        raise SystemExit(
+            'RESULTADO DESCONOCIDO: fallo tras enviar el POST de '
+            f'despliegue ({type(e).__name__}); el id del '
+            'despliegue es desconocido y PUEDE haber pasado '
+            'a produccion. NO re-despliegues sin verificar '
+            'antes el alias orc-shelter.vercel.app, su '
+            '/version.json y los despliegues recientes del '
+            'proyecto; si ese despliegue existe, verifica '
+            'su alias/version por su id.')
+    raise SystemExit(
+        f'RESULTADO DESCONOCIDO: fallo en {method} '
+        f'{path} ({type(e).__name__}); la operacion puede '
+        'haberse aplicado. Verifica el estado antes de '
+        'reintentar, no asumas que fallo.')
+
+def check(cond, msg):
+    # Nunca assert: con python -O los assert se eliminan y el
+    # despliegue seguiria con la verificacion saltada.
+    if not cond:
+        raise SystemExit(msg)
+
+# Ronda 11 (medio): el deploy toma el MISMO lock que los
+# builds (build_lock.py, formato v1 compartido con
+# build-lock.ts) antes de leer web/ y lo suelta al salir
+# (atexit cubre SystemExit; un kill deja lock huerfano
+# recuperable por pid muerto). Antes leia web/ sin lock: un
+# build simultaneo podia intercambiar web/ a mitad de lectura
+# y desplegarse una mezcla de hashes viejos y nuevos. Si hay
+# un build vivo, acquire sale con mensaje sin tocar nada.
+import atexit
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_lock import acquire_build_lock, release_build_lock
+acquire_build_lock('deploy-vercel')
+atexit.register(release_build_lock)
 
 # v0.288: proyecto fijado por nombre exacto, sin crear otro si
 # la lectura falla (evita desplegar a un proyecto nuevo vacío).
 s, proj = api('GET', '/v9/projects/orc-shelter')
-assert s == 200 and proj.get('name') == 'orc-shelter', f'proyecto orc-shelter no legible: {s}'
+check(s == 200 and proj.get('name') == 'orc-shelter', f'proyecto orc-shelter no legible: {s}')
 print('project exists', proj.get('id'))
 pid = proj['id']
+
+# Preflight ANTES de crear el despliegue (v0.593 auditoria):
+# 1) ssoProtection estandar verificado ya, y solo se hace PATCH
+#    si difiere (antes se parcheaba despues de desplegar, en
+#    cada despliegue, dejando una ventana con la proteccion
+#    anterior y mutando el proyecto aunque ya estuviera bien).
+# 2) Nombres de variables de entorno de produccion presentes
+#    (los valores se leen para verificarlos, nunca se
+#    imprimen). Sin ellas las funciones fallan cerradas en
+#    produccion.
+# 3) Ronda 20: SESSION_ALLOW_LOCALHOST no activa en
+#    produccion (ver el chequeo tras las requeridas).
+# 4) Ronda 21: SESSION_DOMAINS sin dominios loopback en
+#    produccion (idem; antes era solo aviso si faltaba y
+#    nunca se leia su valor).
+_sso_want = 'prod_deployment_urls_and_all_previews'
+_sso_now = (proj.get('ssoProtection') or {}).get('deploymentType')
+if _sso_now != _sso_want:
+    s, _ = api('PATCH', f'/v9/projects/{pid}',
+               {'ssoProtection': {'deploymentType': _sso_want}})
+    check(s == 200, f'no se pudo fijar ssoProtection estandar: {s}')
+    s, _proj2 = api('GET', '/v9/projects/orc-shelter')
+    check(s == 200 and (_proj2.get('ssoProtection') or {}).get(
+        'deploymentType') == _sso_want,
+        'ssoProtection no quedo estandar tras el PATCH')
+    print('ssoProtection corregida a estandar antes de desplegar')
+else:
+    print('ssoProtection ya estandar (sin PATCH)')
+_env_required = ('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY',
+                 'GHORZUN_OPERATOR_PRIVATE_KEY',
+                 'GHORZUN_SUPABASE_MIGRATED')
+_env_optional = ('GHORZUN_SESSION_SECRET', 'SESSION_DOMAINS')
+s, _env = api('GET', f'/v9/projects/{pid}/env')
+check(s == 200 and isinstance(_env.get('envs'), list),
+      f'variables del proyecto no legibles: {s}')
+_env_prod = set()
+_env_entries = {}
+for _e in _env['envs']:
+    _t = _e.get('target') or []
+    if isinstance(_t, str):
+        _t = [_t]
+    # gitBranch: variable de una rama concreta; aunque su
+    # target diga production, NO cuenta como la de produccion
+    # general que servira el alias.
+    if _e.get('gitBranch'):
+        continue
+    if 'production' in _t and _e.get('key'):
+        _env_prod.add(_e['key'])
+        _env_entries.setdefault(_e['key'], []).append(_e)
+_env_missing = [k for k in _env_required if k not in _env_prod]
+check(not _env_missing,
+      'faltan variables de produccion en el proyecto: ' +
+      ', '.join(_env_missing))
+# Valores no vacios (y MIGRATED != 0) SIN imprimir secretos:
+# solo se nombra la clave que falla. Si el listado no trae
+# el valor (tipo sensitive), se pide esa variable concreta
+# con decrypt; si aun asi no hay valor legible, se falla
+# cerrado en vez de desplegar sin verificar.
+def _env_value(_entry):
+    _v = _entry.get('value')
+    if isinstance(_v, str) and _v.strip():
+        return _v
+    _eid = _entry.get('id')
+    if _eid:
+        _s, _one = api('GET', f'/v9/projects/{pid}/env/{_eid}?decrypt=true')
+        if _s == 200 and isinstance(_one.get('value'), str):
+            return _one['value']
+    # Ronda 20: si el listado no trae valor legible (vacio o
+    # ausente, p. ej. tipo sensitive) y el decrypt no lo da,
+    # se devuelve None (no verificable) en vez del "" del
+    # listado: ese "" podria enmascarar un valor real (un
+    # SESSION_ALLOW_LOCALHOST sensitive activo pasaria el
+    # preflight si el decrypt fallara). Las requeridas ya
+    # fallaban cerrado con "" igual que con None.
+    return None
+for _k in _env_required:
+    for _entry in _env_entries.get(_k, []):
+        _v = _env_value(_entry)
+        check(isinstance(_v, str) and _v.strip() != '',
+              f'variable de produccion vacia o no verificable: {_k}')
+        if _k == 'GHORZUN_SUPABASE_MIGRATED':
+            check(_v.strip() not in ('0', 'false', 'False'),
+                  'GHORZUN_SUPABASE_MIGRATED vale 0 en produccion: '
+                  'la migracion a Supabase no esta activada')
+print('preflight env valores OK (sin imprimirlos):',
+      ', '.join(_env_required))
+# Ronda 20 (bajo): SESSION_ALLOW_LOCALHOST prohibida activa
+# en produccion. Las 4 APIs (referrals/gold/social/save)
+# anaden localhost/127.0.0.1 a la allowlist de sesion solo
+# si el valor es exactamente "1" (=== "1", sin trim: "true",
+# " 1" u "01" NO activan nada; verificado en api/*.js, no
+# tocarlas aqui). Si quedo activa en produccion, un token de
+# sesion firmado para localhost (TTL 24 h) seria aceptado:
+# impersonacion. Se lee el valor sin imprimirlo y se aborta
+# si es el activo; si la variable existe en produccion pero
+# su valor no es legible (sensitive sin decrypt), se falla
+# cerrado igual que con las requeridas en vez de desplegar
+# sin verificar. Sin la variable, o con cualquier otro
+# valor ("0", ""...), el despliegue sigue normal. Solo
+# cuentan entradas de produccion general (sin gitBranch),
+# como en el resto del preflight: preview/development no
+# afectan al alias de produccion.
+for _entry in _env_entries.get('SESSION_ALLOW_LOCALHOST', []):
+    _v = _env_value(_entry)
+    check(isinstance(_v, str),
+          'SESSION_ALLOW_LOCALHOST presente en produccion pero '
+          'su valor no es verificable: quitala de produccion '
+          '(solo desarrollo/tests) antes de desplegar')
+    check(_v != '1',
+          'SESSION_ALLOW_LOCALHOST activa en produccion: las '
+          'APIs aceptarian sesiones firmadas para localhost. '
+          'Quitala de produccion (o ponla a 0) antes de '
+          'desplegar')
+print('preflight SESSION_ALLOW_LOCALHOST OK '
+      '(ausente o no activa en produccion)')
+# Ronda 21 (bajo): SESSION_DOMAINS reintroducia localhost en
+# produccion sin que el preflight lo mirara: era opcional
+# (solo aviso si faltaba) y nunca se leia su valor, asi que
+# SESSION_DOMAINS=localhost,127.0.0.1 pasaba y las 4 APIs
+# aceptaban sesiones firmadas para localhost (TTL 24 h),
+# el mismo agujero que la ronda 20 cerro para
+# SESSION_ALLOW_LOCALHOST. Ahora cada entrada de produccion
+# general se lee con _env_value (fail-closed si no es
+# verificable, p. ej. sensitive sin decrypt) y se aborta si
+# algun dominio es loopback. El valor nunca se imprime.
+# Normalizacion identica a las APIs (verificado en
+# api/referrals.js, gold.js, social.js y save.js):
+# split(',') + trim() + toLowerCase() + filter(Boolean);
+# el dominio del token ademas debe casar ^[a-z0-9.-]+$ sin
+# '..', asi que solo entradas de esa forma pueden casar.
+# El trim de JS quita tambien U+FEFF y espacios Unicode que
+# el strip() de Python no quita (y viceversa con \x1c-\x1f):
+# se usa el conjunto exacto de JS para no dejar pasar un
+# "\ufefflocalhost" que las APIs si normalizan a localhost.
+_JS_TRIM = ('\t\n\v\f\r \u00a0\u1680'
+            '\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
+            '\u2007\u2008\u2009\u200a\u2028\u2029\u202f'
+            '\u205f\u3000\ufeff')
+def _session_domain_loopback(_d):
+    # _d ya normalizado como en las APIs. True si denota
+    # loopback: localhost y *.localhost (RFC 6761 resuelven
+    # a loopback), con punto final FQDN o puntos sobrantes,
+    # 127.0.0.0/8 y 0.0.0.0/8 en cualquier forma numerica
+    # que inet_aton/navegadores acepten (127.1, 127.0.1,
+    # 0177.0.0.1 octal, 0x7f.0.0.1 hex, 2130706433 entero,
+    # 0 a secas) y ::1. Puerto/corchetes ("localhost:3000",
+    # "[::1]") nunca casarian con el dominio del token
+    # (el ':' no pasa su regex), pero son la misma mala
+    # configuracion y se abortan igual. No se bloquean
+    # dominios alternos legitimos: localhost.example.com,
+    # example.localhost.com, notlocalhost.com ni IPs
+    # publicas (128.0.0.1, 0127.0.0.1 = 87.0.0.1 en octal)
+    # pasan; solo el sufijo .localhost y los rangos
+    # loopback numericos cuentan.
+    _h = _d
+    if _h.startswith('[') and ']' in _h:
+        _h = _h[1:_h.index(']')]
+    if ':' in _h:
+        # IPv6 literal (::1, ::, ::ffff:127.0.0.1 mapeada):
+        # ipaddress lo decide; si no parsea es host:puerto y
+        # se sigue con el host.
+        import ipaddress
+        try:
+            _ip = ipaddress.ip_address(_h)
+        except ValueError:
+            _h = _h.split(':', 1)[0]
+        else:
+            _mapped = getattr(_ip, 'ipv4_mapped', None)
+            return bool(_ip.is_loopback or _ip.is_unspecified
+                        or (_mapped is not None and
+                            (_mapped.is_loopback or
+                             _mapped.is_unspecified)))
+    _h = _h.strip('.')
+    if _h == 'localhost' or _h.endswith('.localhost'):
+        return True
+    _parts = _h.split('.')
+    if not 1 <= len(_parts) <= 4:
+        return False
+    _nums = []
+    for _p in _parts:
+        try:
+            if _p.startswith('0x') and len(_p) > 2:
+                _nums.append(int(_p[2:], 16))
+            elif len(_p) > 1 and _p[0] == '0' and \
+                    all(_c in '01234567' for _c in _p):
+                _nums.append(int(_p, 8))
+            elif _p.isdigit():
+                # Decimal; incluye formas con cero inicial y
+                # 8/9 ("08") que algunos resolvedores leen en
+                # decimal: si denotan loopback, fuera.
+                _nums.append(int(_p, 10))
+            else:
+                return False
+        except ValueError:
+            return False
+    # Reglas inet_aton: las partes salvo la ultima son un
+    # octeto cada una y la ultima ocupa los octetos que
+    # quedan; fuera de rango no es una IP (es un nombre) y
+    # no denota loopback.
+    if any(_n > 255 for _n in _nums[:-1]):
+        return False
+    if _nums[-1] >= 256 ** (5 - len(_nums)):
+        return False
+    _addr = _nums[-1]
+    for _i, _n in enumerate(_nums[:-1]):
+        _addr += _n << (24 - 8 * _i)
+    return _addr >> 24 in (0, 127)
+for _entry in _env_entries.get('SESSION_DOMAINS', []):
+    _v = _env_value(_entry)
+    check(isinstance(_v, str),
+          'SESSION_DOMAINS presente en produccion pero su '
+          'valor no es verificable: quitala de produccion o '
+          'hazla legible antes de desplegar')
+    check(not any(_session_domain_loopback(_d)
+                  for _d in (_x.strip(_JS_TRIM).lower()
+                             for _x in _v.split(','))
+                  if _d),
+          'SESSION_DOMAINS contiene un dominio loopback '
+          '(localhost/127.0.0.0/8/::1 o variante) en '
+          'produccion: las APIs aceptarian sesiones firmadas '
+          'para localhost. Quitalo de SESSION_DOMAINS de '
+          'produccion antes de desplegar')
+print('preflight SESSION_DOMAINS OK '
+      '(ausente o sin loopback en produccion)')
+_env_warn = [k for k in _env_optional if k not in _env_prod]
+if _env_warn:
+    print('aviso: variables opcionales ausentes:', ', '.join(_env_warn))
+print('preflight env OK:', ', '.join(_env_required))
 
 html = open(os.path.expanduser('~/workspace/orc-shelter/web/index.html'), encoding='utf-8').read()
 docs = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.html'), encoding='utf-8').read()
@@ -484,25 +795,60 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # claims con id nuevo). Web regenerada version.json
 # 0.593. Anuncio 24 h exacto v0.593 Auditoria /
 # Hallazgos corregidos.
-assert json.loads(version_json).get('version') == '0.593', f'version.json no es 0.593: {version_json}'
+check(json.loads(version_json).get('version') == '0.593', f'version.json no es 0.593: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
 for _fn in ('referrals', 'gold', 'social', 'save', 'statistics'):
     _src = open(os.path.expanduser(f'~/workspace/orc-shelter/api/{_fn}.js'), 'rb').read()
     _web = open(os.path.expanduser(f'~/workspace/orc-shelter/web/api/{_fn}.js'), 'rb').read()
-    assert hashlib.sha256(_src).digest() == hashlib.sha256(_web).digest(), \
-        f'web/api/{_fn}.js difiere de api/{_fn}.js: regenera con bun build-web.ts'
-for _asset in sorted(set(_re.findall(r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[a-z]+\.avif)', html))):
-    assert os.path.exists(os.path.expanduser(f'~/workspace/orc-shelter/web/{_asset}')), \
-        f'asset referenciado ausente en web/: {_asset}'
+    check(hashlib.sha256(_src).digest() == hashlib.sha256(_web).digest(),
+          f'web/api/{_fn}.js difiere de api/{_fn}.js: regenera con bun build-web.ts')
+_web_dir = os.path.expanduser('~/workspace/orc-shelter/web')
+# Ronda 14 (2): rooms con '_' o mayuscula en el nombre
+# (rooms/Sala_Nueva.png) no casaban [a-z0-9-]: no entraban en
+# _refs, no se comprobaba su existencia ni se subian, y el
+# chequeo de rooms referenciados pasaba en falso (404 en
+# produccion). Misma clase [A-Za-z0-9_-]+ que en
+# make-itch-zip.py (allowlist, rewrite y refs).
+_ref_re = _re.compile(
+    r'(?:app-[a-z0-9]+\.(?:js|css)|rooms/[A-Za-z0-9_-]+\.(?:avif|png))')
+_pages = {'index.html': html, 'docs.html': docs,
+          'migration.html': migration, 'statistics.html': statistics,
+          'demo.html': demo}
+_bundle_files = sorted(
+    f for f in os.listdir(_web_dir)
+    if _re.fullmatch(r'app-[a-z0-9]+\.(?:js|css)', f))
+check(len(_bundle_files) == 2,
+      f'se esperaban app-*.js + app-*.css en web/, hay {_bundle_files}')
+for _bf in _bundle_files:
+    _pages[_bf] = open(os.path.join(_web_dir, _bf),
+                       encoding='utf-8').read()
+_refs = {}
+for _page, _text in _pages.items():
+    for _asset in sorted(set(_ref_re.findall(_text))):
+        _refs.setdefault(_asset, []).append(_page)
+        check(os.path.isfile(os.path.join(_web_dir, _asset)),
+              f'asset referenciado ausente en web/: {_asset} '
+              f'(referenciado por {_page})')
+# Las 4 paginas del juego deben cargar exactamente el bundle
+# presente; si una apunta a un hash viejo, el despliegue
+# serviria JS/CSS que no se suben.
+for _page in ('index.html', 'migration.html', 'statistics.html',
+              'demo.html'):
+    _page_app = sorted(set(_re.findall(
+        r'app-[a-z0-9]+\.(?:js|css)', _pages[_page])))
+    check(_page_app == _bundle_files,
+          f'{_page} referencia {_page_app}, bundle en web/ '
+          f'es {_bundle_files}: regenera con bun build-web.ts')
+print('refs OK:', len(_refs), 'assets en 5 HTML + bundle')
 for _fn in ('referrals', 'gold', 'social', 'save', 'statistics'):
     _src = open(os.path.expanduser(f'~/workspace/orc-shelter/api/{_fn}.js'), encoding='utf-8').read()
-    assert 'BLOB_READ_WRITE_TOKEN' not in _src and 'vercel-storage' not in _src, \
-        f'api/{_fn}.js aun referencia el respaldo anterior (v0.473: solo Supabase)'
+    check('BLOB_READ_WRITE_TOKEN' not in _src and 'vercel-storage' not in _src,
+          f'api/{_fn}.js aun referencia el respaldo anterior (v0.473: solo Supabase)')
 print('verificacion previa OK: api identicos, assets presentes, solo Supabase')
 docs_js = open(os.path.expanduser('~/workspace/orc-shelter/web/docs.js'), encoding='utf-8').read()
-assert 'currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts'
+check('currentId' in docs_js, 'docs.js no parece el JS de la guia: regenera con bun build-web.ts')
 # Backend de referidos: función serverless /api/referrals (fuente en
 # ~/workspace/orc-shelter/api/referrals.js; build-web.ts la copia a
 # web/api/). v0.473: solo Supabase (SUPABASE_URL +
@@ -564,19 +910,34 @@ room_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/ro
 # v0.370: el logo GGOLD sale del bundle como rooms/*.png con
 # hash (lo importa App.tsx) y ademas en /token/ estable.
 logo_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/rooms/ggold-logo-*.png')))
-assert len(logo_files) == 1, f'logo GGOLD del bundle ausente o duplicado: {logo_files}: regenera con bun build-web.ts'
+check(len(logo_files) == 1, f'logo GGOLD del bundle ausente o duplicado: {logo_files}: regenera con bun build-web.ts')
 # v0.258: sin Ascensor, 25 fondos (24 salas + roca); web
 # regenerada con version.json 0.258.
-assert len(room_files) == 30, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts'
+check(len(room_files) == 30, f'faltan fondos de sala en web/rooms/ ({len(room_files)}): regenera con bun build-web.ts')
+# Ronda 13 (5): un rooms/*.png referenciado que no fuera el
+# logo pasaba la verificacion de refs (existe en web/) pero
+# NO se subia (solo AVIF + logo): 404 en produccion. Se
+# suben TODOS los rooms/* referenciados por las paginas o
+# el bundle, sea cual sea su extension, ademas de los AVIF
+# y el logo de siempre.
+_referenced_rooms = sorted(
+    a for a in _refs if a.startswith('rooms/'))
+_upload_rooms = sorted(set(
+    [os.path.basename(f) for f in room_files + logo_files]
+    + [os.path.basename(a) for a in _referenced_rooms]))
 room_entries = [{
-    'file': 'rooms/' + os.path.basename(f),
-    'data': base64.b64encode(open(f, 'rb').read()).decode(),
+    'file': 'rooms/' + name,
+    'data': base64.b64encode(
+        open(os.path.join(_web_dir, 'rooms', name), 'rb').read()).decode(),
     'encoding': 'base64',
-} for f in room_files + logo_files]
+} for name in _upload_rooms]
+check({e['file'] for e in room_entries} >= set(_referenced_rooms),
+      'rooms referenciados no incluidos en la subida: '
+      f'{sorted(set(_referenced_rooms) - {e["file"] for e in room_entries})}')
 # Token GGOLD (v0.370): logo y metadatos con URL estable.
 token_logo = open(os.path.expanduser('~/workspace/orc-shelter/web/token/ggold-logo.png'), 'rb').read()
 token_json = open(os.path.expanduser('~/workspace/orc-shelter/web/token/ggold.json'), encoding='utf-8').read()
-assert json.loads(token_json).get('symbol') == 'GGOLD', 'ggold.json sin simbolo GGOLD'
+check(json.loads(token_json).get('symbol') == 'GGOLD', 'ggold.json sin simbolo GGOLD')
 token_entries = [
     {'file': 'token/ggold-logo.png',
      'data': base64.b64encode(token_logo).decode(),
@@ -584,13 +945,14 @@ token_entries = [
     {'file': 'token/ggold.json', 'data': token_json},
 ]
 print('token GGOLD', len(token_logo), 'bytes logo')
-print('room backgrounds', len(room_entries), 'AVIF,',
+print('room assets', len(room_entries),
+      '(AVIF + logo + rooms referenciados),',
       sum(len(e['data']) for e in room_entries) * 3 // 4, 'bytes')
 # JS/CSS del juego en archivos con hash (v0.134, peso de carga):
 # el index ya no los lleva embebidos; caché inmutable por nombre.
 app_files = sorted(glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/app-*.js')) +
                    glob.glob(os.path.expanduser('~/workspace/orc-shelter/web/app-*.css')))
-assert len(app_files) == 2, f'faltan app-*.js/css en web/ ({app_files}): regenera con bun build-web.ts'
+check(len(app_files) == 2, f'faltan app-*.js/css en web/ ({app_files}): regenera con bun build-web.ts')
 app_entries = [{
     'file': os.path.basename(f),
     'data': open(f, encoding='utf-8').read(),
@@ -661,22 +1023,85 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries + token_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
-assert s in (200, 201) and out.get('id'), f'despliegue rechazado: {s} {out.get("error", "")}'
+check(s in (200, 201) and out.get('id'), f'despliegue rechazado: {s} {out.get("error", "")}')
 dep = out['id']
-for i in range(40):
-    s, d = api('GET', '/v13/deployments/' + dep)
+# Ronda 13 (6): sondeo amplio (120 x 5 s = 10 min, antes
+# 40 x 3 s) y tolerante a timeouts transitorios del GET.
+# Si aun asi no hay estado final, NO es un fallo: el
+# despliegue puede llegar a READY y pasar a produccion
+# despues; se sale con su id para verificar alias/version
+# de ESE id antes de re-desplegar.
+d = {}
+for i in range(120):
+    s, d_new = api('GET', '/v13/deployments/' + dep, soft=True)
+    if d_new:
+        d = d_new
     print(i, d.get('readyState'), d.get('url'))
     if d.get('readyState') in ('READY', 'ERROR', 'CANCELED'):
         print('FINAL', json.dumps({'id': d.get('id'), 'readyState': d.get('readyState'), 'alias': d.get('alias')}, indent=1))
         break
-    time.sleep(3)
+    time.sleep(5)
 else:
-    raise SystemExit('despliegue sin estado final tras 40 sondeos')
-assert d.get('readyState') == 'READY', f"despliegue no READY: {d.get('readyState')}"
-# v0.460 (run-7 #73): ya no se desactiva la proteccion de
-# todo el proyecto en cada despliegue. Proteccion estandar:
-# dominio de produccion publico, previews y URLs generadas
-# protegidas (despliegues viejos no quedan publicos).
-s, _ = api('PATCH', f'/v9/projects/{pid}', {'ssoProtection': {'deploymentType': 'prod_deployment_urls_and_all_previews'}})
-assert s == 200, f'no se pudo fijar ssoProtection estandar: {s}'
-print('ssoProtection standard (prod domain public)')
+    raise SystemExit(
+        f'RESULTADO DESCONOCIDO: despliegue {dep} sin estado '
+        f'final tras 120 sondeos (ultimo estado '
+        f'{d.get("readyState")!r}); puede pasar a produccion '
+        'todavia. NO re-despliegues sin verificar antes el '
+        f'alias/version de ESE id ({dep}) y el alias '
+        'orc-shelter.vercel.app.')
+check(d.get('readyState') == 'READY',
+      f"despliegue {dep} no READY: {d.get('readyState')}")
+check(d.get('target') in (None, 'production'),
+      f"despliegue {dep} no es de produccion: {d.get('target')}")
+# El alias de produccion debe apuntar a ESTE despliegue: un
+# READY sin alias deja sirviendo la version anterior. Se
+# sondea con reintentos (la asignacion puede tardar).
+_prod_alias = 'orc-shelter.vercel.app'
+for _i in range(40):
+    s, d_new = api('GET', '/v13/deployments/' + dep, soft=True)
+    if d_new:
+        d = d_new
+    _alias = d.get('alias') or []
+    if _prod_alias in _alias:
+        break
+    print('esperando alias', _i, _alias)
+    time.sleep(3)
+check(_prod_alias in (d.get('alias') or []),
+      f'RESULTADO DESCONOCIDO: el alias {_prod_alias} aun no '
+      f'apunta al despliegue {dep}: {d.get("alias")}; puede '
+      'asignarse despues. NO re-despliegues sin verificar '
+      f'antes el alias/version de ESE id ({dep}).')
+print('alias de produccion apunta al despliegue nuevo:', _prod_alias)
+# Y lo servido en el alias debe ser la version esperada:
+# fetch de /version.json con reintentos (propagacion/CDN),
+# sin seguir redirects a otro host.
+_expected_version = json.loads(version_json).get('version')
+_served_version = None
+for _i in range(15):
+    try:
+        _req = urllib.request.Request(
+            f'https://{_prod_alias}/version.json?deployment={dep}',
+            headers={'Cache-Control': 'no-cache'})
+        with urllib.request.build_opener(NoRedirect()).open(
+                _req, timeout=10) as _r:
+            _served_version = json.loads(
+                _r.read().decode()).get('version')
+    except Exception as _err:
+        print('version servida aun no legible', _i, type(_err).__name__)
+        _served_version = None
+    if _served_version == _expected_version:
+        break
+    time.sleep(2)
+check(_served_version == _expected_version,
+      f'RESULTADO DESCONOCIDO: /version.json servido '
+      f'{_served_version!r} != esperado {_expected_version!r} '
+      f'tras reintentos, pero el despliegue {dep} ya tiene '
+      'el alias y puede propagarse despues. NO '
+      're-despliegues sin verificar antes el alias/version '
+      f'de ESE id ({dep}).')
+print('version servida verificada:', _served_version)
+# v0.460 (run-7 #73) + preflight: la proteccion estandar
+# (dominio de produccion publico, previews y URLs generadas
+# protegidas) se verifica ANTES de desplegar y solo se
+# parchea si difiere; aqui ya no se muta el proyecto.
+print('ssoProtection estandar verificada en preflight')
