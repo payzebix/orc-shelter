@@ -1492,7 +1492,15 @@
 // «v0.593 — Auditoría» / «Hallazgos corregidos.» SQL:
 // re-pegar supabase-referrals.sql entero (índice de
 // rate-limit y fusión de claims con id nuevo).
-export const GAME_VERSION = "0.593";
+// Bucle de auditoría (2026-12-24/25, orden del usuario
+// «auditorías, ve corrigiendo hasta que haya menos del 10%
+// de hallazgos»): 105 -> 10 hallazgos en tres rondas
+// seguidas en 10, corregidos en código local (web-src +
+// api + SQL). SQL nuevo aplicado por el usuario en
+// Supabase el 2026-12-25. Es GRANDE: +0,01 => 0.603.
+// Anuncio 24 h exacto «v0.603 — Auditoría» /
+// «Hallazgos bajo el 10%.»
+export const GAME_VERSION = "0.603";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
