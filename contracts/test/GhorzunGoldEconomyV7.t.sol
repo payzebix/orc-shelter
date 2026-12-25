@@ -41,6 +41,8 @@ contract GhorzunGoldEconomyV7Test {
             500 ether, 100_000 ether, 1_000 ether, 30 days
         );
         gold.setMinter(address(economy));
+        economy.setPaused(false); // run-11: nace pausada
+        economy.setSellPaused(false);
         // Legacy en manos del jugador: esta test es minter del
         // legacy solo para fabricar el saldo previo.
         legacy.setMinter(address(this));

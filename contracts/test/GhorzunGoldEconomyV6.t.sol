@@ -44,6 +44,8 @@ contract GhorzunGoldEconomyV6Test {
             address(gold), TREASURY, FOUNDER, OPERATOR, 500 ether, 100_000 ether
         );
         gold.setMinter(address(economy));
+        economy.setPaused(false); // run-11: nace pausada
+        economy.setSellPaused(false);
         vm.deal(BUYER, 100 ether);
         vm.deal(ALT, 100 ether);
         vm.deal(TREASURY, 0);
@@ -205,6 +207,8 @@ contract GhorzunGoldEconomyV6Test {
             address(gold2), TREASURY, FOUNDER, OPERATOR, 500 ether, 100_000 ether
         );
         gold2.setMinter(address(eco2));
+        eco2.setPaused(false); // run-11: nace pausada
+        eco2.setSellPaused(false);
         (, uint256 cost, uint256 liquidityWei,,,) = eco2.quotePackage(2);
         vm.prank(BUYER);
         eco2.buyPackage{value: cost}(2, cost, address(0), 0);
@@ -297,17 +301,17 @@ contract GhorzunGoldEconomyV6Test {
         for (uint256 i = 0; i < 20; i++) {
             address player = address(uint160(0x1000 + i));
             vm.prank(OPERATOR);
-            economy.mintSmeltery(player, 12 ether, 12 ether);
+            economy.mintSmelteryWithId(player, 12 ether, 12 ether, bytes32(uint256(uint160(player)) + 0xC000));
         }
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("global smeltery cap"));
-        economy.mintSmeltery(address(0x2000), 1 ether, 12 ether);
+        economy.mintSmelteryWithId(address(0x2000), 1 ether, 12 ether, bytes32(uint256(49154)));
         // Ganado: 15/jugador; el 16 revierte.
         vm.prank(OPERATOR);
-        economy.mintEarned(BUYER, 15 ether);
+        economy.mintEarnedWithId(BUYER, 15 ether, bytes32(uint256(49155)));
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("player daily cap"));
-        economy.mintEarned(BUYER, 1 ether);
+        economy.mintEarnedWithId(BUYER, 1 ether, bytes32(uint256(49156)));
         // Venta global: 40 wallets x 60 = 2400 tope; la 41 no.
         for (uint256 i = 0; i < 41; i++) {
             address player = address(uint160(0x3000 + i));
@@ -344,6 +348,8 @@ contract GhorzunGoldEconomyV6Test {
             address(gold2), TREASURY, FOUNDER, OPERATOR, 500 ether, 100_000 ether
         );
         gold2.setMinter(address(eco2));
+        eco2.setPaused(false); // run-11: nace pausada
+        eco2.setSellPaused(false);
         (, uint256 cost,, , ,) = eco2.quotePackage(2);
         vm.prank(BUYER);
         eco2.buyPackage{value: cost}(2, cost, address(0), 0);
@@ -407,13 +413,16 @@ contract GhorzunGoldEconomyV6Test {
         economy.buyPackage{value: cost}(0, cost, address(0), 0);
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("paused"));
-        economy.mintEarned(BUYER, 1 ether);
-        // Quemar sigue abierto en pausa.
+        economy.mintEarnedWithId(BUYER, 1 ether, bytes32(uint256(49157)));
+        // run-9: quemar también se cierra en pausa total.
         vm.prank(BUYER);
         gold.approve(address(economy), 240 ether);
         vm.prank(BUYER);
+        vm.expectRevert(bytes("paused"));
         economy.burnForItem(10 ether);
         economy.setPaused(false);
+        vm.prank(BUYER);
+        economy.burnForItem(10 ether);
         economy.setSellPaused(true);
         vm.prank(BUYER);
         vm.expectRevert(bytes("sell paused"));

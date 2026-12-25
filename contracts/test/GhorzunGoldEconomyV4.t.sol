@@ -42,6 +42,7 @@ contract GhorzunGoldEconomyV4Test {
         gold = new GhorzunGold();
         economy = new GhorzunGoldEconomyV4(address(gold), TREASURY, FOUNDER, OPERATOR);
         gold.setMinter(address(economy));
+        economy.setPaused(false); // run-10: nace pausada
         vm.deal(BUYER, 100 ether);
         vm.deal(BUYER2, 100 ether);
         vm.deal(TREASURY, 0);
@@ -219,12 +220,19 @@ contract GhorzunGoldEconomyV4Test {
         economy.executeWallets(address(economy), TREASURY, FOUNDER);
     }
 
-    function testSeedReservesOnlyBeforeLive() public {
-        economy.seedReserves(50 ether, 10_000 ether);
-        _eq(economy.spotPriceWei(), 0.005 ether, "misma semilla, mismo precio");
-        _buy(BUYER, 0);
-        vm.expectRevert(bytes("already live"));
-        economy.seedReserves(50 ether, 10_000 ether);
+    function testAnchorFixedNoSeedReserves() public {
+        // run-14: seedReserves eliminada; el ancla del
+        // constructor (100/20.000) no se puede re-sembrar
+        // ni antes de la primera compra. La llamada por
+        // selector ya no existe (sin fallback: revierte).
+        _eq(economy.reserveEth(), 100 ether, "ancla eth fija");
+        _eq(economy.reserveGold(), 20_000 ether, "ancla oro fija");
+        _eq(economy.spotPriceWei(), 0.005 ether, "spot 0,005");
+        (bool ok,) = address(economy).call(
+            abi.encodeWithSignature(
+                "seedReserves(uint256,uint256)", 1, 100_000 ether));
+        require(!ok, "seedReserves ya no existe");
+        _eq(economy.spotPriceWei(), 0.005 ether, "spot intacto");
     }
 
     function testErc20TransferAndAllowance() public {

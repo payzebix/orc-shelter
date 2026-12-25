@@ -309,7 +309,7 @@ contract GhorzunBankTest {
         bank.sellGold(15 ether, 0);
         require(PLAYER.balance > before, "ganado vendible");
         // Global 500/día.
-        for (uint256 i = 0; i < 32; i++) {
+        for (uint256 i = 0; i < 33; i++) {
             address who = address(uint160(0x2000 + i));
             vm.prank(OPERATOR);
             bank.creditEarned(who, 15 ether, bytes32(uint256(300 + i)));
@@ -443,14 +443,15 @@ contract GhorzunBankTest {
         walletGold.approve(address(bank), 66.1 ether);
         vm.prank(PLAYER);
         bank.migrateWalletGold(66.1 ether);
-        _eq(bank.goldBalanceOf(PLAYER), 82.1 ether, "16 + 66,1 una vez");
-        _eq(bank.totalGoldSupply(), 82.1 ether, "supply unico");
+        _eq(bank.goldBalanceOf(PLAYER), 66.1 ether, "presupuesto unico 66,1");
+        _eq(bank.totalGoldSupply(), 66.1 ether, "supply unico");
         vm.prank(PLAYER);
         bank.spendGold(2.1 ether, 0, 1, bytes32(uint256(41)));
-        _eq(bank.goldBalanceOf(PLAYER), 80 ether, "gasta del saldo unico");
+        _eq(bank.goldBalanceOf(PLAYER), 64 ether, "gasta del saldo unico");
     }
 
-    // Pausas: comprar/ganar/migrar paran; gastar sigue (quema).
+    // Pausas: comprar/ganar/migrar/gastar paran en pausa
+    // total (run-8/9).
     function testPauses() public {
         _buy(PLAYER, 0);
         _register(ALT, 10 ether);
@@ -466,6 +467,7 @@ contract GhorzunBankTest {
         vm.expectRevert(bytes("paused"));
         bank.claimMigration();
         vm.prank(PLAYER);
+        vm.expectRevert(bytes("paused"));
         bank.spendGold(1 ether, 0, 1, bytes32(uint256(52)));
         bank.setPaused(false);
         bank.setSellPaused(true);
@@ -523,7 +525,7 @@ contract GhorzunBankTest {
 
     // Roles distintos en constructor y traspaso en dos pasos.
     function testDistinctRolesAndOwnership() public {
-        vm.expectRevert(bytes("operator is owner"));
+        vm.expectRevert(bytes("roles must be distinct"));
         new GhorzunBank(
             address(walletGold), TREASURY, FOUNDER, address(this),
             500 ether, 100_000 ether, 1_000 ether, 90 days

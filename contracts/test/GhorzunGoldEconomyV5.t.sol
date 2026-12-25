@@ -49,6 +49,8 @@ contract GhorzunGoldEconomyV5Test {
         economy.proposeOperator(OPERATOR);
         vm.warp(vm.getBlockTimestamp() + 2 days);
         economy.executeOperator();
+        economy.setPaused(false); // run-10: nace pausada
+        economy.setSellPaused(false);
         vm.deal(BUYER, 100 ether);
         vm.deal(TREASURY, 0);
         vm.deal(FOUNDER, 0);
@@ -260,26 +262,26 @@ contract GhorzunGoldEconomyV5Test {
     // C3/A4: mint de fundición y ganado con topes en cadena.
     function testSmelteryAndEarnedCaps() public {
         vm.prank(OPERATOR);
-        economy.mintSmeltery(BUYER, 12 ether, 12 ether);
+        economy.mintSmelteryWithId(BUYER, 12 ether, 12 ether, bytes32(uint256(49153)));
         vm.expectRevert(bytes("daily cap"));
         vm.prank(OPERATOR);
-        economy.mintSmeltery(BUYER, 1, 12 ether);
+        economy.mintSmelteryWithId(BUYER, 1, 12 ether, bytes32(uint256(49154)));
         vm.expectRevert(bytes("bad cap"));
         vm.prank(OPERATOR);
-        economy.mintSmeltery(BUYER, 1 ether, 13 ether);
+        economy.mintSmelteryWithId(BUYER, 1 ether, 13 ether, bytes32(uint256(49155)));
         vm.prank(OPERATOR);
-        economy.mintEarned(BUYER, 25 ether);
+        economy.mintEarnedWithId(BUYER, 25 ether, bytes32(uint256(49158)));
         vm.expectRevert(bytes("player daily cap"));
         vm.prank(OPERATOR);
-        economy.mintEarned(BUYER, 1);
+        economy.mintEarnedWithId(BUYER, 1, bytes32(uint256(49159)));
         vm.prank(STRANGER);
         vm.expectRevert(bytes("not operator"));
-        economy.mintEarned(STRANGER, 1 ether);
+        economy.mintEarnedWithId(STRANGER, 1 ether, bytes32(uint256(49160)));
         vm.warp(vm.getBlockTimestamp() + 1 days);
         vm.prank(OPERATOR);
-        economy.mintSmeltery(BUYER, 3 ether, 3 ether);
+        economy.mintSmelteryWithId(BUYER, 3 ether, 3 ether, bytes32(uint256(49156)));
         vm.prank(OPERATOR);
-        economy.mintEarned(BUYER, 1 ether);
+        economy.mintEarnedWithId(BUYER, 1 ether, bytes32(uint256(49161)));
         _eq(gold.balanceOf(BUYER), 12 ether + 25 ether + 3 ether + 1 ether, "mints con tope");
     }
 
@@ -316,14 +318,15 @@ contract GhorzunGoldEconomyV5Test {
         uint256 small = address(economy).balance / 20;
         economy.proposeWithdrawLiquidity(small);
         vm.warp(vm.getBlockTimestamp() + 7 days);
-        uint256 ownerBefore = address(this).balance;
+        // run-9: destino tesorería y suelo de cobertura 100%.
+        uint256 treasuryBefore = TREASURY.balance;
         economy.executeWithdrawLiquidity();
-        _eq(address(this).balance - ownerBefore, small, "retirada acotada ejecutada");
-        require(economy.coverageBps() >= 5_000, "cobertura >=50% tras retirar");
+        _eq(TREASURY.balance - treasuryBefore, small, "retirada a tesoreria");
+        require(economy.coverageBps() >= 10_000, "cobertura >=100% tras retirar");
     }
 
-    // Pausa (v0.326, run-6 #3): compras, mints, venta y
-    // reclamo se cierran; quemar lo propio sigue.
+    // Pausa (v0.326, run-6 #3; run-9): compras, mints,
+    // venta, reclamo y burnFor* se cierran en pausa total.
     function testPauseClosesExit() public {
         _buy(BUYER, 0, address(0));
         _register(BUYER, 10 ether);
@@ -334,7 +337,7 @@ contract GhorzunGoldEconomyV5Test {
         economy.buyPackage{value: cost}(0, cost, address(0), 0);
         vm.prank(OPERATOR);
         vm.expectRevert(bytes("paused"));
-        economy.mintSmeltery(BUYER, 1 ether, 3 ether);
+        economy.mintSmelteryWithId(BUYER, 1 ether, 3 ether, bytes32(uint256(49157)));
         vm.prank(BUYER);
         vm.expectRevert(bytes("paused"));
         economy.claimMigration(10 ether);
@@ -344,8 +347,11 @@ contract GhorzunGoldEconomyV5Test {
         vm.expectRevert(bytes("paused"));
         economy.sellGold(10 ether, 0);
         vm.prank(BUYER);
+        vm.expectRevert(bytes("paused"));
         economy.burnForUpgrade(5 ether);
         economy.setPaused(false);
+        vm.prank(BUYER);
+        economy.burnForUpgrade(5 ether);
         vm.prank(BUYER);
         economy.claimMigration(10 ether);
         uint256 out = economy.quoteSell(10 ether);

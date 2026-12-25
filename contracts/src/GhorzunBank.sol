@@ -67,8 +67,8 @@ import {GhorzunGoldV5} from "./GhorzunGoldV5.sol";
 ///   anti-arbitraje al activarlos, cap de supply total y
 ///   pausas separadas de compra y venta. Sin proxy.
 contract GhorzunBank {
-    uint256 public constant BPS = 10_000;
-    uint256 public constant MAX_PACKAGES = 256;
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant MAX_PACKAGES = 256;
     /// Cap del oro total en saldos del Banco (como el token).
     uint256 public constant MAX_GOLD_SUPPLY = 10_000_000 ether;
     uint256 public constant SMELTERY_CLAIM_MIN = 1 ether;
@@ -98,17 +98,19 @@ contract GhorzunBank {
     uint256 public constant PACKAGE_MAX_DISCOUNT_BPS = 2_000;
     uint256 public constant MIN_PRICING_RESERVE_GOLD = 5_000 ether;
     /// Tienda: hasta 5 ítems por firma (una sola transacción).
-    uint8 public constant MAX_ITEMS_PER_SPEND = 5;
+    uint8 internal constant MAX_ITEMS_PER_SPEND = 5;
 
     // Categorías de gasto/consumo (historial).
-    uint8 public constant SPEND_ITEM = 0;
-    uint8 public constant SPEND_UPGRADE = 1;
-    uint8 public constant SPEND_PREMIUM = 2;
-    uint8 public constant CONSUME_UPKEEP = 3;
-    uint8 public constant CONSUME_STEAL = 4;
+    uint8 internal constant SPEND_ITEM = 0;
+    uint8 internal constant SPEND_UPGRADE = 1;
+    uint8 internal constant SPEND_PREMIUM = 2;
+    uint8 internal constant CONSUME_UPKEEP = 3;
+    uint8 internal constant CONSUME_STEAL = 4;
 
     /// GGOLD actual en wallet: se entrega y bloquea al migrar.
-    GhorzunGoldV5 public immutable walletGoldToken;
+    // run-10 EIP-170: sistema en storage SIN setter
+    // (fijo tras constructor, como immutable).
+    GhorzunGoldV5 public walletGoldToken;
     uint256 public immutable migrationDeadline;
     uint256 public immutable migrationSnapshotCap;
     address public owner;
@@ -206,6 +208,9 @@ contract GhorzunBank {
     /// Idempotencia de créditos/débitos del operator: un id
     /// usado nunca vuelve a mover oro (doble gasto cerrado).
     mapping(bytes32 => bool) public usedCreditIds;
+    /// v0.594 (run-9): namespace de gasto separado del de
+    /// crédito (mapping propio: sin colisión fabricable).
+    mapping(bytes32 => bool) internal usedSpendIds;
     mapping(bytes32 => bool) public usedDebitIds;
 
     struct SplitProposal {
@@ -373,7 +378,6 @@ contract GhorzunBank {
         uint256 migrationSnapshotCap_,
         uint256 migrationWindowSeconds_
     ) payable {
-        require(walletGoldToken_ != address(0), "zero wallet gold");
         require(
             migrationSnapshotCap_ <= MIGRATION_CAP_TOTAL,
             "snapshot cap too high"
@@ -382,12 +386,36 @@ contract GhorzunBank {
         require(
             migrationWindowSeconds_ <= 365 days, "migration window too long"
         );
-        _requireDistinctRoles(msg.sender, operator_, treasury_, founder_);
+        // v0.594 (run-9): desigualdades cruzadas token/
+        // walletGold/USDC/feed/roles, todas distintas y
+        // no cero (antes token==rol o usdc==feed pasaba).
+        {
+            // run-12: address(this) en el array: ningun rol
+            // ni sistema puede ser el propio banco.
+            address[6] memory a = [walletGoldToken_, msg.sender, operator_, treasury_, founder_, address(this)];
+            for (uint256 i = 0; i < 6; i++) {
+                if (a[i] == address(0)) revert("roles must be distinct");
+                for (uint256 j = i + 1; j < 6; j++)
+                    if (a[i] == a[j]) revert("roles must be distinct");
+            }
+        }
         require(pricingReserveEth_ > 0, "zero eth reserve");
         require(
             pricingReserveGold_ > MIN_PRICING_RESERVE_GOLD,
             "gold reserve too small"
         );
+        // run-14: banda dura del ancla inicial 0,001-0,025
+        // ETH/oro (esperado ~0,005) + topes anti-overflow.
+        // Sin esto un error de unidades (1 wei / 100.000 oro,
+        // spot 0) desplegaba y pasaba los post-checks, y el
+        // paquete de 240 oro costaba 1-2 wei. Los topes van
+        // ANTES de multiplicar: ningun producto desborda.
+        require(pricingReserveEth_ <= 1_000_000 ether, "anchor too big");
+        require(pricingReserveGold_ <= 10_000_000 ether, "anchor too big");
+        require(pricingReserveEth_ * 1_000 >= pricingReserveGold_,
+            "anchor spot below band");
+        require(pricingReserveEth_ * 40 <= pricingReserveGold_,
+            "anchor spot above band");
         walletGoldToken = GhorzunGoldV5(walletGoldToken_);
         migrationSnapshotCap = migrationSnapshotCap_;
         migrationDeadline = block.timestamp + migrationWindowSeconds_;
@@ -416,22 +444,37 @@ contract GhorzunBank {
         address treasury_,
         address founder_
     ) internal view {
-        address a = sellUnlockAttestor;
-        require(owner_ != address(0) && operator_ != address(0)
-            && treasury_ != address(0) && founder_ != address(0)
-            && operator_ != owner_ && treasury_ != owner_
-            && founder_ != owner_ && treasury_ != operator_
-            && founder_ != operator_ && treasury_ != founder_
-            && a != owner_ && a != operator_ && a != treasury_
-            && a != founder_, "roles must be distinct");
+        // run-10/11: ningun rol ni el atestador (actual o
+        // pendiente) puede ser sistema ni coincidir con otro.
+        address[6] memory roles = [owner_, operator_, treasury_,
+            founder_, sellUnlockAttestor, pendingAttestor];
+        address[2] memory sys = [address(walletGoldToken), address(this)];
+        for (uint256 i = 0; i < 6; i++) {
+            if (i < 4 && roles[i] == address(0)) revert("roles must be distinct");
+            for (uint256 j = 0; j < 2; j++)
+                if (roles[i] == sys[j]) revert("roles must be distinct");
+            for (uint256 j = i + 1; j < 6; j++)
+                if (roles[i] != address(0) && roles[i] == roles[j])
+                    revert("roles must be distinct");
+        }
+    }
+
+    // run-11: roles, atestador, pendientes de rol y
+    // contratos sistema nunca operan ni reciben credito,
+    // migracion ni rescate (wash/mint a rol o a sistema).
+    // run-12: predicado comun rol/pendiente/atestador/
+    // sistema; lo usan operar y el pago de referido (antes
+    // el referido solo excluia roles actuales).
+    function _isRoleWallet(address who) internal view returns (bool) {
+        address[11] memory bad = [owner, operator, treasuryWallet, founderWallet, sellUnlockAttestor, pendingAttestor, pendingOwner, pendingWallets.treasury, pendingWallets.founder, pendingOperator.operator, address(walletGoldToken)];
+        for (uint256 i = 0; i < 11; i++)
+            if (who == bad[i]) return true;
+        return who == address(0) || who == address(this);
     }
 
     function _requireNotRoleWallet(address who) internal view {
-        require(
-            who != owner && who != operator && who != treasuryWallet
-                && who != founderWallet,
-            "role wallet cannot trade"
-        );
+        require(!_isRoleWallet(who),
+            "role wallet cannot trade");
     }
 
     // ------------------------------------------------------------ saldo
@@ -462,18 +505,17 @@ contract GhorzunBank {
     /// timelock de config y con evento (antes instantáneo).
     function setSellUnlockAttestor(address attestor) external onlyOwner {
         require(attestor != address(0), "zero attestor");
-        require(attestor != owner && attestor != operator
-            && attestor != treasuryWallet && attestor != founderWallet,
-            "attestor must be distinct");
+        _requireNotRoleWallet(attestor);
         pendingAttestor = attestor;
         pendingAttestorEta = block.timestamp + CONFIG_TIMELOCK;
     }
 
     function executeSellUnlockAttestor() external onlyOwner {
         _checkEta(pendingAttestorEta);
+        _requireZeroWallet(pendingAttestor);
         sellUnlockAttestor = pendingAttestor;
-        _requireDistinctRoles(owner, operator, treasuryWallet, founderWallet);
         pendingAttestor = address(0);
+        _requireDistinctRoles(owner, operator, treasuryWallet, founderWallet);
         pendingAttestorEta = 0;
         emit SellUnlockAttestorUpdated(sellUnlockAttestor);
     }
@@ -483,13 +525,19 @@ contract GhorzunBank {
     {
         // v0.460 (run-7 #12): atesta una clave distinta del
         // operator que acredita; sin atestador fijado, nadie.
-        require(sellUnlockAttestor != address(0) && msg.sender == sellUnlockAttestor, "not attestor");
+        require(sellUnlockAttestor != address(0) && msg.sender == sellUnlockAttestor && player != msg.sender, "not attestor");
+        // run-10: revocar dos veces es no-op (antes la
+        // segunda dejaba locked=0 y desbloqueaba todo);
+        // el relock suma el locked ya existente.
+        if (!unlocked && !earnedSellUnlocked[player]) return;
         earnedSellUnlocked[player] = unlocked;
         if (unlocked) {
             earnedUnlockedAmount[player] += earnedLockedBalance[player];
             earnedLockedBalance[player] = 0;
         } else {
-            uint256 relock = earnedUnlockedAmount[player];
+            uint256 relock = earnedLockedBalance[player]
+                + earnedUnlockedAmount[player];
+            earnedUnlockedAmount[player] = 0;
             earnedLockedBalance[player] = relock < goldBalance[player]
                 ? relock : goldBalance[player];
         }
@@ -500,6 +548,7 @@ contract GhorzunBank {
     function registerReferral(address buyer, address referrer)
         external onlyOperatorActive
     {
+        require(!paused, "paused");
         require(buyer != address(0) && referrer != address(0), "zero");
         require(buyer != referrer, "self referral");
         _requireNotRoleWallet(buyer);
@@ -517,6 +566,14 @@ contract GhorzunBank {
 
     function _debitSellable(address player, uint256 amount) internal {
         require(sellableGoldOf(player) >= amount, "earned gold locked");
+        // v0.594 (run-9): lo vendido sale primero del
+        // ganado desbloqueado; sin esto el relock
+        // bloqueaba oro comprado ya vendido.
+        {
+            uint256 eu = earnedUnlockedAmount[player];
+            earnedUnlockedAmount[player] =
+                eu > amount ? eu - amount : 0;
+        }
         goldBalance[player] -= amount;
         totalGoldSupply -= amount;
     }
@@ -606,7 +663,7 @@ contract GhorzunBank {
         require(goldAmount > 0, "zero gold");
         require(discountBps <= PACKAGE_MAX_DISCOUNT_BPS, "discount too high");
         require(
-            pricingReserveGold - goldAmount >= MIN_PRICING_RESERVE_GOLD,
+            goldAmount <= pricingReserveGold - MIN_PRICING_RESERVE_GOLD,
             "pool too shallow"
         );
         uint256 numerator = pricingReserveEth * goldAmount;
@@ -692,9 +749,7 @@ contract GhorzunBank {
         if (
             registered != address(0) && referrer == registered
                 && registered != msg.sender
-                && registered != owner && registered != operator
-                && registered != treasuryWallet
-                && registered != founderWallet
+                && !_isRoleWallet(registered)
         ) {
             referrer = registered;
             referralWei = (costWei * REFERRAL_BPS) / BPS;
@@ -744,7 +799,7 @@ contract GhorzunBank {
         external
         nonReentrant
     {
-        require(!sellPaused, "sell paused");
+        require(!paused && !sellPaused, "sell paused");
         _requireNotRoleWallet(msg.sender);
         require(goldAmount > 0, "zero gold");
         require(sellableGoldOf(msg.sender) >= goldAmount, "earned gold locked");
@@ -789,8 +844,8 @@ contract GhorzunBank {
         require(refId != bytes32(0), "zero ref");
         bytes32 spendKey = keccak256(
             abi.encodePacked("spend", msg.sender, refId));
-        require(!usedCreditIds[spendKey], "spend already used");
-        usedCreditIds[spendKey] = true;
+        require(!usedSpendIds[spendKey], "spend already used");
+        usedSpendIds[spendKey] = true;
         uint256 spendDay = block.timestamp / 1 days;
         require(spentOn[msg.sender][spendDay] + amount
             <= SPEND_MAX_DAILY_PER_PLAYER, "daily spend cap");
@@ -938,9 +993,8 @@ contract GhorzunBank {
         );
         pendingMigrationHash = keccak256(abi.encode(players, amounts));
         pendingMigrationEta = block.timestamp + CONFIG_TIMELOCK;
-        emit MigrationRegistrationProposed(
-            pendingMigrationHash, players.length, pendingMigrationEta
-        );
+        // run-10 EIP-170: sin emit de propuesta (la tx del
+        // owner y pendingMigrationHash/Eta son visibles).
     }
 
     function executeMigrationRegistration(
@@ -983,6 +1037,7 @@ contract GhorzunBank {
     function correctMigration(address player, uint256 newAmount)
         external onlyOwner
     {
+        _requireNotRoleWallet(player);
         _requirePausedSell();
         require(block.timestamp <= effectiveMigrationDeadline(), "expired");
         require(newAmount <= migrationEntitlement[player], "increase needs timelock");
@@ -1004,6 +1059,7 @@ contract GhorzunBank {
 
     function executeMigrationCorrection() external onlyOwner {
         _checkEta(pendingCorrectionEta);
+        _requireNotRoleWallet(pendingCorrectionPlayer);
         _requirePausedSell();
         require(block.timestamp <= effectiveMigrationDeadline(), "expired");
         address player = pendingCorrectionPlayer;
@@ -1039,7 +1095,7 @@ contract GhorzunBank {
         migrationRegistered[player] = true;
         migrationEntitlement[player] = amount;
         totalMigrationRegistered += amount;
-        emit MigrationRegistered(player, amount);
+        // run-10 EIP-170: sin emit por registro (como V5+).
     }
 
     /// Reduce el derecho sin reclamar (gasto previo a la
@@ -1080,6 +1136,10 @@ contract GhorzunBank {
         migrationReducedOn[player][day] += reduced;
         migrationEntitlement[player] -= reduced;
         totalMigrationRegistered -= reduced;
+        // run-10: lo reducido consume presupuesto de
+        // migracion; sin esto, reclamar y luego migrar
+        // wallet volvia a acreditar lo ya reducido.
+        migrationWalletNetted[player] += reduced;
         emit MigrationEntitlementReduced(
             player, reduced, migrationEntitlement[player]
         );
@@ -1153,6 +1213,7 @@ contract GhorzunBank {
     // ------------------------------------------------------------ liquidez
     function seedLiquidity() external payable {
         require(msg.value > 0, "zero seed");
+        emit LiquiditySeeded(msg.sender, msg.value);
     }
 
     /// Propone retirar liquidez: ejecutable tras 7 días, máximo
@@ -1179,7 +1240,9 @@ contract GhorzunBank {
             remaining >= redeemableLiabilityWei(),
             "coverage floor 100% net"
         );
-        pricingReserveEth -= amountWei;
+        // run-13: la reserva de precio no se desinfla al
+        // retirar (como BankV5+, run-7 #91); suelo y cooldown
+        // ya existian, faltaba cerrar el ratchet del spot.
         lastLiquidityWithdrawAt = block.timestamp;
         _send(treasuryWallet, amountWei);
         emit LiquidityWithdrawn(treasuryWallet, amountWei);
@@ -1280,7 +1343,7 @@ contract GhorzunBank {
             active: true,
             eta: block.timestamp + CONFIG_TIMELOCK
         });
-        emit PackageProposed(true, 0, goldAmount, discountBps, true, pendingPackage.eta);
+        // run-10 EIP-170: sin emit de propuesta.
     }
 
     function proposeSetPackage(
@@ -1299,9 +1362,7 @@ contract GhorzunBank {
             active: active,
             eta: block.timestamp + CONFIG_TIMELOCK
         });
-        emit PackageProposed(
-            false, packageId, goldAmount, discountBps, active, pendingPackage.eta
-        );
+        // run-10 EIP-170: sin emit de propuesta.
     }
 
     function executePackage() external onlyOwner {
@@ -1389,14 +1450,14 @@ contract GhorzunBank {
         _requireDistinctRoles(newOwner, operator, treasuryWallet, founderWallet);
         pendingOwner = newOwner;
         pendingOwnerExpiresAt = block.timestamp + 7 days;
-        emit OwnershipTransferStarted(owner, newOwner);
+        // run-10 EIP-170: sin emit de propuesta.
     }
 
     function acceptOwnership() external {
         require(msg.sender == pendingOwner, "not pending owner");
         require(block.timestamp <= pendingOwnerExpiresAt, "pending owner expired");
         _requireDistinctRoles(pendingOwner, operator, treasuryWallet, founderWallet);
-        require(goldBalance[pendingOwner] == 0 && migrationRemaining(pendingOwner) == 0, "role wallet has gold");
+        _requireZeroWallet(pendingOwner);
         // v0.460 (run-7): las propuestas del owner anterior
         // no sobreviven al cambio de owner.
         pendingCorrectionPlayer = address(0);
@@ -1408,6 +1469,7 @@ contract GhorzunBank {
         delete pendingPackage;
         delete pendingWithdraw;
         pendingMigrationHash = bytes32(0);
+        pendingAttestor = address(0);
         pendingAttestorEta = 0;
         pendingMigrationEta = 0;
         emit OwnershipTransferred(owner, pendingOwner);

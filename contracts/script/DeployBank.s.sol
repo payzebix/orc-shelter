@@ -13,6 +13,13 @@ interface VmBankDeploy {
         returns (uint256);
     function startBroadcast() external;
     function stopBroadcast() external;
+    // deployCode: el script no incrusta el creation code del
+    // Banco (run-9: script también bajo EIP-170).
+    function deployCode(
+        string calldata artifactPath,
+        bytes calldata constructorArgs,
+        uint256 value
+    ) external returns (address);
 }
 
 /// Despliegue del contrato Banco (GhorzunBank, v0.223) en Base
@@ -25,10 +32,12 @@ interface VmBankDeploy {
 /// previa: desplegar es una firma con su wallet. La activación
 /// es actualización grande (0.232) y exige, en orden:
 /// 1. Vista previa y confirmación expresa del dueño.
-/// 2. Desplegar con este script sembrando liquidez real
-///    (SEED_WEI) y reservas de precio heredadas de la V7
+/// 2. Pausar compra/venta en la economía V7 (setPaused +
+///    setSellPaused) ANTES de leer ningún saldo (run-9).
+/// 3. Leer el snapshot de saldos ya pausada y desplegar con
+///    este script sembrando liquidez real (SEED_WEI > 0) y
+///    reservas de precio heredadas de la V7
 ///    (PRICING_RESERVE_ETH_WEI / PRICING_RESERVE_GOLD_WEI).
-/// 3. Pausar compra/venta en la economía V7.
 /// 4. Registrar el snapshot de oro en juego de cada jugador
 ///    (proposeMigrationRegistration + timelock 2d +
 ///    executeMigrationRegistration en pausa total, ventana MIGRATION_WINDOW_DAYS,
@@ -76,18 +85,67 @@ contract DeployBank {
         uint256 windowDays = vm.envOr("MIGRATION_WINDOW_DAYS", uint256(90));
         require(pricingReserveEth > 0 && pricingReserveGold > 0,
             "pricing reserves required from env (read live from V1)");
+        // run-14: banda del ancla 0,001-0,025 ETH/oro
+        // (esperado ~0,005) ANTES de firmar nada: un error
+        // de unidades en el env (spot 0, paquete 240 por
+        // 1-2 wei) aborta sin desplegar. Topes primero:
+        // ningun producto desborda.
+        require(pricingReserveEth <= 1_000_000 ether
+            && pricingReserveGold <= 10_000_000 ether,
+            "pricing anchor too big (units?)");
+        require(pricingReserveEth * 1_000 >= pricingReserveGold
+            && pricingReserveEth * 40 <= pricingReserveGold,
+            "pricing anchor spot out of band 0.001-0.025 (units?)");
+        // run-9 ORDEN OBLIGATORIO: 1) pausar el Banco/
+        // economía anterior (setPaused + setSellPaused),
+        // 2) leer el snapshot DESPUÉS de pausar (nunca antes:
+        // saldos vendidos/gastados tras la lectura se
+        // reclamarían dos veces), 3) desplegar sembrando,
+        // 4) registrar el snapshot en pausa total,
+        // 5) post-checks, 6) despausar el nuevo al final.
+        {
+            address[4] memory a = [walletGoldToken, treasury, founder, operator];
+            for (uint256 i = 0; i < 4; i++) {
+                require(a[i] != address(0), "zero address in config");
+                for (uint256 j = i + 1; j < 4; j++)
+                    require(a[i] != a[j], "config addresses must be distinct");
+            }
+        }
+        require(walletGoldToken.code.length > 0, "wallet gold has no code");
+        require(seedWei > 0, "SEED_WEI required > 0");
         require(block.chainid == 84532, "only Base Sepolia 84532");
         vm.startBroadcast();
-        bank = new GhorzunBank{value: seedWei}(
-            walletGoldToken,
-            treasury,
-            founder,
-            operator,
-            pricingReserveEth,
-            pricingReserveGold,
-            snapshotCapGold,
-            windowDays * 1 days
-        );
+        bank = GhorzunBank(payable(vm.deployCode(
+            "GhorzunBank.sol:GhorzunBank",
+            abi.encode(
+                walletGoldToken,
+                treasury,
+                founder,
+                operator,
+                pricingReserveEth,
+                pricingReserveGold,
+                snapshotCapGold,
+                windowDays * 1 days
+            ),
+            seedWei
+        )));
+        require(address(bank).code.length > 0, "bank has no code");
+        require(bank.paused() && bank.sellPaused(), "bank must be born paused");
+        require(bank.treasuryWallet() == treasury, "treasury mismatch");
+        require(bank.founderWallet() == founder, "founder mismatch");
+        require(bank.operator() == operator, "operator mismatch");
+        // run-12: ningun rol es el propio banco.
+        require(bank.owner() != address(bank)
+            && treasury != address(bank)
+            && founder != address(bank)
+            && operator != address(bank), "role is bank");
+        require(address(bank.walletGoldToken()) == walletGoldToken,
+            "wallet gold mismatch");
+        require(bank.availableLiquidityWei() >= seedWei, "seed missing");
+        // run-14 post-check: spot real en banda, no cero.
+        require(bank.spotPriceWei() >= 0.001 ether
+            && bank.spotPriceWei() <= 0.025 ether,
+            "spot price out of band");
         vm.stopBroadcast();
     }
 }

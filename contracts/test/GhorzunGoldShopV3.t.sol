@@ -35,6 +35,7 @@ contract GhorzunGoldShopV3Test {
     function setUp() public {
         vm.warp(1_796_000_000);
         shop = new GhorzunGoldShopV3(TREASURY);
+        shop.setPaused(false); // run-11: nace pausada
         vm.deal(BUYER, 100 ether);
         vm.deal(BUYER2, 100 ether);
         vm.deal(REFERRER, 0);
@@ -338,6 +339,8 @@ contract GhorzunGoldShopV3Test {
         shop.buyGold{value: 0.1 ether}(0, address(0), 0);
         _eq(newTreasury.balance, 0.1 ether, "cobra la nueva tesoreria");
         shop.transferOwnership(BUYER2);
+        vm.prank(BUYER2);
+        shop.acceptOwnership();
         require(shop.owner() == BUYER2, "nuevo dueno");
         vm.prank(BUYER2);
         shop.setPaused(true);

@@ -81,6 +81,7 @@ contract GhorzunGold {
     function setMinter(address minter_) external onlyOwner {
         require(minter == address(0), "minter already set");
         require(minter_ != address(0), "zero minter");
+        require(minter_ != address(this), "minter is token");
         emit MinterUpdated(minter, minter_);
         minter = minter_;
     }
@@ -88,6 +89,7 @@ contract GhorzunGold {
     function proposeMinter(address minter_) external onlyOwner {
         require(minter != address(0), "set minter first");
         require(minter_ != address(0), "zero minter");
+        require(minter_ != address(this), "minter is token");
         pendingMinter = minter_;
         pendingMinterEta = block.timestamp + MINTER_TIMELOCK;
     }
@@ -109,6 +111,7 @@ contract GhorzunGold {
 
     function transferOwnership(address newOwner) external onlyOwner {
         require(newOwner != address(0), "zero owner");
+        require(newOwner != address(this), "owner is token");
         pendingOwner = newOwner;
         pendingOwnerEta = block.timestamp + 7 days;
     }

@@ -73,6 +73,9 @@ contract GhorzunGoldShopV3 {
 
     /// Referidor registrado de cada wallet (una sola vez).
     mapping(address => address) public referrerOf;
+    /// v0.594 (run-9): referidores registrados; la tesorería
+    /// nunca puede ser uno de ellos.
+    mapping(address => bool) public isReferrer;
     mapping(address => uint256) public pendingEth;
     uint256 public totalPendingEth;
 
@@ -102,6 +105,8 @@ contract GhorzunGoldShopV3 {
     );
     event ReferralBpsUpdated(uint256 previousBps, uint256 newBps);
     event TreasuryUpdated(address indexed previous, address indexed current);
+    event ConfigProposed(bytes32 indexed hash, uint256 eta);
+    event ForcedEthSwept(address indexed to, uint256 amountWei);
     event OwnershipTransferred(address indexed previous, address indexed current);
     event PausedChanged(bool paused);
 
@@ -118,6 +123,8 @@ contract GhorzunGoldShopV3 {
     error TransferFailed(address to, uint256 amountWei);
     error Reentrant();
     error ZeroAddress();
+    error BadTreasury();
+    error RoleBuyer();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -133,8 +140,14 @@ contract GhorzunGoldShopV3 {
 
     constructor(address treasury_) {
         if (treasury_ == address(0)) revert ZeroAddress();
+        // run-12: la tesoreria no puede ser la propia tienda.
+        if (treasury_ == msg.sender || treasury_ == address(this))
+            revert BadTreasury();
         treasury = treasury_;
         owner = msg.sender;
+        // run-11: nace pausada; abrir es explicito tras
+        // los post-checks del script de despliegue.
+        paused = true;
         // Paquetes iniciales con descuento (v0.161). El dueño
         // puede cambiarlos, añadir más o desactivarlos.
         packages.push(Package({gold: 20, priceWei: 0.1 ether, active: true}));
@@ -214,7 +227,15 @@ contract GhorzunGoldShopV3 {
     /// v0.336: solo el owner/operator registra el par; el
     /// comprador no puede fijar su propio alt.
     function setReferrer(address user, address referrer) external onlyOwner {
-        if (referrer == treasury || referrer == owner) revert BadReferrer();
+        if (referrer == treasury || referrer == owner
+            || referrer == pendingOwner
+            || referrer == address(this)) revert BadReferrer();
+        // run-10: el user tampoco puede ser cero/owner/
+        // tesoreria/esta tienda.
+        if (user == address(0) || user == owner
+            || user == treasury || user == pendingOwner
+            || user == address(this))
+            revert BadReferrer();
         _setReferrer(user, referrer);
     }
     function claimPendingEth() external nonReentrant {
@@ -240,6 +261,7 @@ contract GhorzunGoldShopV3 {
     function _proposeConfig(bytes32 hash) internal {
         pendingConfigHash = hash;
         pendingConfigEta = block.timestamp + CONFIG_TIMELOCK;
+        emit ConfigProposed(hash, pendingConfigEta);
     }
 
     function _consumeConfig(bytes32 hash) internal {
@@ -254,6 +276,7 @@ contract GhorzunGoldShopV3 {
         if (referrer == address(0) || referrer == user) revert BadReferrer();
         if (referrerOf[user] != address(0)) revert ReferrerAlreadySet();
         referrerOf[user] = referrer;
+        isReferrer[referrer] = true;
         emit ReferrerSet(user, referrer);
     }
 
@@ -271,6 +294,11 @@ contract GhorzunGoldShopV3 {
         nonReentrant
     {
         if (paused) revert ShopPaused();
+        // run-11: una wallet de rol (o pendiente) no compra:
+        // la tesoreria se pagaria a si misma y quedaria el
+        // oro/totalGoldPurchased gratis.
+        if (msg.sender == owner || msg.sender == treasury
+            || msg.sender == pendingOwner) revert RoleBuyer();
         Package storage pkg = _package(packageId);
         if (!pkg.active) revert PackageInactive(packageId);
         uint256 gold = pkg.gold;
@@ -287,6 +315,13 @@ contract GhorzunGoldShopV3 {
         totalGoldPurchased[msg.sender] += gold;
 
         address effectiveReferrer = referrerOf[msg.sender];
+        // run-12: referido convertido en rol/pendiente no
+        // cobra (la rotacion ya bloquea a un referidor).
+        if (effectiveReferrer == owner
+            || effectiveReferrer == treasury
+            || effectiveReferrer == pendingOwner
+            || effectiveReferrer == address(this))
+            effectiveReferrer = address(0);
         uint256 referralWei = effectiveReferrer == address(0)
             ? 0
             : (msg.value * referralBps) / BPS_DENOMINATOR;
@@ -381,15 +416,38 @@ contract GhorzunGoldShopV3 {
     }
 
     function proposeSetTreasury(address treasury_) external onlyOwner {
-        if (treasury_ == address(0) || treasury_ == owner) revert ZeroAddress();
+        if (treasury_ == address(0)) revert ZeroAddress();
+        if (treasury_ == owner || treasury_ == pendingOwner
+            || treasury_ == address(this)
+            || isReferrer[treasury_]
+            || referrerOf[treasury_] != address(0))
+            revert BadTreasury();
         _proposeConfig(keccak256(abi.encode("treasury", treasury_)));
     }
 
     function executeSetTreasury(address treasury_) external onlyOwner {
         _consumeConfig(keccak256(abi.encode("treasury", treasury_)));
-        if (treasury_ == address(0) || treasury_ == owner) revert ZeroAddress();
+        if (treasury_ == address(0)) revert ZeroAddress();
+        if (treasury_ == owner || treasury_ == pendingOwner
+            || treasury_ == address(this)
+            || isReferrer[treasury_]
+            || referrerOf[treasury_] != address(0))
+            revert BadTreasury();
         emit TreasuryUpdated(treasury, treasury_);
         treasury = treasury_;
+    }
+
+/// v0.594 (run-9): ETH forzado (selfdestruct/coinbase)
+    /// por encima del escrow debido a terceros se barre al
+    /// owner; el pendingEth nunca se toca.
+    function sweepForcedEth() external onlyOwner nonReentrant {
+        uint256 balance = address(this).balance;
+        uint256 excess = balance > totalPendingEth
+            ? balance - totalPendingEth : 0;
+        if (excess == 0) revert ZeroAddress();
+        (bool ok, ) = payable(owner).call{value: excess}("");
+        if (!ok) revert TransferFailed(owner, excess);
+        emit ForcedEthSwept(owner, excess);
     }
 
     function setPaused(bool paused_) external onlyOwner {
@@ -399,6 +457,10 @@ contract GhorzunGoldShopV3 {
 
     function transferOwnership(address newOwner) external onlyOwner {
         if (newOwner == address(0)) revert ZeroAddress();
+        if (newOwner == treasury || newOwner == address(this)
+            || isReferrer[newOwner]
+            || referrerOf[newOwner] != address(0))
+            revert BadTreasury();
         pendingOwner = newOwner;
         pendingOwnerEta = block.timestamp + 7 days;
     }
@@ -406,6 +468,11 @@ contract GhorzunGoldShopV3 {
     function acceptOwnership() external {
         require(msg.sender == pendingOwner, "not pending owner");
         require(block.timestamp <= pendingOwnerEta, "pending owner expired");
+        if (pendingOwner == treasury
+            || pendingOwner == address(this)
+            || isReferrer[pendingOwner]
+            || referrerOf[pendingOwner] != address(0))
+            revert BadTreasury();
         pendingConfigHash = bytes32(0);
         pendingConfigEta = 0;
         emit OwnershipTransferred(owner, pendingOwner);
