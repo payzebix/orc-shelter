@@ -1764,7 +1764,7 @@ const SHOP_EN: Record<string, { name: string; desc: string }> = {
   manto_jefe: { name: "Chief's Mantle", desc: "+3 CHA to the orc wearing it" },
   pocion_mayor: { name: "Greater Potion", desc: "+120 health and +20 happiness to an orc (from its card). Revives a downed orc at 30% health" },
   festin_tribu: { name: "Tribe Feast", desc: "Whole tribe: +25 happiness and +15 health (used from the shop). Gold price scales with tribe size: 4 + 1 per 8 orcs" },
-  kit_reparacion: { name: "Repair Kit", desc: "+80 health to every damaged room, ruined rooms excluded (used from the shop)" },
+  kit_reparacion: { name: "Repair Kit", desc: "Shares 80 health in total among damaged rooms, ruined rooms excluded (used from the shop)" },
   antena_imant: { name: "Magnet Antenna", desc: "Attracts a radio candidate instantly if you have a radio and list space (used from the shop)" },
   caja_energia: { name: "Energy Battery", desc: "+50 energy instantly" },
   caja_minerales: { name: "Mineral Sack", desc: "+25 minerals instantly (for the forge)" },
@@ -2526,6 +2526,9 @@ const RULES_EN: Rule[] = [
   [/^Festín de la tribu: todos más felices y curados\.$/,
     () => "Tribe feast: everyone happier and healed."],
   [/^Ninguna sala está dañada\.$/, () => "No room is damaged."],
+  [/^(\d+) sala\(s\) reparadas \(\+([\d.]+) de vida en total\)\.$/,
+    (m) => `${m[1]} room(s) repaired (+${m[2]} health in total).`],
+  // Legado (antes de RONDA14 el kit daba +80 por sala).
   [/^(\d+) sala\(s\) reparadas \(\+80 de vida\)\.$/,
     (m) => `${m[1]} room(s) repaired (+80 health).`],
   [/^Kit de reparación: (\d+) sala\(s\) reparadas\.$/,

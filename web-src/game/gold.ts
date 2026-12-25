@@ -301,8 +301,9 @@ export function savePendingGoldPurchase(p: PendingGoldPurchase) {
     const list = loadPendingGoldPurchases()
       .filter((x) => x.txHash !== p.txHash);
     window.localStorage.setItem(PENDING_KEY, JSON.stringify(
-      [...list, { ...p, wallet: p.wallet ?? currentWalletAddress() ?? "" }]
-        .slice(-10)));
+      // Ronda 18: sin recorte; expulsar un pago firmado
+      // sin acreditar perdía su recuperación.
+      [...list, { ...p, wallet: p.wallet ?? currentWalletAddress() ?? "" }]));
   } catch {
     // Sin almacenamiento: el historial del servidor lo recupera.
   }
@@ -1089,7 +1090,11 @@ export async function spendGoldOnBank(args: {
   category: BankSpendCategory;
   itemCount?: number;
   refId: string;
+  /** Ronda 14: wallet vinculada a la acción; si la cuenta
+   *  cambió tras el modal, no se firma con otra. */
+  expectedWallet?: string;
 }): Promise<string> {
+  assertExpectedWallet(args.expectedWallet);
   const bank = requireBankActive();
   const amountWei = goldToWei(args.goldAmount);
   if (amountWei <= 0n) throw new Error("bad_spend_amount");
@@ -1109,13 +1114,21 @@ export async function spendGoldOnBank(args: {
     bankSpendCalldata(
       amountWei, args.category, args.itemCount ?? 1, refHex,
     ),
+    0n,
+    args.expectedWallet,
   );
 }
 
 /** Reclama la migración del oro en juego registrada en el
  *  Banco (una sola vez, al saldo único). Solo activo. */
-export async function claimBankMigrationOnChain(): Promise<string> {
-  return signEconomyTx(requireBankActive(), bankClaimMigrationCalldata());
+export async function claimBankMigrationOnChain(
+  expectedWallet?: string,
+): Promise<string> {
+  assertExpectedWallet(expectedWallet);
+  return signEconomyTx(
+    requireBankActive(), bankClaimMigrationCalldata(), 0n,
+    expectedWallet,
+  );
 }
 
 /** Migra el GGOLD en wallet al Banco: approve exacto si
@@ -1125,6 +1138,7 @@ export async function migrateWalletGoldOnChain(
   goldAmount: number,
   walletAddress: string,
 ): Promise<string> {
+  assertExpectedWallet(walletAddress);
   const bank = requireBankActive();
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_migration_amount");
@@ -1137,11 +1151,18 @@ export async function migrateWalletGoldOnChain(
   );
   if (allowance < amountWei) {
     const approveHash = await signEconomyTx(
-      token, bankApproveWalletGoldCalldata(amountWei),
+      token, bankApproveWalletGoldCalldata(amountWei), 0n,
+      walletAddress,
     );
     await waitForReceipt(approveHash, 120_000, 1);
   }
-  return signEconomyTx(bank, bankMigrateWalletGoldCalldata(amountWei));
+  // Tras el approve/recibo la cuenta pudo cambiar: la
+  // segunda firma también exige la misma wallet.
+  assertExpectedWallet(walletAddress);
+  return signEconomyTx(
+    bank, bankMigrateWalletGoldCalldata(amountWei), 0n,
+    walletAddress,
+  );
 }
 
 export { BANK_SPEND_CATEGORY };
@@ -1195,7 +1216,11 @@ export async function quoteSellDetailedGold(
  *  sin límite explícito y estima la wallet. */
 async function estimateGasLimit(
   to: string, data: string, value: bigint,
+  expectedWallet?: string,
 ): Promise<bigint | undefined> {
+  // Ronda 14: ni estimar gas con otra cuenta: abortar
+  // antes de cualquier RPC/firma si la wallet cambió.
+  assertExpectedWallet(expectedWallet);
   const from = currentWalletAddress();
   if (!from) return undefined;
   try {
@@ -1218,9 +1243,18 @@ async function estimateGasLimit(
 
 async function signEconomyTx(
   to: string, data: string, value: bigint = 0n,
+  expectedWallet?: string,
 ): Promise<string> {
   try {
-    const gasLimit = await estimateGasLimit(to, data, value);
+    // Ronda 14: wallet esperada hasta el final. Se exige
+    // antes de estimar gas y otra vez tras estimar, justo
+    // antes de enviar: cambiar de cuenta tras el modal de
+    // confirmación no firma el gasto/venta/paquete de la
+    // partida A con la wallet B.
+    assertExpectedWallet(expectedWallet);
+    const gasLimit = await estimateGasLimit(
+      to, data, value, expectedWallet);
+    assertExpectedWallet(expectedWallet);
     return await sendWalletTransaction({ to, data, value, gasLimit });
   } catch (error) {
     const detail = walletErrorDetail(error);
@@ -1241,7 +1275,7 @@ export async function sellGoldOnChain(
   walletAddress: string,
   confirmedNetEth?: number,
 ): Promise<{ hash: string; ethOut: number; grossEth: number; feeEth: number }> {
-  void walletAddress;
+  assertExpectedWallet(walletAddress);
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_sell_amount");
   const quote = await quoteSellDetailedGold(goldAmount);
@@ -1257,6 +1291,8 @@ export async function sellGoldOnChain(
   const hash = await signEconomyTx(
     requireBankActive(),
     sellGoldCalldata(amountWei, minNetOutWei),
+    0n,
+    walletAddress,
   );
   return {
     hash, ethOut: quote.netEth,
@@ -1338,7 +1374,9 @@ export async function quoteSellDetailedUsdcGold(
 export async function sellGoldUsdcOnChain(
   goldAmount: number,
   confirmedNetUsdc?: number,
+  expectedWallet?: string,
 ): Promise<{ hash: string; usdcOut: number; grossUsdc: number; feeUsdc: number }> {
+  assertExpectedWallet(expectedWallet);
   const amountWei = goldToWei(goldAmount);
   if (amountWei <= 0n) throw new Error("bad_sell_amount");
   const quote = await quoteSellDetailedUsdcGold(goldAmount);
@@ -1351,6 +1389,8 @@ export async function sellGoldUsdcOnChain(
   const hash = await signEconomyTx(
     requireBankActive(),
     sellGoldUsdcCalldata(amountWei, minUnits > quote.netUnits ? quote.netUnits : minUnits),
+    0n,
+    expectedWallet,
   );
   return {
     hash, usdcOut: quote.netUsdc,
@@ -1366,6 +1406,7 @@ export async function payGoldPackageUsdc(
   walletAddress: string,
   referrer = "",
 ): Promise<string> {
+  assertExpectedWallet(walletAddress);
   if (!bankUsdcActive()) throw new Error("usdc_not_active");
   const cost = usdcAmountUnits(pkg);
   const allowance = await ethCallWord(
@@ -1382,12 +1423,17 @@ export async function payGoldPackageUsdc(
         ? "0x39509351" + addressArg(activeGoldContract()) +
           uintArgBig(cost - allowance)
         : approveUsdcCalldata(cost),
+      0n,
+      walletAddress,
     );
     await waitForReceipt(approveHash, 120_000, 1);
   }
+  assertExpectedWallet(walletAddress);
   const hash = await signEconomyTx(
     activeGoldContract(),
     buyPackageUsdcCalldata(pkg, referrer),
+    0n,
+    walletAddress,
   );
   savePendingGoldPurchase({
     txHash: hash,
@@ -1406,8 +1452,8 @@ export async function claimMigrationOnChain(
   walletAddress: string,
 ): Promise<string> {
   void goldAmount;
-  void walletAddress;
-  return claimBankMigrationOnChain();
+  assertExpectedWallet(walletAddress);
+  return claimBankMigrationOnChain(walletAddress);
 }
 
 /** Gasta oro del saldo único del Banco de una vez al
@@ -1425,15 +1471,18 @@ export async function burnGoldOnChain(
     category?: BankSpendCategory;
     itemCount?: number;
     refId?: string;
+    expectedWallet?: string;
   },
 ): Promise<string> {
-  void walletAddress;
+  const expectedWallet = opts?.expectedWallet ?? walletAddress;
+  assertExpectedWallet(expectedWallet);
   return spendGoldOnBank({
     goldAmount,
     category: opts?.category ??
       (kind === "item" ? BANK_SPEND_CATEGORY.item : BANK_SPEND_CATEGORY.upgrade),
     itemCount: opts?.itemCount ?? 1,
     refId: opts?.refId ?? "",
+    expectedWallet,
   });
 }
 
@@ -1446,11 +1495,12 @@ export async function payGoldPackage(
   walletAddress: string,
   referrer = "",
 ): Promise<string> {
-  void walletAddress;
+  assertExpectedWallet(walletAddress);
   const hash = await signEconomyTx(
     activeGoldContract(),
     buyPackageCalldata(pkg, referrer),
     ethAmountWei(pkg),
+    walletAddress,
   );
   savePendingGoldPurchase({ txHash: hash, packageId: pkg.id, at: Date.now() });
   return hash;
@@ -1503,26 +1553,45 @@ export async function waitForReceipt(
 const goldReadInFlight = new Map<string, Promise<Record<string, unknown>>>();
 const GOLD_READ_ACTIONS = new Set(["history", "bankStatus", "tradeInventory"]);
 
+// Ronda 13: wallet esperada por la acción (la partida
+// vinculada). Si la cuenta cambió entre preparar la
+// acción de A y enviarla, no se envía con el token de B:
+// acreditaría sync/inventario/comercio a la cuenta nueva.
+function assertExpectedWallet(expectedWallet?: string): void {
+  // Ronda 15: una wallet esperada vacía también aborta;
+  // antes "" pasaba como «sin expectativa» y la acción de
+  // la partida A podía enviarse con el token de B.
+  if (expectedWallet !== undefined &&
+      (!expectedWallet ||
+        currentWalletAddress().toLowerCase() !==
+          expectedWallet.toLowerCase()))
+    throw new Error("stale_session");
+}
+
 async function callGoldApi(
   action: string,
   extra: Record<string, unknown> = {},
+  expectedWallet?: string,
 ): Promise<Record<string, unknown>> {
+  assertExpectedWallet(expectedWallet);
   if (GOLD_READ_ACTIONS.has(action)) {
     const key = `${currentWalletAddress() ?? ""}:${action}:${JSON.stringify(extra)}`;
     const pending = goldReadInFlight.get(key);
     if (pending) return pending;
-    const promise = callGoldApiOnce(action, extra)
+    const promise = callGoldApiOnce(action, extra, expectedWallet)
       .finally(() => goldReadInFlight.delete(key));
     goldReadInFlight.set(key, promise);
     return promise;
   }
-  return callGoldApiOnce(action, extra);
+  return callGoldApiOnce(action, extra, expectedWallet);
 }
 
 async function callGoldApiOnce(
   action: string,
   extra: Record<string, unknown> = {},
+  expectedWallet?: string,
 ): Promise<Record<string, unknown>> {
+  assertExpectedWallet(expectedWallet);
   const token = getWalletToken();
   if (!token) throw new Error("no_session");
   const walletAtCall = currentWalletAddress();
@@ -1577,6 +1646,7 @@ async function callGoldApiOnce(
   // v0.460 (run-7 #81): respuesta de otra wallet no se aplica.
   if (currentWalletAddress() !== walletAtCall)
     throw new Error("stale_session");
+  assertExpectedWallet(expectedWallet);
   if (data.legacyMigrated === true) confirmLegacyMigration("gold");
   return data;
 }
@@ -1646,9 +1716,12 @@ function parseEconomy(raw: unknown): GoldEconomyServerState | null {
   };
 }
 
-/** Historial de compras verificadas del jugador (servidor). */
-export async function fetchGoldHistory(): Promise<GoldHistory> {
-  const data = await callGoldApi("history");
+/** Historial de compras verificadas del jugador (servidor).
+ *  Ronda 15: wallet esperada obligatoria. */
+export async function fetchGoldHistory(
+  expectedWallet: string,
+): Promise<GoldHistory> {
+  const data = await callGoldApi("history", {}, expectedWallet);
   const serverNow = Number(data.serverNow) || Date.now();
   const purchases = parsePurchases(data.purchases);
   return {
@@ -1672,13 +1745,15 @@ export async function fetchGoldHistory(): Promise<GoldHistory> {
  *  salda cola pendiente hasta su importe. */
 export async function verifyEconomyTx(
   txHash: string,
-  opts?: { intentId?: string; legacyBurn?: boolean },
+  opts: { intentId?: string; legacyBurn?: boolean } | undefined,
+  // Ronda 15: wallet esperada obligatoria en todo verify.
+  expectedWallet: string,
 ): Promise<GoldEconomyServerState | null> {
   const data = await callGoldApi("verifyEconomyTx", {
     txHash,
     ...(opts?.intentId ? { intentId: opts.intentId } : {}),
     ...(opts?.legacyBurn ? { legacyBurn: true } : {}),
-  });
+  }, expectedWallet);
   return parseEconomy(data.economy);
 }
 
@@ -1722,6 +1797,24 @@ export interface BurnIntent {
    *  puede firmar por el tope diario (v0.473): queda como
    *  quema pendiente y se liquida después. */
   deferredBurn: number;
+  /** Ronda 12: el servidor ya no entrega diferido sin
+   *  débito previo. deferredPrepaid = parte diferida ya
+   *  debitada; deferredUnpaid = importe exacto que falta
+   *  autorizar/pagar con 1 solo clic para poder reclamar;
+   *  deferredRemaining = resto diferido total sin liquidar.
+   *  claimBurnIntent puede responder deferred_one_click_
+   *  required / deferred_one_click_allowance / deferred_
+   *  insufficient_balance / deferred_daily_cap y la
+   *  intención queda sin reclamar (no caduca ni se poda si
+   *  pagó diferido) hasta pagar y reintentar el claim. */
+  deferredPrepaid: number;
+  deferredUnpaid: number;
+  deferredRemaining: number;
+  /** Ronda 13: el servidor envió los campos diferido. Con
+   *  campos presentes deferredUnpaid manda exacto (0 = ya
+   *  pagado, no pedir fallback deferredRemaining/Burn);
+   *  sin campos (servidor viejo) cabe estimar. */
+  deferredFieldsPresent?: boolean;
   /** ID exacto de lo comprado/mejorado (v0.483), solo BD. */
   subjectId: string;
   /** 1 solo clic (v0.494): el operador puede firmar este
@@ -1755,6 +1848,12 @@ function parseBurnIntent(raw: unknown): BurnIntent | null {
     expiresAt: Number(i.expiresAt) || 0,
     txHash: typeof i.txHash === "string" ? i.txHash : null,
     deferredBurn: Math.max(0, Number(i.deferredBurn) || 0),
+    deferredPrepaid: Math.max(0, Number(i.deferredPrepaid) || 0),
+    deferredUnpaid: Math.max(0, Number(i.deferredUnpaid) || 0),
+    deferredRemaining: Math.max(0, Number(i.deferredRemaining) || 0),
+    deferredFieldsPresent:
+      "deferredUnpaid" in i || "deferredRemaining" in i ||
+      "deferredPrepaid" in i || "deferredBurn" in i,
     subjectId: typeof i.subjectId === "string" ? i.subjectId : "",
     oneClick: i.oneClick === true,
   };
@@ -1765,8 +1864,9 @@ export async function createBurnIntent(args: {
   amount: number;
   onChainAmount: number;
   descriptor: BurnDescriptor;
-}): Promise<BurnIntent> {
-  const data = await callGoldApi("burnIntent", { ...args });
+}, expectedWallet?: string): Promise<BurnIntent> {
+  const data = await callGoldApi(
+    "burnIntent", { ...args }, expectedWallet);
   const intent = parseBurnIntent(data.intent);
   if (!intent) throw new Error("bad_burn_intent_response");
   // El servidor decide cuánto se firma del Banco con su
@@ -1781,8 +1881,10 @@ export async function createBurnIntent(args: {
   return intent;
 }
 
-export async function fetchBurnIntents(): Promise<BurnIntent[]> {
-  const data = await callGoldApi("burnIntents");
+export async function fetchBurnIntents(
+  expectedWallet?: string,
+): Promise<BurnIntent[]> {
+  const data = await callGoldApi("burnIntents", {}, expectedWallet);
   return Array.isArray(data.intents)
     ? data.intents
         .map(parseBurnIntent)
@@ -1790,12 +1892,17 @@ export async function fetchBurnIntents(): Promise<BurnIntent[]> {
     : [];
 }
 
-export async function claimBurnIntent(intentId: string): Promise<void> {
-  await callGoldApi("claimBurnIntent", { intentId });
+export async function claimBurnIntent(
+  intentId: string, expectedWallet?: string,
+): Promise<void> {
+  await callGoldApi("claimBurnIntent", { intentId }, expectedWallet);
 }
 
-export async function cancelBurnIntent(intentId: string): Promise<void> {
-  await callGoldApi("cancelBurnIntent", { intentId }).catch(() => undefined);
+export async function cancelBurnIntent(
+  intentId: string, expectedWallet?: string,
+): Promise<void> {
+  await callGoldApi("cancelBurnIntent", { intentId }, expectedWallet)
+    .catch(() => undefined);
 }
 
 // ------------------------------------------------------------ 1 solo clic
@@ -1839,14 +1946,18 @@ function parseOneClick(data: Record<string, unknown>): OneClickState {
   };
 }
 
-export async function fetchOneClick(): Promise<OneClickState> {
-  return parseOneClick(await callGoldApi("oneClick"));
+export async function fetchOneClick(
+  expectedWallet?: string,
+): Promise<OneClickState> {
+  return parseOneClick(
+    await callGoldApi("oneClick", {}, expectedWallet));
 }
 
 export async function setOneClickEnabled(
-  enabled: boolean,
+  enabled: boolean, expectedWallet?: string,
 ): Promise<OneClickState> {
-  return parseOneClick(await callGoldApi("setOneClick", { enabled }));
+  return parseOneClick(await callGoldApi(
+    "setOneClick", { enabled }, expectedWallet));
 }
 
 /** Autorización onchain restante leída del Banco con
@@ -1866,13 +1977,17 @@ export async function fetchSpendAllowanceOnChain(
  *  operador hasta `goldAmount` de oro; 0 revoca. */
 export async function setSpendAllowanceOnChain(
   goldAmount: number,
+  expectedWallet?: string,
 ): Promise<string> {
+  assertExpectedWallet(expectedWallet);
   if (!operatorBankActive()) throw new Error("bank_v6_not_deployed");
   // setSpendAllowance existe en BankV6/BankV7; en BankV7
   // solo acepta los topes elegibles 1k/2k/5k/10k o 0.
   return signEconomyTx(
     operatorBankAddress(),
     bankSetSpendAllowanceCalldata(goldToWei(Math.max(0, goldAmount))),
+    0n,
+    expectedWallet,
   );
 }
 
@@ -1882,9 +1997,10 @@ export async function setSpendAllowanceOnChain(
  *  (v0.506): avisa y no se cobra nada, o recupera la tx en
  *  vuelo por la intención. */
 export async function operatorBurnIntent(
-  intentId: string,
+  intentId: string, expectedWallet?: string,
 ): Promise<string> {
-  const data = await callGoldApi("operatorBurnIntent", { intentId });
+  const data = await callGoldApi(
+    "operatorBurnIntent", { intentId }, expectedWallet);
   const hash = typeof data.txHash === "string" ? data.txHash : "";
   if (!/^0x[0-9a-fA-F]{64}$/.test(hash))
     throw new Error("operator_burn_failed");
@@ -1894,20 +2010,97 @@ export async function operatorBurnIntent(
 // Inventario comerciable servidor (v0.255): procedencia
 // verificada para escrow; equipar/usar debita, desequipar
 // libera. legacy=true: ítem anterior sin procedencia.
+/** Ronda 17 (MEDIA): ¿el fallo es un rechazo DEFINITIVO del
+ *  servidor (la acción no se aplicó ni se aplicará) o
+ *  ambiguo (red/timeout/5xx/429: pudo aplicarse y perderse
+ *  la respuesta)? Solo el definitivo limpia el tombstone de
+ *  decremento y revierte el decremento local; el ambiguo lo
+ *  conserva. Códigos desconocidos = ambiguo (fail-closed).
+ *  Ronda 18 (ALTA): stale_session/no_session/session_revoked
+ *  y todo http_4xx genérico son AMBIGUOS post-proceso: el
+ *  servidor pudo consumir/escrowar para la wallet A y la
+ *  cuenta cambió en vuelo (callGoldApi lanza stale_session
+ *  DESPUÉS de una respuesta ok), o un 4xx de un proxy/gateway
+ *  pudo llegar tras procesar. Clasificarlos definitivos
+ *  revertía el decremento, borraba tombstone/pending y la
+ *  copia resucitaba vendible. Solo códigos de validación
+ *  concretos, que el servidor emite ANTES de procesar y que
+ *  confirman que no consumió/escrowó, son definitivos. */
+export function isDefinitiveTradeRejection(
+  error: unknown,
+): boolean {
+  const message =
+    error instanceof Error ? error.message : String(error);
+  const code = message.split(":")[0]?.trim() ?? "";
+  return /^(bad_item|bad_price|too_many_listings|listing_cap|escrow_conflict|no_escrow|own_listing|not_yours|listing_gone|listing_reserved|listing_settling|too_many_reserves|item_not_in_server_inventory|no_ledger|already_in_clan|bad_clan_name|clan_cap|clan_name_taken|clan_gone|clan_full|payment_required|payment_already_used)$/.test(code);
+}
+/** Ronda 18 (MEDIA): ¿se puede cancelar una intención de
+ *  quema y borrar su entrega pendiente tras este error?
+ *  Solo con rechazo definitivo probado SIN tx: el usuario
+ *  rechazó la firma (no salió tx) o el servidor confirma
+ *  que la intención sigue emitida sin hash y el código es
+ *  de validación previa (saldo/tope/pausa/allowance). Todo
+ *  fallo ambiguo (operador, timeout, red, http_*, mint_*,
+ *  stale_session: la tx pudo emitirse y quemar el oro)
+ *  conserva intención y pending recuperables; cancelar ahí
+ *  quemaba el oro sin entrega ni registro. */
+export function isDefinitiveBurnCancel(
+  error: unknown,
+  server?: { status?: string; txHash?: string } | null,
+): boolean {
+  if (server?.txHash) return false;
+  if (server?.status && server.status !== "issued") return false;
+  const message =
+    error instanceof Error ? error.message : String(error);
+  const code = message.split(":")[0]?.trim() ?? "";
+  if (/signing_rejected|user rejected|rejected the request/i.test(message))
+    return true;
+  // Sin confirmación del servidor de que no hay tx, solo el
+  // rechazo de firma del usuario prueba que no salió nada.
+  if (!server) return false;
+  return /^(insufficient_gold|insufficient|burn_intent_uncovered|one_click_allowance|spend_daily_cap|cap_exceeded|bank_paused|bad_burn_intent|burn_intent_expired)$/.test(code);
+}
 export async function inventoryConsume(
   itemId: string, equip: boolean,
+  // Ronda 12: id del intento generado y persistido por el
+  // cliente ANTES de enviar. Si la respuesta se pierde, el
+  // reintento reutiliza el mismo id para que el servidor
+  // pueda deduplicar el consumo en vez de debitar otra
+  // copia. (Servidor sin dedupe: lo ignora; el cliente no
+  // reintenta solo tras un fallo de red.)
+  clientConsumeId?: string,
+  expectedWallet?: string,
 ): Promise<{ consumed: boolean; legacy: boolean; consumeId?: string }> {
-  const data = await callGoldApi("inventoryConsume", { itemId, equip });
+  const data = await callGoldApi("inventoryConsume", {
+    itemId, equip,
+    ...(clientConsumeId ? { clientConsumeId } : {}),
+  }, expectedWallet);
   return { consumed: data.consumed === true,
     legacy: data.legacy === true,
     consumeId: typeof data.consumeId === "string" ? data.consumeId : undefined };
 }
+/** Libera SOLO el consumo indicado (ronda 12): el cliente
+ *  guarda el consumeId al equipar y lo pasa al desequipar/
+ *  desterrar, para no liberar una copia puesta distinta.
+ *  Ronda 15: consumeId OBLIGATORIO. Sin id exacto
+ *  (equipo legacy) el servidor liberaba «una copia» y un
+ *  reintento tras respuesta perdida liberaba otra:
+ *  duplicación. El equipo legacy nunca se debitó con
+ *  consumeId; al desequipar basta la sync de conteos.
+ *  El servidor libera una sola vez por consumeId: si la
+ *  respuesta se pierde, el reintento devuelve released:false
+ *  con alreadyReleased:true, que es definitivo (ya se
+ *  liberó), no un fallo reintentable. */
 export async function inventoryRelease(
-  itemId: string, consumeId?: string,
-): Promise<{ released: boolean; legacy?: boolean }> {
+  itemId: string, consumeId: string, expectedWallet: string,
+): Promise<{
+  released: boolean; legacy?: boolean; alreadyReleased?: boolean;
+}> {
+  if (!consumeId) throw new Error("consume_id_required");
   const data = await callGoldApi("inventoryRelease",
-    { itemId, ...(consumeId ? { consumeId } : {}) });
-  return { released: data.released === true, legacy: data.legacy === true };
+    { itemId, consumeId }, expectedWallet);
+  return { released: data.released === true, legacy: data.legacy === true,
+    alreadyReleased: data.alreadyReleased === true };
 }
 /** Sincroniza la mochila + equipo puesto con el servidor
  *  (v0.289): la primera vez migra los ítems legacy que ya
@@ -1918,24 +2111,58 @@ export async function inventoryRelease(
 export async function syncTradeInventory(
   inventory: Record<string, number>,
   equipped: Record<string, number>,
+  opts?: {
+    clientSyncId?: string;
+    expectedWallet?: string;
+    // Ronda 16: la sync declara conteos ABSOLUTOS. El
+    // llamador debe haber esperado a que el decremento
+    // (consumido/equipado/en escrow) conste en BD y haber
+    // anotado su tombstone antes de declarar; declarar
+    // desde una copia vieja resucitaba la copia vendible.
+    dbPersisted?: boolean;
+  },
 ): Promise<{
   inventory: Record<string, number>;
   equipped: Record<string, number>;
   creditedItems: number;
   migrated: boolean;
+  // Ronda 20: acreditado POR ÍTEM en esta sync y si la
+  // cuenta aún no tiene progreso servidor que permita
+  // acreditar (progressRequired). El consumo legacy solo
+  // se acepta si la sync acreditó la copia o la cuenta
+  // no puede acreditar todavía; sin esto, un ítem recién
+  // ganado sin sincronizar se usaba en dos dispositivos
+  // y ambos legacy conservaban el efecto.
+  credited: Record<string, number>;
+  progressRequired: boolean;
 }> {
-  const data = await callGoldApi("syncTradeInventory", { inventory, equipped });
+  // Ronda 13: clientSyncId persistido por snapshot de
+  // conteos en App.tsx y reutilizado en reintentos del
+  // mismo snapshot; antes nacía uno nuevo en cada envío
+  // y un reenvío tras respuesta perdida no deduplicaba.
+  if (!opts?.dbPersisted)
+    throw new Error("trade_sync_db_not_persisted");
+  const clientSyncId = opts?.clientSyncId ??
+    (typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `inv-${Date.now()}-${Math.floor(Math.random() * 1e9)}`);
+  const data = await callGoldApi("syncTradeInventory",
+    { inventory, equipped, clientSyncId }, opts?.expectedWallet);
   return {
     inventory: (data.inventory ?? {}) as Record<string, number>,
     equipped: (data.equipped ?? {}) as Record<string, number>,
     creditedItems: Number(data.creditedItems) || 0,
     migrated: data.migrated === true,
+    credited: (data.credited ?? {}) as Record<string, number>,
+    progressRequired: data.progressRequired === true,
   };
 }
-export async function fetchTradeInventory(): Promise<{
+export async function fetchTradeInventory(
+  expectedWallet?: string,
+): Promise<{
   inventory: Record<string, number>; equipped: Record<string, number>;
 }> {
-  const data = await callGoldApi("tradeInventory");
+  const data = await callGoldApi("tradeInventory", {}, expectedWallet);
   return {
     inventory: (data.inventory ?? {}) as Record<string, number>,
     equipped: (data.equipped ?? {}) as Record<string, number>,
@@ -1963,7 +2190,7 @@ export function savePendingBurnDelivery(p: PendingBurnDelivery) {
     const list = loadPendingBurnDeliveries()
       .filter((x) => x.intentId !== p.intentId);
     window.localStorage.setItem(
-      BURN_DELIVERY_KEY, JSON.stringify([...list, p].slice(-10)),
+      BURN_DELIVERY_KEY, JSON.stringify([...list, p]), // Ronda 18: sin recorte de entregas pagadas
     );
   } catch {
     // La intención del servidor sigue reclamable sin esto.
@@ -2010,7 +2237,7 @@ export function savePendingBurnVerify(txHash: string) {
     const list = loadPendingBurnVerifies();
     if (!list.includes(txHash))
       window.localStorage.setItem(
-        BURN_VERIFY_KEY, JSON.stringify([...list, txHash].slice(-20)),
+        BURN_VERIFY_KEY, JSON.stringify([...list, txHash]), // Ronda 18: sin recorte
       );
   } catch {
     // Sin almacenamiento: el saldo sigue coherente por sync.
@@ -2047,11 +2274,16 @@ export function clearPendingBurnVerify(txHash: string) {
 export async function verifyGoldPurchase(
   txHash: string,
   packageId: string,
+  // Ronda 15: wallet esperada obligatoria; verificar la
+  // compra de A con el token de B la acreditaría a B.
+  expectedWallet: string,
 ): Promise<GoldPurchase> {
+  assertExpectedWallet(expectedWallet);
   let lastError: Error | null = null;
   for (let attempt = 0; attempt < 12; attempt++) {
     try {
-      const data = await callGoldApi("verify", { txHash, packageId });
+      const data = await callGoldApi(
+        "verify", { txHash, packageId }, expectedWallet);
       const purchase = parsePurchases([data.purchase])[0];
       if (!purchase) throw new Error("bad_server_response");
       return purchase;
@@ -2070,18 +2302,31 @@ export async function verifyGoldPurchase(
 
 /** Confirma al servidor que la partida ya aplicó el oro de esta
  *  compra (idempotencia: nunca se suma dos veces). */
-export async function confirmGoldApplied(txHash: string): Promise<void> {
-  await callGoldApi("confirmApplied", { txHash });
+export async function confirmGoldApplied(
+  txHash: string,
+  // Ronda 15: wallet esperada obligatoria en la confirmación.
+  expectedWallet: string,
+): Promise<void> {
+  await callGoldApi("confirmApplied", { txHash }, expectedWallet);
 }
 
 /** Registra la intención de compra en el servidor ANTES de
  *  firmar. Sin límite diario (v0.158): el servidor solo valida
  *  el paquete y la sesión. */
-export async function registerGoldIntent(packageId: string): Promise<void> {
-  await callGoldApi("intent", { packageId });
+export async function registerGoldIntent(
+  packageId: string,
+  // Ronda 15: wallet esperada obligatoria en la intención
+  // de compra (antes se registraba con la cuenta que
+  // estuviera conectada al enviar).
+  expectedWallet: string,
+): Promise<void> {
+  await callGoldApi("intent", { packageId }, expectedWallet);
 }
 
 export interface GoldSyncResult {
+  /** Eco del syncId enviado (ronda 12), si el servidor lo
+   *  devuelve; null si aún no deduplica por syncId. */
+  syncId: string | null;
   /** Saldo autoritativo del servidor tras sincronizar. */
   balance: number;
   /** Primera sincronización: saldo registrado como inicial. */
@@ -2156,11 +2401,23 @@ export async function syncGoldBalance(args: {
   /** Id idempotente del claim (v0.210): repetirlo nunca
    *  mintea dos veces; se conserva hasta respuesta definitiva. */
   smelteryClaimId?: string;
+  /** Id idempotente de ESTA sincronización (ronda 12): el
+   *  cliente lo genera y persiste con los importes exactos
+   *  antes de enviar y lo reutiliza hasta respuesta
+   *  definitiva, para que una respuesta perdida no
+   *  re-acredite lo pendiente al reenviar. */
+  syncId?: string;
   snapshot: Record<string, unknown>;
+  /** Ronda 13: wallet vinculada esperada; no viaja al
+   *  servidor, solo impide enviar con token de otra. */
+  expectedWallet?: string;
 }): Promise<GoldSyncResult> {
-  const data = await callGoldApi("syncBalance", { ...args });
+  const { expectedWallet, ...body } = args;
+  const data = await callGoldApi(
+    "syncBalance", { ...body }, expectedWallet);
   const serverNow = Number(data.serverNow) || Date.now();
   return {
+    syncId: typeof data.syncId === "string" ? data.syncId : null,
     balance: Number(data.balance) || 0,
     initial: data.initial === true,
     creditedEarned: Number(data.creditedEarned) || 0,
