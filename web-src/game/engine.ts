@@ -12279,7 +12279,7 @@ export function orcBusyReason(
 ): string | null {
   const romance = orcRomance(s, orc.id);
   const checks: [OrcBusyKind, boolean, string][] = [
-    ["down", orc.down, "está caído"],
+    ["down", Boolean(orc.down), "está caído"],
     ["medical", Boolean(orc.medical), "está en la enfermería"],
     ["mothering", orcMothering(orc),
       orcPregnant(orc) ? "está embarazada" : "está cuidando a su bebé"],
