@@ -1020,9 +1020,12 @@ function issueSessionChallengeDb(db, address, nowMs = Date.now()) {
   };
   return { nonce, issuedAt, expiresAt };
 }
-// Sesiones emitidas antes del despliegue v0.593 no tienen
-// seen registrado: se aceptan hasta caducar (24 h).
-const SESSION_SEEN_GRANDFATHER_MS = Date.parse("2026-12-25T02:00:00Z");
+// Ronda 18 (sesión): sin grandfather. Un token stateless
+// solo vale si ya se vio (seen registrado) o si se
+// presenta por primera vez dentro de la ventana sign-by
+// de 10 min desde su emisión, sea cual sea su fecha de
+// emisión; los emitidos antes del registro seen deben
+// volver a firmar.
 function sessionSeenKey(session) {
   return sessionNonceHash(session.nonce, session.userId);
 }
@@ -1036,8 +1039,6 @@ function peekSessionChallengeDb(db, session, nowMs = Date.now()) {
     const seen = db.sessionSeen && typeof db.sessionSeen === "object"
       ? db.sessionSeen[sessionSeenKey(session)] : null;
     if (seen) return "seen";
-    if (session.issuedAt <= SESSION_SEEN_GRANDFATHER_MS)
-      return "stateless";
     if (nowMs - session.issuedAt <= SESSION_CHALLENGE_TTL_MS)
       return "stateless";
     return null;
@@ -1433,9 +1434,18 @@ async function verifyLegacyProof(legacyUserId, proof) {
         if (!force && legacyJwksCache.keys &&
             Date.now() - legacyJwksCache.at <= 60_000)
           return legacyJwksCache.keys;
-        if (Date.now() - legacyJwksLastFetchAt < 60_000 &&
-            legacyJwksCache.keys)
-          return legacyJwksCache.keys;
+        // Ronda 9: fail-closed sin fetch si el último intento
+        // fue hace <60 s, aunque la caché esté vacía (un
+        // JWKS caído/vacío no se reintenta en bucle ni se
+        // verifica contra nada: devuelve null).
+        // Ronda 10 (medio): como referrals, la caché solo
+        // vale si tiene <60 s; una caché vieja (clave rotada
+        // o revocada) no verifica aunque el último fetch
+        // fallido sea reciente: se devuelve null.
+        if (Date.now() - legacyJwksLastFetchAt < 60_000)
+          return legacyJwksCache.keys &&
+              Date.now() - legacyJwksCache.at <= 60_000
+            ? legacyJwksCache.keys : null;
         legacyJwksLastFetchAt = Date.now();
         const res = await fetch(
           `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
@@ -2512,6 +2522,10 @@ async function fetchLegacyGgoldBalance(address, deps = {}) {
  *  cadena. ok=false si el RPC falla: el neteo de migración
  *  se cierra (fail closed), nunca se inventa. */
 async function fetchMigrationOnChain(address, deps = {}) {
+  // Ronda 10 (alto): refresco fresco antes de consumir
+  // cobertura; la caché de 120 s no manda ahí.
+  if (deps.freshMigration)
+    return fetchMigrationOnChainFresh(address, deps);
   if (!deps.rpcFetch && !deps.rpcUrls)
     return legacyChainCached(`migration:${lower(address)}`, () =>
       fetchMigrationOnChainFresh(address, deps));
@@ -2547,6 +2561,55 @@ async function fetchMigrationOnChainFresh(address, deps = {}) {
   } catch {
     return { ok: false, entitlement: 0, claimed: 0 };
   }
+}
+
+/** Ronda 10 (alto): refresca el derecho de migración desde
+ *  cadena sobre el libro ANTES de consumir cobertura
+ *  (crear/reclamar intención): claimed reconciliado, baja
+ *  del entitlement detectada contra el anterior y
+ *  reclamable en cadena al día, para que la cobertura
+ *  nunca netee derecho que sigue reclamable. Sin lectura
+ *  válida no toca nada (la cobertura usa lo fusionado). */
+function refreshMigrationOnChainDb(db, userId, migrationOnChain) {
+  if (!migrationOnChain || migrationOnChain.ok !== true) return false;
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger) return false;
+  const eco = ensureEconomy(ledger);
+  eco.migrationMinted = round2(Math.max(
+    eco.migrationMinted || 0,
+    Math.min(
+      Math.max(
+        typeof eco.migrationEntitlement === "number"
+          ? eco.migrationEntitlement : 0,
+        migrationOnChain.entitlement,
+      ),
+      migrationOnChain.claimed,
+    ),
+  ));
+  const prevOnChainEnt = typeof eco.migrationOnChainEntitlementPrev ===
+    "number" ? eco.migrationOnChainEntitlementPrev : null;
+  if (prevOnChainEnt !== null &&
+      migrationOnChain.entitlement < prevOnChainEnt - 0.001)
+    eco.migrationReducedTotal = round2(
+      (eco.migrationReducedTotal || 0) +
+        (prevOnChainEnt - migrationOnChain.entitlement),
+    );
+  eco.migrationOnChainEntitlementPrev = migrationOnChain.entitlement;
+  const grossBacked = Math.max(
+    migrationOnChain.entitlement,
+    eco.legacyBurnedVerified || 0,
+  );
+  eco.migrationEntitlement = round2(Math.min(
+    MIGRATION_CAP,
+    Math.max(
+      eco.migrationMinted || 0,
+      grossBacked - (eco.migrationReducedTotal || 0),
+    ),
+  ));
+  eco.migrationOnChainUnclaimed = round2(Math.max(
+    0, migrationOnChain.entitlement - migrationOnChain.claimed,
+  ));
+  return true;
 }
 
 /** Estado del Banco activo para una wallet (v0.232): saldo
@@ -2723,11 +2786,16 @@ const wordHex = (value) => BigInt(value).toString(16).padStart(64, "0");
 const goldToWei = (gold) => BigInt(Math.round(gold * 100)) * 10n ** 16n;
 
 class MintError extends Error {
-  constructor(message, { txHash = null, sent = false, amount = null } = {}) {
+  constructor(message, { txHash = null, sent = false, amount = null,
+    nonceConsumed = false } = {}) {
     super(message);
     this.txHash = txHash;
     this.sent = sent;
     this.amount = amount;
+    // Ronda 12 (medio): el nonce lo consumió OTRA tx y este
+    // hash no existe en cadena: el vuelo se puede re-emitir
+    // con nonce nuevo, no queda sent=true eterno.
+    this.nonceConsumed = nonceConsumed;
   }
 }
 
@@ -2777,6 +2845,13 @@ function allocateOperatorNonce(chainNonce) {
           i.status === "issued" &&
           (i.operatorRawTx || now - (i.createdAt || 0) <= 15 * 60_000))
         inFlight.add(i.operatorNonce);
+    // Ronda 12 (medio): el vuelo de débito diferido también
+    // está in-flight; omitirlo reasignaba su nonce, mataba
+    // el débito y el vuelo nunca se limpiaba.
+    for (const i of Object.values(db.burnIntents || {}))
+      if (i && i.deferredDebitFlight &&
+          typeof i.deferredDebitFlight.nonce === "number")
+        inFlight.add(i.deferredDebitFlight.nonce);
     for (const ledger of Object.values(db.balances || {})) {
       const eco = ledger && ledger.economy;
       if (!eco) continue;
@@ -2800,7 +2875,10 @@ function allocateOperatorNonce(chainNonce) {
       const at = Number(db.operatorNonceAllocations[n]) || 0;
       if (!at || now - at > 15 * 60_000) return claim(n);
     }
-    const next = Math.max(nextKnown, chain);
+    let next = Math.max(nextKnown, chain);
+    // Ronda 12: ni el siguiente tras el máximo conocido
+    // puede pisar un vuelo persistido (p. ej. diferido).
+    while (inFlight.has(next)) next++;
     db.operatorNextNonce = next + 1;
     return claim(next);
   });
@@ -2813,9 +2891,15 @@ async function abandonOperatorNonce(nonce) {
     const inFlight = new Set();
     for (const c of Object.values(db.smelteryClaims || {}))
       if (c && typeof c.nonce === "number") inFlight.add(c.nonce);
-    for (const i of Object.values(db.burnIntents || {}))
+    for (const i of Object.values(db.burnIntents || {})) {
       if (i && typeof i.operatorNonce === "number")
         inFlight.add(i.operatorNonce);
+      // Ronda 12 (medio): tampoco abandonar el nonce del
+      // vuelo de débito diferido persistido.
+      if (i && i.deferredDebitFlight &&
+          typeof i.deferredDebitFlight.nonce === "number")
+        inFlight.add(i.deferredDebitFlight.nonce);
+    }
     for (const ledger of Object.values(db.balances || {})) {
       const eco = ledger && ledger.economy;
       if (!eco) continue;
@@ -2989,6 +3073,36 @@ async function broadcastBankOperatorTx(prepared, verifyReceipt, deps = {}) {
   } catch (error) {
     if (error instanceof MintError) throw error;
     const msg = String(error && error.message || error).toLowerCase();
+    if (/nonce too low/.test(msg) &&
+        typeof prepared.nonce === "number") {
+      // Ronda 12 (medio): nonce-too-low puede ser esta misma
+      // tx ya minada (se espera su recibo abajo) o que OTRA
+      // tx consumió el nonce y este hash nunca minará. Solo
+      // en el segundo caso —hash ausente en todos los
+      // endpoints y contador del operator ya por encima— se
+      // declara no enviado para re-emitir con nonce nuevo;
+      // antes quedaba sent=true esperando un recibo eterno.
+      try {
+        const operator = prepared.operator ||
+          lower(GOLD_CONFIG.bankOperatorWallet);
+        const [countHex, existingTx, existingReceipt] =
+          await Promise.all([
+            rpc("eth_getTransactionCount", [operator, "latest"], deps),
+            rpc("eth_getTransactionByHash", [txHash], deps),
+            rpc("eth_getTransactionReceipt", [txHash], deps),
+          ]);
+        if (!existingTx && !existingReceipt &&
+            parseInt(countHex, 16) > prepared.nonce)
+          throw new MintError(
+            "mint_nonce_consumed: el nonce lo consumió otra transacción y este movimiento no se emitió; se re-emite con nonce nuevo",
+            { txHash: lower(txHash), sent: false,
+              nonceConsumed: true },
+          );
+      } catch (checkError) {
+        if (checkError instanceof MintError) throw checkError;
+        /* sin lectura firme se espera el recibo como antes */
+      }
+    }
     if (!/already known|nonce too low|already imported/.test(msg))
       throw new MintError("mint_pending: el movimiento se envió pero aún no se confirma; reintenta para finalizarlo sin duplicar", {
         txHash: lower(txHash), sent: true,
@@ -3295,7 +3409,21 @@ function publicSmelteryMint(claim) {
 }
 
 /** Devuelve la reserva de un claim que no minteó: allowance,
- *  topes del día y cola vuelven a como estaban. */
+ *  topes del día y cola vuelven a como estaban.
+ *  Ronda 20 (alto): en un claim parcial por deuda la fase 1
+ *  siembra pendingSmelteryMint = blockedAmount (la parte de
+ *  producción nueva + cola previa que no mintea). Al
+ *  devolver allowance/topes la producción nueva vuelve al
+ *  cliente para re-reportarla, así que su parte bloqueada
+ *  (newAmount - total, si total < newAmount) debe SALIR de
+ *  la cola en el refund; antes solo se sumaba queuedAmount
+ *  (0 en ese caso) y la misma producción quedaba en cola
+ *  Y re-aceptable: la sync siguiente neteaba la cola contra
+ *  la deuda y re-aceptaba la producción entera (doble
+ *  conteo repetible). La parte bloqueada de la cola PREVIA
+ *  se queda en cola y la parte de cola que iba a mintear
+ *  (queuedAmount) vuelve a ella: pending resultante = cola
+ *  previa, exactamente como antes del claim. */
 function refundSmelteryClaimDb(db, claim) {
   const ledger = db.balances[claim.userId];
   if (ledger) {
@@ -3303,17 +3431,30 @@ function refundSmelteryClaimDb(db, claim) {
     eco.smelteryMintInFlight = round2(Math.max(
       0, (eco.smelteryMintInFlight || 0) - (claim.total || 0),
     ));
-    eco.pendingSmelteryMint = round2(
-      (eco.pendingSmelteryMint || 0) + (claim.queuedAmount || 0),
-    );
+    const blockedNewAmount = round2(Math.min(
+      typeof claim.blockedAmount === "number"
+        ? Math.max(0, claim.blockedAmount) : Infinity,
+      Math.max(0, (claim.newAmount || 0) - (claim.total || 0)),
+    ));
+    eco.pendingSmelteryMint = round2(Math.max(0,
+      (eco.pendingSmelteryMint || 0) +
+        (claim.queuedAmount || 0) - blockedNewAmount,
+    ));
+    if ((eco.pendingSmelteryMint || 0) > 0 &&
+        Number(claim.dailyCap) > 0)
+      eco.pendingSmelteryDailyCap = Math.min(12, claim.dailyCap);
     // v0.473: solo la parte contada contra los topes de
     // Fundición se devuelve a allowance/topes; el desborde
     // verificado nunca los consumió.
     const counted = typeof claim.countedAmount === "number"
       ? claim.countedAmount : (claim.newAmount || 0);
     if (counted > 0) {
+      // Ronda 20: el banco de allowance llega a 30 días al
+      // tope máximo (360); capar la devolución a 12
+      // confiscaba allowance acumulada en cada claim
+      // fallido. Mismo tope que la rama mintable<1.
       eco.fundicionAllowance = round2(Math.min(
-        FUNDICION_DAILY_CAP[5],
+        FUNDICION_DAILY_CAP[5] * 30,
         (eco.fundicionAllowance || 0) + counted,
       ));
       if (eco.smelteryAcceptedByDay &&
@@ -3359,8 +3500,22 @@ function finalizeSmelteryClaimDb(db, claim, mintedAmount, txHash, nowMs) {
     eco.pendingSmelteryMint = round2(
       (eco.pendingSmelteryMint || 0) + queuedRemaining,
     );
+    if (queuedRemaining > 0 && (claim.newAmount || 0) > 0 &&
+        Number(claim.dailyCap) > 0)
+      eco.pendingSmelteryDailyCap = Math.min(12, claim.dailyCap);
+    // Ronda 10 (bajo): si verifyEconomyTx ya registró este
+    // mint y contó parte contra la cola, no se duplica en
+    // smelteryMintedOnChain al finalizar el claim.
+    const priorMintTx = db.economyTxs && txHash
+      ? db.economyTxs[lower(txHash)] : null;
+    const priorCounted = priorMintTx
+      ? (typeof priorMintTx.smelteryCounted === "number"
+          ? priorMintTx.smelteryCounted
+          : Math.min(priorMintTx.amount || 0, mintedAmount))
+      : 0;
     eco.smelteryMintedOnChain = round2(
-      (eco.smelteryMintedOnChain || 0) + mintedAmount,
+      (eco.smelteryMintedOnChain || 0) +
+        Math.max(0, mintedAmount - priorCounted),
     );
     eco.lastSmelteryMint = {
       amount: mintedAmount, txHash: lower(txHash), at: nowMs,
@@ -3472,12 +3627,60 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
       // existente (pending burn, entitlements, inventario...).
       const eco = ensureEconomy(ledger);
       const legacyEco = ensureEconomy(legacyLedger);
+      // Ronda 18: evidencia de consumo de semillas por
+      // rama ANTES de sumar/fusionar campos (después, la
+      // evidencia legacy parecería también del destino).
+      const seedEvidenceOf = (ledgerSide, ecoSide) => ({
+        startConsumed:
+          typeof ecoSide.startCreditConsumedTotal === "number"
+            ? Math.max(0, ecoSide.startCreditConsumedTotal)
+            : ((ledgerSide.totalSpent || 0) > 0 ||
+                (ecoSide.intentCoverageConsumed || 0) > 0 ||
+                (ecoSide.burnedOnChain || 0) > 0)
+              ? Math.max(0, START_GOLD -
+                  Math.min(START_GOLD, ecoSide.startCredit || 0))
+              : 0,
+        fundConsumed:
+          typeof ecoSide.fundicionAllowanceConsumedTotal ===
+              "number"
+            ? Math.max(0,
+                ecoSide.fundicionAllowanceConsumedTotal)
+            : (ecoSide.fundicionAllowanceSeeded593 === true ||
+                (ecoSide.smelteryMintedOnChain || 0) > 0 ||
+                (ecoSide.pendingSmelteryMint || 0) > 0 ||
+                (ecoSide.smelteryAcceptedByDay &&
+                  Object.keys(ecoSide.smelteryAcceptedByDay)
+                    .length > 0))
+              ? Math.max(0, 24 - Math.min(24,
+                  ecoSide.fundicionAllowance || 0))
+              : 0,
+        earnConsumed:
+          typeof ledgerSide.earnAllowanceConsumedTotal ===
+              "number"
+            ? Math.max(0, ledgerSide.earnAllowanceConsumedTotal)
+            : Math.max(0, ledgerSide.totalEarned || 0),
+        ironConsumed:
+          typeof ledgerSide.ironAllowanceConsumedTotal ===
+              "number"
+            ? Math.max(0, ledgerSide.ironAllowanceConsumedTotal)
+            : ledgerSide.lastSnapshot &&
+                Number.isFinite(ledgerSide.lastSnapshot.hierro)
+              ? Math.min(IRON_ALLOWANCE_MAX,
+                  Math.max(0, ledgerSide.lastSnapshot.hierro))
+              : 0,
+      });
+      const destSeedEvidence = seedEvidenceOf(ledger, eco);
+      const legacySeedEvidence =
+        seedEvidenceOf(legacyLedger, legacyEco);
       const sumFields = [
         "pendingBurnItem", "pendingBurnUpgrade", "pendingSmelteryMint",
         "smelteryMintedOnChain", "burnedOnChain", "earnedEntitlement",
         "earnedMinted", "nettedBurn", "soldOnChain",
-        "legacyBurnedVerified", "startCredit", "migrationMinted",
+        "legacyBurnedVerified", "migrationMinted",
         "migrationReducedTotal", "consumptionDebited",
+        // Ronda 9: robo debitado y ya restituido se fusionan
+        // juntos; sin esto migrar reabría la restitución.
+        "stealDebited", "restitutionCredited",
         "bankPurchasedGold", "v4PurchasedGold", "v5PurchasedGold",
         "v6PurchasedGold", "v7PurchasedGold", "tradeEarnedTotal",
         "intentCoverageApplied",
@@ -3485,6 +3688,7 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
         "tradeEarnedPending", "tradeSyncLifetimeItems",
         "tradeSyncLifetimeValue", "tradeInventoryMigrationItems",
         "tradeInventoryMigrationValue", "activityBacking",
+        "consumptionQueueUpkeep", "consumptionQueueSteal",
         "walletGoldMigrated", "legacyConvertedGold",
         "legacyV208ConvertedGold", "legacyDropDebited",
         "migrationCoverageConsumed", "intentCoverageConsumed",
@@ -3496,11 +3700,143 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
           (typeof eco.migrationEntitlement === "number"
             ? eco.migrationEntitlement : 0) +
           legacyEco.migrationEntitlement));
-      for (const f of ["smelteryVerified", "smelteryBuildPaid"])
+      // Ronda 10 (alto): lo reclamable en cadena y el
+      // entitlement anterior también se fusionan, acotados
+      // al tope de migración. Perderlos dejaba la cobertura
+      // netear derecho aún reclamable en cadena (doble
+      // gasto) y la baja del entitlement sin detectar.
+      for (const f of ["migrationOnChainUnclaimed",
+          "migrationOnChainEntitlementPrev"]) {
+        const legacyVal = typeof legacyEco[f] === "number"
+          ? Math.max(0, legacyEco[f]) : null;
+        if (legacyVal === null) continue;
+        eco[f] = round2(Math.min(MIGRATION_CAP,
+          (typeof eco[f] === "number" ? Math.max(0, eco[f]) : 0) +
+          legacyVal));
+      }
+      // Ronda 10 (medio): el robo debitado por clave de
+      // incidente se fusiona por clave; la recuperación y
+      // la restitución por clave no se pierden al migrar.
+      eco.stealDebitedByKey = eco.stealDebitedByKey &&
+          typeof eco.stealDebitedByKey === "object"
+        ? eco.stealDebitedByKey : {};
+      for (const [k, v] of Object.entries(
+          legacyEco.stealDebitedByKey || {}))
+        eco.stealDebitedByKey[k] = round2(
+          (eco.stealDebitedByKey[k] || 0) +
+          Math.max(0, Number(v) || 0));
+      // Ronda 13: la cola de robo por clave también se
+      // fusiona; el contador ya se sumó arriba y el mapa
+      // queda como detalle atribuible.
+      {
+        // El contador ya viene sumado: el mapa se fusiona
+        // desde el detalle crudo de ambos (stealQueueEntries
+        // sobre eco sintetizaría el total ya sumado y
+        // duplicaría la parte legacy).
+        const merged = {};
+        for (const src of [eco, legacyEco]) {
+          const rawMap = src.consumptionQueueStealByKey &&
+              typeof src.consumptionQueueStealByKey === "object"
+            ? src.consumptionQueueStealByKey : {};
+          for (const [k, v] of Object.entries(rawMap))
+            merged[k] = round2((merged[k] || 0) +
+              consumptionQueueAmount(v));
+        }
+        const mapSum = round2(Object.values(merged)
+          .reduce((a, v) => a + v, 0));
+        const counterSum = consumptionQueueAmount(
+          eco.consumptionQueueSteal);
+        if (counterSum > mapSum + 0.001) {
+          const key = typeof eco.consumptionQueueStealKey ===
+              "string" ? eco.consumptionQueueStealKey
+            : typeof legacyEco.consumptionQueueStealKey ===
+              "string" ? legacyEco.consumptionQueueStealKey : "";
+          merged[key] = round2((merged[key] || 0) +
+            counterSum - mapSum);
+        }
+        if (Object.keys(merged).length) saveStealQueue(eco, merged);
+        eco.consumptionQueueUpkeepClientKnown = round2(
+          (eco.consumptionQueueUpkeepClientKnown || 0) +
+          (legacyEco.consumptionQueueUpkeepClientKnown || 0));
+        eco.consumptionQueueStealClientKnownByKey =
+          eco.consumptionQueueStealClientKnownByKey &&
+            typeof eco.consumptionQueueStealClientKnownByKey ===
+              "object"
+            ? eco.consumptionQueueStealClientKnownByKey : {};
+        for (const [k, v] of Object.entries(
+            legacyEco.consumptionQueueStealClientKnownByKey || {}))
+          eco.consumptionQueueStealClientKnownByKey[k] = round2(
+            (eco.consumptionQueueStealClientKnownByKey[k] || 0) +
+            consumptionQueueAmount(v));
+        // Backing heredado sumado: re-migrar la semilla en
+        // la próxima sync con actividad (ronda 13).
+        // Ronda 19 (medio-bajo): el high-water de actividad
+        // también se fusiona. totalEarned/activityBacking
+        // se sumaban pero seen quedaba el del destino: con
+        // destino seen/totalEarned 10/10 y legacy 100/90
+        // (backing 0 en ambos, sin forzar V2=false), la
+        // sync sumaba lifetime-seen=90 como respaldo nuevo
+        // y acreditaba 60 ya ganados en la rama legacy.
+        // seen manda por máximo y, si el legacy trae seen
+        // o totalEarned, la próxima sync re-migra (rama no
+        // V2, que capa a lifetime-totalEarned) aunque su
+        // backing heredado sea 0.
+        const legacySeen =
+          typeof legacyEco.activityGoldEarnedSeen === "number" &&
+            Number.isFinite(legacyEco.activityGoldEarnedSeen)
+            ? Math.max(0, legacyEco.activityGoldEarnedSeen)
+            : null;
+        if (legacySeen !== null)
+          eco.activityGoldEarnedSeen = round2(Math.max(
+            typeof eco.activityGoldEarnedSeen === "number" &&
+                Number.isFinite(eco.activityGoldEarnedSeen)
+              ? Math.max(0, eco.activityGoldEarnedSeen) : 0,
+            legacySeen));
+        if ((legacyEco.activityBacking || 0) > 0 ||
+            legacySeen !== null ||
+            (legacyLedger.totalEarned || 0) > 0)
+          eco.activityBackingV2 = false;
+      }
+      // Ronda 17: mismo incidente en ambos ledgers manda
+      // el máximo derivado; un incidente legacy distinto
+      // no se pierde: queda como recuperación pendiente
+      // (y su pendiente/high-water ya viajaron arriba).
+      if (legacyEco.stealDerived && eco.stealDerived &&
+          legacyEco.stealDerived.key === eco.stealDerived.key)
+        eco.stealDerived = { key: eco.stealDerived.key,
+          amount: Math.max(eco.stealDerived.amount || 0,
+            legacyEco.stealDerived.amount || 0) };
+      else if (!eco.stealDerived && legacyEco.stealDerived)
+        eco.stealDerived = legacyEco.stealDerived;
+      else if (legacyEco.stealDerived &&
+          !eco.stealRecoveryPending)
+        eco.stealRecoveryPending = legacyEco.stealDerived;
+      if (legacyEco.stealRecoveryPending &&
+          eco.stealRecoveryPending &&
+          legacyEco.stealRecoveryPending.key ===
+            eco.stealRecoveryPending.key)
+        eco.stealRecoveryPending = {
+          key: eco.stealRecoveryPending.key,
+          amount: Math.max(eco.stealRecoveryPending.amount || 0,
+            legacyEco.stealRecoveryPending.amount || 0) };
+      else if (!eco.stealRecoveryPending &&
+          legacyEco.stealRecoveryPending)
+        eco.stealRecoveryPending = legacyEco.stealRecoveryPending;
+      if (!eco.restitutionByStealKey && legacyEco.restitutionByStealKey)
+        eco.restitutionByStealKey = legacyEco.restitutionByStealKey;
+      // Ronda 16 (bajo): la semilla única de allowance de
+      // fundición también se fusiona con OR. Sin esto, si
+      // el legacy ya la había sembrado (hasta 24 = 2 x
+      // tope 12) y el destino no, la siguiente sync la
+      // sembraba otra vez sobre la allowance fusionada.
+      for (const f of ["smelteryVerified", "smelteryBuildPaid",
+          "fundicionAllowanceSeeded593"])
         eco[f] = eco[f] === true || legacyEco[f] === true;
       for (const mapName of [
         "tradeInventory", "tradeEquipped", "shopPurchases",
-        "tradeNonTradeable", "tradeSyncLifetime",
+        "tradeNonTradeable", "tradeDeferredNonTradeable",
+        "tradeDeferredInventory", "tradeDeferredEquipped",
+        "tradeSyncLifetime",
         "tradeSyncLifetimeByClass",
       ]) {
         eco[mapName] = eco[mapName] && typeof eco[mapName] === "object"
@@ -3510,36 +3846,179 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
       }
       eco.tradeEscrows = { ...(legacyEco.tradeEscrows || {}),
         ...(eco.tradeEscrows || {}) };
-      // v0.593 (run-8): contadores diarios del mismo día,
-      // allowance, migración de inventario y vuelos.
-      if (legacyEco.earnedDayKey && legacyEco.earnedDayKey === eco.earnedDayKey)
-        eco.earnedCreditedToday = round2(
-          (eco.earnedCreditedToday || 0) +
-          (legacyEco.earnedCreditedToday || 0));
-      if (legacyEco.tradeEarnedDay &&
-          legacyEco.tradeEarnedDay === eco.tradeEarnedDay)
-        eco.tradeEarnedToday = round2(
-          (eco.tradeEarnedToday || 0) + (legacyEco.tradeEarnedToday || 0));
-      if (legacyEco.tradeSyncDay &&
-          legacyEco.tradeSyncDay === eco.tradeSyncDay) {
-        eco.tradeSyncTodayItems = (eco.tradeSyncTodayItems || 0) +
-          (legacyEco.tradeSyncTodayItems || 0);
-        eco.tradeSyncTodayValue = round2(
-          (eco.tradeSyncTodayValue || 0) +
-          (legacyEco.tradeSyncTodayValue || 0));
-        eco.tradeSyncToday = eco.tradeSyncToday || {};
-        for (const [k, v] of Object.entries(legacyEco.tradeSyncToday || {}))
-          eco.tradeSyncToday[k] =
-            (eco.tradeSyncToday[k] || 0) + (Number(v) || 0);
+      // v0.593 (run-8): contadores diarios, allowance,
+      // migración de inventario y vuelos. Ronda 15 (bajo):
+      // manda el día MÁS RECIENTE de los dos ledgers. Antes
+      // solo se sumaba si los días coincidían: si el destino
+      // venía de un día anterior, los contadores legacy de
+      // hoy se perdían y la siguiente sync reseteaba a 0,
+      // reabriendo el tope diario ya consumido. Día legacy
+      // anterior al destino: caducado, no suma. Mismo día:
+      // suma. Sin día en un lado, se suma fail-closed y se
+      // adopta el día conocido.
+      const mergeDailyCounter = (dayField, valueField) => {
+        const legacyDay = typeof legacyEco[dayField] === "string"
+          ? legacyEco[dayField] : null;
+        const ecoDay = typeof eco[dayField] === "string"
+          ? eco[dayField] : null;
+        if (legacyDay && ecoDay && legacyDay < ecoDay) return;
+        if (legacyDay && ecoDay && legacyDay > ecoDay) {
+          eco[dayField] = legacyDay;
+          eco[valueField] = round2(legacyEco[valueField] || 0);
+          return;
+        }
+        if (legacyDay && !ecoDay) eco[dayField] = legacyDay;
+        eco[valueField] = round2(
+          (eco[valueField] || 0) + (legacyEco[valueField] || 0));
+      };
+      mergeDailyCounter("earnedDayKey", "earnedCreditedToday");
+      mergeDailyCounter("tradeEarnedDay", "tradeEarnedToday");
+      {
+        const legacyDay = typeof legacyEco.tradeSyncDay === "string"
+          ? legacyEco.tradeSyncDay : null;
+        const ecoDay = typeof eco.tradeSyncDay === "string"
+          ? eco.tradeSyncDay : null;
+        if (!(legacyDay && ecoDay && legacyDay < ecoDay)) {
+          const adoptLegacy = Boolean(
+            legacyDay && ecoDay && legacyDay > ecoDay);
+          if (legacyDay && (adoptLegacy || !ecoDay))
+            eco.tradeSyncDay = legacyDay;
+          eco.tradeSyncTodayItems =
+            (adoptLegacy ? 0 : (eco.tradeSyncTodayItems || 0)) +
+            (legacyEco.tradeSyncTodayItems || 0);
+          eco.tradeSyncTodayValue = round2(
+            (adoptLegacy ? 0 : (eco.tradeSyncTodayValue || 0)) +
+            (legacyEco.tradeSyncTodayValue || 0));
+          eco.tradeSyncToday = adoptLegacy
+            ? {} : (eco.tradeSyncToday || {});
+          for (const [k, v] of Object.entries(
+              legacyEco.tradeSyncToday || {}))
+            eco.tradeSyncToday[k] =
+              (eco.tradeSyncToday[k] || 0) + (Number(v) || 0);
+        }
       }
       eco.smelteryAcceptedByDay = eco.smelteryAcceptedByDay || {};
       for (const [k, v] of Object.entries(
           legacyEco.smelteryAcceptedByDay || {}))
         eco.smelteryAcceptedByDay[k] = round2(
           (eco.smelteryAcceptedByDay[k] || 0) + (Number(v) || 0));
-      eco.fundicionAllowance = round2(Math.min(360,
-        (eco.fundicionAllowance || 0) +
-        (legacyEco.fundicionAllowance || 0)));
+      // Ronda 17 (bajo-medio) + ronda 18 (bajo-medio):
+      // startCredit y allowance de fundición son semillas
+      // únicas por jugador, no saldos sumables, y gastar
+      // en una rama antes de fusionar ya no resucita la
+      // semilla de la otra (destino gastado a 0 + legacy
+      // 10/24 fusionaba 10/24: beneficio total 20/48).
+      // Restante = semilla/acumulado único (máximo de
+      // saldo+consumido entre ramas) menos lo consumido
+      // en AMBAS ramas, con contadores de gasto
+      // persistidos; sin contador se infiere lo consumido
+      // solo con evidencia de gasto en esa rama (gasto
+      // total/cobertura consumida, semilla de fundición
+      // ya hecha o mint/aceptado registrado), para no
+      // confiscar la semilla de una rama que nunca la
+      // tuvo. El contador fusionado suma ambas ramas:
+      // re-fusionar tampoco resucita.
+      const mergeSeedRemaining = (
+        destBal, legacyBal, destConsumed, legacyConsumed, cap,
+      ) => round2(Math.max(0, Math.min(cap,
+        Math.max(destBal + destConsumed,
+          legacyBal + legacyConsumed) -
+          destConsumed - legacyConsumed)));
+      const destStartConsumed = destSeedEvidence.startConsumed;
+      const legacyStartConsumed =
+        legacySeedEvidence.startConsumed;
+      eco.startCredit = mergeSeedRemaining(
+        Math.min(START_GOLD, eco.startCredit || 0),
+        Math.min(START_GOLD, legacyEco.startCredit || 0),
+        destStartConsumed, legacyStartConsumed, START_GOLD);
+      eco.startCreditConsumedTotal = round2(
+        destStartConsumed + legacyStartConsumed);
+      const destFundConsumed = destSeedEvidence.fundConsumed;
+      const legacyFundConsumed = legacySeedEvidence.fundConsumed;
+      eco.fundicionAllowance = mergeSeedRemaining(
+        eco.fundicionAllowance || 0,
+        legacyEco.fundicionAllowance || 0,
+        destFundConsumed, legacyFundConsumed, 360);
+      eco.fundicionAllowanceConsumedTotal = round2(
+        destFundConsumed + legacyFundConsumed);
+      // Ronda 18: celdas en ruina ya cobradas se fusionan
+      // por unión; migrar no vuelve a cobrar su ventana.
+      eco.upkeepRuinedChargedByCell =
+        eco.upkeepRuinedChargedByCell &&
+          typeof eco.upkeepRuinedChargedByCell === "object"
+          ? eco.upkeepRuinedChargedByCell : {};
+      for (const [k, v] of Object.entries(
+          legacyEco.upkeepRuinedChargedByCell || {}))
+        eco.upkeepRuinedChargedByCell[k] = Math.max(
+          eco.upkeepRuinedChargedByCell[k] || 0,
+          Number(v) || 0);
+      // Ronda 17 (medio): el devengado sin derivar también
+      // se transfiere al fusionar. Antes upkeepDerivedAt/
+      // tasa no se fusionaban: si el destino no los tenía,
+      // el upkeep legacy se perdonaba entero, y el robo
+      // observado solo viajaba si el destino no tenía
+      // stealDerived. Pendientes se suman (obligación),
+      // high-water y tasa mandan por máximo y el reloj de
+      // derivación por el más antiguo conocido.
+      eco.upkeepAccruedPending = round2(
+        (eco.upkeepAccruedPending || 0) +
+        (legacyEco.upkeepAccruedPending || 0));
+      for (const mapName of ["stealAccruedPendingByKey",
+          "stealHighWaterByKey"]) {
+        eco[mapName] = eco[mapName] &&
+            typeof eco[mapName] === "object" ? eco[mapName] : {};
+        for (const [k, v] of Object.entries(
+            legacyEco[mapName] || {})) {
+          const amount = consumptionQueueAmount(v);
+          eco[mapName][k] = mapName === "stealHighWaterByKey"
+            ? round2(Math.max(eco[mapName][k] || 0, amount))
+            : round2((eco[mapName][k] || 0) + amount);
+        }
+      }
+      {
+        const rateOf = (e) => typeof e.upkeepRatePerMin ===
+            "number" && Number.isFinite(e.upkeepRatePerMin)
+          ? Math.max(0, e.upkeepRatePerMin) : null;
+        const rates = [rateOf(eco), rateOf(legacyEco)]
+          .filter((r) => r !== null);
+        if (rates.length)
+          eco.upkeepRatePerMin = Math.max(...rates);
+        const startOf = (e, ledgerSide) => {
+          if (typeof e.upkeepDerivedAt === "number")
+            return e.upkeepDerivedAt;
+          if (rateOf(e) === null &&
+              !(e.upkeepAccruedPending > 0)) return null;
+          const fallback = ledgerSide &&
+            (ledgerSide.lastSyncAt || ledgerSide.initialAt);
+          return typeof fallback === "number" ? fallback : null;
+        };
+        const starts = [
+          startOf(eco, ledger), startOf(legacyEco, legacyLedger),
+        ].filter((t) => t !== null);
+        if (starts.length)
+          eco.upkeepDerivedAt = Math.min(...starts);
+        // Snapshot de fundición: manda el más reciente (el
+        // reloj de allowance no retrocede al fusionar) y
+        // la primera observación por la más antigua.
+        const snapOf = (e) => e.fundicionSnapshot &&
+            typeof e.fundicionSnapshot === "object" &&
+            Number.isFinite(e.fundicionSnapshot.at)
+          ? e.fundicionSnapshot : null;
+        const snapA = snapOf(eco);
+        const snapB = snapOf(legacyEco);
+        if (snapB && (!snapA || snapB.at > snapA.at))
+          eco.fundicionSnapshot = { ...snapB };
+        const firsts = [eco.fundicionSnapshotFirstAt,
+          legacyEco.fundicionSnapshotFirstAt]
+          .filter((t) => typeof t === "number");
+        if (firsts.length)
+          eco.fundicionSnapshotFirstAt = Math.min(...firsts);
+        const fallbacks = [eco.fundicionFallbackAllowanceAt,
+          legacyEco.fundicionFallbackAllowanceAt]
+          .filter((t) => typeof t === "number");
+        if (fallbacks.length)
+          eco.fundicionFallbackAllowanceAt = Math.max(...fallbacks);
+      }
       if (legacyEco.tradeInventoryMigratedAt &&
           (!eco.tradeInventoryMigratedAt ||
             legacyEco.tradeInventoryMigratedAt <
@@ -3556,15 +4035,39 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
         ...(Array.isArray(legacyEco.intentCoverageCredits)
           ? legacyEco.intentCoverageCredits : []),
       ].slice(-50);
-      eco.tradeConsumeLog = [
+      // Ronda 12: los equipados abiertos no se pierden al
+      // fusionar (son la prueba para liberar por consumeId).
+      eco.tradeConsumeLog = pruneTradeConsumeLog([
         ...(Array.isArray(eco.tradeConsumeLog) ? eco.tradeConsumeLog : []),
         ...(Array.isArray(legacyEco.tradeConsumeLog)
           ? legacyEco.tradeConsumeLog : []),
-      ].slice(-100);
-      ledger.earnAllowance = Math.max(
-        ledger.earnAllowance || 0, legacyLedger.earnAllowance || 0);
-      ledger.ironAllowance = Math.max(
-        ledger.ironAllowance || 0, legacyLedger.ironAllowance || 0);
+      ]);
+      // Ronda 18 (bajo-medio): mismo patrón en
+      // earn/iron allowance: el máximo resucitaba lo ya
+      // gastado en la rama destino. Restante = acumulado
+      // único (máximo saldo+consumido) menos consumido
+      // en ambas ramas. Sin contador, lo consumido de
+      // earn se infiere del total ganado (cada crédito/
+      // neteo de ganado consumió allowance) y lo de iron
+      // del snapshot de hierro aceptado.
+      const destEarnConsumed = destSeedEvidence.earnConsumed;
+      const legacyEarnConsumed = legacySeedEvidence.earnConsumed;
+      ledger.earnAllowance = mergeSeedRemaining(
+        ledger.earnAllowance || 0,
+        legacyLedger.earnAllowance || 0,
+        destEarnConsumed, legacyEarnConsumed,
+        EARN_ALLOWANCE_MAX);
+      ledger.earnAllowanceConsumedTotal = round2(
+        destEarnConsumed + legacyEarnConsumed);
+      const destIronConsumed = destSeedEvidence.ironConsumed;
+      const legacyIronConsumed = legacySeedEvidence.ironConsumed;
+      ledger.ironAllowance = mergeSeedRemaining(
+        ledger.ironAllowance || 0,
+        legacyLedger.ironAllowance || 0,
+        destIronConsumed, legacyIronConsumed,
+        IRON_ALLOWANCE_MAX);
+      ledger.ironAllowanceConsumedTotal = round2(
+        destIronConsumed + legacyIronConsumed);
     } else {
       db.balances[userId] = legacyLedger;
     }
@@ -3678,9 +4181,18 @@ function publicEconomy(ledger) {
     bankMigrationRemaining: eco.bankMigrationRemaining || 0,
     walletGoldMigrated: eco.walletGoldMigrated || 0,
     consumptionDebited: eco.consumptionDebited || 0,
+    // Ronda 13: cola de consumo sin liquidar (upkeep/robo)
+    // acumulada en servidor; el candidato sale de aquí.
+    consumptionQueueUpkeep: eco.consumptionQueueUpkeep || 0,
+    consumptionQueueSteal: eco.consumptionQueueSteal || 0,
     bankPurchasedGold: eco.bankPurchasedGold || 0,
     burnGate:
       (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0) > 0.01,
+    // Ronda 17 (medio): deuda/cola sin respaldo en el
+    // Banco tras una venta (sellGold on-chain no conoce
+    // la reserva server-side; ver debtBackingShortfallDb).
+    debtBackingShortfall: eco.debtBackingShortfall || 0,
+    sellDebtBlocked: eco.sellDebtBlocked === true,
   };
 }
 
@@ -3693,6 +4205,185 @@ function ensureEconomy(ledger) {
 }
 
 const round2 = (n) => Math.round(n * 100) / 100;
+// Ronda 11 (bajo): truncar a céntimos (floor) los importes
+// que limpian cola o acreditan derecho. round2 redondeaba
+// hacia arriba: quemar 0,005 limpiaba 0,01 de cola. El
+// épsilon solo absorbe el error float de un céntimo exacto.
+const trunc2 = (n) => Math.floor(n * 100 + 1e-6) / 100;
+// Ronda 21 (alto): importe numérico del body. Number("1e999")
+// (o el número JSON 1e999) es Infinity y pasaba Math.max(0,..):
+// pendingConsumptionUpkeep sin tope convertía deuda/cola/
+// totalSpent en Infinity y JSON.stringify los persistía como
+// null: la obligación desaparecía. Un importe no finito o
+// absurdo se rechaza como campo (0: no crea ni borra nada; la
+// deuda/cola previas quedan intactas) y uno finito se acota a
+// un máximo anti-overflow muy por encima de cualquier saldo
+// legítimo (round2(1e308) también desborda a Infinity). Los
+// topes económicos existentes (diarios, allowance, saldo,
+// precio de intención) no cambian.
+const BODY_AMOUNT_MAX = 1_000_000_000;
+function bodyAmount(v, max = BODY_AMOUNT_MAX) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n <= max ? n : 0;
+}
+// Entero del body/partida (niveles, celdas, conteos): no
+// finito -> 0 (inválido para su rango), finito acotado.
+function bodyInt(v, max = 10000) {
+  const n = Number(v);
+  return Number.isFinite(n)
+    ? Math.floor(Math.min(Math.max(n, 0), max)) : 0;
+}
+// Ronda 21: ningún número no finito llega a persistirse.
+// JSON.stringify convierte Infinity/NaN en null, y en campos
+// de deuda/cola/contadores ese null se lee después como 0:
+// la obligación se borra sola. Si el estado en memoria trae
+// un no-finito (body, partida o estado previo envenenado) se
+// falla cerrado SIN escribir: el documento guardado conserva
+// la deuda/cola tal cual.
+function assertFiniteNumbers(root) {
+  const stack = [root];
+  const seen = new Set();
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === "number") {
+      if (!Number.isFinite(v))
+        throw new Error(
+          "non_finite_state: estado no finito, no se persistió nada");
+    } else if (v && typeof v === "object" && !seen.has(v)) {
+      seen.add(v);
+      for (const child of Object.values(v)) stack.push(child);
+    }
+  }
+}
+
+/** Ronda 13 (medio): cola de consumo sin liquidar, como
+ *  earnedUncredited pero para upkeep/robo. Antes el
+ *  candidato salía solo del reporte/derivado del periodo y
+ *  si era <1 se anulaba: el upkeep derivado de syncs
+ *  seguidos (cliente omitiendo el reporte) crecía en
+ *  pendingBurn sin debitarse nunca. Ahora
+ *  consumptionQueueUpkeep/Steal acumulan lo incurrido sin
+ *  liquidar (robo además por clave de incidente en
+ *  consumptionQueueStealByKey, para no atribuir el débito
+ *  de un incidente a otro) y el candidato sale de la cola
+ *  cuando esta llega a 1. La cola solo baja por lo que de
+ *  verdad la liquidó: neteo/oro inicial que limpió su
+ *  respaldo en pendingBurn, o el débito en cadena
+ *  finalizado. Los contadores *ClientKnown recuerdan qué
+ *  parte de la cola ya está representada en el reporte
+ *  acumulado del cliente para no contar dos veces lo
+ *  re-reportado; el derivado del servidor es delta del
+ *  periodo y se suma como incurrido nuevo, marcándose
+ *  también como conocido (ronda 14): si el derivado entra
+ *  primero y el cliente reporta después su acumulado, ese
+ *  reporte es el mismo consumo, no otro débito. */
+function consumptionQueueAmount(v) {
+  // Ronda 21: acotado como bodyAmount; un 1e308 finito
+  // desbordaba round2 a Infinity igual que un 1e999.
+  return round2(bodyAmount(v));
+}
+function stealQueueEntries(eco) {
+  const entries = {};
+  const raw = eco.consumptionQueueStealByKey &&
+      typeof eco.consumptionQueueStealByKey === "object"
+    ? eco.consumptionQueueStealByKey : {};
+  for (const [k, v] of Object.entries(raw)) {
+    const amount = consumptionQueueAmount(v);
+    if (amount > 0) entries[String(k)] = amount;
+  }
+  const counter = consumptionQueueAmount(eco.consumptionQueueSteal);
+  const sum = round2(Object.values(entries)
+    .reduce((a, v) => a + v, 0));
+  if (counter > sum + 0.001) {
+    // Contador heredado sin detalle por clave.
+    const key = typeof eco.consumptionQueueStealKey === "string"
+      ? eco.consumptionQueueStealKey : "";
+    entries[key] = round2((entries[key] || 0) + counter - sum);
+  }
+  return entries;
+}
+function saveStealQueue(eco, entries) {
+  const clean = {};
+  let total = 0;
+  for (const [k, v] of Object.entries(entries || {})) {
+    const amount = consumptionQueueAmount(v);
+    if (amount > 0) {
+      clean[String(k)] = amount;
+      total = round2(total + amount);
+    }
+  }
+  eco.consumptionQueueStealByKey = clean;
+  eco.consumptionQueueSteal = total;
+  const first = Object.keys(clean)[0];
+  eco.consumptionQueueStealKey = first ? first : null;
+  return total;
+}
+function deductConsumptionQueue(eco, key, amount, stealKey = null) {
+  const amt = consumptionQueueAmount(amount);
+  if (!(amt > 0)) return 0;
+  if (key === "upkeep") {
+    const before = consumptionQueueAmount(eco.consumptionQueueUpkeep);
+    eco.consumptionQueueUpkeep = round2(Math.max(0, before - amt));
+    return round2(before - eco.consumptionQueueUpkeep);
+  }
+  const entries = stealQueueEntries(eco);
+  const order = [];
+  if (stealKey && entries[stealKey]) order.push(stealKey);
+  for (const k of Object.keys(entries))
+    if (!order.includes(k)) order.push(k);
+  let left = amt;
+  for (const k of order) {
+    if (!(left > 0)) break;
+    const take = Math.min(left, entries[k] || 0);
+    entries[k] = round2((entries[k] || 0) - take);
+    left = round2(left - take);
+  }
+  saveStealQueue(eco, entries);
+  return round2(amt - left);
+}
+/** Ronda 14 (medio): totales de cola/vuelo de consumo. El
+ *  crédito de cobertura de una intención ya consumió el
+ *  derecho para ESA compra: no puede limpiar además el
+ *  respaldo en pendingBurn de la cola de consumo (upkeep/
+ *  robo), ni el de un vuelo de consumo que al finalizar
+ *  limpiará pendingBurn, ni la cola diferida. Si lo
+ *  limpiaba, la cola quedaba respaldada en cruz por la
+ *  otra quema pendiente y se debitaba igual, y esa otra
+ *  quema desaparecía al finalizar el débito: doble gasto
+ *  (la compra y el consumo salían de un solo respaldo).
+ *  Lo limpiable por créditos es solo el exceso de
+ *  pendingBurn sobre cola + diferido + vuelo. El vuelo se
+ *  resta entero aunque su importe siga dentro de la cola:
+ *  hasta que finalice, ese respaldo no es limpiable. */
+function consumptionQueueTotals(eco) {
+  const upkeep = consumptionQueueAmount(
+    eco.consumptionQueueUpkeep);
+  const steal = round2(Object.values(stealQueueEntries(eco))
+    .reduce((a, v) => a + v, 0));
+  return { upkeep, steal, total: round2(upkeep + steal) };
+}
+function consumptionFlightTotals(eco) {
+  const amountOf = (k) => eco.consumptionInFlight &&
+      eco.consumptionInFlight[k]
+    ? consumptionQueueAmount(eco.consumptionInFlight[k].amount)
+    : 0;
+  const upkeep = amountOf("upkeep");
+  const steal = amountOf("steal");
+  return { upkeep, steal, total: round2(upkeep + steal) };
+}
+function intentCoverageClearableTotal(
+  db, userId, eco, anticipatedQueue = 0,
+) {
+  const pendingTotal = round2(
+    Math.max(0, Number(eco.pendingBurnItem) || 0) +
+    Math.max(0, Number(eco.pendingBurnUpgrade) || 0));
+  return round2(Math.max(0,
+    pendingTotal -
+    consumptionQueueTotals(eco).total -
+    Math.max(0, Number(anticipatedQueue) || 0) -
+    deferredBurnOutstandingDb(db, userId) -
+    consumptionFlightTotals(eco).total));
+}
 
 /** Derecho sin mintear total (migración + ganado + fundición
  *  aceptada aún sin mintear). Es parte del reclamo del jugador
@@ -3783,6 +4474,44 @@ function publicGoldMovements(ledger) {
     .sort((a, b) => b.at - a.at);
 }
 
+/** Ronda 10 (medio): robo debitado por clave de incidente.
+ *  La cola de robo y la restitución van ligadas a la misma
+ *  clave; un débito manufacturado sin incidente derivado
+ *  no alimenta restitución de otro robo. */
+function stealDebitedForKey(eco, key) {
+  if (!key || !eco.stealDebitedByKey ||
+      typeof eco.stealDebitedByKey !== "object") return 0;
+  return Math.max(0, Number(eco.stealDebitedByKey[key]) || 0);
+}
+function recordStealDebitForKey(eco, key, amount) {
+  if (!key || !(amount > 0)) return 0;
+  eco.stealDebitedByKey = eco.stealDebitedByKey &&
+      typeof eco.stealDebitedByKey === "object"
+    ? eco.stealDebitedByKey : {};
+  eco.stealDebitedByKey[key] = round2(
+    stealDebitedForKey(eco, key) + amount);
+  // Poda: solo las claves recientes importan para restituir.
+  const keys = Object.keys(eco.stealDebitedByKey);
+  if (keys.length > 50)
+    for (const k of keys.slice(0, keys.length - 50))
+      if (k !== key) delete eco.stealDebitedByKey[k];
+  return eco.stealDebitedByKey[key];
+}
+/** Atribución heredada única: el contador global anterior
+ *  a las claves se atribuye a la primera recuperación que
+ *  lo reclama, solo por el resto aún sin atribuir. Los
+ *  débitos nuevos ya nacen con clave y no engordan esto. */
+function attributeLegacyStealDebit(eco, key, capAmount) {
+  if (!key || stealDebitedForKey(eco, key) > 0) return;
+  const attributed = Object.values(eco.stealDebitedByKey || {})
+    .reduce((sum, v) => sum + Math.max(0, Number(v) || 0), 0);
+  const legacyPool = round2(Math.max(0,
+    (eco.stealDebited || 0) - attributed));
+  const take = round2(Math.min(legacyPool,
+    Math.max(0, Number(capAmount) || 0)));
+  if (take > 0) recordStealDebitForKey(eco, key, take);
+}
+
 /** Sincroniza el libro mayor (v0.183, C2/C3). Pura sobre db
  *  para poder probarla; `ggoldBalance` es el balanceOf real
  *  leído por RPC (null si no se pudo leer).
@@ -3806,6 +4535,254 @@ function publicGoldMovements(ledger) {
  *  - Hierro del snapshot: allowance acumulativo (7000/h, banco
  *    14000) sin suelo por llamada; el resto de recursos se
  *    recorta al máximo de almacén posible. */
+/** Ronda 11 (alto): fundición derivada de la partida del
+ *  servidor, nunca del snapshot autodeclarado del body.
+ *  Null si no hay partida verificable o no hay sala de
+ *  fundición en ella; si la sala existe se devuelve aunque
+ *  no sea válida (sin orcos cualificados, nivel bajo o en
+ *  ruinas) para no caer al body. Orcos cualificados: los
+ *  asignados a esa celda, nivel >= 10 y 8+ en 3 habilidades
+ *  (mismo criterio que el motor), sin contar caídos. */
+function deriveFundicionFromSave(save) {
+  if (!save || typeof save !== "object" || !Array.isArray(save.cells))
+    return null;
+  const idx = save.cells.findIndex(
+    (cell) => cell && cell.type === "fundicion");
+  if (idx < 0) return null;
+  const cell = save.cells[idx];
+  const orcs = Array.isArray(save.orcs) ? save.orcs : [];
+  const workers = orcs.filter((orc) => orc && orc.room === idx);
+  const qualified = cell.ruined ? 0 : workers.filter((orc) =>
+    !orc.down && bodyInt(orc.level) >= 10 &&
+    ["FUE", "AGI", "INT", "CAR", "SUE", "EFI"].filter(
+      (stat) => Number.isFinite(Number(orc.stats && orc.stats[stat])) &&
+        Number(orc.stats && orc.stats[stat]) >= 8,
+    ).length >= 3).length;
+  return {
+    // Ronda 21: nivel/jugador no finitos no se guardan en el
+    // snapshot de fundición (Infinity -> null al persistir).
+    level: bodyInt(cell.level),
+    playerLevel: Math.max(
+      bodyInt(save.levelFloor), bodyInt(save.level)),
+    qualifiedOrcs: qualified,
+    workers: workers.length,
+    population: orcs.length,
+    roomsBuilt: save.cells.filter(Boolean).length,
+  };
+}
+/** Ronda 12 (extra coordinado): idempotencia servidor de
+ *  syncBalance por syncId del cliente (persistido + lock en
+ *  cliente). Mismo syncId+wallet no acredita dos veces: la
+ *  repetición devuelve el resultado guardado sin re-ejecutar
+ *  la sync. Ventana de retención: 24 h y últimos 8 syncId
+ *  por wallet (con el lock del cliente, el reintento tras
+ *  perder la respuesta es siempre el más reciente; 8 cubre
+ *  reintentos entrelazados sin inflar el documento).
+ *  Dentro de esa ventana es exactamente-una-vez; fuera, un
+ *  syncId reutilizado se trata como sync nueva. Sin syncId
+ *  (cliente viejo) se comporta como hasta ahora. */
+const SYNC_RECEIPT_TTL_MS = 24 * 3600_000;
+const SYNC_RECEIPT_MAX_PER_WALLET = 8;
+/** Ronda 12 (residuales cliente): misma idempotencia para
+ *  el inventario comerciable. clientConsumeId (consumo al
+ *  equipar/usar) y clientSyncId (sync absoluta de mochila)
+ *  se deduplican por wallet con recibo del resultado:
+ *  - consumo: 24 h y últimos 32 por wallet (el cliente
+ *    persiste UN consumo en vuelo por wallet y lo descarta
+ *    a las 24 h; 32 cubre pestañas/dispositivos entrelazados
+ *    sin inflar el documento). Solo se guarda el consumo
+ *    que DEBITÓ: un resultado sin débito (legacy) se
+ *    re-evalúa al reintentar, porque entre medias la sync
+ *    pudo acreditar la copia y debitarla es lo pedido.
+ *  - sync de inventario: 24 h y últimos 8 por wallet, como
+ *    syncBalance (id nuevo por sync; el reintento exacto
+ *    es el más reciente). Solo se guarda la sync que llegó
+ *    a acreditar/evaluar con progreso: una respuesta
+ *    progressRequired (sin partida servidor o sin progreso)
+ *    no se guarda, reintentar con el mismo id re-evalúa y
+ *    solo puede acreditar una vez (al acreditar se guarda).
+ *  Dentro de la ventana es exactamente-una-vez; fuera, un
+ *  id reutilizado se trata como operación nueva. Sin id
+ *  (cliente viejo) todo se comporta como hasta ahora. */
+const INVENTORY_CONSUME_RECEIPT_TTL_MS = 24 * 3600_000;
+const INVENTORY_CONSUME_RECEIPT_MAX_PER_WALLET = 32;
+const INVENTORY_SYNC_RECEIPT_TTL_MS = 24 * 3600_000;
+const INVENTORY_SYNC_RECEIPT_MAX_PER_WALLET = 8;
+function validClientOpId(raw, errorCode) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const id = String(raw);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(id))
+    throw new Error(errorCode);
+  return id;
+}
+function validSyncId(body) {
+  return validClientOpId(body ? body.syncId : null, "bad_sync_id");
+}
+function validClientConsumeId(raw) {
+  return validClientOpId(raw, "bad_client_consume_id");
+}
+function validClientSyncId(raw) {
+  return validClientOpId(raw, "bad_client_sync_id");
+}
+function findReceiptDb(db, store, userId, id, nowMs, ttlMs) {
+  const list = db[store] && typeof db[store] === "object" &&
+      Array.isArray(db[store][userId])
+    ? db[store][userId] : [];
+  const receipt = list.find((r) => r && r.id === id &&
+    nowMs - (r.at || 0) <= ttlMs);
+  return receipt || null;
+}
+function storeReceiptDb(db, store, userId, id, result, nowMs,
+    ttlMs, maxPerWallet, extra = {}) {
+  db[store] = db[store] && typeof db[store] === "object"
+    ? db[store] : {};
+  const list = (Array.isArray(db[store][userId])
+    ? db[store][userId] : [])
+    .filter((r) => r && r.id !== id &&
+      nowMs - (r.at || 0) <= ttlMs);
+  // Ronda 21: el recibo se persiste con JSON.stringify; un
+  // resultado con Infinity/NaN quedaría guardado con nulls y
+  // el replay devolvería otro resultado. Falla cerrado.
+  assertFiniteNumbers(result);
+  list.push({
+    id, at: nowMs, ...extra,
+    result: JSON.parse(JSON.stringify(result)),
+  });
+  db[store][userId] = list.slice(-maxPerWallet);
+  return db[store][userId].at(-1);
+}
+function pruneReceiptsDb(db, store, nowMs, ttlMs, maxPerWallet) {
+  if (!db[store] || typeof db[store] !== "object") return;
+  for (const [userId, list] of Object.entries(db[store])) {
+    const kept = (Array.isArray(list) ? list : [])
+      .filter((r) => r && nowMs - (r.at || 0) <= ttlMs)
+      .slice(-maxPerWallet);
+    if (kept.length) db[store][userId] = kept;
+    else delete db[store][userId];
+  }
+}
+function findSyncReceiptDb(db, userId, syncId, nowMs = Date.now()) {
+  return findReceiptDb(db, "syncReceipts", userId, syncId,
+    nowMs, SYNC_RECEIPT_TTL_MS);
+}
+function storeSyncReceiptDb(db, userId, syncId, result, nowMs) {
+  return storeReceiptDb(db, "syncReceipts", userId, syncId,
+    result, nowMs, SYNC_RECEIPT_TTL_MS,
+    SYNC_RECEIPT_MAX_PER_WALLET);
+}
+function pruneSyncReceiptsDb(db, nowMs = Date.now()) {
+  pruneReceiptsDb(db, "syncReceipts", nowMs,
+    SYNC_RECEIPT_TTL_MS, SYNC_RECEIPT_MAX_PER_WALLET);
+  // Ronda 12: los recibos de inventario caducan igual.
+  pruneReceiptsDb(db, "inventoryConsumeReceipts", nowMs,
+    INVENTORY_CONSUME_RECEIPT_TTL_MS,
+    INVENTORY_CONSUME_RECEIPT_MAX_PER_WALLET);
+  pruneReceiptsDb(db, "tradeInventorySyncReceipts", nowMs,
+    INVENTORY_SYNC_RECEIPT_TTL_MS,
+    INVENTORY_SYNC_RECEIPT_MAX_PER_WALLET);
+}
+/** Ronda 19b (residual SAVE->ORO): escrow de cola vivo
+ *  en la partida servidor que aún debe debitarse. Save
+ *  acota el escrow al saldo autoritativo y lo consume
+ *  una vez como evidencia, pero no puede cobrarlo: si
+ *  el cliente jamás reporta la cola en el body de sync,
+ *  el gasto quedaba sin débito para siempre. La sync
+ *  debita max(reportado, escrow debido) con los mismos
+ *  topes del reporte. Debido = escrow impuesto por el
+ *  servidor (_srvBudget.goldEscrow; filas pre-loop19
+ *  con presupuesto sin escrow deben su cola efectiva
+ *  entera, igual que en save) menos lo ya debitado
+ *  desde que save leyó el documento gold
+ *  (totalSpent - _srvBudget.goldAuthPaid): reportar la
+ *  cola, el propio cierre o cualquier débito posterior
+ *  al guardado salda el escrow y no se re-debita en
+ *  syncs repetidos ni al guardar después con la cola
+ *  mantenida (save baja el escrow por ese débito o por
+ *  la cancelación/reembolso que baja la cola, y un
+ *  escrow ya saldado/cancelado llega aquí a 0). Sin
+ *  goldAuthPaid conocido (documento gold ilegible al
+ *  guardar o fila sin presupuesto) manda una marca en
+ *  el ledger con la firma de la cola y el totalSpent
+ *  al verla: los débitos posteriores la saldan y, si
+ *  la fila reaparece ya con goldAuthPaid tras un
+ *  débito (save re-siembre el escrow mantenido sin
+ *  conocerlo), la misma firma no se cobra dos veces
+ *  hasta que la cola/escrow observados bajen. Límite
+ *  honesto: un gasto nuevo idéntico en importe y
+ *  canales tras ese episodio sin goldAuthPaid, sin
+ *  observación intermedia de cola a 0 y sin reportar,
+ *  es indistinguible del escrow re-sembrado y no se
+ *  cobra por cierre (el reporte normal sí lo debita).
+ *  Devuelve también los canales de la cola guardada
+ *  escalados a lo debido, para que la quema/consumo
+ *  del cierre entren como si el cliente los hubiera
+ *  reportado (sin eso, la derivación de consumo
+ *  debitaba el upkeep/robo otra vez como exceso). */
+function saveEscrowOwedDb(eco, ledger, serverSave) {
+  const empty = { owed: 0, queueEff: 0, burnItem: 0,
+    burnUpgrade: 0, consumptionUpkeep: 0,
+    consumptionSteal: 0, scale: 0 };
+  if (!serverSave || typeof serverSave !== "object")
+    return empty;
+  // Ronda 21: finito y acotado; un escrow 1e308 desbordaba
+  // round2 a Infinity igual que un importe del body.
+  const num0 = (v) => typeof v === "number" ? bodyAmount(v) : 0;
+  const burnItem = num0(serverSave.goldPendingBurnItem);
+  const burnUpgrade = num0(serverSave.goldPendingBurnUpgrade);
+  const consumptionUpkeep =
+    num0(serverSave.goldPendingConsumptionUpkeep);
+  const consumptionSteal =
+    num0(serverSave.goldPendingConsumptionSteal);
+  const queueEff = round2(Math.max(
+    num0(serverSave.goldPendingSpent), burnItem + burnUpgrade));
+  const budget = serverSave._srvBudget &&
+      typeof serverSave._srvBudget === "object"
+    ? serverSave._srvBudget : null;
+  const escrow = budget && Number.isFinite(budget.goldEscrow)
+    ? bodyAmount(budget.goldEscrow) : queueEff;
+  if (queueEff <= 0.001 || escrow <= 0.001) {
+    delete eco.saveEscrowClosure;
+    return { ...empty, queueEff };
+  }
+  const authPaid = budget &&
+      Number.isFinite(budget.goldAuthPaid) &&
+      Math.abs(budget.goldAuthPaid) <= BODY_AMOUNT_MAX
+    ? budget.goldAuthPaid : null;
+  const totalSpent = Math.max(0, Number(ledger.totalSpent) || 0);
+  const sig = [queueEff, burnItem, burnUpgrade,
+    consumptionUpkeep, consumptionSteal, escrow]
+    .map((v) => round2(v)).join(":");
+  const marker = eco.saveEscrowClosure &&
+      typeof eco.saveEscrowClosure === "object"
+    ? eco.saveEscrowClosure : null;
+  let owed;
+  if (authPaid !== null) {
+    if (marker && marker.sig === sig &&
+        marker.authUnknown === true &&
+        totalSpent > (marker.totalSpentAtSeen || 0) + 0.001) {
+      // Escrow visto sin goldAuthPaid, debitado y
+      // re-sembrado por save con la cola mantenida:
+      // ya se cobró, no otra vez.
+      owed = 0;
+    } else {
+      owed = Math.max(0, escrow -
+        Math.max(0, totalSpent - authPaid));
+      delete eco.saveEscrowClosure;
+    }
+  } else if (marker && marker.sig === sig &&
+      marker.authUnknown === true) {
+    owed = Math.max(0, escrow - Math.max(0,
+      totalSpent - (marker.totalSpentAtSeen || 0)));
+  } else {
+    eco.saveEscrowClosure = { sig, authUnknown: true,
+      totalSpentAtSeen: round2(totalSpent) };
+    owed = escrow;
+  }
+  owed = round2(Math.min(owed, escrow, queueEff));
+  return { owed, queueEff, burnItem, burnUpgrade,
+    consumptionUpkeep, consumptionSteal,
+    scale: queueEff > 0 ? owed / queueEff : 0 };
+}
 function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const ggoldBalance =
     typeof opts.ggoldBalance === "number" && Number.isFinite(opts.ggoldBalance)
@@ -3831,10 +4808,18 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     typeof bankState.balance === "number" &&
     Number.isFinite(bankState.balance)
     ? Math.max(0, bankState.balance) : null;
-  const pendingEarned = Math.max(0, Number(body.pendingEarned) || 0);
-  const pendingSpent = Math.max(0, Number(body.pendingSpent) || 0);
+  // Ronda 21: todo importe del body pasa por bodyAmount
+  // (no finito/absurdo -> 0, sin crear ni borrar deuda).
+  const pendingEarned = bodyAmount(body.pendingEarned);
+  const pendingSpent = bodyAmount(body.pendingSpent);
   const snapshot = body.snapshot && typeof body.snapshot === "object" ? body.snapshot : {};
   let ledger = db.balances[userId];
+  // Ronda 17: lastSyncAt previo, antes de pisarlo: es el
+  // inicio del periodo sin derivar si falta el reloj de
+  // upkeep (accruedFallbackStart).
+  const prevLastSyncAt = ledger &&
+      typeof ledger.lastSyncAt === "number"
+    ? ledger.lastSyncAt : null;
   let initial = false;
   if (!ledger) {
     // Tope de cuentas del Blob único (v0.220, DoS): crear
@@ -3888,6 +4873,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         // no redimible ni minteable; gastarlo consume primero
         // este crédito y no crea obligación de quema.
         startCredit: START_GOLD,
+        // Ronda 17: el reloj de upkeep nace con el ledger;
+        // sin él la primera derivación perdonaba el tramo.
+        upkeepDerivedAt: nowMs,
+        upkeepRatePerMin: 0,
       },
     };
     db.balances[userId] = ledger;
@@ -3918,9 +4907,18 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       else if (tx.kind === "walletGoldMigrated")
         ledger.economy.walletGoldMigrated = round2(
           (ledger.economy.walletGoldMigrated || 0) + amt);
-      else if (tx.kind === "consumption")
+      else if (tx.kind === "consumption") {
         ledger.economy.consumptionDebited = round2(
           (ledger.economy.consumptionDebited || 0) + amt);
+        // Ronda 9: solo el robo debitado con categoría
+        // registrada alimenta la restitución; sin categoría
+        // (histórico) no se presume robo.
+        const stealAmt = Math.min(
+          amt, Math.max(0, Number(tx.stealAmount) || 0));
+        if (stealAmt > 0)
+          ledger.economy.stealDebited = round2(
+            (ledger.economy.stealDebited || 0) + stealAmt);
+      }
     }
   } else {
     const hours = Math.max(0, (nowMs - (ledger.lastSyncAt || nowMs)) / 3_600_000);
@@ -3939,6 +4937,64 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     ledger.lastSyncAt = nowMs;
   }
   const eco = ensureEconomy(ledger);
+  // Ronda 18 (medio-bajo): fold/observación de la
+  // partida servidor al ENTRAR en la sync, antes de
+  // acreditar ganado/fundición/comercio: el devengado
+  // (incluida la ventana de salas en ruina) y el
+  // snapshot de fundición quedan persistidos con los
+  // high-waters aunque esta sync luego acredite, y la
+  // derivación de consumo de abajo consume lo
+  // persistido una sola vez.
+  if (opts.serverSave)
+    observeSaveDb(db, userId, opts.serverSave, nowMs,
+      { prevLastSyncAt });
+  // Ronda 19b: cierre del escrow de cola guardado en la
+  // partida servidor. El gasto efectivo de esta sync es
+  // max(reportado, escrow debido) y los canales de
+  // quema/consumo efectivos toman el máximo entre lo
+  // reportado y la cola guardada escalada a lo debido:
+  // el flujo legítimo (reporta su cola) no cambia, y el
+  // cliente que nunca reporta debita igual, una vez,
+  // contra saldo/topes existentes (appliedSpent de la
+  // respuesta le baja la cola al cliente como siempre).
+  const saveEscrow = saveEscrowOwedDb(
+    eco, ledger, opts.serverSave);
+  const effectivePendingSpent = round2(
+    Math.max(pendingSpent, saveEscrow.owed));
+  const saveEscrowExtra = round2(Math.max(0,
+    effectivePendingSpent - pendingSpent));
+  const effectiveBurnItem = round2(Math.max(
+    bodyAmount(body.pendingBurnItem),
+    saveEscrow.burnItem * saveEscrow.scale));
+  const effectiveBurnUpgrade = round2(Math.max(
+    bodyAmount(body.pendingBurnUpgrade),
+    saveEscrow.burnUpgrade * saveEscrow.scale));
+  const effectiveConsumptionUpkeep = round2(Math.max(
+    bodyAmount(body.pendingConsumptionUpkeep),
+    Math.min(saveEscrow.owed,
+      saveEscrow.consumptionUpkeep * saveEscrow.scale)));
+  const effectiveConsumptionSteal = round2(Math.max(
+    bodyAmount(body.pendingConsumptionSteal),
+    Math.min(saveEscrow.owed,
+      saveEscrow.consumptionSteal * saveEscrow.scale)));
+  // Ronda 15 (medio): déficit de respaldo propio de la cola
+  // ANTES de esta sync (cola upkeep sin pendingBurnUpgrade/
+  // vuelo upkeep, o cola robo sin pendingBurnItem/vuelo
+  // robo). Si el déficit ya venía, su deuda propia nunca
+  // se creó (reporte sin quema respaldado en cruz) y se
+  // crea al alimentar la cola; si nace en esta sync porque
+  // el neteo/crédito limpió el respaldo propio, la cola se
+  // liquida por ese pago y no se resucita deuda.
+  const queueShortfallBeforeSync = {
+    upkeep: round2(Math.max(0,
+      consumptionQueueTotals(eco).upkeep -
+        Math.max(0, Number(eco.pendingBurnUpgrade) || 0) -
+        consumptionFlightTotals(eco).upkeep)),
+    steal: round2(Math.max(0,
+      consumptionQueueTotals(eco).steal -
+        Math.max(0, Number(eco.pendingBurnItem) || 0) -
+        consumptionFlightTotals(eco).steal)),
+  };
   // Comercio (v0.288): el exceso sobre 15/día queda pendiente y
   // se libera como máximo el tope diario en cada sync.
   {
@@ -3998,23 +5054,83 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // un respaldo que el crédito y el neteo consumen. Sin
   // snapshot de actividad (cliente viejo) el crédito diario
   // sin verificar baja a 3.
+  // Ronda 11 (alto): con Supabase (serverSaveStrict, como
+  // variablePriceStrict) el lifetime sale SOLO de la
+  // partida del servidor; el goldEarnedLifetime declarado
+  // por el cliente ya no respalda 15/día. La actividad del
+  // body solo cuenta en dev/tests sin Supabase. Sin
+  // partida servidor: ruta sin actividad (tope 3).
+  const strictSave = opts.serverSaveStrict === true;
   const act = snapshot.activity && typeof snapshot.activity === "object"
     ? snapshot.activity : null;
-  const actLifetime = act && Number.isFinite(Number(act.goldEarnedLifetime))
+  const actLifetime = !strictSave && act &&
+    Number.isFinite(Number(act.goldEarnedLifetime)) &&
+    Number(act.goldEarnedLifetime) <= BODY_AMOUNT_MAX
     ? Math.max(0, Number(act.goldEarnedLifetime)) : null;
   const saveLifetime = opts.serverSave && opts.serverSave.counters &&
-    Number.isFinite(Number(opts.serverSave.counters.goldEarned))
+    Number.isFinite(Number(opts.serverSave.counters.goldEarned)) &&
+    Number(opts.serverSave.counters.goldEarned) <= BODY_AMOUNT_MAX
     ? Math.max(0, Number(opts.serverSave.counters.goldEarned)) : null;
-  const lifetime = Math.max(actLifetime ?? 0, saveLifetime ?? 0);
-  const hasActivity = actLifetime !== null || saveLifetime !== null;
+  const lifetime = strictSave
+    ? (saveLifetime ?? 0)
+    : Math.max(actLifetime ?? 0, saveLifetime ?? 0);
+  const hasActivity = strictSave
+    ? saveLifetime !== null
+    : actLifetime !== null || saveLifetime !== null;
   if (hasActivity) {
     if (typeof eco.activityGoldEarnedSeen !== "number") {
-      eco.activityGoldEarnedSeen = Math.max(0, lifetime - pendingEarned);
-      eco.activityBacking = round2(Math.min(pendingEarned, 30));
+      // Ronda 13 (medio): semilla sin doble conteo. Antes
+      // seen=lifetime-pending Y backing=min(pending,30):
+      // la siguiente sync sumaba otra vez lifetime-seen y
+      // un lifetime de 30 respaldaba 60 de entitlement.
+      // Ahora seen=lifetime con la semilla de backing, o
+      // backing 0; nunca ambas. La semilla además no pasa
+      // del lifetime aún sin acreditar (lifetime -
+      // totalEarned, que solo suma crédito/neteo de ganado
+      // de actividad: comercio y restitución no entran).
+      eco.activityGoldEarnedSeen = lifetime;
+      eco.activityBacking = round2(Math.min(
+        pendingEarned, 30,
+        Math.max(0, lifetime - (ledger.totalEarned || 0)),
+      ));
+      eco.activityBackingV2 = true;
+    } else if (eco.activityBackingV2 !== true) {
+      // Ronda 13: migración de ledgers ya sembrados con el
+      // doble conteo. Lo ya acreditado (entitlement/
+      // totalEarned) NO se toca ni se reclama; solo se
+      // corta el respaldo futuro regalado: el incremento
+      // lifetime-seen se suma como siempre pero el backing
+      // total se capa a lo que el lifetime aún no ha
+      // acreditado, y seen sube al lifetime actual (ese
+      // lifetime ya no se vuelve a sumar). Un backing
+      // legítimo (incrementos reales sin acreditar por
+      // topes) cumple totalEarned+backing<=lifetime tras
+      // sumar el incremento y no se recorta; el regalado
+      // por el doble conteo es justo el exceso sobre ese
+      // tope.
+      eco.activityBacking = round2(Math.min(60,
+        Math.max(0, eco.activityBacking || 0) +
+          Math.max(0, lifetime - eco.activityGoldEarnedSeen),
+        Math.max(0, lifetime - (ledger.totalEarned || 0)),
+      ));
+      eco.activityGoldEarnedSeen = Math.max(
+        eco.activityGoldEarnedSeen, lifetime);
+      eco.activityBackingV2 = true;
     } else if (lifetime > eco.activityGoldEarnedSeen) {
+      // Ronda 19 (medio-bajo): la rama V2 también capa el
+      // respaldo a lo que el lifetime aún no ha acreditado
+      // (lifetime-totalEarned), como la semilla y la
+      // migración no-V2. Sin el cap, un seen atrasado
+      // respecto a totalEarned (p. ej. merge legacy sin
+      // fusionar seen) resucitaba lifetime-seen como
+      // respaldo nuevo aunque ya estuviera acreditado.
+      // El respaldo legítimo cumple totalEarned+backing
+      // <= lifetime tras sumar el incremento y no se
+      // recorta.
       eco.activityBacking = round2(Math.min(60,
         (eco.activityBacking || 0) +
-          (lifetime - eco.activityGoldEarnedSeen)));
+          (lifetime - eco.activityGoldEarnedSeen),
+        Math.max(0, lifetime - (ledger.totalEarned || 0))));
       eco.activityGoldEarnedSeen = lifetime;
     }
   }
@@ -4063,6 +5179,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     (eco.earnedCreditedToday || 0) + creditedEarned,
   );
   ledger.earnAllowance = round2((ledger.earnAllowance || 0) - creditedEarned);
+  if (creditedEarned > 0)
+    ledger.earnAllowanceConsumedTotal = round2(
+      (ledger.earnAllowanceConsumedTotal || 0) + creditedEarned);
   if (hasActivity)
     eco.activityBacking = round2(
       Math.max(0, (eco.activityBacking || 0) - creditedEarned));
@@ -4082,20 +5201,43 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // tope diario por nivel y el tope GLOBAL 240/día. Lo no
   // aceptado queda pendiente en el cliente y entra cuando el
   // allowance de tiempo lo cubre: no se pierde, se retrasa.
-  const reportedSmeltery = Math.max(0, Number(body.pendingSmelteryMint) || 0);
-  const fund = snapshot.fundicion && typeof snapshot.fundicion === "object"
+  const reportedSmeltery = bodyAmount(body.pendingSmelteryMint);
+  // Ronda 11 (alto): con Supabase la fundición se deriva de
+  // la partida del servidor (celda, nivel, orcos asignados
+  // cualificados, población/salas); el snapshot del body ya
+  // no da 12/día. Sin partida o sin sala: no verificada,
+  // el body solo sirve de plausibilidad con tope Sybil
+  // 1/día y nunca verifica ni guarda snapshot. El body
+  // manda solo sin Supabase (dev/tests).
+  const bodyFund = snapshot.fundicion &&
+    typeof snapshot.fundicion === "object"
     ? snapshot.fundicion
     : null;
-  const fundLevel = fund ? Math.floor(Number(fund.level) || 0) : 0;
-  const fundPlayerLevel = fund ? Math.floor(Number(fund.playerLevel) || 0) : 0;
-  const fundQualified = fund ? Math.floor(Number(fund.qualifiedOrcs) || 0) : 0;
+  // Ronda 18: con partida servidor con celdas, la
+  // fundición se deriva de ella también fuera del modo
+  // estricto; lo declarado en el body ya no tapa una
+  // fundición en ruina/sin orcos de la partida real.
+  const hasServerSaveCells = Boolean(opts.serverSave &&
+    Array.isArray(opts.serverSave.cells));
+  const derivedFund = strictSave || hasServerSaveCells
+    ? deriveFundicionFromSave(opts.serverSave) : null;
+  const fundFallbackUnverified =
+    (strictSave || hasServerSaveCells) && !derivedFund;
+  const fund = strictSave || hasServerSaveCells
+    ? (derivedFund || bodyFund) : bodyFund;
+  // Ronda 21: playerLevel Infinity pasaba el >= 15 y se
+  // guardaba en fundicionSnapshot (-> null al persistir);
+  // todo entero de fundición es finito y acotado.
+  const fundLevel = fund ? bodyInt(fund.level) : 0;
+  const fundPlayerLevel = fund ? bodyInt(fund.playerLevel) : 0;
+  const fundQualified = fund ? bodyInt(fund.qualifiedOrcs) : 0;
   const fundWorkers = fund && Number.isFinite(Number(fund.workers))
-    ? Math.floor(Number(fund.workers))
+    ? bodyInt(fund.workers)
     : fundQualified;
   const fundPopulation = fund && Number.isFinite(Number(fund.population))
-    ? Math.floor(Number(fund.population)) : null;
+    ? bodyInt(fund.population) : null;
   const fundRooms = fund && Number.isFinite(Number(fund.roomsBuilt))
-    ? Math.floor(Number(fund.roomsBuilt)) : null;
+    ? bodyInt(fund.roomsBuilt) : null;
   const fundValid = Boolean(
     fund &&
     fundLevel >= 1 && fundLevel <= 5 &&
@@ -4120,9 +5262,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // v0.326 (medios 40/46): la continuidad se mide en tiempo
   // servidor desde el primer snapshot válido guardado, no
   // con dos snapshots seguidos en la misma sesión.
-  if (fundValid && typeof eco.fundicionSnapshotFirstAt !== "number")
+  if (fundValid && !fundFallbackUnverified &&
+      typeof eco.fundicionSnapshotFirstAt !== "number")
     eco.fundicionSnapshotFirstAt = nowMs;
-  if (!eco.smelteryVerified && fundValid) {
+  if (!eco.smelteryVerified && fundValid && !fundFallbackUnverified) {
     // v0.255: snapshot autodeclarado ya no verifica. Hace
     // falta construcción pagada (quema en cadena o cobertura
     // consumida al reclamar) + snapshot continuo en servidor
@@ -4146,7 +5289,10 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       eco.smelteryVerifiedAt = nowMs;
     }
   }
-  const smelteryVerified = eco.smelteryVerified === true;
+  // Sin corroboración de la partida servidor, ni siquiera
+  // una fundición verificada antes supera el tope Sybil.
+  const smelteryVerified = eco.smelteryVerified === true &&
+    !fundFallbackUnverified;
   // v0.472 (capturas del usuario: reclamó 3,00 y quedaron
   // 8,16 acumulados; el segundo reclamo decía que los topes
   // no cubrían 1 oro): fuera el tope graduado de 3/día la
@@ -4162,6 +5308,25 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const dailyCap = fundValid
     ? Math.min(FUNDICION_DAILY_CAP[fundLevel] || 3, verifiedCap)
     : 0;
+  // Ronda 11 (bajo-medio): claim solo de cola sin snapshot
+  // válido ya no mintea con tope 12 por defecto. Fallback
+  // conservador: 1 si no verificada; si verificada, el
+  // tope del último snapshot guardado (o el guardado junto
+  // a la cola al aceptarla); nunca 12 sin corroborar.
+  const claimDailyCap = dailyCap > 0 ? dailyCap
+    : !smelteryVerified ? SMELTERY_UNVERIFIED_DAILY_CAP
+    : (() => {
+        const snap = eco.fundicionSnapshot &&
+          typeof eco.fundicionSnapshot === "object"
+          ? eco.fundicionSnapshot : null;
+        if (snap && snap.serverDerived !== false &&
+            FUNDICION_DAILY_CAP[snap.level])
+          return FUNDICION_DAILY_CAP[snap.level];
+        const stored = Number(eco.pendingSmelteryDailyCap);
+        return Number.isFinite(stored) && stored > 0
+          ? Math.min(12, stored)
+          : SMELTERY_UNVERIFIED_DAILY_CAP;
+      })();
   // Allowance de tiempo de fundición: nace con 0,25 de buffer
   // (primera producción visible) y acumula a la tasa teórica
   // máxima plausible del nivel/orcos anteriores y actuales
@@ -4177,24 +5342,45 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     typeof eco.fundicionSnapshot === "object"
     ? eco.fundicionSnapshot : null;
   if (fundValid) {
-    if (prevFund && Number.isFinite(prevFund.at)) {
+    // Ronda 11: en fallback sin partida el allowance crece
+    // como mucho al ritmo del tope Sybil (1/día) y con su
+    // propio reloj: no se guarda snapshot del body (no
+    // envenena el último snapshot verificado) ni se
+    // re-acumula el mismo elapsed en cada sync.
+    const allowancePrevAt = fundFallbackUnverified
+      ? (typeof eco.fundicionFallbackAllowanceAt === "number"
+          ? eco.fundicionFallbackAllowanceAt
+          : prevFund && Number.isFinite(prevFund.at)
+            ? prevFund.at : null)
+      : prevFund && Number.isFinite(prevFund.at) ? prevFund.at : null;
+    if (allowancePrevAt !== null) {
       // v0.593 (run-8, alto): allowance por tiempo servidor
       // hasta 30 días offline, tasa plausible capada a
       // 1,5 x tope diario/día y banco máximo de 30 días.
       // Antes el verificado aceptaba sin tope y el resto
       // quedaba en cola minteable/gastable infinita.
       const elapsedHours = Math.min(
-        30 * 24, Math.max(0, (nowMs - prevFund.at) / 3_600_000),
+        30 * 24, Math.max(0, (nowMs - allowancePrevAt) / 3_600_000),
       );
-      const levelCap = FUNDICION_DAILY_CAP[fundLevel] || 3;
+      const levelCap = fundFallbackUnverified
+        ? SMELTERY_UNVERIFIED_DAILY_CAP
+        : FUNDICION_DAILY_CAP[fundLevel] || 3;
       const rate = Math.min(
-        fundRatePerHour(prevFund.level || fundLevel, prevFund.workers || fundWorkers),
+        fundRatePerHour(
+          (prevFund && prevFund.level) || fundLevel,
+          (prevFund && prevFund.workers) || fundWorkers),
         fundRatePerHour(fundLevel, fundWorkers),
         (levelCap * 1.5) / 24,
       );
-      eco.fundicionAllowance = round2(Math.min(
-        levelCap * 30,
-        eco.fundicionAllowance + rate * elapsedHours,
+      // El banco máximo limita el crecimiento, no confisca
+      // allowance ya acumulada (p. ej. verificada) en un
+      // sync fallback sin partida.
+      eco.fundicionAllowance = round2(Math.max(
+        eco.fundicionAllowance,
+        Math.min(
+          levelCap * 30,
+          eco.fundicionAllowance + rate * elapsedHours,
+        ),
       ));
     }
     // Semilla única para ya verificados: lo acumulado
@@ -4212,11 +5398,37 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       eco.pendingSmelteryMint = 360;
       ledger.balance = round2(Math.max(0, ledger.balance - excess));
     }
-    eco.fundicionSnapshot = {
-      at: nowMs, level: fundLevel, playerLevel: fundPlayerLevel,
-      qualifiedOrcs: fundQualified, workers: fundWorkers,
-      population: fundPopulation, roomsBuilt: fundRooms,
-    };
+    if (fundFallbackUnverified) {
+      eco.fundicionFallbackAllowanceAt = nowMs;
+      // Ronda 17 (medio): el periodo fallback ya acumuló
+      // a ritmo Sybil; el reloj verificado avanza sin
+      // acumular a tasa plena o, al volver la partida,
+      // ese mismo periodo se re-acumulaba entero.
+      if (prevFund && Number.isFinite(prevFund.at))
+        eco.fundicionSnapshot = { ...prevFund, at: nowMs };
+    } else {
+      eco.fundicionSnapshot = {
+        at: nowMs, level: fundLevel, playerLevel: fundPlayerLevel,
+        qualifiedOrcs: fundQualified, workers: fundWorkers,
+        population: fundPopulation, roomsBuilt: fundRooms,
+        serverDerived: Boolean(derivedFund),
+      };
+    }
+  } else if (prevFund && Number.isFinite(prevFund.at) &&
+      (fund || (strictSave && opts.serverSave &&
+        Array.isArray(opts.serverSave.cells)))) {
+    // Ronda 17 (medio): fundición inválida/inactiva
+    // observada (sin orcos cualificados, en ruinas, nivel
+    // bajo o sala ausente en la partida servidor): el
+    // snapshot avanza SIN acumular allowance. Antes el
+    // reloj quedaba en el último snapshot válido y, al
+    // reactivarla, todo el periodo inactivo acumulaba a
+    // tasa plena. Sin observación alguna (sin partida ni
+    // snapshot del body) no se avanza: lo offline válido
+    // no se confisca por falta de lectura.
+    eco.fundicionSnapshot = { ...prevFund, at: nowMs };
+    if (typeof eco.fundicionFallbackAllowanceAt === "number")
+      eco.fundicionFallbackAllowanceAt = nowMs;
   }
   db.globalCaps.smelteryByDay =
     db.globalCaps.smelteryByDay &&
@@ -4277,6 +5489,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     eco.fundicionAllowance = round2(
       Math.max(0, (eco.fundicionAllowance || 0) - smelteryCountedAmount),
     );
+    eco.fundicionAllowanceConsumedTotal = round2(
+      (eco.fundicionAllowanceConsumedTotal || 0) +
+        smelteryCountedAmount);
     eco.smelteryAcceptedByDay[dayKey] = round2(
       acceptedToday + smelteryCountedAmount,
     );
@@ -4299,6 +5514,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     // el mint (finalizeSmelteryClaimDb). Si el mint falla, la
     // reserva se devuelve entera. Sin reserva (pruebas y
     // compatibilidad) entra en saldo + cola como hasta v0.209.
+    // Ronda 11: el tope validado al aceptar viaja con la
+    // cola, para el claim solo-cola posterior.
+    eco.pendingSmelteryDailyCap = dailyCap;
     if (!opts.smelteryReserve) {
       eco.pendingSmelteryMint = round2(
         (eco.pendingSmelteryMint || 0) + acceptedSmelteryMint,
@@ -4346,7 +5564,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         ))
     : Math.max(0, ledger.balance);
   const appliedSpent = round2(Math.min(
-    pendingSpent,
+    effectivePendingSpent,
     Math.max(0, ledger.balance),
     claimCapBeforeSpent,
   ));
@@ -4362,13 +5580,14 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       reservedStartCredit(db, userId, null, eco.startCredit || 0)),
     appliedSpent,
   ));
-  if (startConsumed > 0)
+  if (startConsumed > 0) {
     eco.startCredit = round2((eco.startCredit || 0) - startConsumed);
+    eco.startCreditConsumedTotal = round2(
+      (eco.startCreditConsumedTotal || 0) + startConsumed);
+  }
   const burnableSpent = Math.max(0, appliedSpent - startConsumed);
-  let reportedBurnItem = Math.max(0, Number(body.pendingBurnItem) || 0);
-  let reportedBurnUpgrade = Math.max(
-    0, Number(body.pendingBurnUpgrade) || 0,
-  );
+  let reportedBurnItem = effectiveBurnItem;
+  let reportedBurnUpgrade = effectiveBurnUpgrade;
   // v0.593 (run-8): lo diferido ya registrado en servidor
   // no se duplica con el reporte del cliente.
   {
@@ -4543,7 +5762,55 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
           (eco.intentCoverageApplied || 0))
         eco.intentCoverageApplied = eco.intentCoverageConsumed;
     }
-    let reportedPool = round2(reportedBurnItem + reportedBurnUpgrade);
+    // Ronda 10 (medio): el crédito solo limpia pendiente
+    // reportado PARA esa intención (etiqueta intentId en el
+    // reporte) o, sin etiqueta, pendiente del MISMO kind
+    // reportado después del reclamo / por encima del
+    // baseline de ese kind al crear la intención
+    // (pendingAtClaim ya nace así de estricto). Un crédito
+    // heredado sin kind ni intención viva no limpia nada:
+    // antes cualquier cola vieja de cualquier tipo se
+    // borraba con el crédito de otra compra.
+    // Ronda 14 (medio): la cola de consumo de esta sync aún
+    // no está en consumptionQueue* (se alimenta más abajo),
+    // pero el delta del reporte acumulado del cliente sobre
+    // lo ya conocido ya es cola anticipada: su quema
+    // reportada (upkeep en burnUpgrade, robo en burnItem)
+    // no entra en el pool de reportedAfter ni es limpiable
+    // por el crédito. Sin esto, reportar consumo+quema en
+    // la misma sync dejaba que la cobertura lo liquidara
+    // antes de que la cola existiera.
+    const queueBeforeCredit = consumptionQueueTotals(eco);
+    const flightBeforeCredit = consumptionFlightTotals(eco);
+    const knownUpkeepBeforeCredit = Math.min(
+      queueBeforeCredit.upkeep,
+      consumptionQueueAmount(
+        eco.consumptionQueueUpkeepClientKnown));
+    const knownStealMapBeforeCredit =
+      eco.consumptionQueueStealClientKnownByKey &&
+        typeof eco.consumptionQueueStealClientKnownByKey ===
+          "object"
+        ? eco.consumptionQueueStealClientKnownByKey : {};
+    const knownStealBeforeCredit = round2(
+      Object.entries(stealQueueEntries(eco)).reduce(
+        (a, [k, v]) => a + Math.min(v,
+          consumptionQueueAmount(
+            knownStealMapBeforeCredit[k])), 0));
+    const anticipatedQueueUpkeep = round2(Math.max(0,
+      effectiveConsumptionUpkeep - knownUpkeepBeforeCredit));
+    const anticipatedQueueSteal = round2(Math.max(0,
+      effectiveConsumptionSteal - knownStealBeforeCredit));
+    const reportedPools = {
+      burnItem: round2(Math.max(0,
+        reportedBurnItem - anticipatedQueueSteal)),
+      burnUpgrade: round2(Math.max(0,
+        reportedBurnUpgrade - anticipatedQueueUpkeep)),
+    };
+    const taggedIntentId = body.pendingBurnIntentId ||
+      body.coverageIntentId || null;
+    const reportedByIntent = body.pendingBurnByIntent &&
+        typeof body.pendingBurnByIntent === "object"
+      ? body.pendingBurnByIntent : null;
     eco.intentCoverageCredits = eco.intentCoverageCredits.filter((c) => {
       if (!c || typeof c.amount !== "number") return false;
       if (nowMs > (c.expiresAt || 0)) {
@@ -4554,43 +5821,75 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       }
       return (c.cleared || 0) < c.amount - 0.001;
     });
+    const creditKind = (c) => {
+      if (c.kind === "burnItem" || c.kind === "burnUpgrade")
+        return c.kind;
+      const intent = c.intentId && db.burnIntents
+        ? db.burnIntents[c.intentId] : null;
+      return intent && intent.userId === userId && intent.descriptor
+        ? burnKindForDescriptor(intent.descriptor) : null;
+    };
     for (const c of eco.intentCoverageCredits) {
+      const kind = creditKind(c);
+      if (!kind) continue;
+      c.kind = kind;
       const room = Math.max(0,
         c.amount - (c.pendingAtClaim || 0) - (c.reportedAfter || 0));
-      const alloc = Math.min(reportedPool, room);
+      let alloc = 0;
+      if (reportedByIntent) {
+        // Reporte etiquetado por intención: solo la suya.
+        alloc = Math.min(room,
+          bodyAmount(reportedByIntent[c.intentId]),
+          reportedPools[kind]);
+      } else if (taggedIntentId) {
+        alloc = String(taggedIntentId) === String(c.intentId)
+          ? Math.min(room, reportedPools[kind]) : 0;
+      } else {
+        alloc = Math.min(room, reportedPools[kind]);
+      }
+      alloc = round2(Math.max(0, alloc));
       c.reportedAfter = round2((c.reportedAfter || 0) + alloc);
-      reportedPool = round2(reportedPool - alloc);
+      reportedPools[kind] = round2(reportedPools[kind] - alloc);
     }
-    const consumedAvail = round2(eco.intentCoverageCredits.reduce(
-      (sum, c) => sum + Math.max(0, Math.min(
+    // Ronda 9/10/14: nunca limpia la cola diferida, la de
+    // consumo (incluida la anticipada de esta sync y su
+    // respaldo cruzado en el otro kind) ni lo que un vuelo
+    // de consumo limpiará al finalizar; cada crédito limpia
+    // solo su kind y solo el exceso limpiable total.
+    let creditClearableLeft = intentCoverageClearableTotal(
+      db, userId, eco,
+      anticipatedQueueUpkeep + anticipatedQueueSteal);
+    let clearedByIntent = 0;
+    for (const c of eco.intentCoverageCredits) {
+      if (creditClearableLeft <= 0) break;
+      const kind = creditKind(c);
+      if (!kind) continue;
+      const queueKey = kind === "burnUpgrade"
+        ? "pendingBurnUpgrade" : "pendingBurnItem";
+      const kindQueue = kind === "burnUpgrade"
+        ? queueBeforeCredit.upkeep + anticipatedQueueUpkeep
+        : queueBeforeCredit.steal + anticipatedQueueSteal;
+      const kindFlight = kind === "burnUpgrade"
+        ? flightBeforeCredit.upkeep : flightBeforeCredit.steal;
+      const kindClearable = Math.max(0,
+        (eco[queueKey] || 0) - kindQueue - kindFlight);
+      const room = Math.max(0, Math.min(
         c.amount - (c.cleared || 0),
         (c.pendingAtClaim || 0) + (c.reportedAfter || 0) -
           (c.cleared || 0),
-      )), 0));
-    const clearedByIntent = round2(Math.min(burnLeft, consumedAvail));
-    if (clearedByIntent > 0) {
-      let mark = clearedByIntent;
-      for (const c of eco.intentCoverageCredits) {
-        if (mark <= 0) break;
-        const room = Math.max(0, Math.min(
-          c.amount - (c.cleared || 0),
-          (c.pendingAtClaim || 0) + (c.reportedAfter || 0) -
-            (c.cleared || 0)));
-        const take = Math.min(mark, room);
-        c.cleared = round2((c.cleared || 0) + take);
-        mark = round2(mark - take);
-      }
+        eco[queueKey] || 0,
+        kindClearable,
+        creditClearableLeft));
+      const take = round2(room);
+      if (!(take > 0)) continue;
+      c.cleared = round2((c.cleared || 0) + take);
+      eco[queueKey] = round2((eco[queueKey] || 0) - take);
+      creditClearableLeft = round2(creditClearableLeft - take);
+      clearedByIntent = round2(clearedByIntent + take);
     }
     if (clearedByIntent > 0) {
       eco.intentCoverageApplied = round2(
         (eco.intentCoverageApplied || 0) + clearedByIntent,
-      );
-      let clear = clearedByIntent;
-      const ci = Math.min(clear, eco.pendingBurnItem || 0);
-      eco.pendingBurnItem = round2((eco.pendingBurnItem || 0) - ci);
-      clear = round2(clear - ci);
-      eco.pendingBurnUpgrade = round2(
-        Math.max(0, (eco.pendingBurnUpgrade || 0) - clear),
       );
       burnLeft = round2(burnLeft - clearedByIntent);
       netted = round2(netted + clearedByIntent);
@@ -4699,6 +5998,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     if (nettedPendingEarned > 0) {
       ledger.earnAllowance = round2(
         Math.max(0, (ledger.earnAllowance || 0) - nettedPendingEarned));
+      ledger.earnAllowanceConsumedTotal = round2(
+        (ledger.earnAllowanceConsumedTotal || 0) +
+          nettedPendingEarned);
       if (hasActivity)
         eco.activityBacking = round2(Math.max(0,
           (eco.activityBacking || 0) - nettedPendingEarned));
@@ -4774,7 +6076,15 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const clamp = {};
   const prev = ledger.lastSnapshot;
   const iron = Number(snapshot.hierro);
-  if (Number.isFinite(iron) && iron >= 0) {
+  if (iron === Infinity) {
+    // Ronda 21: hierro no finito se recorta al tope sin
+    // tocar snapshot ni allowance (antes se ignoraba y el
+    // cliente conservaba el valor imposible).
+    const cap0 = prev && Number.isFinite(prev.hierro)
+      ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
+      : 3600;
+    clamp.hierro = Math.floor(Math.min(cap0, BODY_AMOUNT_MAX));
+  } else if (Number.isFinite(iron) && iron >= 0) {
     // Sin snapshot anterior: inicio (600) + bienvenida máxima
     // (2500) + holgura. Con snapshot: anterior + allowance.
     const cap = prev && Number.isFinite(prev.hierro)
@@ -4782,6 +6092,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       : 3600;
     if (iron > cap) clamp.hierro = Math.floor(cap);
     const acceptedIron = Math.min(iron, clamp.hierro ?? iron);
+    const ironAllowanceBefore = ledger.ironAllowance || 0;
     if (prev && Number.isFinite(prev.hierro) && acceptedIron > prev.hierro) {
       ledger.ironAllowance = round2(Math.max(
         0, (ledger.ironAllowance || 0) - (acceptedIron - prev.hierro),
@@ -4793,23 +6104,37 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         0, IRON_ALLOWANCE_INITIAL - acceptedIron,
       ));
     }
+    if (ironAllowanceBefore > (ledger.ironAllowance || 0))
+      ledger.ironAllowanceConsumedTotal = round2(
+        (ledger.ironAllowanceConsumedTotal || 0) +
+          ironAllowanceBefore - (ledger.ironAllowance || 0));
     ledger.lastSnapshot = { at: nowMs, hierro: acceptedIron };
   }
   for (const r of ["comida", "agua", "energia", "minerales"]) {
     const v = Number(snapshot[r]);
-    if (Number.isFinite(v) && v > 6000) clamp[r] = 6000;
+    if (v > 6000) clamp[r] = 6000; // Infinity también recorta
   }
   // Consumo automático (v0.232): lo ya cubierto por oro
   // inicial/neteo queda liquidado; el resto, hasta el gasto
   // pendiente y el saldo del Banco, es candidato a débito
   // del operator en la acción sync (debitConsumption).
   let restitutionCreditedNow = 0;
-  let reportedConsumptionUpkeep = Math.max(
-    0, Number(body.pendingConsumptionUpkeep) || 0,
-  );
-  let reportedConsumptionSteal = Math.max(
-    0, Number(body.pendingConsumptionSteal) || 0,
-  );
+  let reportedConsumptionUpkeep = effectiveConsumptionUpkeep;
+  let reportedConsumptionSteal = effectiveConsumptionSteal;
+  // Ronda 13: el reporte del cliente es acumulado sin
+  // liquidar; el derivado del servidor es delta del
+  // periodo. Se guardan por separado para alimentar la
+  // cola sin contar dos veces lo re-reportado ni perder
+  // el derivado cuando el cliente omite el reporte.
+  const clientConsumptionUpkeep = reportedConsumptionUpkeep;
+  const clientConsumptionSteal = reportedConsumptionSteal;
+  let derivedConsumptionUpkeep = 0;
+  let derivedConsumptionSteal = 0;
+  let stealDerivedForKeyTotal = 0;
+  let stealQueueCapForQueue = 0;
+  // Ronda 10 (medio): clave del incidente al que va ligada
+  // la cola de robo de esta sync (null = sin robo válido).
+  let stealQueueKey = null;
   // v0.593 (run-8): upkeep y robo se derivan también en
   // servidor desde la partida guardada; omitir el reporte
   // ya no los hace gratis. Se cobra el máximo de
@@ -4817,68 +6142,263 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   {
     const save = opts.serverSave && typeof opts.serverSave === "object"
       ? opts.serverSave : null;
-    if (save && Array.isArray(save.cells)) {
-      const rates = { forja: 0.005, taller: 0.005, radio: 0.004,
-        enfermeria: 0.0025, hospital: 0.005 };
-      let perMin = 0;
-      let butlerRoom = false;
-      for (const cell of save.cells) {
-        if (!cell || cell.ruined) continue;
-        if (cell.level >= 5 && rates[cell.type])
-          perMin += rates[cell.type];
-        if (cell.type === "mayordomo") butlerRoom = true;
+    // Ronda 17 (medio): la derivación consume lo devengado
+    // PERSISTIDO (fold de crear/pagar/reclamar) más el
+    // tramo desde el reloj a la tasa high-water del
+    // periodo. Cambiar la partida antes de sincronizar
+    // —salas en ruina (tasa actual menor), incidente ya
+    // terminado (sin stolenGold que derivar) o reloj
+    // ausente— ya no perdona el consumo: lo persistido
+    // entra igual y el tramo sin reloj se tasa desde el
+    // último contacto servidor (tope 12 h). Sin partida
+    // también se deriva lo persistido y el tramo a la
+    // última tasa guardada.
+    {
+      const currentPerMin = upkeepRateFromSave(save);
+      const storedPerMin = typeof eco.upkeepRatePerMin ===
+          "number" && Number.isFinite(eco.upkeepRatePerMin)
+        ? Math.max(0, eco.upkeepRatePerMin) : null;
+      const effectivePerMin = currentPerMin !== null
+        ? Math.max(currentPerMin +
+            newRuinedUpkeepRate(eco, save), storedPerMin || 0)
+        : storedPerMin;
+      const pendingUpkeep = consumptionQueueAmount(
+        eco.upkeepAccruedPending);
+      if (effectivePerMin !== null || pendingUpkeep > 0) {
+        let derived = pendingUpkeep;
+        if (effectivePerMin !== null && effectivePerMin > 0) {
+          const prevAt = typeof eco.upkeepDerivedAt === "number"
+            ? eco.upkeepDerivedAt
+            : accruedFallbackStart(ledger, prevLastSyncAt);
+          if (prevAt !== null) {
+            const elapsedMin = Math.min(
+              12 * 60, Math.max(0, (nowMs - prevAt) / 60_000));
+            derived = round2(
+              pendingUpkeep + effectivePerMin * elapsedMin);
+          }
+        }
+        eco.upkeepAccruedPending = 0;
+        if (save && Array.isArray(save.cells))
+          eco.upkeepRuinedChargedByCell =
+            ruinedUpkeepCells(save);
+        if (effectivePerMin !== null) {
+          eco.upkeepDerivedAt = nowMs;
+          // La tasa guardada vuelve a ser la actual: el
+          // high-water solo cubre el periodo derivado.
+          if (currentPerMin !== null)
+            eco.upkeepRatePerMin = currentPerMin;
+        }
+        derivedConsumptionUpkeep = derived;
+        if (derived > reportedConsumptionUpkeep) {
+          const excess = round2(
+            derived - reportedConsumptionUpkeep);
+          eco.pendingBurnUpgrade = round2(
+            (eco.pendingBurnUpgrade || 0) + excess);
+          ledger.balance = round2(
+            Math.max(0, ledger.balance - excess));
+          ledger.totalSpent = round2(
+            (ledger.totalSpent || 0) + excess);
+          reportedConsumptionUpkeep = derived;
+        }
       }
-      if (butlerRoom && save.butler && save.butler.enabled)
-        perMin += 1 / 1440;
-      const prevAt = typeof eco.upkeepDerivedAt === "number"
-        ? eco.upkeepDerivedAt : nowMs;
-      const elapsedMin = Math.min(
-        12 * 60, Math.max(0, (nowMs - prevAt) / 60_000));
-      eco.upkeepDerivedAt = nowMs;
-      const derived = round2(perMin * elapsedMin);
-      if (derived > reportedConsumptionUpkeep) {
-        const excess = round2(derived - reportedConsumptionUpkeep);
-        eco.pendingBurnUpgrade = round2(
-          (eco.pendingBurnUpgrade || 0) + excess);
-        ledger.balance = round2(Math.max(0, ledger.balance - excess));
-        ledger.totalSpent = round2((ledger.totalSpent || 0) + excess);
-        reportedConsumptionUpkeep = derived;
-      }
-      const inc = save.incident && typeof save.incident === "object"
-        ? save.incident : null;
-      const stolen = inc ? Math.max(0, Number(inc.stolenGold) || 0) : 0;
-      if (stolen > 0) {
-        const key = `${inc.type || ""}:${inc.cell ?? ""}:` +
-          `${inc.combatStartedAt || inc.deadline || ""}`;
-        const seen = eco.stealDerived && typeof eco.stealDerived === "object"
-          ? eco.stealDerived : {};
-        const already = seen.key === key ? seen.amount || 0 : 0;
-        const derivedSteal = round2(Math.max(0, stolen - already));
+      const pendingSteal = stealPendingByKey(eco);
+      eco.stealHighWaterByKey = eco.stealHighWaterByKey &&
+          typeof eco.stealHighWaterByKey === "object"
+        ? eco.stealHighWaterByKey : {};
+      const observedSteal = stealFromSave(save);
+      const seenSteal = eco.stealDerived &&
+          typeof eco.stealDerived === "object"
+        ? eco.stealDerived : {};
+      const applyDerivedSteal = (derivedSteal) => {
+        derivedConsumptionSteal = derivedSteal;
         if (derivedSteal > reportedConsumptionSteal) {
           const excess = round2(
             derivedSteal - reportedConsumptionSteal);
           eco.pendingBurnItem = round2(
             (eco.pendingBurnItem || 0) + excess);
-          ledger.balance = round2(Math.max(0, ledger.balance - excess));
-          ledger.totalSpent = round2((ledger.totalSpent || 0) + excess);
+          ledger.balance = round2(
+            Math.max(0, ledger.balance - excess));
+          ledger.totalSpent = round2(
+            (ledger.totalSpent || 0) + excess);
           reportedConsumptionSteal = derivedSteal;
         }
-        eco.stealDerived = { key, amount: stolen };
+      };
+      if (observedSteal) {
+        const key = observedSteal.key;
+        const already = seenSteal.key === key
+          ? Math.max(0, Number(seenSteal.amount) || 0) : 0;
+        const highWater = consumptionQueueAmount(
+          eco.stealHighWaterByKey[key]);
+        const increment = Math.max(0, observedSteal.stolen -
+          Math.max(highWater, already));
+        const derivedSteal = round2(
+          (pendingSteal[key] || 0) + increment);
+        delete pendingSteal[key];
+        eco.stealHighWaterByKey[key] = round2(Math.max(
+          highWater, observedSteal.stolen));
+        applyDerivedSteal(derivedSteal);
+        // Ronda 9: si el incidente anterior desapareció y
+        // ya hay otro, su recuperación queda pendiente de
+        // restituir (no se pierde al sobrescribir la clave).
+        if (seenSteal.key && seenSteal.key !== key &&
+            (seenSteal.amount || 0) > 0)
+          eco.stealRecoveryPending = {
+            key: seenSteal.key, amount: seenSteal.amount,
+          };
+        eco.stealDerived = { key, amount: round2(Math.max(
+          observedSteal.stolen, highWater,
+          already + derivedSteal)) };
+        stealQueueKey = key;
+      } else if (Object.keys(pendingSteal).length) {
+        // Incidente terminado antes de derivar: lo
+        // persistido por clave se deriva igual (una clave
+        // por sync; el resto sigue pendiente y reservando)
+        // y queda en recuperación para la restitución.
+        const key = Object.keys(pendingSteal)[0];
+        const derivedSteal = pendingSteal[key];
+        delete pendingSteal[key];
+        const already = seenSteal.key === key
+          ? Math.max(0, Number(seenSteal.amount) || 0) : 0;
+        const totalForKey = round2(Math.max(
+          consumptionQueueAmount(eco.stealHighWaterByKey[key]),
+          already + derivedSteal));
+        applyDerivedSteal(derivedSteal);
+        eco.stealDerived = { key, amount: totalForKey };
+        eco.stealRecoveryPending = {
+          key, amount: totalForKey };
+        stealQueueKey = key;
       }
+      eco.stealAccruedPendingByKey = pendingSteal;
     }
-    // Restitución (robo recuperado / reembolso): solo hasta
-    // lo realmente debitado y aún no restituido; nunca crea
-    // oro ganado nuevo vendible.
-    const reportedRestitution = Math.max(
-      0, Number(body.pendingRestitution) || 0);
-    if (reportedRestitution > 0) {
-      const cap = Math.max(0,
-        (eco.consumptionDebited || 0) + (eco.nettedBurn || 0) -
-        (eco.restitutionCredited || 0));
-      const credit = round2(Math.min(reportedRestitution, cap));
+    // Ronda 9 (alto): evento de recuperación DERIVADO de la
+    // partida en servidor: hubo un robo derivado registrado
+    // (stealDerived) y el incidente ya no está vivo en la
+    // partida guardada (ausente, otra clave o hp<=0). Sin
+    // partida servidor o con el incidente vivo no hay
+    // restitución, declare lo que declare el cliente.
+    if (save) {
+      const inc = save.incident && typeof save.incident === "object"
+        ? save.incident : null;
+      const seen = eco.stealDerived && typeof eco.stealDerived === "object"
+        ? eco.stealDerived : {};
+      const incKey = inc
+        ? `${inc.type || ""}:${inc.cell ?? ""}:` +
+          `${inc.combatStartedAt || inc.deadline || ""}`
+        : null;
+      const incAlive = Boolean(inc) &&
+        !(typeof inc.hp === "number" && inc.hp <= 0) &&
+        bodyAmount(inc.stolenGold) > 0;
+      if (seen.key && (seen.amount || 0) > 0 &&
+          (!incAlive || incKey !== seen.key))
+        eco.stealRecoveryPending = {
+          key: seen.key, amount: seen.amount,
+        };
+      else if (incAlive && incKey === seen.key &&
+          eco.stealRecoveryPending &&
+          eco.stealRecoveryPending.key === seen.key)
+        eco.stealRecoveryPending = null;
+    }
+    // Ronda 10 (medio): la cola pendingSteal va ligada a
+    // la clave del incidente derivado (vivo o en
+    // recuperación) y capada a lo robado de ESA clave aún
+    // sin debitar ni en vuelo. Reportar robo sin incidente
+    // en la partida servidor ya no fabrica débito de robo
+    // restituible después.
+    {
+      const recovery0 = eco.stealRecoveryPending &&
+          typeof eco.stealRecoveryPending === "object"
+        ? eco.stealRecoveryPending : null;
+      if (!stealQueueKey && recovery0 && recovery0.key)
+        stealQueueKey = recovery0.key;
+      const derivedForKey = stealQueueKey
+        ? (eco.stealDerived && eco.stealDerived.key === stealQueueKey
+            ? Math.max(0, Number(eco.stealDerived.amount) || 0)
+            : recovery0 && recovery0.key === stealQueueKey
+              ? Math.max(0, Number(recovery0.amount) || 0) : 0)
+        : 0;
+      const flightSteal = eco.consumptionInFlight &&
+          eco.consumptionInFlight.steal &&
+          typeof eco.consumptionInFlight.steal.amount === "number" &&
+          (!eco.consumptionInFlight.steal.stealKey ||
+            eco.consumptionInFlight.steal.stealKey === stealQueueKey)
+        ? eco.consumptionInFlight.steal.amount : 0;
+      const stealQueueCap = stealQueueKey
+        ? Math.max(0, derivedForKey -
+            stealDebitedForKey(eco, stealQueueKey) - flightSteal)
+        : 0;
+      stealDerivedForKeyTotal = derivedForKey;
+      stealQueueCapForQueue = stealQueueCap;
+      reportedConsumptionSteal = round2(Math.min(
+        reportedConsumptionSteal, stealQueueCap));
+      if (!(reportedConsumptionSteal > 0)) stealQueueKey = null;
+    }
+    // Restitución (robo recuperado): SOLO contra robo
+    // debitado en cadena y aún no restituido (contador
+    // específico stealDebited; upkeep y nettedBurn NO son
+    // restituibles), solo con recuperación derivada arriba
+    // y con los topes diario/global del oro ganado.
+    const reportedRestitution = bodyAmount(body.pendingRestitution);
+    const recovery = eco.stealRecoveryPending &&
+        typeof eco.stealRecoveryPending === "object"
+      ? eco.stealRecoveryPending : null;
+    if (reportedRestitution > 0 && recovery &&
+        (recovery.amount || 0) > 0) {
+      const restitutedForKey = eco.restitutionByStealKey &&
+          eco.restitutionByStealKey.key === recovery.key
+        ? eco.restitutionByStealKey.amount || 0 : 0;
+      const dailyLeft = Math.max(0, 15 -
+        (eco.earnedCreditedToday || 0) -
+        (eco.tradeEarnedDay === earnDayKey
+          ? (eco.tradeEarnedToday || 0) : 0));
+      const globalLeft = Math.max(0, EARN_GLOBAL_DAILY_CAP -
+        (db.globalCaps.earnedByDay[earnDayKey] || 0));
+      const newLeft = isNewAccount
+        ? Math.max(0, EARN_NEW_ACCOUNT_GLOBAL_DAILY_CAP -
+            (db.globalCaps.earnedNewByDay[earnDayKey] || 0))
+        : Infinity;
+      const unverifiedLeft = unverifiedEarner
+        ? Math.max(0, EARN_UNVERIFIED_GLOBAL_DAILY_CAP -
+            (db.globalCaps.earnedUnverifiedByDay[earnDayKey] || 0))
+        : Infinity;
+      // Ronda 10 (medio): restitución solo contra lo
+      // debitado de la MISMA clave (con atribución única
+      // del contador heredado sin clave).
+      attributeLegacyStealDebit(eco, recovery.key, recovery.amount);
+      const credit = round2(Math.min(
+        reportedRestitution,
+        Math.max(0, stealDebitedForKey(eco, recovery.key) -
+          restitutedForKey),
+        Math.max(0, (eco.stealDebited || 0) -
+          (eco.restitutionCredited || 0)),
+        Math.max(0, (recovery.amount || 0) - restitutedForKey),
+        dailyLeft, globalLeft, newLeft, unverifiedLeft,
+      ));
       if (credit > 0) {
         eco.restitutionCredited = round2(
           (eco.restitutionCredited || 0) + credit);
+        eco.restitutionByStealKey = {
+          key: recovery.key,
+          amount: round2(restitutedForKey + credit),
+        };
+        if (eco.restitutionByStealKey.amount >=
+            (recovery.amount || 0) - 0.001) {
+          eco.stealRecoveryPending = null;
+          if (eco.stealDerived &&
+              eco.stealDerived.key === recovery.key)
+            eco.stealDerived = null;
+        }
+        // Cuenta contra los topes de ganado de hoy.
+        eco.earnedCreditedToday = round2(
+          (eco.earnedCreditedToday || 0) + credit);
+        db.globalCaps.earnedByDay[earnDayKey] = round2(
+          (db.globalCaps.earnedByDay[earnDayKey] || 0) + credit);
+        if (isNewAccount)
+          db.globalCaps.earnedNewByDay[earnDayKey] = round2(
+            (db.globalCaps.earnedNewByDay[earnDayKey] || 0) + credit);
+        if (unverifiedEarner)
+          db.globalCaps.earnedUnverifiedByDay[earnDayKey] = round2(
+            (db.globalCaps.earnedUnverifiedByDay[earnDayKey] || 0) +
+              credit);
         eco.earnedEntitlement = round2(
           (eco.earnedEntitlement || 0) + credit);
         ledger.balance = round2(ledger.balance + credit);
@@ -4889,9 +6409,6 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   }
   const reportedConsumption =
     reportedConsumptionUpkeep + reportedConsumptionSteal;
-  const consumptionSettledByNetting = round2(Math.min(
-    reportedConsumption, startConsumed + netted,
-  ));
   const burnLeftAfterNetting =
     (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0);
   // v0.301 (auditoría run-4, alto): lo ya en vuelo en una
@@ -4899,26 +6416,289 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // candidato se capaba solo por la quema pendiente total,
   // que incluye el importe del vuelo de la otra categoría, y
   // el mismo consumo se debitaba dos veces (upkeep + steal).
-  const consumptionFlightLeft = ["upkeep", "steal"].reduce(
-    (sum, k) => sum + (eco.consumptionInFlight &&
+  const flightAmountOf = (k) => eco.consumptionInFlight &&
       eco.consumptionInFlight[k] &&
       typeof eco.consumptionInFlight[k].amount === "number"
-      ? eco.consumptionInFlight[k].amount : 0), 0,
-  );
+    ? eco.consumptionInFlight[k].amount : 0;
+  const consumptionFlightLeft =
+    flightAmountOf("upkeep") + flightAmountOf("steal");
+  // Ronda 13 (medio): candidato desde la cola acumulada
+  // atribuible, no del periodo. Lo incurrido nuevo es el
+  // máximo entre el delta derivado en servidor y el delta
+  // del reporte acumulado del cliente sobre lo que ya
+  // estaba representado en la cola (mismo upkeep/robo, no
+  // se suma dos veces). Ronda 14 (medio-bajo): la porción
+  // derivada también se marca como conocida del cliente;
+  // si no, derivado primero + reporte acumulado después
+  // contaba el mismo consumo otra vez en la cola y el
+  // candidato lo debitaba doble. La cola se capa a su
+  // respaldo real en pendingBurn (+ vuelo de su
+  // categoría, que aún no liquidó): lo que el neteo/oro
+  // inicial/intención limpió de ESE respaldo es lo único
+  // que settledByNetting
+  // descuenta de la cola; si el neteo limpió otra quema
+  // (p. ej. un ítem) la cola de consumo sigue entera y
+  // debitable aunque el cliente omita el reporte.
+  const queueUpkeepBefore =
+    consumptionQueueAmount(eco.consumptionQueueUpkeep);
+  const knownUpkeepBefore = Math.min(queueUpkeepBefore,
+    consumptionQueueAmount(eco.consumptionQueueUpkeepClientKnown));
+  const clientUpkeepDelta = round2(Math.max(
+    0, clientConsumptionUpkeep - knownUpkeepBefore));
+  const upkeepQueueIncrease = round2(Math.max(
+    derivedConsumptionUpkeep, clientUpkeepDelta));
+  const preCapQueueUpkeep = round2(
+    queueUpkeepBefore + upkeepQueueIncrease);
+  const stealEntriesBefore = stealQueueEntries(eco);
+  const stealEntries = { ...stealEntriesBefore };
+  const knownStealMap = eco.consumptionQueueStealClientKnownByKey &&
+      typeof eco.consumptionQueueStealClientKnownByKey === "object"
+    ? { ...eco.consumptionQueueStealClientKnownByKey } : {};
+  let knownStealBeforeForKey = 0;
+  let stealQueueIncreaseForKey = 0;
+  let clientStealDeltaForKey = 0;
+  if (stealQueueKey) {
+    const entryBefore = stealEntries[stealQueueKey] || 0;
+    const knownBefore = Math.min(entryBefore,
+      consumptionQueueAmount(knownStealMap[stealQueueKey]));
+    knownStealBeforeForKey = knownBefore;
+    const clientStealForQueue = Math.min(
+      clientConsumptionSteal, stealQueueCapForQueue);
+    const clientStealDelta = round2(Math.max(
+      0, clientStealForQueue - knownBefore));
+    clientStealDeltaForKey = clientStealDelta;
+    // El derivado nuevo no pasa de lo robado de la clave
+    // aún sin debitar ni en cola (un derivado repetido por
+    // lag de la partida no duplica la cola).
+    const derivedStealForQueue = Math.min(
+      derivedConsumptionSteal,
+      Math.max(0, stealDerivedForKeyTotal -
+        stealDebitedForKey(eco, stealQueueKey) - entryBefore));
+    stealQueueIncreaseForKey = round2(Math.max(
+      derivedStealForQueue, clientStealDelta));
+    stealEntries[stealQueueKey] = round2(
+      entryBefore + stealQueueIncreaseForKey);
+  }
+  const preCapQueueSteal = round2(Object.values(stealEntries)
+    .reduce((a, v) => a + v, 0));
+  // Ronda 15 (medio): respaldo por tipo ESTRICTO y deuda
+  // propia del consumo reportado. Antes la cola upkeep se
+  // respaldaba en pendingBurnItem/vuelo robo (y la de robo
+  // en pendingBurnUpgrade/vuelo upkeep): reportar el
+  // consumo coincidiendo con el derivado pero omitiendo
+  // gasto/quema no creaba deuda (el exceso derivado solo
+  // nacía si derivado > reportado) y un solo pago —débito
+  // de la cola, neteo contra entitlement o vuelo contrario
+  // al finalizar— liquidaba la compra ajena Y el consumo.
+  // Ahora el incremento de cola exige su quema propia:
+  // lo representado es la quema de su tipo reportada para
+  // el delta del cliente, el exceso derivado ya añadido a
+  // pendingBurn de su tipo y el oro inicial que cubrió el
+  // gasto reportado; el resto crea deuda pendingBurn de
+  // su tipo (upkeep->upgrade, robo->item) en esta sync.
+  // El déficit propio que ya venía de antes también crea
+  // su deuda; el que nace aquí porque el neteo limpió el
+  // respaldo propio se liquida por ese neteo (sin deuda
+  // nueva). El respaldo ya no cruza de tipo ni de vuelo.
+  const startAllocUpkeep = Math.min(
+    startConsumed, upkeepQueueIncrease);
+  const startAllocSteal = Math.min(
+    Math.max(0, startConsumed - startAllocUpkeep),
+    stealQueueIncreaseForKey);
+  const representedUpkeep = round2(Math.min(
+    upkeepQueueIncrease,
+    Math.min(reportedBurnUpgrade, clientUpkeepDelta) +
+      Math.max(0, derivedConsumptionUpkeep -
+        clientConsumptionUpkeep) +
+      startAllocUpkeep));
+  const representedSteal = round2(Math.min(
+    stealQueueIncreaseForKey,
+    Math.min(reportedBurnItem, clientStealDeltaForKey) +
+      Math.max(0, derivedConsumptionSteal -
+        clientConsumptionSteal) +
+      startAllocSteal));
+  const unrepresentedUpkeep = round2(Math.max(
+    0, upkeepQueueIncrease - representedUpkeep));
+  const unrepresentedSteal = round2(Math.max(
+    0, stealQueueIncreaseForKey - representedSteal));
+  const ownDebtToCreate = (preCapQueue, ownBacking,
+      shortfallBefore, unrepresented) => round2(Math.max(
+    unrepresented,
+    Math.min(
+      Math.max(0, preCapQueue - ownBacking),
+      shortfallBefore + unrepresented)));
+  const createUpkeepDebt = ownDebtToCreate(
+    preCapQueueUpkeep,
+    (eco.pendingBurnUpgrade || 0) + flightAmountOf("upkeep"),
+    queueShortfallBeforeSync.upkeep, unrepresentedUpkeep);
+  const createStealDebt = ownDebtToCreate(
+    preCapQueueSteal,
+    (eco.pendingBurnItem || 0) + flightAmountOf("steal"),
+    queueShortfallBeforeSync.steal, unrepresentedSteal);
+  if (createUpkeepDebt > 0)
+    eco.pendingBurnUpgrade = round2(
+      (eco.pendingBurnUpgrade || 0) + createUpkeepDebt);
+  if (createStealDebt > 0)
+    eco.pendingBurnItem = round2(
+      (eco.pendingBurnItem || 0) + createStealDebt);
+  // El saldo del libro solo baja por la parte del consumo
+  // nuevo cuyo gasto tampoco se reportó: si el gasto sí
+  // vino (sin su quema), appliedSpent ya lo descontó y
+  // descontarlo otra vez partiría el saldo en dos.
+  {
+    let unexplainedSpent = round2(Math.max(0,
+      appliedSpent - startConsumed -
+        reportedBurnItem - reportedBurnUpgrade));
+    let balanceDebit = 0;
+    for (const unrepresented of
+        [unrepresentedUpkeep, unrepresentedSteal]) {
+      const covered = Math.min(unexplainedSpent, unrepresented);
+      unexplainedSpent = round2(unexplainedSpent - covered);
+      balanceDebit = round2(
+        balanceDebit + unrepresented - covered);
+    }
+    if (balanceDebit > 0) {
+      ledger.balance = round2(Math.max(
+        0, ledger.balance - balanceDebit));
+      ledger.totalSpent = round2(
+        (ledger.totalSpent || 0) + balanceDebit);
+    }
+  }
+  const upkeepBacking = (eco.pendingBurnUpgrade || 0) +
+    flightAmountOf("upkeep");
+  const stealBacking = (eco.pendingBurnItem || 0) +
+    flightAmountOf("steal");
+  eco.consumptionQueueUpkeep = round2(Math.min(
+    preCapQueueUpkeep, Math.max(0, upkeepBacking)));
+  const clearedQueueUpkeep = round2(
+    preCapQueueUpkeep - eco.consumptionQueueUpkeep);
+  let clearedQueueSteal = 0;
+  const clearedQueueStealByKey = {};
+  {
+    let excess = round2(preCapQueueSteal -
+      Math.max(0, stealBacking));
+    if (excess > 0) {
+      // FIFO: lo más viejo se liquida primero.
+      for (const k of Object.keys(stealEntries)) {
+        if (!(excess > 0)) break;
+        const take = Math.min(excess, stealEntries[k] || 0);
+        stealEntries[k] = round2((stealEntries[k] || 0) - take);
+        excess = round2(excess - take);
+        clearedQueueSteal = round2(clearedQueueSteal + take);
+        clearedQueueStealByKey[k] = round2(
+          (clearedQueueStealByKey[k] || 0) + take);
+      }
+    }
+  }
+  saveStealQueue(eco, stealEntries);
+  const consumptionSettledByNetting = round2(
+    clearedQueueUpkeep + clearedQueueSteal);
+  // Lo que el cliente descontará de su reporte con ese
+  // settled (upkeep primero, como hace el cliente): la
+  // parte conocida de la cola se ajusta a eso para que el
+  // próximo delta no re-cuente ni pierda lo incurrido.
+  // Ronda 14: lo incurrido nuevo (venga del reporte o del
+  // derivado) queda representado en el acumulado que el
+  // cliente reportará después, menos lo que esta sync ya
+  // liquidó de la cola.
+  eco.consumptionQueueUpkeepClientKnown = round2(Math.min(
+    eco.consumptionQueueUpkeep,
+    Math.max(
+      Math.max(0, clientConsumptionUpkeep - Math.min(
+        consumptionSettledByNetting, clientConsumptionUpkeep)),
+      Math.max(0, knownUpkeepBefore + upkeepQueueIncrease -
+        clearedQueueUpkeep))));
+  {
+    const stealSettledForClient = Math.max(0,
+      consumptionSettledByNetting - clientConsumptionUpkeep);
+    for (const k of Object.keys(knownStealMap))
+      knownStealMap[k] = Math.min(
+        stealEntries[k] || 0,
+        consumptionQueueAmount(knownStealMap[k]));
+    if (stealQueueKey)
+      knownStealMap[stealQueueKey] = round2(Math.min(
+        stealEntries[stealQueueKey] || 0,
+        Math.max(
+          Math.max(0, Math.min(clientConsumptionSteal,
+            stealQueueCapForQueue) - stealSettledForClient),
+          // Ronda 14: igual que upkeep, la porción derivada
+          // de esta clave ya está representada en el
+          // acumulado futuro del cliente.
+          Math.max(0, knownStealBeforeForKey +
+            stealQueueIncreaseForKey -
+            (clearedQueueStealByKey[stealQueueKey] || 0)))));
+    for (const k of Object.keys(knownStealMap))
+      if (!(knownStealMap[k] > 0)) delete knownStealMap[k];
+    eco.consumptionQueueStealClientKnownByKey = knownStealMap;
+  }
+  // Candidato: cola sin liquidar menos lo ya en vuelo,
+  // capado por quema pendiente sin vuelo y saldo Banco.
+  // Solo se debita cuando la cola acumulada llega a 1;
+  // por debajo queda en cola para la siguiente sync.
+  const availableUpkeep = round2(Math.max(
+    0, eco.consumptionQueueUpkeep - flightAmountOf("upkeep")));
+  const stealFlight = eco.consumptionInFlight &&
+      eco.consumptionInFlight.steal &&
+      typeof eco.consumptionInFlight.steal.amount === "number"
+    ? eco.consumptionInFlight.steal : null;
+  const availableStealEntries = [];
+  {
+    let flightLeft = stealFlight ? stealFlight.amount : 0;
+    for (const [k, v] of Object.entries(stealEntries)) {
+      let amount = v;
+      if (flightLeft > 0 && (!stealFlight.stealKey ||
+          stealFlight.stealKey === k)) {
+        const take = Math.min(flightLeft, amount);
+        amount = round2(amount - take);
+        flightLeft = round2(flightLeft - take);
+      }
+      if (amount > 0)
+        availableStealEntries.push({
+          key: k === "" ? null : k, amount });
+    }
+  }
+  const availableSteal = round2(availableStealEntries
+    .reduce((a, e) => a + e.amount, 0));
+  const availableTotal = round2(availableUpkeep + availableSteal);
+  // Ronda 15: el tope por quema pendiente se recalcula
+  // tras crear la deuda propia del consumo reportado sin
+  // quema; con el valor previo al derivado/creación el
+  // candidato nacía en 0 o capado por la deuda ajena.
+  const burnLeftForCandidate = round2(
+    (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0));
+  void burnLeftAfterNetting;
   let consumptionCandidateTotal = round2(Math.min(
-    Math.max(0, reportedConsumption - consumptionSettledByNetting),
-    Math.max(0, burnLeftAfterNetting - consumptionFlightLeft),
+    availableTotal,
+    Math.max(0, burnLeftForCandidate - consumptionFlightLeft),
     bankBalance !== null ? bankBalance : 0,
   ));
   if (consumptionCandidateTotal < 1) consumptionCandidateTotal = 0;
-  const consumptionCandidateUpkeep = reportedConsumption > 0
+  const consumptionCandidateUpkeep = availableTotal > 0
     ? round2(consumptionCandidateTotal *
-        (reportedConsumptionUpkeep / reportedConsumption))
+        (availableUpkeep / availableTotal))
     : 0;
+  const consumptionCandidateSteal = round2(
+    consumptionCandidateTotal - consumptionCandidateUpkeep);
+  const candidateStealEntries = [];
+  {
+    let left = consumptionCandidateSteal;
+    for (const e of availableStealEntries) {
+      if (!(left > 0)) break;
+      const amount = round2(Math.min(left, e.amount));
+      if (amount > 0) candidateStealEntries.push(
+        { key: e.key, amount });
+      left = round2(left - amount);
+    }
+  }
   const consumptionCandidate = {
     upkeep: consumptionCandidateUpkeep,
-    steal: round2(consumptionCandidateTotal - consumptionCandidateUpkeep),
+    steal: consumptionCandidateSteal,
     total: consumptionCandidateTotal,
+    // Ronda 10/13: la cola de robo viaja con su clave (o
+    // claves, FIFO) hasta el vuelo/débito del operator.
+    stealKey: candidateStealEntries.length
+      ? candidateStealEntries[0].key : null,
+    stealEntries: candidateStealEntries,
   };
   // Gasto/consumo liquidado fuera de cadena (v0.313): la
   // parte cubierta por oro inicial o neteada contra derecho
@@ -4930,39 +6710,64 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   {
     const settledOffChain = round2(startConsumed + netted);
     if (settledOffChain > 0) {
-      // Pesos desde lo reportado en bruto: lo escalado a
-      // burnableSpent es 0 cuando el oro inicial cubre todo
-      // el gasto, y la categoría se perdía (v0.313).
-      const rawBurnItem = Math.max(0, Number(body.pendingBurnItem) || 0);
-      const rawBurnUpgrade = Math.max(
-        0, Number(body.pendingBurnUpgrade) || 0);
-      const weights = [
-        ["upkeep", reportedConsumptionUpkeep],
-        ["steal", reportedConsumptionSteal],
-        ["spend_item", Math.max(
-          0, rawBurnItem - reportedConsumptionSteal)],
-        ["spend_upgrade", Math.max(
-          0, rawBurnUpgrade - reportedConsumptionUpkeep)],
-      ];
-      const totalWeight = weights.reduce((a, [, w]) => a + w, 0);
-      if (totalWeight > 0) {
-        let assigned = 0;
-        weights.forEach(([kind, w], i) => {
-          const part = i === weights.length - 1
-            ? round2(settledOffChain - assigned)
-            : round2(settledOffChain * (w / totalWeight));
-          assigned = round2(assigned + part);
-          if (part > 0)
-            recordGoldMovement(ledger, kind, -part, nowMs);
-        });
-      } else {
-        recordGoldMovement(
-          ledger, "spend_other", -settledOffChain, nowMs);
+      // Ronda 13: upkeep/robo solo por lo que de verdad
+      // limpió su cola; el resto es gasto ítem/mejora según
+      // lo reportado en bruto (lo escalado a burnableSpent
+      // es 0 cuando el oro inicial cubre todo el gasto, y
+      // la categoría se perdía, v0.313).
+      const rawBurnItem = effectiveBurnItem;
+      const rawBurnUpgrade = effectiveBurnUpgrade;
+      let leftOffChain = settledOffChain;
+      const upkeepPart = round2(Math.min(
+        clearedQueueUpkeep, leftOffChain));
+      if (upkeepPart > 0)
+        recordGoldMovement(ledger, "upkeep", -upkeepPart, nowMs);
+      leftOffChain = round2(leftOffChain - upkeepPart);
+      const stealPart = round2(Math.min(
+        clearedQueueSteal, leftOffChain));
+      if (stealPart > 0)
+        recordGoldMovement(ledger, "steal", -stealPart, nowMs);
+      leftOffChain = round2(leftOffChain - stealPart);
+      if (leftOffChain > 0) {
+        const itemWeight = Math.max(
+          0, rawBurnItem - reportedConsumptionSteal);
+        const upgradeWeight = Math.max(
+          0, rawBurnUpgrade - reportedConsumptionUpkeep);
+        const totalWeight = itemWeight + upgradeWeight;
+        if (totalWeight > 0) {
+          const itemPart = round2(
+            leftOffChain * (itemWeight / totalWeight));
+          if (itemPart > 0)
+            recordGoldMovement(
+              ledger, "spend_item", -itemPart, nowMs);
+          const upgradePart = round2(leftOffChain - itemPart);
+          if (upgradePart > 0)
+            recordGoldMovement(
+              ledger, "spend_upgrade", -upgradePart, nowMs);
+        } else {
+          recordGoldMovement(
+            ledger, "spend_other", -leftOffChain, nowMs);
+        }
       }
     }
   }
+  // Ronda 9: neteo/deuda ya bajó la quema pendiente; si
+  // liquidó diferido, se libera su procedencia retenida.
+  const deferredSettled = settleDeferredBurnDb(db, userId);
+  // Ronda 17 (medio): con saldo fresco, la sync marca si
+  // una venta dejó la deuda/cola/diferido sin respaldo
+  // (sellGold on-chain no conoce la reserva). El flag
+  // bloquea entregar comerciable en claim/pago/preclaim
+  // hasta que el saldo vuelva a respaldar la obligación.
+  const debtBackingShortfall = refreshSellDebtBlockDb(
+    db, userId, bankBalance, opts.serverSave || null, nowMs);
   return {
     balance: ledger.balance,
+    deferredSettled: deferredSettled.settled,
+    deferredTradeReleased: deferredSettled.released,
+    deferredBurnOutstanding: deferredBurnOutstandingDb(db, userId),
+    debtBackingShortfall,
+    sellDebtBlocked: eco.sellDebtBlocked === true,
     initial,
     creditedEarned,
     // Componentes del saldo único (v0.313): sin ellos la
@@ -4974,6 +6779,14 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     )),
     goldMovements: publicGoldMovements(ledger),
     appliedSpent,
+    // Ronda 19b: parte de appliedSpent que debitó el
+    // escrow guardado sin reporte del cliente (el resto
+    // es su cola reportada); owed es lo que quedaba por
+    // cobrar del escrow al entrar en esta sync.
+    appliedSaveEscrowSpent: round2(Math.min(
+      saveEscrowExtra,
+      Math.max(0, appliedSpent - pendingSpent))),
+    saveEscrowOwed: saveEscrow.owed,
     acceptedSmelteryMint,
     smelteryCountedAmount,
     bankBalance,
@@ -4989,7 +6802,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     )),
     // Tope diario del nivel validado y día UTC (v0.210): el
     // mint en cadena pasa ese tope a mintSmeltery.
-    smelteryDailyCap: dailyCap,
+    smelteryDailyCap: claimDailyCap,
     smelteryVerified,
     smelteryDayKey: dayKey,
     nettedBurn: round2(netted),
@@ -5120,6 +6933,8 @@ async function docRead(opts = {}) {
 }
 async function storeWrite(db, etag, backend) {
   void backend;
+  // Ronda 21: última puerta antes de persistir el documento.
+  assertFiniteNumbers(db);
   const cfg = supabaseConfig();
   if (etag === null || etag === undefined) {
     const inserted = await supabaseDocInsert(cfg, db);
@@ -5160,17 +6975,67 @@ function ledgerHasProgress(ledger) {
   const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   const invCount = (m) => m && typeof m === "object"
     ? Object.values(m).reduce((a, v) => a + Math.max(0, n(v)), 0) : 0;
+  const flight = (f) => Boolean(f && typeof f === "object" &&
+    (n(f.amount) > 0 || f.rawTx || f.txHash));
+  const consumptionFlights = eco.consumptionInFlight &&
+      typeof eco.consumptionInFlight === "object"
+    ? Object.values(eco.consumptionInFlight) : [];
+  // Ronda 18 (bajo): la poda borraba obligaciones y
+  // beneficios ya consumidos que no contaban como
+  // progreso (devengado sin derivar, bloqueo por deuda
+  // sin respaldo, vuelos en curso, migración del Banco
+  // restante, semillas/allowances ya gastadas): un
+  // ledger "vacío" inactivo 8 días renacía con seed y
+  // allowance nuevas y sin la obligación. Todo campo de
+  // obligación viva o beneficio consumido cuenta.
   return n(ledger.totalPurchased) > 0 || n(ledger.totalEarned) > 0 ||
     n(ledger.totalSpent) > 0 || n(ledger.balance) > START_GOLD + 0.001 ||
+    n(ledger.balance) < START_GOLD - 0.001 ||
+    n(ledger.earnAllowanceConsumedTotal) > 0 ||
+    n(ledger.ironAllowanceConsumedTotal) > 0 ||
+    Boolean(ledger.lastSnapshot) ||
     n(eco.earnedEntitlement) > 0 || n(eco.pendingSmelteryMint) > 0 ||
     n(eco.smelteryMintedOnChain) > 0 || n(eco.migrationEntitlement) > 0 ||
     n(eco.bankMigrationEntitlement) > 0 || n(eco.burnedOnChain) > 0 ||
     n(eco.tradeEarnedTotal) > 0 || n(eco.tradeEarnedPending) > 0 ||
     eco.smelteryVerified === true || eco.smelteryBuildPaid === true ||
-    n(eco.activityBacking) > 0 || n(eco.pendingBurnItem) > 0 ||
+    eco.fundicionAllowanceSeeded593 === true ||
+    n(eco.fundicionAllowanceConsumedTotal) > 0 ||
+    n(eco.startCreditConsumedTotal) > 0 ||
+    n(eco.activityBacking) > 0 || n(eco.consumptionQueueUpkeep) > 0 ||
+    n(eco.consumptionQueueSteal) > 0 || n(eco.pendingBurnItem) > 0 ||
     n(eco.pendingBurnUpgrade) > 0 ||
+    n(eco.upkeepAccruedPending) > 0 ||
+    invCount(eco.stealAccruedPendingByKey) > 0 ||
+    invCount(eco.stealHighWaterByKey) > 0 ||
+    invCount(eco.upkeepRuinedChargedByCell) > 0 ||
+    n(eco.upkeepRatePerMin) > 0 ||
+    eco.sellDebtBlocked === true ||
+    n(eco.debtBackingShortfall) > 0 ||
+    flight(eco.earnedCreditInFlight) ||
+    consumptionFlights.some(flight) ||
+    n(eco.smelteryMintInFlight) > 0 ||
+    n(eco.bankMigrationRemaining) > 0 ||
+    n(eco.migrationOnChainUnclaimed) > 0 ||
+    n(eco.migrationMinted) > 0 || n(eco.migrationReducedTotal) > 0 ||
+    n(eco.consumptionDebited) > 0 || n(eco.stealDebited) > 0 ||
+    n(eco.restitutionCredited) > 0 || n(eco.nettedBurn) > 0 ||
+    n(eco.intentCoverageConsumed) > 0 ||
+    n(eco.earnedCreditedToday) > 0 || n(eco.tradeEarnedToday) > 0 ||
+    invCount(eco.smelteryAcceptedByDay) > 0 ||
+    Boolean(eco.stealDerived && n(eco.stealDerived.amount) > 0) ||
+    Boolean(eco.stealRecoveryPending &&
+      n(eco.stealRecoveryPending.amount) > 0) ||
     invCount(eco.shopPurchases) > 0 ||
     invCount(eco.tradeInventory) > 0 || invCount(eco.tradeEquipped) > 0 ||
+    invCount(eco.tradeNonTradeable) > 0 ||
+    invCount(eco.tradeDeferredNonTradeable) > 0 ||
+    invCount(eco.tradeDeferredInventory) > 0 ||
+    invCount(eco.tradeDeferredEquipped) > 0 ||
+    (eco.tradeEscrows && typeof eco.tradeEscrows === "object" &&
+      Object.keys(eco.tradeEscrows).length > 0) ||
+    (Array.isArray(eco.tradeConsumeLog) &&
+      eco.tradeConsumeLog.length > 0) ||
     n(eco.startCredit) < START_GOLD - 0.001;
 }
 /** Poda cuentas vacías (v0.326, medios 5/38): Sybils ya no
@@ -5237,6 +7102,16 @@ function pruneGoldDb(db, nowMs = Date.now()) {
     if (intent.descriptor && intent.descriptor.type === "trade" &&
         intent.txHash && !intent.tradeSettledAt &&
         !intent.tradeRefundedAt) continue;
+    // Ronda 12 (alto): pagada en cadena con diferido sin
+    // debitar/debitado sin entregar, o reclamada con deuda
+    // diferida viva: nunca se poda, es la prueba para
+    // entregar o cobrar.
+    if (((intent.status === "burned" ||
+          intent.status === "no_burn_required") &&
+        ((intent.deferredBurn || 0) > 0.001 ||
+          intent.deferredDebitFlight)) ||
+        (intent.status === "claimed" &&
+          deferredRemainingOf(intent) > 0.001)) continue;
     if (intent.status === "cancelled") delete db.burnIntents[id];
     else if (intent.status === "claimed" &&
         nowMs > (intent.claimedAt || intent.createdAt || 0) +
@@ -5250,6 +7125,7 @@ function pruneGoldDb(db, nowMs = Date.now()) {
       delete db.burnIntents[id];
   }
   pruneSmelteryClaimsDb(db, nowMs);
+  pruneSyncReceiptsDb(db, nowMs);
   const minute = Math.floor(nowMs / 60_000);
   for (const key of Object.keys(db.rateLimits || {})) {
     const at = Number(key.slice(key.lastIndexOf(":") + 1));
@@ -5285,9 +7161,8 @@ function pruneGoldDb(db, nowMs = Date.now()) {
           delete eco.tradeEscrows[id];
       }
     }
-    if (Array.isArray(eco.tradeConsumeLog) &&
-        eco.tradeConsumeLog.length > 100)
-      eco.tradeConsumeLog = eco.tradeConsumeLog.slice(-100);
+    if (Array.isArray(eco.tradeConsumeLog))
+      eco.tradeConsumeLog = pruneTradeConsumeLog(eco.tradeConsumeLog);
     if (eco.smelteryAcceptedByDay &&
         typeof eco.smelteryAcceptedByDay === "object") {
       for (const day of Object.keys(eco.smelteryAcceptedByDay)) {
@@ -5348,6 +7223,11 @@ async function mutateDbInner(mutator) {
     let result;
     try {
       result = mutator(db);
+      // Ronda 21: si la mutación dejó deuda/cola/contadores
+      // no finitos, no se escribe (JSON los volvería null y
+      // la obligación desaparecería): falla cerrado y el
+      // documento guardado queda como estaba.
+      assertFiniteNumbers(db);
     } catch (error) {
       // v0.508: decidir sobre la copia cacheada puede
       // rechazar de verdad una compra válida (la intención
@@ -5481,8 +7361,13 @@ const TRADEABLE_ITEMS = new Set([
 // las celdas 210-215.
 function sanitizeBurnDescriptor(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const cell = Math.floor(Number(raw.cell));
-  const orcId = Math.floor(Number(raw.orcId));
+  // Ronda 21: enteros del descriptor finitos y acotados;
+  // los rangos de cada tipo siguen rechazando fuera de sitio.
+  const cell = Number.isFinite(Number(raw.cell))
+    ? Math.floor(Number(raw.cell)) : -1;
+  const orcId = Number.isFinite(Number(raw.orcId)) &&
+      Number(raw.orcId) <= BODY_AMOUNT_MAX
+    ? Math.floor(Number(raw.orcId)) : -1;
   switch (raw.type) {
     case "build":
       return Number.isInteger(cell) && cell >= 0 && cell < 216 &&
@@ -5490,7 +7375,7 @@ function sanitizeBurnDescriptor(raw) {
         ? { type: "build", cell, roomType: String(raw.roomType) }
         : null;
     case "upgrade": {
-      const level = Math.floor(Number(raw.level));
+      const level = bodyInt(raw.level);
       return Number.isInteger(cell) && cell >= 0 && cell < 216 &&
         ROOM_TYPES.has(String(raw.roomType || "")) &&
         level >= 1 && level <= 4
@@ -5500,9 +7385,11 @@ function sanitizeBurnDescriptor(raw) {
     case "floorBreak": {
       // Romper piso desde el 5 (índice 4) cuesta oro (v0.384):
       // 10 oro y +5 por piso, espejo de engine.ts.
-      const floor = Math.floor(Number(raw.floor));
+      const floor = bodyInt(raw.floor);
       const orcIds = Array.isArray(raw.orcIds)
-        ? raw.orcIds.map((id) => Math.floor(Number(id)))
+        ? raw.orcIds.map((id) => Number.isFinite(Number(id)) &&
+              Number(id) <= BODY_AMOUNT_MAX
+              ? Math.floor(Number(id)) : -1)
             .filter((id) => Number.isInteger(id) && id >= 0).slice(0, 4)
         : [];
       return Number.isInteger(floor) && floor >= 4 && floor < 24
@@ -5531,8 +7418,8 @@ function sanitizeBurnDescriptor(raw) {
       return Number.isInteger(orcId) && orcId >= 0
         ? { type: "finishTrain", orcId } : null;
     case "buyItem": {
-      const qty = Math.floor(Number(raw.qty));
-      const orcs = Math.floor(Number(raw.orcs));
+      const qty = bodyInt(raw.qty);
+      const orcs = bodyInt(raw.orcs);
       return /^[a-z0-9_]{3,40}$/.test(String(raw.itemId || "")) &&
         qty >= 1 && qty <= 5
         ? { type: "buyItem", itemId: String(raw.itemId), qty,
@@ -5544,7 +7431,7 @@ function sanitizeBurnDescriptor(raw) {
       return raw.period === "daily" || raw.period === "weekly"
         ? { type: "rerollMissions", period: raw.period } : null;
     case "trade": {
-      const price = Math.round(Number(raw.priceGold) || 0);
+      const price = Math.round(bodyAmount(raw.priceGold));
       const seller = lower(raw.seller || "");
       const listingId = String(raw.listingId || "");
       return /^lst_[0-9a-f]{16}$/.test(listingId) &&
@@ -5628,6 +7515,219 @@ function oneClickAuth(db, userId) {
     ? db.oneClick[userId] : null;
   return raw && raw.enabled === true ? raw : null;
 }
+/** Ronda 9 (bajo): lease CAS para operatorBurnIntent. Solo
+ *  quien encuentra operatorRawTx vacío y sin lease vivo
+ *  prepara/firma; el resto ve la tx ya persistida o
+ *  mint_pending. Revalida 1-clic y caducidad sobre el
+ *  documento fresco de la mutación, no sobre la lectura. */
+function claimOperatorBurnLeaseDb(db, userId, intentId, token, nowMs,
+    opts = {}) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent) return { claimed: false, reason: "bad_burn_intent" };
+  if (intent.status === "burned" && intent.txHash)
+    return { claimed: false, reason: "burned",
+      txHash: intent.txHash, intent: publicBurnIntent(intent) };
+  if (intent.status !== "issued" || intent.oneClick !== true ||
+      !(intent.onChainAmount > 0))
+    return { claimed: false, reason: "one_click_not_eligible" };
+  if (!oneClickAuth(db, userId))
+    return { claimed: false, reason: "one_click_disabled" };
+  if (intent.expiresAt && nowMs > intent.expiresAt)
+    return { claimed: false, reason: "burn_intent_expired" };
+  // Ronda 16 (medio) + ronda 17 (medio): revalidar
+  // deuda/cola/devengado contra el Banco antes de firmar
+  // el pago Y antes de reemitir una tx ya firmada
+  // (existing). Antes existing saltaba la revalidación:
+  // firmar, vender el saldo (sellGold no conoce la
+  // reserva) y reemitir pagaba abandonando la deuda. La
+  // tx firmada queda persistida y se emite cuando el
+  // saldo vuelva a respaldar todo; solo si ya minó
+  // (opts.txAlreadyMined, el oro ya salió) se finaliza
+  // sin revalidar el importe ya pagado.
+  if (opts && "bankBalance" in opts &&
+      opts.txAlreadyMined !== true) {
+    // Ronda 18: saldo explícito no numérico = lectura
+    // fresca fallida; el lease no salta el assert.
+    try {
+      assertIntentBankCoverageDb(
+        db, userId, intent, opts.bankBalance, nowMs, opts);
+      if (typeof opts.bankBalance !== "number")
+        throw new Error("bank_balance_unreadable");
+    } catch {
+      return { claimed: false, reason: "burn_intent_uncovered" };
+    }
+  } else {
+    persistAccruedConsumptionDb(
+      db, userId, opts && opts.serverSave || null, nowMs);
+  }
+  if (intent.operatorRawTx && intent.txHash)
+    return { claimed: false, reason: "existing",
+      prepared: { txHash: intent.txHash,
+        rawTx: intent.operatorRawTx,
+        nonce: intent.operatorNonce } };
+  if (intent.operatorClaimToken &&
+      intent.operatorClaimToken !== token &&
+      (intent.operatorClaimUntil || 0) > nowMs)
+    return { claimed: false, reason: "in_flight" };
+  intent.operatorClaimToken = token;
+  intent.operatorClaimUntil = nowMs + 120_000;
+  return { claimed: true, intent: publicBurnIntent(intent) };
+}
+/** Ronda 9: persiste la tx firmada solo si operatorRawTx
+ *  sigue vacío y el lease es del que firma (CAS). Si otro
+ *  ganó, devuelve su tx y el perdedor no emite la suya.
+ *  Revalida 1-clic/caducidad antes de escribir. */
+function persistOperatorBurnTxDb(
+  db, userId, intentId, token, prepared, nowMs, opts = {},
+) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent) return { persisted: false, reason: "bad_burn_intent" };
+  if (intent.status !== "issued" || intent.oneClick !== true ||
+      !(intent.onChainAmount > 0))
+    return { persisted: false, reason: "one_click_not_eligible" };
+  if (!oneClickAuth(db, userId))
+    return { persisted: false, reason: "one_click_disabled" };
+  if (intent.expiresAt && nowMs > intent.expiresAt)
+    return { persisted: false, reason: "burn_intent_expired" };
+  // Ronda 16 (medio) + ronda 17 (medio): revalidar
+  // deuda/cola/devengado al persistir la tx firmada con
+  // el saldo re-leído justo antes (opts.bankBalance del
+  // handler tras preparar), también si ya había una tx
+  // firmada (existing): devolverla para emitirla sin
+  // revalidar era el mismo agujero que en el lease.
+  if (opts && "bankBalance" in opts &&
+      opts.txAlreadyMined !== true) {
+    try {
+      assertIntentBankCoverageDb(
+        db, userId, intent, opts.bankBalance, nowMs, opts);
+      if (typeof opts.bankBalance !== "number")
+        throw new Error("bank_balance_unreadable");
+    } catch {
+      return { persisted: false, reason: "burn_intent_uncovered" };
+    }
+  } else {
+    persistAccruedConsumptionDb(
+      db, userId, opts && opts.serverSave || null, nowMs);
+  }
+  if (intent.operatorRawTx && intent.txHash)
+    return { persisted: false, reason: "existing",
+      prepared: { txHash: intent.txHash,
+        rawTx: intent.operatorRawTx,
+        nonce: intent.operatorNonce } };
+  if (intent.operatorClaimToken !== token ||
+      (intent.operatorClaimUntil || 0) <= nowMs)
+    return { persisted: false, reason: "in_flight" };
+  intent.operatorRawTx = prepared.rawTx;
+  intent.operatorNonce = prepared.nonce;
+  intent.txHash = prepared.txHash;
+  intent.operatorClaimUntil = nowMs + 120_000;
+  return { persisted: true };
+}
+/** Ronda 9: limpiar una rawTx varada (nonce consumido por
+ *  otra tx y esta ausente en cadena) solo con lease propio
+ *  y si sigue siendo la misma rawTx; revalida 1-clic y
+ *  caducidad. Sin esto, repreparar pisaba la tx de otro. */
+function clearStrandedOperatorBurnTxDb(
+  db, userId, intentId, token, strandedRawTx, nowMs,
+) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent) return { cleared: false, reason: "bad_burn_intent" };
+  if (intent.operatorRawTx !== strandedRawTx)
+    return { cleared: false, reason: "existing",
+      prepared: intent.operatorRawTx && intent.txHash
+        ? { txHash: intent.txHash, rawTx: intent.operatorRawTx,
+            nonce: intent.operatorNonce } : null };
+  if (intent.status !== "issued" || intent.oneClick !== true ||
+      !(intent.onChainAmount > 0))
+    return { cleared: false, reason: "one_click_not_eligible" };
+  if (!oneClickAuth(db, userId))
+    return { cleared: false, reason: "one_click_disabled" };
+  if (intent.expiresAt && nowMs > intent.expiresAt)
+    return { cleared: false, reason: "burn_intent_expired" };
+  if (intent.operatorClaimToken &&
+      intent.operatorClaimToken !== token &&
+      (intent.operatorClaimUntil || 0) > nowMs)
+    return { cleared: false, reason: "in_flight" };
+  delete intent.operatorRawTx;
+  delete intent.operatorNonce;
+  intent.txHash = null;
+  intent.operatorClaimToken = token;
+  intent.operatorClaimUntil = nowMs + 120_000;
+  return { cleared: true };
+}
+/** Ronda 19 (medio): finaliza el pago 1 clic del operator
+ *  UNA vez y registra su tx como los demás vuelos
+ *  (economyTxs + burnedOnChain). Antes solo marcaba
+ *  burned+txHash: verificar esa tx sin intentId la
+ *  trataba como débito diferido (refId de la intención
+ *  no-issued con deferredRemaining>0) y borraba deuda
+ *  legacy sin pagarla (precio 100, operator pagó 40,
+ *  diferido 60: verificar la tx de 40 dejaba deuda y
+ *  pendingBurn en 20). Con el registro, verifyEconomyTx
+ *  la devuelve alreadyCredited; las tx operator ya
+ *  existentes sin registro las excluye verify por
+ *  txHash/refId. Si la tx se verificó huérfana en la
+ *  ventana entre emitir y finalizar y limpió cola, se
+ *  repone lo limpio y se enlaza (ronda 10): el pago de
+ *  la intención nunca salda también la cola. */
+function finalizeOperatorBurnDb(db, userId, intentId, txHash, nowMs) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent) throw new Error("bad_burn_intent");
+  if (intent.status === "issued") {
+    intent.status = "burned";
+    intent.burnedAt = nowMs;
+    intent.txHash = txHash;
+    intent.operatorConfirmedAt = nowMs;
+    delete intent.operatorRawTx;
+    delete intent.operatorClaimToken;
+    delete intent.operatorClaimUntil;
+    // Ronda 16: el último saldo conocido baja con el
+    // pago, para que la revalidación del claim sin
+    // lectura fresca no use el saldo previo al pago.
+    const ledger = db.balances[userId];
+    const eco = ledger ? ensureEconomy(ledger) : null;
+    if (eco && typeof eco.lastBankBalance === "number")
+      eco.lastBankBalance = round2(Math.max(
+        0, eco.lastBankBalance - (intent.onChainAmount || 0)));
+    db.economyTxs = db.economyTxs &&
+        typeof db.economyTxs === "object" ? db.economyTxs : {};
+    const hash = lower(txHash || "");
+    const prior = hash ? db.economyTxs[hash] : null;
+    if (hash && !prior) {
+      const kind = burnKindForDescriptor(intent.descriptor);
+      const amount = round2(Math.max(
+        0, Number(intent.onChainAmount) || 0));
+      if (eco)
+        eco.burnedOnChain = round2(
+          (eco.burnedOnChain || 0) + amount);
+      db.economyTxs[hash] = {
+        userId, kind, amount, at: nowMs, intentId: intent.id,
+        queueCleared: 0,
+        events: [{ kind, amount }],
+      };
+    } else if (prior && !prior.intentId) {
+      // Verificada huérfana en vuelo: ya contó
+      // burnedOnChain y pudo limpiar cola; se repone lo
+      // limpio (sin queueCleared registrado, el importe
+      // entero: fail-closed, como el enlace de ronda 10)
+      // y queda enlazada a su intención.
+      const queueCleared = typeof prior.queueCleared === "number"
+        ? prior.queueCleared
+        : round2(Math.max(0, Number(intent.onChainAmount) || 0));
+      if (queueCleared > 0.001 && eco) {
+        const queueKey = burnKindForDescriptor(intent.descriptor) ===
+            "burnUpgrade"
+          ? "pendingBurnUpgrade" : "pendingBurnItem";
+        eco[queueKey] = round2(
+          (eco[queueKey] || 0) + queueCleared);
+        prior.queueRestored = queueCleared;
+      }
+      prior.intentId = intent.id;
+    }
+  }
+  return { txHash: intent.txHash,
+    intent: publicBurnIntent(intent) };
+}
 /** Autorización onchain restante del jugador en el Banco
  *  con operador activo, BankV7 o BankV6 (oro); null sin
  *  Banco con operador o sin lectura. */
@@ -5709,6 +7809,13 @@ function publicBurnIntent(intent) {
     expiresAt: intent.expiresAt,
     txHash: intent.txHash || null,
     deferredBurn: Math.max(0, Number(intent.deferredBurn) || 0),
+    // Ronda 12 (alto): el cliente necesita saber cuánto
+    // diferido falta debitar antes de entregar (y cuánto ya
+    // se debitó) para pedir la autorización 1 clic exacta.
+    deferredPrepaid: round2(Math.max(
+      0, Number(intent.deferredPrepaid) || 0)),
+    deferredUnpaid: deferredUnpaidOf(intent),
+    deferredRemaining: deferredRemainingOf(intent),
     subjectId: intent.subjectId || subjectIdForDescriptor(intent.descriptor),
     oneClick: intent.oneClick === true,
     burnedAt: intent.burnedAt || null,
@@ -5917,33 +8024,621 @@ function reservedStartCredit(db, userId, excludeId = null, startCredit = 0) {
     total + legacyRemainder,
   ));
 }
+/** Reserva contra el saldo del Banco al crear una
+ *  intención: lo emitido sin firmar, el diferido aún sin
+ *  registrar como deuda y —ronda 15 (medio)— la deuda
+ *  pendingBurn genérica MÁS la cola de consumo. Antes la
+ *  deuda genérica no reservaba nada: con deuda 100 y Banco
+ *  100, bankAvailable era 100 y nacía una intención de 95
+ *  comerciable que se entregaba abandonando la deuda. La
+ *  cola se suma a la deuda (fail-closed: su respaldo en
+ *  pendingBurn puede ser de otra obligación y el débito
+ *  de consumo aún no salió del Banco). El diferido ya
+ *  registrado vive dentro de pendingBurn: entra por la
+ *  deuda genérica, no dos veces; si pendingBurn bajó sin
+ *  liquidarse el diferido, manda el diferido registrado. */
 function reservedBurnOnChain(db, userId, excludeId = null, nowMs = Date.now()) {
   let total = 0;
   let claimedDeferred = 0;
+  let recordedDeferred = 0;
   for (const intent of Object.values(db.burnIntents || {})) {
     if (!intent || intent.userId !== userId || intent.id === excludeId)
       continue;
-    const deferred = Math.max(0, Number(intent.deferredBurn) || 0);
+    // Ronda 9/12: reserva solo el diferido aún sin liquidar
+    // ni debitar pre-entrega (lo ya debitado salió del
+    // Banco; reservarlo otra vez descontaba dos veces).
+    const deferred = deferredUnpaidOf(intent);
+    // Ronda 15: el diferido registrado ya es deuda
+    // pendingBurn; se cuenta abajo con la deuda genérica.
+    if (intent.deferredRecorded &&
+        intent.status !== "cancelled")
+      recordedDeferred += deferredRemainingOf(intent);
     // v0.316: solo reserva lo emitido hace poco y aún sin
     // firmar. Lo "burned" ya se debitó del Banco al firmar
     // spendGold: reservarlo otra vez descontaba dos veces
     // el mismo oro y rechazaba gastos con saldo de sobra.
     // v0.473: el resto diferido sí sigue respaldado por el
     // saldo hasta liquidarse, así que reserva igual.
-    if (intent.status === "issued" &&
-        nowMs - (intent.createdAt || 0) <= BURN_INTENT_RESERVE_MS)
-      total += Math.max(0, intent.onChainAmount || 0) + deferred;
+    if (intent.status === "issued") {
+      // Ronda 11 (medio): lo que caduca a los 30 min es solo
+      // la reserva de onChainAmount; la parte diferida sigue
+      // respaldada por el saldo hasta expiresAt (la
+      // intención es reclamable 24 h), o ese saldo se
+      // gastaba dos veces.
+      if (nowMs - (intent.createdAt || 0) <= BURN_INTENT_RESERVE_MS)
+        total += Math.max(0, intent.onChainAmount || 0);
+      const intentExpiresAt = intent.expiresAt ||
+        (intent.createdAt || 0) + BURN_INTENT_ISSUED_TTL_MS;
+      if (nowMs <= intentExpiresAt && !intent.deferredRecorded)
+        total += deferred;
+    }
     else if ((intent.status === "burned" ||
-        intent.status === "no_burn_required") && deferred > 0)
+        intent.status === "no_burn_required") && deferred > 0 &&
+        !intent.deferredRecorded)
       total += deferred;
-    else if (intent.status === "claimed" && deferred > 0)
+    else if (intent.status === "claimed" && deferred > 0 &&
+        !intent.deferredRecorded)
       claimedDeferred += deferred;
   }
   // v0.593 (run-8): el diferido reclamado reserva entero,
   // lo reporte o no el cliente; cae al liquidarse la quema
-  // pendiente y podarse la intención (30 días).
+  // pendiente y podarse la intención (30 días). Ronda 15:
+  // el registrado entra por la deuda genérica de abajo.
   total += claimedDeferred;
+  const ledger = db.balances && db.balances[userId];
+  if (ledger) {
+    const eco = ensureEconomy(ledger);
+    const pendingDebt = round2(
+      Math.max(0, Number(eco.pendingBurnItem) || 0) +
+      Math.max(0, Number(eco.pendingBurnUpgrade) || 0));
+    total += Math.max(pendingDebt, round2(recordedDeferred)) +
+      consumptionQueueTotals(eco).total;
+  }
   return round2(total);
+}
+/** Ronda 17 (medio): tasa de upkeep de la partida y robo
+ *  del incidente, como los deriva la sync. Null si la
+ *  partida no trae celdas verificables. */
+function upkeepRateFromSave(save) {
+  if (!save || typeof save !== "object" ||
+      !Array.isArray(save.cells)) return null;
+  const rates = { forja: 0.005, taller: 0.005, radio: 0.004,
+    enfermeria: 0.0025, hospital: 0.005 };
+  let perMin = 0;
+  let butlerRoom = false;
+  for (const cell of save.cells) {
+    if (!cell || cell.ruined) continue;
+    if (cell.level >= 5 && rates[cell.type])
+      perMin += rates[cell.type];
+    if (cell.type === "mayordomo") butlerRoom = true;
+  }
+  if (butlerRoom && save.butler && save.butler.enabled)
+    perMin += 1 / 1440;
+  return perMin;
+}
+/** Ronda 18 (medio-bajo): salas nv5 EN RUINA de la
+ *  partida. Arruinarlas antes de cualquier observación
+ *  de oro dejaba la tasa actual en 0 y el upkeep del
+ *  periodo sin cobrar (probe: 0 frente a 7,2 observado
+ *  con la fuente viva). La celda en ruina sigue
+ *  probando tipo/nivel: su tasa cobra la ventana
+ *  acotada ya existente (tope 12 h desde el reloj de
+ *  derivación) UNA vez por celda; el mapa persistido
+ *  upkeepRuinedChargedByCell evita recobrarla en cada
+ *  sync mientras siga en ruina, y se limpia al
+ *  repararla para que una ruina posterior vuelva a
+ *  cobrar su ventana. Demoler la celda sin observación
+ *  previa sigue sin prueba en la partida: residual. */
+function ruinedUpkeepCells(save) {
+  const out = {};
+  if (!save || typeof save !== "object" ||
+      !Array.isArray(save.cells)) return out;
+  const rates = { forja: 0.005, taller: 0.005, radio: 0.004,
+    enfermeria: 0.0025, hospital: 0.005 };
+  save.cells.forEach((cell, idx) => {
+    if (!cell || !cell.ruined) return;
+    if (cell.level >= 5 && rates[cell.type])
+      out[idx] = rates[cell.type];
+    else if (cell.type === "mayordomo" &&
+        save.butler && save.butler.enabled)
+      out[idx] = 1 / 1440;
+  });
+  return out;
+}
+function newRuinedUpkeepRate(eco, save) {
+  const charged = eco.upkeepRuinedChargedByCell &&
+      typeof eco.upkeepRuinedChargedByCell === "object"
+    ? eco.upkeepRuinedChargedByCell : {};
+  return Object.entries(ruinedUpkeepCells(save))
+    .reduce((a, [idx, rate]) =>
+      a + (charged[idx] ? 0 : rate), 0);
+}
+function stealFromSave(save) {
+  if (!save || typeof save !== "object" ||
+      !Array.isArray(save.cells)) return null;
+  const inc = save.incident && typeof save.incident === "object"
+    ? save.incident : null;
+  const stolen = inc ? bodyAmount(inc.stolenGold) : 0;
+  if (!(stolen > 0)) return null;
+  return {
+    key: `${inc.type || ""}:${inc.cell ?? ""}:` +
+      `${inc.combatStartedAt || inc.deadline || ""}`,
+    stolen,
+  };
+}
+/** Inicio del periodo sin derivar si falta
+ *  upkeepDerivedAt (ronda 17): antes se usaba "ahora" y
+ *  el upkeep acumulado se perdonaba entero (ledger
+ *  legacy, fusión que no transfería el reloj o primera
+ *  observación con salas nv5). Manda el último contacto
+ *  servidor conocido (lastSyncAt previo / initialAt),
+ *  con el mismo tope de 12 h por derivación. */
+function accruedFallbackStart(ledger, prevLastSyncAt = null) {
+  for (const t of [prevLastSyncAt, ledger && ledger.lastSyncAt,
+      ledger && ledger.initialAt])
+    if (typeof t === "number" && t > 0) return t;
+  return null;
+}
+function stealPendingByKey(eco) {
+  const out = {};
+  const raw = eco.stealAccruedPendingByKey &&
+      typeof eco.stealAccruedPendingByKey === "object"
+    ? eco.stealAccruedPendingByKey : {};
+  for (const [k, v] of Object.entries(raw)) {
+    const amount = consumptionQueueAmount(v);
+    if (amount > 0) out[String(k)] = amount;
+  }
+  return out;
+}
+/** Ronda 16 (medio) + ronda 17 (medio): consumo DEVENGADO
+ *  aún sin derivar. La reserva del Banco solo se calculaba
+ *  al crear la intención y solo sobre deuda/cola ya
+ *  derivadas por una sync: el upkeep acumulado desde
+ *  upkeepDerivedAt (y el robo nuevo del incidente) no
+ *  reservaba nada. Ronda 17: el devengado ya observado se
+ *  PERSISTE (upkeepAccruedPending /
+ *  stealAccruedPendingByKey + high-water de tasa e
+ *  incidente, ver persistAccruedConsumptionDb), así que
+ *  cambiar la partida antes de la sync —salas en ruina
+ *  con tasa menor, incidente terminado, reloj ausente—
+ *  ya no lo hace desaparecer: aquí se suma lo persistido
+ *  más el tramo desde el reloj a la tasa high-water del
+ *  periodo (máximo entre la tasa guardada y la actual;
+ *  la sync/fold la resetea a la actual al derivar) y el
+ *  incremento robado sobre el high-water de su clave.
+ *  Sin partida se estima con la última tasa guardada.
+ *  Al derivarse en sync entra en pendingBurn Y en la
+ *  cola, y ambos reservan (ronda 15): la reserva del
+ *  devengado es por tanto el doble, igual que tras la
+ *  sync. Esta función no muta; persistir es el fold. */
+function accruedConsumptionDb(db, userId, serverSave,
+    nowMs = Date.now(), opts = {}) {
+  const ledger = db.balances && db.balances[userId];
+  const eco = ledger ? ensureEconomy(ledger) : {};
+  const save = serverSave && typeof serverSave === "object"
+    ? serverSave : null;
+  const currentPerMin = upkeepRateFromSave(save);
+  const storedPerMin = typeof eco.upkeepRatePerMin === "number" &&
+      Number.isFinite(eco.upkeepRatePerMin)
+    ? Math.max(0, eco.upkeepRatePerMin) : null;
+  const perMin = currentPerMin !== null
+    ? Math.max(currentPerMin + newRuinedUpkeepRate(eco, save),
+        storedPerMin || 0)
+    : storedPerMin;
+  const pendingUpkeep = consumptionQueueAmount(
+    eco.upkeepAccruedPending);
+  let upkeep = pendingUpkeep;
+  if (perMin !== null && perMin > 0) {
+    const startAt = typeof eco.upkeepDerivedAt === "number"
+      ? eco.upkeepDerivedAt
+      : typeof opts.prevLastSyncAt === "number"
+        ? opts.prevLastSyncAt
+        : accruedFallbackStart(ledger);
+    if (startAt !== null) {
+      const elapsedMin = Math.min(
+        12 * 60, Math.max(0, (nowMs - startAt) / 60_000));
+      upkeep = round2(pendingUpkeep + perMin * elapsedMin);
+    }
+  }
+  const pendingSteal = stealPendingByKey(eco);
+  let steal = round2(Object.values(pendingSteal)
+    .reduce((a, v) => a + v, 0));
+  let stealKey = null;
+  const observed = stealFromSave(save);
+  if (observed) {
+    stealKey = observed.key;
+    const highWater = eco.stealHighWaterByKey &&
+        typeof eco.stealHighWaterByKey === "object"
+      ? consumptionQueueAmount(
+          eco.stealHighWaterByKey[observed.key]) : 0;
+    const seen = eco.stealDerived &&
+        typeof eco.stealDerived === "object"
+      ? eco.stealDerived : {};
+    const already = seen.key === observed.key
+      ? Math.max(0, Number(seen.amount) || 0) : 0;
+    steal = round2(steal + Math.max(
+      0, observed.stolen - Math.max(highWater, already)));
+  }
+  return { upkeep, steal, total: round2(upkeep + steal),
+    perMin, stealKey };
+}
+/** Ronda 17 (medio): fold del devengado observado. Cada
+ *  observación de la partida (crear/pagar/reclamar/
+ *  preclaim, y la propia sync al derivar) persiste lo
+ *  devengado hasta ahora y avanza el reloj: el tramo se
+ *  cobra a la tasa high-water del periodo y la tasa
+ *  guardada pasa a ser la actual, así arruinar/demoler
+ *  salas o terminar el incidente después ya no baja ni
+ *  borra lo devengado. El robo observado sube el
+ *  high-water de su clave y su incremento queda
+ *  pendiente por clave hasta que la sync lo derive a
+ *  deuda+cola (aunque el incidente ya no esté). Sin
+ *  tasa conocida no se avanza el reloj (no se perdona
+ *  un periodo que aún no se puede tasar). Devuelve el
+ *  devengado total ya persistido. */
+function persistAccruedConsumptionDb(db, userId, serverSave,
+    nowMs = Date.now(), opts = {}) {
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger) return null;
+  const eco = ensureEconomy(ledger);
+  const accrued = accruedConsumptionDb(
+    db, userId, serverSave, nowMs, opts);
+  eco.upkeepAccruedPending = accrued.upkeep;
+  const pendingSteal = stealPendingByKey(eco);
+  const pendingStealTotal = round2(Object.values(pendingSteal)
+    .reduce((a, v) => a + v, 0));
+  const observed = stealFromSave(serverSave);
+  if (observed) {
+    const increment = round2(Math.max(
+      0, accrued.steal - pendingStealTotal));
+    if (increment > 0)
+      pendingSteal[observed.key] = round2(
+        (pendingSteal[observed.key] || 0) + increment);
+    eco.stealHighWaterByKey = eco.stealHighWaterByKey &&
+        typeof eco.stealHighWaterByKey === "object"
+      ? eco.stealHighWaterByKey : {};
+    eco.stealHighWaterByKey[observed.key] = round2(Math.max(
+      consumptionQueueAmount(
+        eco.stealHighWaterByKey[observed.key]),
+      observed.stolen));
+  }
+  eco.stealAccruedPendingByKey = pendingSteal;
+  if (accrued.perMin !== null) {
+    eco.upkeepDerivedAt = nowMs;
+    const currentPerMin = upkeepRateFromSave(serverSave);
+    if (currentPerMin !== null)
+      eco.upkeepRatePerMin = currentPerMin;
+  }
+  // Ronda 18: la ventana de las celdas en ruina queda
+  // cobrada en el pendiente; el mapa pasa a ser las
+  // ruinas actuales (reparar limpia su marca).
+  if (serverSave && Array.isArray(serverSave.cells))
+    eco.upkeepRuinedChargedByCell =
+      ruinedUpkeepCells(serverSave);
+  return accrued;
+}
+/** Ronda 18 (medio-bajo): observación completa de la
+ *  partida servidor en cada sync/flush/acción que la
+ *  recibe, no solo en acciones de oro: fold del
+ *  devengado (upkeep/robo con high-waters persistidos)
+ *  y observación de fundición (acumula allowance solo
+ *  si la partida muestra fundición válida; si la
+ *  muestra inválida/en ruina/sin orcos o ausente, el
+ *  snapshot avanza SIN acumular). Antes, cambiar la
+ *  partida (arruinar/demoler/fin de incidente/
+ *  desasignar) antes de la siguiente acción de oro
+ *  borraba el devengado o dejaba acumular el periodo
+ *  inactivo entero (probe allowance 38 frente a 20).
+ *  La fundición sale de la partida servidor, nunca de
+ *  lo declarado por el cliente. Con throttleMs, una
+ *  observación repetida con la misma firma en la
+ *  ventana no reescribe el documento. */
+function observeSaveDb(db, userId, serverSave,
+    nowMs = Date.now(), opts = {}) {
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger || !serverSave ||
+      !Array.isArray(serverSave.cells)) return null;
+  const eco = ensureEconomy(ledger);
+  const derivedFund = deriveFundicionFromSave(serverSave);
+  const fundValid = Boolean(derivedFund &&
+    derivedFund.level >= 1 && derivedFund.level <= 5 &&
+    derivedFund.playerLevel >= FUNDICION_PLAYER_LEVEL &&
+    derivedFund.qualifiedOrcs >= 1 &&
+    derivedFund.qualifiedOrcs <= derivedFund.workers &&
+    derivedFund.workers >= 1 && derivedFund.workers <= 4 &&
+    derivedFund.population >= derivedFund.workers &&
+    derivedFund.population <= 512 &&
+    derivedFund.roomsBuilt >= 1 &&
+    derivedFund.roomsBuilt <= 210);
+  const observedSteal = stealFromSave(serverSave);
+  const signature = [
+    upkeepRateFromSave(serverSave),
+    Object.keys(ruinedUpkeepCells(serverSave)).join(","),
+    observedSteal
+      ? `${observedSteal.key}:${observedSteal.stolen}` : "",
+    fundValid
+      ? `fund:${derivedFund.level}:${derivedFund.workers}`
+      : "fund:invalid",
+  ].join("|");
+  if (opts.throttleMs &&
+      typeof eco.lastSaveObservedAt === "number" &&
+      nowMs - eco.lastSaveObservedAt < opts.throttleMs &&
+      eco.lastSaveObservedSignature === signature)
+    return null;
+  eco.lastSaveObservedAt = nowMs;
+  eco.lastSaveObservedSignature = signature;
+  const accrued = persistAccruedConsumptionDb(
+    db, userId, serverSave, nowMs,
+    { prevLastSyncAt: opts.prevLastSyncAt });
+  if (typeof eco.fundicionAllowance !== "number")
+    eco.fundicionAllowance = 0.25;
+  const prevFund = eco.fundicionSnapshot &&
+      typeof eco.fundicionSnapshot === "object"
+    ? eco.fundicionSnapshot : null;
+  if (fundValid) {
+    if (typeof eco.fundicionSnapshotFirstAt !== "number")
+      eco.fundicionSnapshotFirstAt = nowMs;
+    if (prevFund && Number.isFinite(prevFund.at)) {
+      const fundRatePerHour = (level, workers) =>
+        0.0052 * 0.9 * Math.pow(1.4, Math.max(0, level - 1)) *
+        60 * Math.min(4, Math.max(0, workers)) * 2.2;
+      const levelCap =
+        FUNDICION_DAILY_CAP[derivedFund.level] || 3;
+      const elapsedHours = Math.min(30 * 24,
+        Math.max(0, (nowMs - prevFund.at) / 3_600_000));
+      const rate = Math.min(
+        fundRatePerHour(prevFund.level || derivedFund.level,
+          prevFund.workers || derivedFund.workers),
+        fundRatePerHour(derivedFund.level, derivedFund.workers),
+        (levelCap * 1.5) / 24);
+      eco.fundicionAllowance = round2(Math.max(
+        eco.fundicionAllowance,
+        Math.min(levelCap * 30,
+          eco.fundicionAllowance + rate * elapsedHours)));
+    }
+    eco.fundicionSnapshot = {
+      at: nowMs, level: derivedFund.level,
+      playerLevel: derivedFund.playerLevel,
+      qualifiedOrcs: derivedFund.qualifiedOrcs,
+      workers: derivedFund.workers,
+      population: derivedFund.population,
+      roomsBuilt: derivedFund.roomsBuilt,
+      serverDerived: true,
+    };
+  } else if (prevFund && Number.isFinite(prevFund.at)) {
+    eco.fundicionSnapshot = { ...prevFund, at: nowMs };
+    if (typeof eco.fundicionFallbackAllowanceAt === "number")
+      eco.fundicionFallbackAllowanceAt = nowMs;
+  }
+  return accrued;
+}
+/** Ronda 18 (medio): parte de un crédito entrante que
+ *  puede entrar vendible sin abandonar deuda. La
+ *  obligación que el Banco debe respaldar (deuda
+ *  pendingBurn + cola + diferido + devengado doble)
+ *  manda: solo el exceso de saldo+crédito sobre esa
+ *  obligación es vendible; el resto del crédito queda
+ *  sin acreditar/en cola y primero paga la deuda (por
+ *  neteo en sync o débito de consumo/diferido en
+ *  flush). Sin saldo fresco leído no hay exceso:
+ *  fail-closed. LÍMITE ON-CHAIN residual: sellGold/
+ *  sellGoldUsdc del contrato no conocen esta reserva
+ *  server-side, así que vender el saldo YA existente
+ *  abandonando la deuda no lo puede impedir el
+ *  servidor; lo que se elimina es la ganancia
+ *  repetible acreditando créditos nuevos vendibles
+ *  (earned/fundición/etc.) por encima de la deuda. */
+function sellableCreditExcessDb(db, userId, creditAmount,
+    bankBalance, serverSave = null, nowMs = Date.now()) {
+  const credit = round2(Math.max(0, Number(creditAmount) || 0));
+  const { required } = obligationReserveDb(
+    db, userId, serverSave, nowMs);
+  if (typeof bankBalance !== "number" ||
+      !Number.isFinite(bankBalance))
+    return { required, shortfall: null, sellable: 0 };
+  const bank = Math.max(0, bankBalance);
+  return {
+    required,
+    shortfall: round2(Math.max(0, required - bank)),
+    sellable: round2(Math.max(0,
+      Math.min(credit, bank + credit - required))),
+  };
+}
+/** Ronda 17 (medio): obligación total que el saldo del
+ *  Banco debe respaldar (deuda pendingBurn + cola +
+ *  diferido + intenciones vivas, ronda 15, más el
+ *  devengado sin derivar doble como tras la sync) y su
+ *  déficit frente a un saldo leído. LÍMITE ON-CHAIN:
+ *  sellGold/sellGoldUsdc del contrato no conocen esta
+ *  reserva server-side, así que una venta directa puede
+ *  dejar la deuda sin respaldo antes de que el servidor
+ *  lo vea; el bloqueo servidor es al sincronizar/
+ *  registrar la venta (flag sellDebtBlocked) y al
+ *  crear/pagar/reclamar/debitar, con relectura fresca
+ *  justo antes de persistir/entregar. Cerrar la venta
+ *  misma exige saldo bloqueado en el contrato. */
+function obligationReserveDb(db, userId, serverSave = null,
+    nowMs = Date.now()) {
+  const accrued = accruedConsumptionDb(
+    db, userId, serverSave, nowMs);
+  return {
+    required: round2(
+      reservedBurnOnChain(db, userId, null, nowMs) +
+      2 * accrued.total),
+    accrued,
+  };
+}
+function debtBackingShortfallDb(db, userId, bankBalance,
+    serverSave = null, nowMs = Date.now()) {
+  if (typeof bankBalance !== "number" ||
+      !Number.isFinite(bankBalance)) return null;
+  const { required } = obligationReserveDb(
+    db, userId, serverSave, nowMs);
+  return round2(Math.max(0, required - Math.max(0, bankBalance)));
+}
+/** Marca/limpia el bloqueo por venta sin respaldo según
+ *  un saldo fresco; sin saldo leído no inventa estado. */
+function refreshSellDebtBlockDb(db, userId, bankBalance,
+    serverSave = null, nowMs = Date.now()) {
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger) return null;
+  const shortfall = debtBackingShortfallDb(
+    db, userId, bankBalance, serverSave, nowMs);
+  if (shortfall === null) return null;
+  const eco = ensureEconomy(ledger);
+  eco.debtBackingShortfall = shortfall;
+  eco.sellDebtBlocked = shortfall > 0.001;
+  return shortfall;
+}
+/** Ronda 18 (medio): candidato de consumo recomputado
+ *  desde la cola/deuda actuales y el saldo Banco ya
+ *  actualizado por créditos/débitos del flush. Antes el
+ *  candidato nacía en la sync capado por el saldo
+ *  PRE-crédito: con Banco 0 y deuda 50 el candidato era
+ *  0, el flush acreditaba earned vendible y el consumo
+ *  no se debitaba hasta la siguiente sync (ventana
+ *  para venderlo abandonando la deuda, repetible). */
+function consumptionCandidateDb(db, userId, bankBalance) {
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger || typeof bankBalance !== "number" ||
+      !Number.isFinite(bankBalance))
+    return { upkeep: 0, steal: 0, total: 0,
+      stealKey: null, stealEntries: [] };
+  const eco = ensureEconomy(ledger);
+  // La cola incluye lo ya en vuelo: el trabajo reemite
+  // el vuelo varado con su mismo id (finaliza una vez),
+  // no crea un segundo débito.
+  const availableUpkeep =
+    consumptionQueueAmount(eco.consumptionQueueUpkeep);
+  const availableStealEntries =
+    Object.entries(stealQueueEntries(eco))
+      .filter(([, v]) => v > 0)
+      .map(([k, v]) => ({ key: k === "" ? null : k, amount: v }));
+  const availableSteal = round2(availableStealEntries
+    .reduce((a, e) => a + e.amount, 0));
+  const availableTotal = round2(availableUpkeep + availableSteal);
+  const burnLeft = round2(
+    Math.max(0, Number(eco.pendingBurnItem) || 0) +
+    Math.max(0, Number(eco.pendingBurnUpgrade) || 0));
+  let total = round2(Math.min(availableTotal,
+    Math.max(0, burnLeft),
+    Math.max(0, bankBalance)));
+  if (total < 1) total = 0;
+  const upkeep = availableTotal > 0
+    ? round2(total * (availableUpkeep / availableTotal)) : 0;
+  const steal = round2(total - upkeep);
+  const stealEntries = [];
+  {
+    let left = steal;
+    for (const e of availableStealEntries) {
+      if (!(left > 0)) break;
+      const amount = round2(Math.min(left, e.amount));
+      if (amount > 0) stealEntries.push({ key: e.key, amount });
+      left = round2(left - amount);
+    }
+  }
+  return { upkeep, steal, total,
+    stealKey: stealEntries.length ? stealEntries[0].key : null,
+    stealEntries };
+}
+/** Déficit de respaldo propio de la cola de consumo
+ *  (ronda 15/16): cola upkeep sin pendingBurnUpgrade,
+ *  más cola robo sin pendingBurnItem. El respaldo
+ *  cruzado no cuenta. Ronda 17 (medio-bajo): un vuelo
+ *  de consumo SIN finalizar ya no cuenta como respaldo
+ *  pagado: settleDeferredBurnDb liberaba lo comerciable
+ *  como si el débito hubiera salido del Banco y, si el
+ *  vuelo revertía o quedaba varado, el ítem quedaba
+ *  vendible con la cola sin pagar. El vuelo solo
+ *  respalda al finalizar debitado, cuando
+ *  finalizeConsumptionFlightDb descuenta cola y deuda. */
+function consumptionQueueShortfall(eco) {
+  const queue = consumptionQueueTotals(eco);
+  const upkeep = round2(Math.max(0, queue.upkeep -
+    Math.max(0, Number(eco.pendingBurnUpgrade) || 0)));
+  const steal = round2(Math.max(0, queue.steal -
+    Math.max(0, Number(eco.pendingBurnItem) || 0)));
+  return { upkeep, steal, total: round2(upkeep + steal) };
+}
+/** Ronda 16 (medio): saldo del Banco que debe existir
+ *  para pagar/reclamar/debitar el diferido de una
+ *  intención sin abandonar obligaciones: reserva total
+ *  (deuda pendingBurn + cola de consumo + intenciones
+ *  vivas + diferido propio, ronda 15) más el consumo
+ *  devengado sin derivar (doble, como tras la sync).
+ *  En pago (issued) la reserva ya trae onChainAmount y
+ *  el diferido; si la reserva de onChainAmount caducó
+ *  (30 min) o la del diferido venció, se suman igual:
+ *  pagarlos sigue saliendo del Banco. En claim
+ *  (burned/no_burn_required) la reserva trae el diferido
+ *  sin debitar y la deuda/cola que debe seguir cubriendo
+ *  el saldo tras el pago. */
+function intentBankRequiredDb(db, userId, intent, nowMs = Date.now(),
+    opts = {}) {
+  const accrued = accruedConsumptionDb(
+    db, userId, opts.serverSave || null, nowMs);
+  const reserved = reservedBurnOnChain(db, userId, null, nowMs);
+  let required = round2(reserved + 2 * accrued.total);
+  const stored = db.burnIntents && intent
+    ? db.burnIntents[intent.id] : null;
+  if (intent && stored !== intent) {
+    if (intent.status === "issued")
+      required = round2(required +
+        Math.max(0, intent.onChainAmount || 0) +
+        deferredUnpaidOf(intent));
+    else if (intent.status === "burned" ||
+        intent.status === "no_burn_required")
+      required = round2(required + deferredUnpaidOf(intent));
+  } else if (intent && intent.status === "issued") {
+    if (nowMs - (intent.createdAt || 0) > BURN_INTENT_RESERVE_MS)
+      required = round2(required +
+        Math.max(0, intent.onChainAmount || 0));
+    const intentExpiresAt = intent.expiresAt ||
+      (intent.createdAt || 0) + BURN_INTENT_ISSUED_TTL_MS;
+    if (nowMs > intentExpiresAt && !intent.deferredRecorded)
+      required = round2(required + deferredUnpaidOf(intent));
+  }
+  return { required, reserved, accrued };
+}
+/** Ronda 16 (medio) + ronda 18 (medio-bajo): revalida
+ *  deuda/cola/devengado contra el saldo del Banco al
+ *  pagar, reclamar y debitar el diferido pre-entrega.
+ *  Antes solo se reservaba al crear: una deuda/cola
+ *  aparecida después (o el upkeep devengado) no impedía
+ *  pagar ni entregar lo comerciable abandonándola.
+ *  Sin lectura fresca válida NO se usa el último saldo
+ *  conocido (stale tras una venta): con obligación
+ *  viva se falla cerrado con error reintentable. */
+function assertIntentBankCoverageDb(db, userId, intent, bankBalance,
+    nowMs = Date.now(), opts = {}) {
+  // Ronda 17: la observación persiste el devengado antes
+  // de validar, para que cambiar la partida tras un
+  // rechazo no lo borre (el handler además lo persiste
+  // en su propia mutación antes de esta).
+  persistAccruedConsumptionDb(
+    db, userId, opts.serverSave || null, nowMs);
+  const { required, reserved, accrued } = intentBankRequiredDb(
+    db, userId, intent, nowMs, opts);
+  const ledger = db.balances && db.balances[userId];
+  const eco = ledger ? ensureEconomy(ledger) : {};
+  void eco;
+  const bank = typeof bankBalance === "number" &&
+      Number.isFinite(bankBalance)
+    ? Math.max(0, bankBalance) : null;
+  if (required > 0.001 && bank === null)
+    throw new Error(
+      "burn_intent_uncovered: no se pudo leer tu saldo " +
+      "del Banco (lectura fresca no válida) para cubrir " +
+      "la deuda y la cola de consumo pendientes; no se " +
+      "paga ni se entrega nada, reinténtalo en un rato");
+  if (required > 0.001 && bank + 0.001 < required)
+    throw new Error(
+      "burn_intent_uncovered: tu saldo del Banco " +
+      `(${round2(bank)}) no cubre la deuda, la cola de ` +
+      `consumo y este gasto (${required}); liquida el ` +
+      "consumo pendiente o recarga el Banco antes de " +
+      "pagar o reclamar esta compra");
+  return { required, reserved, accrued, bankBalance: bank };
 }
 /** Cobertura neteable actual del libro (sin contar lo ya
  *  reservado por otras intenciones ni el vuelo earned). */
@@ -5965,6 +8660,142 @@ function burnCoverageAvailable(db, userId, ledger, excludeId = null) {
       0, coverage - reservedBurnCoverage(db, userId, excludeId),
     ),
   };
+}
+/** Ronda 9: diferido aún sin liquidar de una intención.
+ *  deferredRemaining nace al registrar el diferido en la
+ *  quema pendiente; intenciones heredadas sin el campo
+ *  cuentan entero si ya se registraron. */
+function deferredRemainingOf(intent) {
+  if (!intent) return 0;
+  if (typeof intent.deferredRemaining === "number")
+    return round2(Math.max(0, intent.deferredRemaining));
+  return intent.deferredRecorded
+    ? round2(Math.max(0, Number(intent.deferredBurn) || 0)) : 0;
+}
+/** Ronda 12 (alto): diferido aún NO debitado de verdad.
+ *  Antes de entregar (deferredRecorded=false) es el total
+ *  menos lo ya debitado pre-entrega (deferredPrepaid, en
+ *  tramos de <=1.000 por el tope por llamada del contrato);
+ *  ya registrado como deuda (reclamos heredados) es el
+ *  deferredRemaining de siempre. La entrega exige 0 aquí:
+ *  la reserva server-side no bloquea sellGold/sellGoldUsdc
+ *  en el contrato, así que entregar contra saldo vendible
+ *  permitía vender el diferido al 70% sin pagarlo. */
+function deferredUnpaidOf(intent) {
+  if (!intent) return 0;
+  if (intent.deferredRecorded) return deferredRemainingOf(intent);
+  return round2(Math.max(0,
+    (Number(intent.deferredBurn) || 0) -
+      (Number(intent.deferredPrepaid) || 0)));
+}
+/** refId onchain determinista de un tramo del débito
+ *  diferido. NO puede ser el refId de la intención: la
+ *  parte onChainAmount ya lo consumió en spendGold/
+ *  spendGoldFor (usedSpendIds único por jugador) y repetirlo
+ *  revertía BadState. El desplazamiento (lo ya debitado/
+ *  liquidado al crear el vuelo) hace cada tramo único y el
+ *  reintento del mismo tramo reutiliza el mismo refId: si
+ *  el tramo minó, su vuelo persistido se finaliza sin
+ *  re-debitar; si revirtió, el refId no se consumió. */
+function deferredRefOf(intent) {
+  const total = Math.max(0, Number(intent?.deferredBurn) || 0);
+  const offset = intent?.deferredRecorded
+    ? round2(Math.max(0, total - deferredRemainingOf(intent)))
+    : round2(Math.max(0, Number(intent?.deferredPrepaid) || 0));
+  return crypto.createHash("sha256")
+    .update(`ghorzun:deferred:${intent?.id}:${offset.toFixed(2)}`)
+    .digest("hex");
+}
+/** Cola diferida propia/anterior aún sin liquidar. */
+function deferredBurnOutstandingDb(db, userId) {
+  let total = 0;
+  for (const intent of Object.values(db.burnIntents || {})) {
+    if (!intent || intent.userId !== userId) continue;
+    if (intent.status !== "claimed" &&
+        intent.status !== "burned" &&
+        intent.status !== "no_burn_required") continue;
+    total += deferredRemainingOf(intent);
+  }
+  return round2(total);
+}
+/** Ronda 9: liquida diferido cuando la quema pendiente
+ *  total ya bajó por debajo de la cola diferida (neteada
+ *  contra derecho, quemada o debitada de verdad; el
+ *  crédito de cobertura NO puede bajarla, ver sync).
+ *  FIFO por reclamo y, al liquidar una intención, libera
+ *  la procedencia comerciable retenida de su ítem.
+ *  Ronda 16 (bajo): se resta además el déficit heredado
+ *  de la cola de consumo (cola sin respaldo propio en
+ *  pendingBurn; ronda 17: un vuelo sin finalizar tampoco
+ *  respalda). Antes, con cola upkeep de 50
+ *  sin respaldo y diferido de 50 con pendingBurn a 0, el
+ *  diferido se daba por liquidado entero y liberaba lo
+ *  comerciable aunque la bajada de pendingBurn era la
+ *  que debía respaldar la cola: el consumo quedaba sin
+ *  pagar y el ítem vendible. La cola respaldada no
+ *  bloquea: su respaldo sigue en pendingTotal. */
+function settleDeferredBurnDb(db, userId) {
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger) return { settled: 0, released: 0 };
+  const eco = ensureEconomy(ledger);
+  const pendingTotal = round2(
+    (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0));
+  let settled = round2(Math.max(
+    0, deferredBurnOutstandingDb(db, userId) - pendingTotal -
+      consumptionQueueShortfall(eco).total));
+  if (!(settled > 0)) return { settled: 0, released: 0 };
+  const settledTotal = settled;
+  let released = 0;
+  const queue = Object.values(db.burnIntents || {})
+    .filter((i) => i && i.userId === userId &&
+      deferredRemainingOf(i) > 0)
+    .sort((a, b) =>
+      (a.claimedAt || a.createdAt || 0) -
+      (b.claimedAt || b.createdAt || 0));
+  for (const intent of queue) {
+    if (settled <= 0) break;
+    const remaining = deferredRemainingOf(intent);
+    const take = round2(Math.min(settled, remaining));
+    intent.deferredRemaining = round2(remaining - take);
+    settled = round2(settled - take);
+    if (intent.deferredRemaining > 0.001) continue;
+    intent.deferredRemaining = 0;
+    const qty = Math.max(
+      0, Math.floor(Number(intent.deferredTradeRelease) || 0));
+    const itemId = intent.descriptor && intent.descriptor.itemId;
+    if (!qty || !itemId || intent.deferredTradeReleased) continue;
+    intent.deferredTradeReleased = true;
+    eco.tradeNonTradeable = eco.tradeNonTradeable &&
+        typeof eco.tradeNonTradeable === "object"
+      ? eco.tradeNonTradeable : {};
+    eco.tradeDeferredNonTradeable =
+      eco.tradeDeferredNonTradeable &&
+        typeof eco.tradeDeferredNonTradeable === "object"
+        ? eco.tradeDeferredNonTradeable : {};
+    eco.tradeDeferredInventory = eco.tradeDeferredInventory &&
+        typeof eco.tradeDeferredInventory === "object"
+      ? eco.tradeDeferredInventory : {};
+    eco.tradeDeferredEquipped = eco.tradeDeferredEquipped &&
+        typeof eco.tradeDeferredEquipped === "object"
+      ? eco.tradeDeferredEquipped : {};
+    const inv = tradeInventoryOf(eco);
+    for (let n = 0; n < qty; n++) {
+      eco.tradeNonTradeable[itemId] = Math.max(
+        0, (eco.tradeNonTradeable[itemId] || 0) - 1);
+      eco.tradeDeferredNonTradeable[itemId] = Math.max(
+        0, (eco.tradeDeferredNonTradeable[itemId] || 0) - 1);
+      if ((eco.tradeDeferredEquipped[itemId] || 0) > 0) {
+        // Puesto: pasa a equipo normal, no a la mochila.
+        eco.tradeDeferredEquipped[itemId] -= 1;
+      } else if ((eco.tradeDeferredInventory[itemId] || 0) > 0) {
+        eco.tradeDeferredInventory[itemId] -= 1;
+        inv[itemId] = (inv[itemId] || 0) + 1;
+        released += 1;
+      }
+      // Sin copia retenida (consumida): nada resucita.
+    }
+  }
+  return { settled: settledTotal, released };
 }
 /** Consume el resto no quemado de una intención al reclamarla
  *  (v0.255): startCredit, ganado sin mintear, fundición
@@ -5997,6 +8828,7 @@ function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
     credit.expiresAt = nowMs + 7 * 24 * 3600_000;
     eco0.deferredBurnReportCredit = credit;
     intent.deferredRecorded = true;
+    intent.deferredRemaining = deferred;
   }
   // v0.473: solo el resto NO diferido consume derecho; el
   // diferido queda como quema pendiente contra el saldo.
@@ -6024,6 +8856,9 @@ function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
     reservedStartCredit(db, userId, intent.id, eco.startCredit || 0));
   const fromStart = Math.min(left, startAvailable);
   eco.startCredit = round2((eco.startCredit || 0) - fromStart);
+  if (fromStart > 0)
+    eco.startCreditConsumedTotal = round2(
+      (eco.startCreditConsumedTotal || 0) + fromStart);
   left = round2(left - fromStart);
   const fromEarned = Math.min(left, earned);
   if (fromEarned > 0)
@@ -6063,13 +8898,70 @@ function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
   // no limpia una obligación posterior no relacionada.
   eco.intentCoverageCredits = Array.isArray(eco.intentCoverageCredits)
     ? eco.intentCoverageCredits : [];
+  // Ronda 10 (medio): crédito atado a kind + baseline
+  // estricto. pendingAtClaim solo cuenta la quema de SU
+  // kind por encima del baseline al crear la intención
+  // (descontando el diferido nuevo); sin baseline
+  // (intención heredada) nace en 0 y solo limpia lo
+  // reportado después para esta intención/mismo kind.
+  // Ronda 9: nunca incluye la cola diferida.
+  // Ronda 14 (medio): tampoco la cola de consumo ni su
+  // vuelo. Se resta el aumento de cola/vuelo de su kind
+  // desde el baseline (una cola que ya estaba en el
+  // baseline no bloquea la compra que subió por encima;
+  // sin baseline de cola, intención heredada, se resta
+  // entera, fail-closed) y se capa al exceso limpiable
+  // total, que excluye también el respaldo cruzado de la
+  // cola del otro kind.
+  const creditKind = burnKindForDescriptor(intent.descriptor);
+  const baseline = intent.coverageBaseline &&
+      typeof intent.coverageBaseline === "object" &&
+      typeof intent.coverageBaseline[creditKind] === "number"
+    ? intent.coverageBaseline[creditKind] : null;
+  const pendingKind = creditKind === "burnUpgrade"
+    ? (eco.pendingBurnUpgrade || 0) : (eco.pendingBurnItem || 0);
+  const deferredNow = deferredBurnOutstandingDb(db, userId);
+  const deferredBaseline = baseline !== null &&
+      typeof intent.coverageBaseline.deferred === "number"
+    ? intent.coverageBaseline.deferred : deferredNow;
+  const queueNow = consumptionQueueTotals(eco);
+  const flightNow = consumptionFlightTotals(eco);
+  const queueKindNow = creditKind === "burnUpgrade"
+    ? queueNow.upkeep : queueNow.steal;
+  const flightKindNow = creditKind === "burnUpgrade"
+    ? flightNow.upkeep : flightNow.steal;
+  const baselineQueueField = creditKind === "burnUpgrade"
+    ? "consumptionQueueUpkeep" : "consumptionQueueSteal";
+  const baselineFlightField = creditKind === "burnUpgrade"
+    ? "consumptionFlightUpkeep" : "consumptionFlightSteal";
+  const queueBaseline = baseline !== null &&
+      typeof intent.coverageBaseline[baselineQueueField] ===
+        "number"
+    ? intent.coverageBaseline[baselineQueueField] : null;
+  const flightBaseline = baseline !== null &&
+      typeof intent.coverageBaseline[baselineFlightField] ===
+        "number"
+    ? intent.coverageBaseline[baselineFlightField] : null;
+  const queueExclusion = queueBaseline === null
+    ? queueKindNow
+    : Math.max(0, queueKindNow - queueBaseline);
+  const flightExclusion = flightBaseline === null
+    ? flightKindNow
+    : Math.max(0, flightKindNow - flightBaseline);
+  const pendingAtClaim = baseline === null ? 0 : round2(Math.min(
+    remainder,
+    Math.max(0, pendingKind - baseline -
+      Math.max(0, deferredNow - deferredBaseline) -
+      queueExclusion - flightExclusion),
+    intentCoverageClearableTotal(db, userId, eco)));
   eco.intentCoverageCredits.push({
     intentId: intent.id,
     descriptorType: intent.descriptor?.type || null,
+    kind: creditKind,
+    baselineKind: baseline,
     amount: remainder,
     cleared: 0,
-    pendingAtClaim: round2(
-      (eco.pendingBurnItem || 0) + (eco.pendingBurnUpgrade || 0)),
+    pendingAtClaim,
     reportedAfter: 0,
     at: nowMs,
     expiresAt: nowMs + 24 * 3600_000,
@@ -6094,55 +8986,275 @@ function tradeInventoryOf(eco) {
   return eco.tradeInventory;
 }
 
+/** Retención del log de consumos (ronda 12): un consumo de
+ *  equipo aún NO liberado es la única prueba para liberar
+ *  exactamente esa copia al desequipar, así que no caduca
+ *  por conteo (antes slice(-100) lo borraba si se consumían
+ *  100 ítems con el equipo puesto y la copia desequipada ya
+ *  no volvía vendible). Se conservan todos los equipados
+ *  abiertos —cada uno corresponde a una copia puesta real,
+ *  el crecimiento es proporcional a lo que el jugador
+ *  tiene puesto— y los últimos 100 cerrados (consumibles
+ *  finales y equipos ya liberados) como auditoría. */
+const TRADE_CONSUME_LOG_MAX_CLOSED = 100;
+function isOpenEquipConsume(rec) {
+  return Boolean(rec && rec.equip === true &&
+    !rec.released && !rec.refunded);
+}
+function pruneTradeConsumeLog(log) {
+  if (!Array.isArray(log)) return [];
+  const keepClosed = new Set(
+    log.filter((rec) => !isOpenEquipConsume(rec))
+      .slice(-TRADE_CONSUME_LOG_MAX_CLOSED));
+  return log.filter((rec) =>
+    isOpenEquipConsume(rec) || keepClosed.has(rec));
+}
+
 /** Consumo servidor al equipar/usar (v0.289/v0.326 medios
  *  7/9): equipar mueve a puesto; usar un consumible es
  *  FINAL, sin reembolso posterior (el cliente consume antes
- *  de aplicar el efecto local y aborta si esto falla). */
-function inventoryConsumeDb(db, userId, itemId, equip, nowMs = Date.now()) {
+ *  de aplicar el efecto local y aborta si esto falla).
+ *  Ronda 12: clientConsumeId persistido por el cliente
+ *  antes de enviar deduplica el débito (recibo 24 h /
+ *  últimos 32 por wallet, ver INVENTORY_CONSUME_RECEIPT_*):
+ *  repetir el mismo id+wallet+ítem+equip devuelve el
+ *  resultado anterior con el mismo consumeId sin debitar
+ *  otra copia. Reusar el id para otro ítem/equip es
+ *  conflicto definitivo sin débito (el cliente descarta el
+ *  id y genera uno nuevo), nunca se devuelve el resultado
+ *  de otro ítem como si este se hubiera consumido. */
+function inventoryConsumeDb(db, userId, itemId, equip,
+    nowMs = Date.now(), clientConsumeIdRaw = null) {
+  const clientConsumeId = validClientConsumeId(clientConsumeIdRaw);
   const ledger = db.balances[userId];
   if (!ledger) return { consumed: false, legacy: true };
+  if (clientConsumeId) {
+    const receipt = findReceiptDb(db, "inventoryConsumeReceipts",
+      userId, clientConsumeId, nowMs,
+      INVENTORY_CONSUME_RECEIPT_TTL_MS);
+    if (receipt) {
+      if (receipt.itemId !== itemId ||
+          receipt.equip !== (equip === true))
+        return { consumed: false, legacy: false, conflict: true,
+          clientConsumeId };
+      // Ronda 20 (medio): si ese consumo ya se LIBERÓ
+      // (desequipar devolvió la copia a la mochila), repetir
+      // el clientConsumeId ya no devuelve el resultado
+      // guardado: devolver consumed:true sin debitar dejaba
+      // al cliente equipar la copia liberada y venderla a la
+      // vez (copia vendible + equipada). Conflicto
+      // definitivo: el cliente descarta el id y genera uno
+      // nuevo, que debita la copia de verdad. La marca vive
+      // en el recibo (la pone inventoryReleaseDb, misma
+      // ventana 24 h que el replay) y, para recibos
+      // anteriores a esta ronda, en el log de consumos.
+      const ecoExisting = ledger.economy &&
+          typeof ledger.economy === "object" ? ledger.economy : {};
+      const logRec = (Array.isArray(ecoExisting.tradeConsumeLog)
+        ? ecoExisting.tradeConsumeLog : []).find((rec) => rec &&
+          ((receipt.result && receipt.result.consumeId &&
+            rec.id === receipt.result.consumeId) ||
+           rec.clientConsumeId === clientConsumeId));
+      if (receipt.released || receipt.refunded ||
+          (logRec && (logRec.released || logRec.refunded)))
+        return { consumed: false, legacy: false, conflict: true,
+          released: true, clientConsumeId };
+      return { ...structuredClone(receipt.result),
+        clientConsumeId, consumeDuplicate: true };
+    }
+  }
+  const finish = (result) => {
+    // Poda tras el push: el tope de cerrados es exacto,
+    // no 100 + el recién añadido.
+    if (result.consumed === true)
+      eco.tradeConsumeLog = pruneTradeConsumeLog(eco.tradeConsumeLog);
+    if (!clientConsumeId) return result;
+    const withId = { ...result, clientConsumeId };
+    // Solo el débito se guarda: sin débito no hay nada que
+    // deduplicar y re-evaluar al reintentar es seguro.
+    if (result.consumed === true)
+      storeReceiptDb(db, "inventoryConsumeReceipts", userId,
+        clientConsumeId, withId, nowMs,
+        INVENTORY_CONSUME_RECEIPT_TTL_MS,
+        INVENTORY_CONSUME_RECEIPT_MAX_PER_WALLET,
+        { itemId, equip: equip === true });
+    return withId;
+  };
   const eco = ensureEconomy(ledger);
   const inv = tradeInventoryOf(eco);
-  eco.tradeConsumeLog = Array.isArray(eco.tradeConsumeLog)
-    ? eco.tradeConsumeLog.slice(-100) : [];
+  eco.tradeConsumeLog = pruneTradeConsumeLog(eco.tradeConsumeLog);
+  eco.tradeNonTradeable = eco.tradeNonTradeable &&
+      typeof eco.tradeNonTradeable === "object"
+    ? eco.tradeNonTradeable : {};
+  eco.tradeDeferredNonTradeable = eco.tradeDeferredNonTradeable &&
+      typeof eco.tradeDeferredNonTradeable === "object"
+    ? eco.tradeDeferredNonTradeable : {};
+  eco.tradeDeferredInventory = eco.tradeDeferredInventory &&
+      typeof eco.tradeDeferredInventory === "object"
+    ? eco.tradeDeferredInventory : {};
+  eco.tradeDeferredEquipped = eco.tradeDeferredEquipped &&
+      typeof eco.tradeDeferredEquipped === "object"
+    ? eco.tradeDeferredEquipped : {};
   if (!((inv[itemId] || 0) > 0)) {
+    // Ronda 9: copia retenida por diferido: equipar la pone
+    // como equipo diferido y usarla la consume de verdad
+    // (al liquidar no resucita una copia vendible).
+    if ((eco.tradeDeferredInventory[itemId] || 0) > 0) {
+      eco.tradeDeferredInventory[itemId] -= 1;
+      const consumeId = crypto.randomUUID();
+      eco.tradeConsumeLog.push({
+        id: consumeId, itemId, at: nowMs,
+        equip: equip === true, refunded: false,
+        final: equip !== true, deferred: true,
+        ...(clientConsumeId ? { clientConsumeId } : {}),
+      });
+      if (equip === true) {
+        eco.tradeDeferredEquipped[itemId] =
+          (eco.tradeDeferredEquipped[itemId] || 0) + 1;
+        eco.tradeEquipped[itemId] =
+          (eco.tradeEquipped[itemId] || 0) + 1;
+      } else {
+        eco.tradeNonTradeable[itemId] = Math.max(
+          0, (eco.tradeNonTradeable[itemId] || 0) - 1);
+        eco.tradeDeferredNonTradeable[itemId] = Math.max(
+          0, (eco.tradeDeferredNonTradeable[itemId] || 0) - 1);
+        const held = Object.values(db.burnIntents || {})
+          .filter((i) => i && i.userId === userId &&
+            i.descriptor && i.descriptor.itemId === itemId &&
+            (i.deferredTradeRelease || 0) > 0 &&
+            !i.deferredTradeReleased)
+          .sort((a, b) =>
+            (a.claimedAt || a.createdAt || 0) -
+            (b.claimedAt || b.createdAt || 0))[0];
+        if (held) held.deferredTradeRelease -= 1;
+      }
+      return finish({ consumed: true, legacy: false, consumeId,
+        deferred: true });
+    }
     // v0.311 (run-5, alto A1): un consumo SIN procedencia
     // servidor ya no baja el offset no comerciable.
-    return { consumed: false, legacy: true };
+    return finish({ consumed: false, legacy: true });
   }
   const invBefore = inv[itemId] || 0;
   inv[itemId] -= 1;
   // v0.593 (run-8): si lo que quedaba era todo no
-  // comerciable, el consumo baja el offset.
-  eco.tradeNonTradeable = eco.tradeNonTradeable &&
-      typeof eco.tradeNonTradeable === "object"
-    ? eco.tradeNonTradeable : {};
-  if ((eco.tradeNonTradeable[itemId] || 0) >= invBefore &&
-      eco.tradeNonTradeable[itemId] > 0)
+  // comerciable, el consumo baja el offset. Ronda 9: solo
+  // la parte NO diferida; bajar el offset diferido dejaba
+  // sincronizar la copia retenida como vendible.
+  const nonDeferredOffset = Math.max(0,
+    (eco.tradeNonTradeable[itemId] || 0) -
+      (eco.tradeDeferredNonTradeable[itemId] || 0));
+  if (nonDeferredOffset >= invBefore && nonDeferredOffset > 0)
     eco.tradeNonTradeable[itemId] -= 1;
   const consumeId = crypto.randomUUID();
   eco.tradeConsumeLog.push({
     id: consumeId, itemId, at: nowMs,
     equip: equip === true, refunded: false, final: equip !== true,
+    ...(clientConsumeId ? { clientConsumeId } : {}),
   });
   if (equip === true)
     eco.tradeEquipped[itemId] = (eco.tradeEquipped[itemId] || 0) + 1;
-  return { consumed: true, legacy: false, consumeId };
+  return finish({ consumed: true, legacy: false, consumeId });
 }
-/** Release EXCLUSIVO (v0.326, medios 7/9): sin consumeId solo
- *  desequipa (puesto -> mochila, una sola transición); con
- *  consumeId nunca toca lo puesto ni reembolsa un consumible
- *  ya usado localmente (reuso infinito y reventa). El orden
- *  desequipar->refund ya no duplica el ítem. */
-function inventoryReleaseDb(db, userId, itemId, consumeId) {
+/** Release (v0.326 medios 7/9 + ronda 12 residuales):
+ *  - Con consumeId: libera EXACTAMENTE ese consumo de
+ *    equipo, una sola vez (puesto -> mochila comerciable;
+ *    si la copia sigue retenida por diferido, puesto ->
+ *    retenida, nunca vendible antes de liquidar). El
+ *    cliente guarda el consumeId por orco+slot al equipar
+ *    y lo pasa al desequipar/desterrar, así no se libera
+ *    una copia puesta distinta. consumeId ya liberado,
+ *    desconocido, de otro jugador (no está en su log) o de
+ *    otro ítem: released:false sin acreditar nada. Un
+ *    consumible usado (equip=false, final) nunca se
+ *    reembolsa por esta vía: reuso infinito y reventa.
+ *  - Sin consumeId (equipo legacy anterior al registro):
+ *    como hasta ahora, una sola transición puesto ->
+ *    mochila/retenida si hay algo puesto. Además marca
+ *    liberado el consumo de equipo abierto más antiguo del
+ *    ítem (FIFO, el legacy probable): sin eso, liberar
+ *    después por ese consumeId movería OTRA copia puesta
+ *    a la mochila y duplicaría. */
+function inventoryReleaseDb(db, userId, itemId, consumeId,
+    nowMs = Date.now()) {
   const ledger = db.balances[userId];
   if (!ledger) return { released: false, legacy: true };
   const eco = ensureEconomy(ledger);
   const inv = tradeInventoryOf(eco);
-  if (consumeId) return { released: false, final: true };
-  if ((eco.tradeEquipped[itemId] || 0) > 0) {
+  eco.tradeDeferredEquipped = eco.tradeDeferredEquipped &&
+      typeof eco.tradeDeferredEquipped === "object"
+    ? eco.tradeDeferredEquipped : {};
+  eco.tradeDeferredInventory = eco.tradeDeferredInventory &&
+      typeof eco.tradeDeferredInventory === "object"
+    ? eco.tradeDeferredInventory : {};
+  eco.tradeConsumeLog = pruneTradeConsumeLog(eco.tradeConsumeLog);
+  // Mueve UNA copia puesta a mochila o a retenida diferida.
+  // Diferido manda si aún hay copias retenidas puestas: en
+  // agregado fungible es la opción conservadora (nada se
+  // vuelve vendible antes de liquidar su diferido).
+  const moveWornToBag = (preferDeferred) => {
     eco.tradeEquipped[itemId] -= 1;
+    if (preferDeferred &&
+        (eco.tradeDeferredEquipped[itemId] || 0) > 0) {
+      eco.tradeDeferredEquipped[itemId] -= 1;
+      eco.tradeDeferredInventory[itemId] =
+        (eco.tradeDeferredInventory[itemId] || 0) + 1;
+      return true;
+    }
     inv[itemId] = (inv[itemId] || 0) + 1;
+    return false;
+  };
+  const markReleased = (rec) => {
+    rec.released = true;
+    rec.refunded = true;
+    rec.releasedAt = nowMs;
+    eco.tradeConsumeLog = pruneTradeConsumeLog(eco.tradeConsumeLog);
+    // Ronda 20 (medio): marcar también el recibo de
+    // idempotencia de ese consumo. El log poda los cerrados
+    // a los últimos 100, pero el recibo vive 24 h: sin esta
+    // marca, repetir el clientConsumeId tras liberar (y
+    // podarse el log) devolvía consumed:true sin debitar y
+    // la copia liberada quedaba vendible Y equipada.
+    const receipts = db.inventoryConsumeReceipts &&
+        typeof db.inventoryConsumeReceipts === "object" &&
+        Array.isArray(db.inventoryConsumeReceipts[userId])
+      ? db.inventoryConsumeReceipts[userId] : [];
+    for (const receipt of receipts) {
+      if (receipt &&
+          ((rec.clientConsumeId &&
+            receipt.id === rec.clientConsumeId) ||
+           (receipt.result &&
+            receipt.result.consumeId === rec.id))) {
+        receipt.released = true;
+        receipt.refunded = true;
+        receipt.releasedAt = nowMs;
+      }
+    }
+  };
+  if (consumeId) {
+    const rec = typeof consumeId === "string"
+      ? eco.tradeConsumeLog.find((r) => r && r.id === consumeId)
+      : null;
+    if (!rec || rec.itemId !== itemId)
+      return { released: false, final: true };
+    if (rec.released || rec.refunded)
+      return { released: false, final: true, alreadyReleased: true };
+    if (rec.equip !== true || rec.final)
+      return { released: false, final: true };
+    if (!((eco.tradeEquipped[itemId] || 0) > 0))
+      return { released: false, final: true };
+    const deferred = moveWornToBag(rec.deferred === true);
+    markReleased(rec);
+    return deferred
+      ? { released: true, deferred: true } : { released: true };
+  }
+  if ((eco.tradeEquipped[itemId] || 0) > 0) {
+    const deferred = moveWornToBag(true);
+    const open = eco.tradeConsumeLog.filter((rec) =>
+      isOpenEquipConsume(rec) && rec.itemId === itemId);
+    const oldest = open.find((rec) =>
+      (rec.deferred === true) === deferred) || open[0];
+    if (oldest) markReleased(oldest);
     return { released: true };
   }
   return { released: false, legacy: true };
@@ -6284,27 +9396,57 @@ function cleanItemCounts(raw) {
   if (!raw || typeof raw !== "object") return out;
   for (const [itemId, qty] of Object.entries(raw)) {
     if (!TRADEABLE_ITEMS.has(itemId)) continue;
-    const n = Math.floor(Number(qty) || 0);
-    if (n > 0) out[itemId] = Math.min(n, 999);
+    // Ronda 21: conteo no finito se descarta (antes
+    // Infinity se acotaba a 999 y acreditaba el máximo).
+    const n = Number(qty) <= BODY_AMOUNT_MAX
+      ? bodyInt(qty, 999) : 0;
+    if (n > 0) out[itemId] = n;
   }
   return out;
 }
 
 /** Acredita en el inventario servidor el déficit de la
  *  mochila local (v0.289). Devuelve lo acreditado y el
- *  inventario resultante; idempotente si no hay déficit. */
+ *  inventario resultante; idempotente si no hay déficit.
+ *  Ronda 12: clientSyncId deduplica la sync absoluta
+ *  (recibo 24 h / últimos 8 por wallet, ver
+ *  INVENTORY_SYNC_RECEIPT_*): repetir el mismo id+wallet
+ *  con los mismos conteos devuelve el estado/resultado
+ *  guardado sin re-acreditar ni consumir cupos otra vez.
+ *  Reusar el id con conteos distintos tampoco acredita
+ *  bajo la clave vieja (devuelve lo guardado con
+ *  conflict:true; la siguiente sync con id nuevo acredita
+ *  lo nuevo). Sin clientSyncId, como hasta ahora. */
 function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
+  const clientSyncId = validClientSyncId(body && body.clientSyncId);
   const ledger = db.balances[userId];
   if (!ledger)
     throw new Error(
       "sync_required: tu partida aún se está sincronizando; espera unos segundos e inténtalo de nuevo",
     );
   const eco = ensureEconomy(ledger);
+  // Ronda 18: esta sync también recibe la partida:
+  // fold/observación antes de acreditar inventario.
+  if (opts.serverSave)
+    observeSaveDb(db, userId, opts.serverSave, nowMs);
   const inv = tradeInventoryOf(eco);
   eco.tradeEscrows = eco.tradeEscrows && typeof eco.tradeEscrows === "object"
     ? eco.tradeEscrows : {};
   const bag = cleanItemCounts(body && body.inventory);
   const worn = cleanItemCounts(body && body.equipped);
+  const countsFingerprint = clientSyncId
+    ? JSON.stringify([bag, worn].map((counts) =>
+        Object.fromEntries(Object.entries(counts).sort())))
+    : null;
+  if (clientSyncId) {
+    const receipt = findReceiptDb(db, "tradeInventorySyncReceipts",
+      userId, clientSyncId, nowMs, INVENTORY_SYNC_RECEIPT_TTL_MS);
+    if (receipt)
+      return { ...structuredClone(receipt.result), clientSyncId,
+        syncDuplicate: true,
+        ...(receipt.fingerprint !== countsFingerprint
+          ? { conflict: true } : {}) };
+  }
   const localTotal = {};
   for (const itemId of TRADEABLE_ITEMS) {
     const n = (bag[itemId] || 0) + (worn[itemId] || 0);
@@ -6314,11 +9456,14 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // partida guardada en servidor contiene (mochila + equipo).
   // Sin partida servidor (con Supabase) no se acredita nada.
   if (opts.requireServerSave && !opts.serverSave) {
+    // Sin recibo: no se acreditó nada; reintentar con el
+    // mismo clientSyncId cuando haya partida re-evalúa.
     return {
       inventory: { ...inv }, equipped: { ...eco.tradeEquipped },
       credited: {}, creditedItems: 0, migrated: false,
       migrationDone: Boolean(eco.tradeInventoryMigratedAt),
       progressRequired: true,
+      ...(clientSyncId ? { clientSyncId } : {}),
     };
   }
   if (opts.serverSave) {
@@ -6328,7 +9473,7 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       ? opts.serverSave.inventory : {};
     for (const [itemId, qty] of Object.entries(inv0))
       saveCounts[itemId] = (saveCounts[itemId] || 0) +
-        Math.max(0, Math.floor(Number(qty) || 0));
+        bodyInt(qty, 999);
     for (const orc of opts.serverSave.orcs || []) {
       for (const itemId of Object.values(orc?.equip || {}))
         if (itemId) saveCounts[itemId] = (saveCounts[itemId] || 0) + 1;
@@ -6384,6 +9529,7 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     typeof eco.tradeSyncLifetimeByClass === "object"
       ? eco.tradeSyncLifetimeByClass : {};
   if (!hasProgress) {
+    // Sin recibo, como arriba: reintentar re-evalúa.
     return {
       inventory: { ...inv },
       equipped: { ...eco.tradeEquipped },
@@ -6392,6 +9538,7 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       migrated: false,
       migrationDone: Boolean(eco.tradeInventoryMigratedAt),
       progressRequired: true,
+      ...(clientSyncId ? { clientSyncId } : {}),
     };
   }
   const lifetimeValueLeft = Math.max(0,
@@ -6509,7 +9656,7 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     migratedNow = true;
   }
   eco.tradeInventorySyncedAt = nowMs;
-  return {
+  const result = {
     inventory: { ...inv },
     equipped: { ...eco.tradeEquipped },
     credited,
@@ -6517,7 +9664,15 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     migrated: migratedNow,
     migrationDone: Boolean(eco.tradeInventoryMigratedAt),
     progressRequired: false,
+    ...(clientSyncId ? { clientSyncId } : {}),
   };
+  if (clientSyncId)
+    storeReceiptDb(db, "tradeInventorySyncReceipts", userId,
+      clientSyncId, result, nowMs,
+      INVENTORY_SYNC_RECEIPT_TTL_MS,
+      INVENTORY_SYNC_RECEIPT_MAX_PER_WALLET,
+      { fingerprint: countsFingerprint });
+  return result;
 }
 
 /** Partida guardada en servidor (v0.460, run-7 #31/#32/#34):
@@ -6646,10 +9801,14 @@ async function fetchSpendAllowance(userId, descriptor, amount, deps = {}) {
 
 function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const kind = String(body.kind || "");
-  const amount = round2(Math.max(0, Number(body.amount) || 0));
-  const requestedOnChain = round2(
-    Math.max(0, Number(body.onChainAmount) || 0),
-  );
+  // Ronda 21: importe de acción no finito/absurdo se
+  // rechaza entero (no se convierte a 0: una intención con
+  // onChainAmount Infinity no nace con otros términos).
+  const amount = round2(bodyAmount(body.amount));
+  const requestedOnChain = round2(bodyAmount(body.onChainAmount));
+  if (Number(body.amount) > BODY_AMOUNT_MAX ||
+      Number(body.onChainAmount) > BODY_AMOUNT_MAX)
+    throw new Error("bad_burn_intent");
   const descriptor = sanitizeBurnDescriptor(body.descriptor);
   if (!BURN_KINDS.has(kind) || !(amount > 0) || amount > 10000 ||
       requestedOnChain > amount || !descriptor ||
@@ -6693,10 +9852,20 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       // pidiendo sync. En la práctica: semilla = nivel exacto
       // más alto compatible, nunca el más bajo.
       const maxStacks = SHOP_GROWTH_ITEMS[descriptor.itemId][2];
-      const saveOwned = opts.serverSave &&
+      // Ronda 11 (bajo-medio): upgrades presente sin el ítem
+      // es 0 legítimo verificable; partida ausente o sin
+      // upgrades no verifica nada.
+      const saveUpgrades = opts.serverSave &&
         opts.serverSave.upgrades &&
-        typeof opts.serverSave.upgrades[descriptor.itemId] === "number"
-        ? Math.floor(opts.serverSave.upgrades[descriptor.itemId]) : null;
+        typeof opts.serverSave.upgrades === "object" &&
+        !Array.isArray(opts.serverSave.upgrades)
+        ? opts.serverSave.upgrades : null;
+      const saveOwned = saveUpgrades
+        ? (typeof saveUpgrades[descriptor.itemId] === "number" &&
+            Number.isFinite(saveUpgrades[descriptor.itemId])
+            ? Math.max(0, Math.floor(saveUpgrades[descriptor.itemId]))
+            : 0)
+        : null;
       if (saveOwned !== null) {
         const exact = shopGrowthExactTotal(
           descriptor.itemId, saveOwned, descriptor.qty);
@@ -6710,14 +9879,29 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
             descriptor.qty) === amount) matches.push(owned);
       if (saveOwned === null && !matches.length)
         throw new Error("bad_burn_intent_price");
-      // El importe exacto de un nivel no puede ser también el
-      // de otro con qty fija salvo colisión de redondeo: se
-      // toma el mayor (conservador).
-      if (saveOwned === null) shopOwnedSeed = Math.max(...matches);
       // Cuenta pre-tracking con progreso: el primer precio
       // base no se acepta como semilla 0 si ya compró tienda.
       const boughtShop = eco0.shopPurchases &&
         Object.keys(eco0.shopPurchases).length > 0;
+      if (saveOwned === null && opts.variablePriceStrict === true) {
+        // Ronda 11: con Supabase y sin contador servidor ni
+        // saveOwned verificable, la semilla ya no sale del
+        // importe declarado. Solo una cuenta nueva sin
+        // progreso siembra en 0 (y solo al precio base); el
+        // resto se rechaza pidiendo sync de la partida.
+        const newNoProgress =
+          nowMs - (ledger.initialAt || nowMs) < 24 * 3600_000 &&
+          !boughtShop && !ledgerHasProgress(ledger);
+        if (!newNoProgress || !matches.includes(0))
+          throw new Error(
+            "sync_required: sincroniza tu partida antes de " +
+            "comprar esta mejora para verificar su precio");
+        shopOwnedSeed = 0;
+      } else if (saveOwned === null) {
+        // Sin Supabase (dev/tests): semilla desde el importe,
+        // el nivel exacto más alto compatible (conservador).
+        shopOwnedSeed = Math.max(...matches);
+      }
       if (shopOwnedSeed === 0 && boughtShop)
         throw new Error("bad_burn_intent_price");
     }
@@ -6785,13 +9969,22 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     } else if (intent.status === "claimed") {
       // Reclamada: 24 h de gracia y fuera (v0.255, el bucle
       // crear-cancelar/reclamar no llena el almacén global).
-      if (nowMs > (intent.claimedAt || intent.createdAt || 0) +
+      // Ronda 10: con diferido sin liquidar no se poda; su
+      // deuda/reserva/liberación viven en la intención.
+      if (deferredRemainingOf(intent) <= 0.001 &&
+          nowMs > (intent.claimedAt || intent.createdAt || 0) +
           ((intent.deferredBurn || 0) > 0 ? 30 * 24 : 24) * 3600_000)
         delete db.burnIntents[id];
     } else if (intent.status === "burned") {
-      if (nowMs > expiresAt + BURN_INTENT_TTL_MS)
+      // Ronda 12: con diferido no se poda (sin debitar se
+      // reclama al autorizar; debitado, se entrega).
+      if (!((intent.deferredBurn || 0) > 0.001) &&
+          nowMs > expiresAt + BURN_INTENT_TTL_MS)
         delete db.burnIntents[id];
-    } else if (nowMs > expiresAt) {
+    } else if (nowMs > expiresAt &&
+        // Ronda 12: no_burn_required con diferido tampoco.
+        !(intent.status === "no_burn_required" &&
+          (intent.deferredBurn || 0) > 0.001)) {
       delete db.burnIntents[id];
     }
   }
@@ -6814,9 +10007,20 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     const age = nowMs - (intent.createdAt || 0);
     if ((intent.status === "issued" ||
         intent.status === "no_burn_required") &&
-        age > BURN_INTENT_RESERVE_MS)
+        age > BURN_INTENT_RESERVE_MS &&
+        // Ronda 11: con diferido respaldado por el saldo, la
+        // intención vive hasta expiresAt (reclamable 24 h);
+        // borrarla a los 30 min liberaba ese respaldo.
+        !((intent.deferredBurn || 0) > 0.001 &&
+          // Ronda 12: no_burn_required con diferido vive
+          // hasta debitarlo y entregar, no solo 24 h.
+          (intent.status === "no_burn_required" ||
+            nowMs <= (intent.expiresAt ||
+              (intent.createdAt || 0) +
+                BURN_INTENT_ISSUED_TTL_MS))))
       delete db.burnIntents[id];
     else if (intent.status === "claimed" &&
+        deferredRemainingOf(intent) <= 0.001 &&
         !(intent.descriptor &&
           intent.descriptor.type === "floorBreak") &&
         nowMs - (intent.claimedAt || intent.createdAt || 0) >
@@ -6896,6 +10100,18 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // conocido viejo o una lectura del cliente en 0 dejaban
   // onChainAmount corto y el resto sin cobertura rechazaba
   // la compra aunque el Banco tuviera oro de sobra.
+  // Ronda 18 (medio-bajo): el handler pasa bankBalance
+  // null cuando la lectura fresca del Banco falló; crear
+  // la intención contra el saldo stale conocido (o lo
+  // pedido por el cliente) era fail-open. Sin lectura
+  // fresca no nace intención: error reintentable. Las
+  // llamadas internas sin el campo conservan su ruta.
+  if (opts && "bankBalance" in opts &&
+      typeof opts.bankBalance !== "number")
+    throw new Error(
+      "burn_intent_uncovered: no se pudo leer tu saldo " +
+      "del Banco (lectura fresca no válida); no se creó " +
+      "la intención, reinténtalo en un rato");
   const { eco, available } = burnCoverageAvailable(db, userId, ledger);
   const freshBank = typeof opts.bankBalance === "number" &&
     Number.isFinite(opts.bankBalance)
@@ -6907,7 +10123,22 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const knownBank = freshBank !== null
     ? freshBank
     : (typeof eco.lastBankBalance === "number" ? eco.lastBankBalance : 0);
-  const reservedOnChain = reservedBurnOnChain(db, userId, null, nowMs);
+  // Ronda 16 (medio): el consumo devengado sin derivar
+  // (upkeep desde upkeepDerivedAt + robo nuevo de la
+  // partida) también reserva el Banco al crear, igual
+  // que reservará tras la sync que lo derive a deuda +
+  // cola (doble, ronda 15). Sin esto, evitar la sync
+  // dejaba comprar con el saldo del upkeep/robo aún no
+  // derivado y abandonarlo.
+  // Ronda 17: crear también persiste el devengado
+  // observado (fold); si la intención se rechaza, el
+  // handler ya lo persistió en su propia mutación.
+  const accrued = persistAccruedConsumptionDb(
+    db, userId, opts.serverSave || null, nowMs) ||
+    accruedConsumptionDb(db, userId, opts.serverSave || null, nowMs);
+  const reservedOnChain = round2(
+    reservedBurnOnChain(db, userId, null, nowMs) +
+    2 * accrued.total);
   const bankAvailable = Math.max(0, knownBank - reservedOnChain);
   // Sin lectura fresca del servidor (RPC caído) se respeta
   // lo pedido por el cliente, que acaba de leer su Banco:
@@ -6939,9 +10170,16 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // jugador (operatorBurnIntent): la transacción se realiza
   // onchain igual, solo cambia quién firma. Sin eso, cada
   // gasto firma spendGold como en v0.484.
+  // Ronda 15 (medio): sin lectura fresca, lo pedido por
+  // el cliente tampoco salta la reserva (deuda pendingBurn
+  // + cola de consumo + intenciones vivas): con reserva
+  // viva manda bankAvailable sobre el último saldo
+  // conocido y la entrega comerciable espera a que la
+  // deuda se liquide o haya lectura fresca que la cubra.
+  // Sin reserva se respeta lo pedido, como hasta ahora.
   const onChainAmount = round2(Math.min(
     spendCap,
-    freshBank !== null
+    freshBank !== null || reservedOnChain > 0
       ? Math.min(amount, bankAvailable)
       : Math.min(amount, Math.max(bankAvailable, requestedOnChain)),
   ));
@@ -7002,6 +10240,28 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       Math.max(0, (eco.startCredit || 0) -
         reservedStartCredit(db, userId, null, eco.startCredit || 0)),
     )),
+    // Ronda 10 (medio): baseline de quema pendiente por
+    // kind al crear la intención; el crédito de cobertura
+    // al reclamar solo puede limpiar lo que suba por
+    // encima de este baseline en su mismo kind.
+    // Ronda 14: el baseline también guarda cola/vuelo de
+    // consumo, para restar solo su aumento al reclamar.
+    coverageBaseline: {
+      burnItem: round2(eco.pendingBurnItem || 0),
+      burnUpgrade: round2(eco.pendingBurnUpgrade || 0),
+      deferred: deferredBurnOutstandingDb(db, userId),
+      consumptionQueueUpkeep:
+        consumptionQueueTotals(eco).upkeep,
+      consumptionQueueSteal: consumptionQueueTotals(eco).steal,
+      consumptionFlightUpkeep:
+        consumptionFlightTotals(eco).upkeep,
+      consumptionFlightSteal:
+        consumptionFlightTotals(eco).steal,
+      // Ronda 16: devengado reservado al crear; al
+      // derivarse en sync entra en deuda/cola por encima
+      // del baseline y el crédito no lo limpia.
+      accruedConsumption: accrued.total,
+    },
   };
   db.burnIntents[id] = intent;
   return publicBurnIntent(intent);
@@ -7268,39 +10528,349 @@ function finalizeConsumptionFlightDb(db, userId, key, flight) {
   const already = flight.txHash &&
     db.economyTxs[lower(flight.txHash)];
   if (!already) {
+    // Ronda 13: el débito finalizado liquida la cola de
+    // su categoría (si verifyEconomyTx ya registró el
+    // hash, él ya la descontó y aquí no se repite).
+    deductConsumptionQueue(eco, key, flight.amount,
+      flight.stealKey || null);
     eco.consumptionDebited = round2(
       (eco.consumptionDebited || 0) + flight.amount);
-    let left = flight.amount;
-    const first = key === "upkeep"
+    // Ronda 9 (alto): contador específico de robo DEBITADO;
+    // solo contra él cabe restitución (upkeep no).
+    if (key === "steal") {
+      eco.stealDebited = round2(
+        (eco.stealDebited || 0) + flight.amount);
+      // Ronda 10: débito atado a la clave del incidente.
+      if (flight.stealKey)
+        recordStealDebitForKey(eco, flight.stealKey, flight.amount);
+    }
+    // Ronda 15 (medio): el vuelo limpia SOLO la deuda de
+    // su tipo (upkeep->upgrade, robo->item). Antes el
+    // resto limpiaba el otro tipo: un vuelo de robo
+    // liquidaba la deuda de una compra/mejora (o la del
+    // upkeep) y esa obligación desaparecía con un pago.
+    const ownKey = key === "upkeep"
       ? "pendingBurnUpgrade" : "pendingBurnItem";
-    const second = key === "upkeep"
-      ? "pendingBurnItem" : "pendingBurnUpgrade";
-    const clearFirst = Math.min(left, eco[first] || 0);
-    eco[first] = round2((eco[first] || 0) - clearFirst);
-    left = round2(left - clearFirst);
-    eco[second] = round2(Math.max(0, (eco[second] || 0) - left));
+    eco[ownKey] = round2(Math.max(
+      0, (eco[ownKey] || 0) - flight.amount));
     if (typeof eco.lastBankBalance === "number")
       eco.lastBankBalance = round2(Math.max(
         0, eco.lastBankBalance - flight.amount));
     if (flight.txHash)
       db.economyTxs[lower(flight.txHash)] = {
         userId, kind: "consumption", amount: flight.amount,
+        ...(key === "steal" ? { stealAmount: flight.amount } : {}),
+        ...(key === "steal" && flight.stealKey
+          ? { stealKey: flight.stealKey } : {}),
         at: Date.now(),
         events: [{ kind: "consumption", amount: flight.amount }],
       };
   }
+  // Ronda 9: el débito real puede liquidar diferido y
+  // liberar la procedencia retenida.
+  settleDeferredBurnDb(db, userId);
   return { finalized: true, already: Boolean(already) };
 }
+/** Ronda 10 (bajo): débito automático del diferido cuando
+ *  vuelve el allowance. Candidato: intención reclamada más
+ *  vieja con diferido sin liquidar, solo con 1 clic activo
+ *  (la autorización onchain manda) y acotado por allowance
+ *  de 1 clic, allowance diario y saldo del Banco. */
+function deferredDebitCandidateDb(db, userId, limits = {}) {
+  if (!oneClickAuth(db, userId)) return null;
+  const queue = Object.values(db.burnIntents || {})
+    .filter((i) => i && i.userId === userId &&
+      (i.status === "claimed" || i.status === "burned" ||
+        i.status === "no_burn_required") &&
+      deferredRemainingOf(i) > 0.001)
+    .sort((a, b) =>
+      (a.claimedAt || a.createdAt || 0) -
+      (b.claimedAt || b.createdAt || 0));
+  if (!queue.length) return null;
+  const intent = queue[0];
+  const cap = (v) => typeof v === "number" && Number.isFinite(v)
+    ? Math.max(0, v) : Infinity;
+  const amount = round2(Math.min(
+    deferredRemainingOf(intent),
+    cap(limits.allowance), cap(limits.dailyAllowance),
+    cap(limits.bankBalance), 1000));
+  if (!(amount > 0.001)) return null;
+  const descriptor = intent.descriptor || {};
+  return {
+    intentId: intent.id, amount,
+    descriptor,
+    kind: burnKindForDescriptor(descriptor),
+    category: descriptor.type === "buyItem" ? 0
+      : descriptor.type === "build" || descriptor.type === "upgrade" ||
+          descriptor.type === "floorBreak" ? 1 : 2,
+    itemCount: descriptor.type === "buyItem"
+      ? Math.min(5, Math.max(1, Math.floor(descriptor.qty) || 1)) : 1,
+  };
+}
+function claimDeferredDebitFlightDb(db, userId, candidate, token,
+    nowMs, opts = {}) {
+  const intent = ownBurnIntent(db, userId, candidate.intentId);
+  if (!intent || !oneClickAuth(db, userId)) return null;
+  // Ronda 17 (medio): con saldo re-leído (preclaim) la
+  // cobertura se revalida también para un vuelo ya
+  // firmado (existing): emitirlo tras vender el saldo
+  // dejaba la cola/deuda sin respaldo al entregar. Sin
+  // opts.bankBalance (flush de deuda heredada, que paga
+  // obligación) no se bloquea el débito mismo.
+  if (opts && "bankBalance" in opts &&
+      opts.txAlreadyMined !== true) {
+    try {
+      assertIntentBankCoverageDb(
+        db, userId, intent, opts.bankBalance, nowMs, opts);
+      if (typeof opts.bankBalance !== "number")
+        throw new Error("bank_balance_unreadable");
+    } catch {
+      return null;
+    }
+  } else if (opts && opts.serverSave !== undefined) {
+    persistAccruedConsumptionDb(
+      db, userId, opts.serverSave || null, nowMs);
+  }
+  const existing = intent.deferredDebitFlight;
+  if (existing && existing.rawTx) {
+    if ((existing.claimUntil || 0) > nowMs) return null;
+    existing.claimUntil = nowMs + 120_000;
+    existing.claimToken = token;
+    return { ...existing, intentId: intent.id };
+  }
+  if (existing && (existing.claimUntil || 0) > nowMs) return null;
+  // Ronda 12 (alto): el mismo vuelo sirve pre-entrega
+  // (candidate.preClaim, diferido aún no registrado como
+  // deuda) y para la deuda heredada ya reclamada; el tope
+  // es lo aún no debitado en ambos casos.
+  const amount = round2(Math.min(
+    candidate.amount, deferredUnpaidOf(intent)));
+  if (!(amount > 0.001)) return null;
+  intent.deferredDebitFlight = {
+    id: crypto.randomUUID(), amount,
+    ...(candidate.preClaim ? { preClaim: true } : {}),
+    refId: deferredRefOf(intent),
+    txHash: null, rawTx: null, createdAt: nowMs,
+    claimToken: token, claimUntil: nowMs + 120_000,
+  };
+  return { ...intent.deferredDebitFlight, intentId: intent.id };
+}
+/** Ronda 12: limpia un vuelo diferido concreto (CAS por
+ *  id) cuando su tx no se emitió o su nonce lo consumió
+ *  otra tx: el siguiente intento firma con nonce nuevo en
+ *  vez de esperar a que caduque el lease. */
+function clearDeferredDebitFlightDb(db, userId, intentId, flightId) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent || !intent.deferredDebitFlight ||
+      intent.deferredDebitFlight.id !== flightId)
+    return { cleared: false };
+  delete intent.deferredDebitFlight;
+  return { cleared: true };
+}
+function persistDeferredDebitTxDb(db, userId, intentId, token,
+    prepared, nowMs, opts = {}) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent || !oneClickAuth(db, userId)) return { persisted: false };
+  // Ronda 17 (medio): persistir el débito diferido con
+  // saldo re-leído justo antes; existing sin revalidar
+  // era el mismo agujero que en el pago.
+  if (opts && "bankBalance" in opts &&
+      opts.txAlreadyMined !== true) {
+    try {
+      assertIntentBankCoverageDb(
+        db, userId, intent, opts.bankBalance, nowMs, opts);
+      if (typeof opts.bankBalance !== "number")
+        throw new Error("bank_balance_unreadable");
+    } catch {
+      return { persisted: false, reason: "burn_intent_uncovered" };
+    }
+  } else if (opts && opts.serverSave !== undefined) {
+    persistAccruedConsumptionDb(
+      db, userId, opts.serverSave || null, nowMs);
+  }
+  const flight = intent.deferredDebitFlight;
+  if (!flight || flight.claimToken !== token)
+    return { persisted: false, prepared: flight && flight.rawTx
+      ? { ...flight, intentId } : null };
+  if (flight.rawTx)
+    return { persisted: false, prepared: { ...flight, intentId } };
+  intent.deferredDebitFlight = {
+    ...flight, txHash: prepared.txHash, rawTx: prepared.rawTx,
+    nonce: prepared.nonce,
+    operator: prepared.operator || flight.operator || null,
+    claimUntil: nowMs + 120_000,
+  };
+  return { persisted: true };
+}
+/** Finaliza el débito diferido UNA vez: limpia la cola de
+ *  su kind, registra la tx (verify posterior ya no limpia
+ *  otra vez) y liquida el diferido liberando lo retenido.
+ *  Ronda 12 (alto), tramo pre-entrega (diferido aún no
+ *  registrado como deuda): no toca la quema pendiente
+ *  —nunca entró—; acumula deferredPrepaid y, al cubrir el
+ *  total, marca el diferido registrado con remaining 0
+ *  para que el reclamo entregue sin volver a debitar ni a
+ *  crear deuda. Re-finalizar el mismo vuelo no re-debita. */
+function finalizeDeferredDebitDb(db, userId, intentId, flight) {
+  const intent = ownBurnIntent(db, userId, intentId);
+  const ledger = db.balances && db.balances[userId];
+  if (!intent || !ledger) return { finalized: false };
+  if (!intent.deferredDebitFlight ||
+      intent.deferredDebitFlight.id !== flight.id)
+    return { finalized: false, already: true };
+  delete intent.deferredDebitFlight;
+  const eco = ensureEconomy(ledger);
+  db.economyTxs = db.economyTxs && typeof db.economyTxs === "object"
+    ? db.economyTxs : {};
+  const already = flight.txHash &&
+    db.economyTxs[lower(flight.txHash)];
+  const preClaim = flight.preClaim === true &&
+    !intent.deferredRecorded;
+  const kind = burnKindForDescriptor(intent.descriptor);
+  if (preClaim) {
+    // Aunque verifyEconomyTx hubiera registrado el hash
+    // antes, el tramo debitó en cadena: cuenta como pagado
+    // igual (sin duplicar contadores ni registro).
+    intent.deferredPrepaid = round2(Math.min(
+      Math.max(0, Number(intent.deferredBurn) || 0),
+      (Number(intent.deferredPrepaid) || 0) + flight.amount));
+    if (deferredUnpaidOf(intent) <= 0.001) {
+      intent.deferredPrepaid = round2(
+        Math.max(0, Number(intent.deferredBurn) || 0));
+      intent.deferredRecorded = true;
+      intent.deferredRemaining = 0;
+    }
+    if (!already) {
+      eco.burnedOnChain = round2(
+        (eco.burnedOnChain || 0) + flight.amount);
+      if (typeof eco.lastBankBalance === "number")
+        eco.lastBankBalance = round2(Math.max(
+          0, eco.lastBankBalance - flight.amount));
+      if (flight.txHash)
+        db.economyTxs[lower(flight.txHash)] = {
+          userId, kind, amount: flight.amount, at: Date.now(),
+          intentId, queueCleared: 0, deferredDebit: true,
+          deferredPreClaim: true,
+          events: [{ kind, amount: flight.amount }],
+        };
+    }
+    return { finalized: true, already: Boolean(already),
+      preClaim: true,
+      deferredPrepaid: intent.deferredPrepaid,
+      deferredUnpaid: deferredUnpaidOf(intent),
+      settled: 0, released: 0 };
+  }
+  if (!already) {
+    // Ronda 15: el diferido limpia solo la deuda de su
+    // kind; el resto no cruza a la cola de consumo ajena.
+    const ownKey = kind === "burnUpgrade"
+      ? "pendingBurnUpgrade" : "pendingBurnItem";
+    eco[ownKey] = round2(Math.max(
+      0, (eco[ownKey] || 0) - flight.amount));
+    eco.burnedOnChain = round2(
+      (eco.burnedOnChain || 0) + flight.amount);
+    if (typeof eco.lastBankBalance === "number")
+      eco.lastBankBalance = round2(Math.max(
+        0, eco.lastBankBalance - flight.amount));
+    if (flight.txHash)
+      db.economyTxs[lower(flight.txHash)] = {
+        userId, kind, amount: flight.amount, at: Date.now(),
+        intentId, queueCleared: flight.amount, deferredDebit: true,
+        events: [{ kind, amount: flight.amount }],
+      };
+  }
+  const settled = settleDeferredBurnDb(db, userId);
+  return { finalized: true, already: Boolean(already),
+    settled: settled.settled, released: settled.released };
+}
+
+/** Categoría/itemCount de spendGoldFor según descriptor. */
+function spendCategoryOf(descriptor) {
+  const d = descriptor || {};
+  return {
+    category: d.type === "buyItem" ? 0
+      : d.type === "build" || d.type === "upgrade" ||
+          d.type === "floorBreak" ? 1 : 2,
+    itemCount: d.type === "buyItem"
+      ? Math.min(5, Math.max(1, Math.floor(d.qty) || 1)) : 1,
+  };
+}
+/** Emite el vuelo de débito diferido ya persistido.
+ *  Ronda 12 (medio): si su nonce ya lo consumió otra tx y
+ *  el hash no existe en cadena, el vuelo se limpia (CAS) y
+ *  se lanza nonceConsumed/sent=false para re-emitirlo con
+ *  nonce nuevo, en vez de reemitir una rawTx varada y
+ *  esperar su recibo para siempre. */
+async function broadcastDeferredDebitFlight(
+  userId, intentId, flight, deps = {},
+) {
+  if (typeof flight.nonce === "number" && flight.txHash) {
+    try {
+      const operator = flight.operator ||
+        lower(GOLD_CONFIG.bankOperatorWallet);
+      const [countHex, existingTx] = await Promise.all([
+        rpc("eth_getTransactionCount", [operator, "latest"], deps),
+        rpc("eth_getTransactionByHash", [flight.txHash], deps),
+      ]);
+      if (!existingTx && parseInt(countHex, 16) > flight.nonce) {
+        await mutateDb((db) => clearDeferredDebitFlightDb(
+          db, userId, intentId, flight.id)).catch(() => undefined);
+        throw new MintError(
+          "mint_nonce_consumed: el nonce lo consumió otra transacción y este débito no se emitió; se re-emite con nonce nuevo",
+          { txHash: lower(flight.txHash), sent: false,
+            nonceConsumed: true },
+        );
+      }
+    } catch (error) {
+      if (error instanceof MintError) throw error;
+      /* sin lectura firme se reemite la misma rawTx */
+    }
+  }
+  return broadcastBankOperatorTx(flight,
+    (receipt) => verifyBankEventReceipt(receipt,
+      "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539",
+      userId, flight.amount),
+    { ...deps, mintTimeoutMs: deps.mintTimeoutMs ?? 20_000,
+      mintPollMs: deps.mintPollMs ?? 1_000 });
+}
+
 async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   if (!operatorPrivateKey(deps)) return null;
   const allocateNonce = allocateOperatorNonce;
   const abandonNonce = abandonOperatorNonce;
   let earnedCredit = null;
   let consumptionSettledExtra = 0;
-  let bankBalance = syncResult.bankBalance ?? null;
+  let bankBalance = typeof syncResult.bankBalance === "number" &&
+      Number.isFinite(syncResult.bankBalance)
+    ? syncResult.bankBalance : null;
+  // Ronda 18 (medio-bajo): sin saldo fresco válido no
+  // se acredita ni se debita en el flush (fail-closed,
+  // se reintenta en la siguiente sync); el saldo stale
+  // del libro nunca manda. La partida recibida se
+  // observa/foldea antes de acreditar nada.
+  if (bankBalance === null) {
+    const fresh = await fetchBankState(userId, deps)
+      .catch(() => ({ ok: false, balance: null }));
+    if (!fresh.ok || typeof fresh.balance !== "number")
+      return null;
+    bankBalance = fresh.balance;
+  }
+  const flushServerSave = deps.serverSave !== undefined
+    ? deps.serverSave : syncResult.serverSave || null;
+  if (flushServerSave)
+    await mutateDb((db) => {
+      observeSaveDb(db, userId, flushServerSave, Date.now());
+      return { folded: true };
+    }).catch(() => undefined);
 
   // --- Oro ganado -> saldo vendible del Banco ---
-  const earnedWanted = Math.max(0, syncResult.earnedUncredited || 0);
+  // Ronda 18 (medio): el crédito entrante primero paga
+  // la deuda sin respaldo: solo entra vendible el
+  // exceso sobre la obligación (sellableCreditExcessDb
+  // en la reserva del vuelo); el resto queda sin
+  // acreditar y el consumo/diferido de este flush (o el
+  // neteo de la siguiente sync) lo cobra antes.
+  const creditEarnedOnce = async (earnedWanted) => {
   if (earnedWanted >= 1) {
     let earnedFlight = null;
     try {
@@ -7324,6 +10894,20 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         Math.max(0, GOLD_CONFIG.bankEarnedDailyCapGlobalGold - Number(globalWei) / 1e18),
       ));
       if (amount >= 1) {
+        let earnedFlightMined = false;
+        try {
+          const { db: peekDb } = await docRead({ cached: true });
+          const peekEco = peekDb.balances[userId] &&
+            peekDb.balances[userId].economy;
+          const peekFlight = peekEco &&
+            peekEco.earnedCreditInFlight;
+          if (peekFlight && peekFlight.rawTx && peekFlight.txHash) {
+            const existingTx = await rpc(
+              "eth_getTransactionByHash", [peekFlight.txHash],
+              deps).catch(() => null);
+            earnedFlightMined = Boolean(existingTx);
+          }
+        } catch { /* sin lectura firme manda el gate */ }
         let flight = await mutateDb((db) => {
           const ledger = db.balances[userId];
           if (!ledger) return null;
@@ -7332,6 +10916,16 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           const claimUntil = Date.now() + 120_000;
           if (eco.earnedCreditInFlight) {
             const existing = eco.earnedCreditInFlight;
+            // Ronda 18: un vuelo ya reservado tampoco se
+            // emite si la deuda quedó sin respaldo tras
+            // reservarlo (salvo tx ya minada, que ya entró
+            // en el Banco y solo se finaliza).
+            if (!earnedFlightMined &&
+                sellableCreditExcessDb(db, userId,
+                  existing.amount, bankBalance,
+                  flushServerSave).sellable <
+                  existing.amount - 0.001)
+              return null;
             // v0.336 (bajo 116): vuelo con lease vivo no se
             // espera en duplicado; devuelve pendiente.
             if (existing.rawTx &&
@@ -7349,7 +10943,11 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
             0, (eco.earnedEntitlement || 0) - (eco.earnedMinted || 0) -
               reservedBurnCoverage(db, userId),
           ));
-          const reserved = round2(Math.min(amount, uncredited));
+          const reservedCandidate =
+            round2(Math.min(amount, uncredited));
+          const reserved = sellableCreditExcessDb(
+            db, userId, reservedCandidate, bankBalance,
+            flushServerSave).sellable;
           if (reserved < 1) return null;
           eco.earnedCreditInFlight = {
             id: crypto.randomUUID(), amount: reserved,
@@ -7360,30 +10958,85 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         });
         earnedFlight = flight;
         if (flight) {
-          if (!flight.rawTx) {
-            const prepared = await prepareBankOperatorTx({
-              data: bankCreditEarnedCalldata(userId, flight.amount, flight.id),
-              allocateNonce,
-            }, deps);
-            flight = { ...flight, ...prepared };
-            earnedFlight = flight;
-            const persisted = await mutateDb((db) => {
-              const eco = ensureEconomy(db.balances[userId]);
-              if (eco.earnedCreditInFlight &&
-                  eco.earnedCreditInFlight.id === flight.id &&
-                  eco.earnedCreditInFlight.claimToken === flight.claimToken) {
-                eco.earnedCreditInFlight =
-                  { ...flight, claimUntil: Date.now() + 120_000 };
-                return true;
+          // Ronda 13 (bajo): si el nonce lo consumió otra tx
+          // (nonceConsumed) el vuelo NO se limpia: perder el
+          // flight.id (creditId idempotente en cadena)
+          // permitía un segundo crédito con id nuevo. Se
+          // re-prepara con nonce nuevo reutilizando el
+          // mismo id/importe (acotado); si se agotan los
+          // intentos el vuelo queda persistido sin rawTx
+          // para re-prepararlo en la siguiente sync.
+          let done = null;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              if (!flight.rawTx) {
+                const prepared = await prepareBankOperatorTx({
+                  data: bankCreditEarnedCalldata(
+                    userId, flight.amount, flight.id),
+                  allocateNonce,
+                }, deps);
+                flight = { ...flight, ...prepared };
+                earnedFlight = flight;
+                const persisted = await mutateDb((db) => {
+                  const eco = ensureEconomy(db.balances[userId]);
+                  if (eco.earnedCreditInFlight &&
+                      eco.earnedCreditInFlight.id === flight.id &&
+                      eco.earnedCreditInFlight.claimToken ===
+                        flight.claimToken) {
+                    eco.earnedCreditInFlight =
+                      { ...flight, claimUntil: Date.now() + 120_000 };
+                    return true;
+                  }
+                  return false;
+                });
+                if (!persisted) throw new Error("flight_claim_lost");
               }
-              return false;
-            });
-            if (!persisted) throw new Error("flight_claim_lost");
+              // Ronda 18: revalidación en mutación justo
+              // antes de emitir; si la deuda apareció o
+              // quedó sin respaldo tras reservar/preparar,
+              // el vuelo queda persistido sin emitir.
+              if (!earnedFlightMined) {
+                const gateOk = await mutateDb((db) =>
+                  sellableCreditExcessDb(db, userId,
+                    flight.amount, bankBalance,
+                    flushServerSave).sellable >=
+                    flight.amount - 0.001)
+                  .catch(() => false);
+                if (!gateOk) {
+                  const blocked = new Error(
+                    "earned_credit_debt_blocked");
+                  blocked.debtBlocked = true;
+                  throw blocked;
+                }
+              }
+              done = await broadcastBankOperatorTx(flight, (receipt) =>
+                verifyBankEventReceipt(
+                  receipt, BANK_EVENT_TOPICS.earnedCredited,
+                  userId, flight.amount,
+                ), deps);
+              break;
+            } catch (error) {
+              if (!error || !error.nonceConsumed || attempt >= 3)
+                throw error;
+              const reset = await mutateDb((db) => {
+                const eco = ensureEconomy(db.balances[userId]);
+                if (eco.earnedCreditInFlight &&
+                    eco.earnedCreditInFlight.id === flight.id) {
+                  eco.earnedCreditInFlight = {
+                    ...eco.earnedCreditInFlight,
+                    txHash: null, rawTx: null, nonce: null,
+                    operator: null,
+                    claimUntil: Date.now() + 120_000,
+                  };
+                  return { ...eco.earnedCreditInFlight };
+                }
+                return null;
+              }).catch(() => null);
+              if (!reset) throw error;
+              flight = reset;
+              earnedFlight = flight;
+            }
           }
-          const done = await broadcastBankOperatorTx(flight, (receipt) =>
-            verifyBankEventReceipt(
-              receipt, BANK_EVENT_TOPICS.earnedCredited, userId, flight.amount,
-            ), deps);
           await mutateDb((db) =>
             finalizeEarnedFlightDb(db, userId, flight));
           earnedCredit = { amount: flight.amount, txHash: done.txHash };
@@ -7392,11 +11045,36 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         }
       }
     } catch (error) {
+      if (error && error.debtBlocked && earnedFlight) {
+        await mutateDb((db) => {
+          const eco = ensureEconomy(db.balances[userId]);
+          if (eco.earnedCreditInFlight &&
+              eco.earnedCreditInFlight.id === earnedFlight.id)
+            eco.earnedCreditInFlight.claimUntil = 0;
+          return { kept: true };
+        }).catch(() => undefined);
+      } else if (error && error.nonceConsumed && earnedFlight) {
+        // Ronda 13: intentos agotados o reset fallido: el
+        // vuelo se conserva con su id, sin rawTx/nonce y
+        // con el lease vencido para re-prepararlo con
+        // nonce nuevo en la siguiente sync. Nunca se limpia
+        // (eso perdía la idempotencia del creditId).
+        await mutateDb((db) => {
+          const eco = ensureEconomy(db.balances[userId]);
+          if (eco.earnedCreditInFlight &&
+              eco.earnedCreditInFlight.id === earnedFlight.id)
+            eco.earnedCreditInFlight = {
+              ...eco.earnedCreditInFlight,
+              txHash: null, rawTx: null, nonce: null,
+              operator: null, claimUntil: 0,
+            };
+          return { kept: true };
+        }).catch(() => undefined);
+      } else if (error && error.sent === false && earnedFlight &&
+          earnedFlight.rawTx) {
       // Revertida en cadena (v0.255): no reintentar la misma
       // rawTx para siempre; se libera el vuelo y la próxima
       // sync firma una nueva. El derecho queda intacto.
-      if (error && error.sent === false && earnedFlight &&
-          earnedFlight.rawTx) {
         await mutateDb((db) => {
           const eco = ensureEconomy(db.balances[userId]);
           if (eco.earnedCreditInFlight &&
@@ -7420,11 +11098,43 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
       }
     }
   }
+  };
+  await creditEarnedOnce(
+    Math.max(0, syncResult.earnedUncredited || 0));
 
   // --- Consumo automático -> débito del saldo ---
-  const candidate = syncResult.consumptionCandidate || {};
-  for (const [key, category] of [["upkeep", 3], ["steal", 4]]) {
-    const wanted = round2(Math.max(0, candidate[key] || 0));
+  // Ronda 18: candidato recomputado con el saldo ya
+  // actualizado por el crédito (o su bloqueo), no el de
+  // la sync capado por el saldo pre-crédito.
+  let candidate = syncResult.consumptionCandidate || {};
+  try {
+    const { db: candidateDb } = await docRead();
+    candidate = consumptionCandidateDb(
+      candidateDb, userId, bankBalance);
+  } catch { /* manda el candidato de la sync */ }
+  // Ronda 13: trabajos desde la cola acumulada; el robo
+  // puede venir en varias claves de incidente (FIFO) y se
+  // debita una por una reutilizando el slot de vuelo tras
+  // finalizar la anterior, cada una con su clave.
+  const consumptionJobs = [];
+  if ((candidate.upkeep || 0) > 0)
+    consumptionJobs.push({ key: "upkeep", category: 3,
+      wanted: round2(candidate.upkeep), stealKey: null });
+  const candidateStealEntries =
+    Array.isArray(candidate.stealEntries) &&
+      candidate.stealEntries.length
+      ? candidate.stealEntries
+      : (candidate.steal || 0) > 0
+        ? [{ key: candidate.stealKey || null,
+            amount: candidate.steal }] : [];
+  for (const entry of candidateStealEntries)
+    if ((entry.amount || 0) > 0)
+      consumptionJobs.push({ key: "steal", category: 4,
+        wanted: round2(entry.amount),
+        stealKey: entry.key || null });
+  for (const job of consumptionJobs) {
+    const { key, category } = job;
+    const wanted = job.wanted;
     if (!(wanted > 0)) continue;
     let consumptionFlight = null;
     try {
@@ -7446,7 +11156,7 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         wanted,
         Math.max(0, GOLD_CONFIG.bankConsumptionDailyCapGold - Number(todayWei) / 1e18),
         Math.max(0, GOLD_CONFIG.bankConsumptionDailyCapGlobalGold - Number(globalWei) / 1e18),
-        bankBalance !== null ? bankBalance : wanted,
+        bankBalance,
       ));
       if (!(amount > 0)) continue;
       let flight = await mutateDb((db) => {
@@ -7460,6 +11170,11 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         const claimToken = crypto.randomUUID();
         const claimUntil = Date.now() + 120_000;
         if (existing) {
+          // Ronda 13: un vuelo de robo de otra clave no se
+          // finaliza como si fuera este trabajo.
+          if (key === "steal" &&
+              (existing.stealKey || null) !== job.stealKey)
+            return null;
           if (existing.rawTx &&
               (existing.claimUntil || 0) > Date.now()) return null;
           if (existing.rawTx) {
@@ -7471,55 +11186,104 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
           existing.claimUntil = claimUntil;
           return { ...existing };
         }
-        const burnLeft = (eco.pendingBurnItem || 0) +
-          (eco.pendingBurnUpgrade || 0);
-        // La otra categoría en vuelo ya reservó parte de esa
-        // quema pendiente: no se reserva dos veces (v0.301).
-        const otherFlight = ["upkeep", "steal"]
-          .filter((k) => k !== key)
-          .reduce((sum, k) => sum + (eco.consumptionInFlight[k] &&
-            typeof eco.consumptionInFlight[k].amount === "number"
-            ? eco.consumptionInFlight[k].amount : 0), 0);
+        // Ronda 15 (medio): la reserva del vuelo sale solo
+        // de la deuda de su tipo (upkeep->upgrade,
+        // robo->item); la deuda del otro tipo es de otra
+        // obligación y no respalda este débito.
+        const burnLeft = key === "upkeep"
+          ? (eco.pendingBurnUpgrade || 0)
+          : (eco.pendingBurnItem || 0);
+        const otherFlight = 0;
+        // Ronda 13: la reserva no pasa de la cola sin
+        // liquidar de su categoría/clave.
+        const queueLeft = key === "upkeep"
+          ? consumptionQueueAmount(eco.consumptionQueueUpkeep)
+          : job.stealKey
+            ? (stealQueueEntries(eco)[job.stealKey] || 0)
+            : consumptionQueueAmount(eco.consumptionQueueSteal);
         const reserved = round2(Math.min(
           amount, Math.max(0, burnLeft - otherFlight),
+          Math.max(0, queueLeft),
         ));
         if (!(reserved > 0)) return null;
         eco.consumptionInFlight[key] = {
           id: crypto.randomUUID(), amount: reserved, category,
           txHash: null, rawTx: null, createdAt: Date.now(),
           claimToken, claimUntil,
+          // Ronda 10/13: cola de robo ligada a su incidente.
+          ...(key === "steal" && job.stealKey
+            ? { stealKey: job.stealKey } : {}),
         };
         return { ...eco.consumptionInFlight[key] };
       });
       consumptionFlight = flight;
-      if (!flight) continue;
-      if (!flight.rawTx) {
-        const prepared = await prepareBankOperatorTx({
-          data: bankDebitConsumptionCalldata(
-            userId, flight.amount, category, flight.id,
-          ),
-          allocateNonce,
-        }, deps);
-        flight = { ...flight, ...prepared };
-        consumptionFlight = flight;
-        const persisted = await mutateDb((db) => {
-          const eco = ensureEconomy(db.balances[userId]);
-          if (eco.consumptionInFlight &&
-              eco.consumptionInFlight[key] &&
-              eco.consumptionInFlight[key].id === flight.id &&
-              eco.consumptionInFlight[key].claimToken === flight.claimToken) {
-            eco.consumptionInFlight[key] =
-              { ...flight, claimUntil: Date.now() + 120_000 };
-            return true;
-          }
-          return false;
-        });
-        if (!persisted) throw new Error("flight_claim_lost");
+      if (!flight) {
+        // Vuelo de robo ocupado/otra clave: las siguientes
+        // claves esperan a la próxima sync.
+        if (key === "steal") break;
+        continue;
       }
-      await broadcastBankOperatorTx(flight, (receipt) =>
-        verifyBankEventReceipt(
-          receipt, BANK_EVENT_TOPICS.consumo, userId, flight.amount,
-        ), deps);
+      // Ronda 13 (bajo): nonceConsumed no limpia el vuelo
+      // de consumo (perder el flight.id/debitId permitía
+      // un segundo débito con id nuevo): se re-prepara con
+      // nonce nuevo reutilizando el mismo id/importe/clave
+      // (acotado); agotados los intentos queda persistido
+      // sin rawTx para la siguiente sync.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (!flight.rawTx) {
+            const prepared = await prepareBankOperatorTx({
+              data: bankDebitConsumptionCalldata(
+                userId, flight.amount, category, flight.id,
+              ),
+              allocateNonce,
+            }, deps);
+            flight = { ...flight, ...prepared };
+            consumptionFlight = flight;
+            const persisted = await mutateDb((db) => {
+              const eco = ensureEconomy(db.balances[userId]);
+              if (eco.consumptionInFlight &&
+                  eco.consumptionInFlight[key] &&
+                  eco.consumptionInFlight[key].id === flight.id &&
+                  eco.consumptionInFlight[key].claimToken ===
+                    flight.claimToken) {
+                eco.consumptionInFlight[key] =
+                  { ...flight, claimUntil: Date.now() + 120_000 };
+                return true;
+              }
+              return false;
+            });
+            if (!persisted) throw new Error("flight_claim_lost");
+          }
+          await broadcastBankOperatorTx(flight, (receipt) =>
+            verifyBankEventReceipt(
+              receipt, BANK_EVENT_TOPICS.consumo,
+              userId, flight.amount,
+            ), deps);
+          break;
+        } catch (error) {
+          if (!error || !error.nonceConsumed || attempt >= 3)
+            throw error;
+          const reset = await mutateDb((db) => {
+            const eco = ensureEconomy(db.balances[userId]);
+            if (eco.consumptionInFlight &&
+                eco.consumptionInFlight[key] &&
+                eco.consumptionInFlight[key].id === flight.id) {
+              eco.consumptionInFlight[key] = {
+                ...eco.consumptionInFlight[key],
+                txHash: null, rawTx: null, nonce: null,
+                operator: null,
+                claimUntil: Date.now() + 120_000,
+              };
+              return { ...eco.consumptionInFlight[key] };
+            }
+            return null;
+          }).catch(() => null);
+          if (!reset) throw error;
+          flight = reset;
+          consumptionFlight = flight;
+        }
+      }
       await mutateDb((db) =>
         finalizeConsumptionFlightDb(db, userId, key, flight));
       consumptionSettledExtra = round2(
@@ -7528,7 +11292,25 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
       if (bankBalance !== null)
         bankBalance = round2(Math.max(0, bankBalance - flight.amount));
     } catch (error) {
-      if (error && error.sent === false && consumptionFlight &&
+      if (error && error.nonceConsumed && consumptionFlight) {
+        // Ronda 13: el vuelo se conserva con su id, sin
+        // rawTx/nonce y lease vencido, para re-prepararlo
+        // con nonce nuevo en la siguiente sync.
+        await mutateDb((db) => {
+          const eco = ensureEconomy(db.balances[userId]);
+          if (eco.consumptionInFlight &&
+              eco.consumptionInFlight[key] &&
+              eco.consumptionInFlight[key].id ===
+                consumptionFlight.id)
+            eco.consumptionInFlight[key] = {
+              ...eco.consumptionInFlight[key],
+              txHash: null, rawTx: null, nonce: null,
+              operator: null, claimUntil: 0,
+            };
+          return { kept: true };
+        }).catch(() => undefined);
+        if (key === "steal") break;
+      } else if (error && error.sent === false && consumptionFlight &&
           consumptionFlight.rawTx) {
         await mutateDb((db) => {
           const eco = ensureEconomy(db.balances[userId]);
@@ -7553,12 +11335,132 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
     }
   }
 
-  if (!earnedCredit && !(consumptionSettledExtra > 0)) return null;
+  // --- Diferido -> débito operator al volver allowance ---
+  // Ronda 10 (bajo): si el allowance diario y la
+  // autorización 1 clic ya cubren (parte de) el diferido,
+  // el operator lo debita en esta misma sync/flush con
+  // spendGoldFor y el refId determinista del tramo (ronda
+  // 12: el de la intención ya lo consumió la parte
+  // onChainAmount); al liquidar se libera la procedencia
+  // retenida. Sin allowance o sin 1 clic no se fuerza
+  // nada: sigue retenido. Solo deuda YA registrada
+  // (reclamos heredados): el diferido pre-entrega no se
+  // debita aquí, se debita entero antes de entregar.
+  let deferredDebit = null;
+  if (operatorBankActive()) {
+    let deferredFlight = null;
+    try {
+      const allowance = await fetchSpendAllowanceOnChain(userId, deps);
+      const { db: dbNow } = await docRead({ cached: true });
+      const probe = deferredDebitCandidateDb(dbNow, userId, {
+        allowance, bankBalance,
+      });
+      if (probe) {
+        const dailyAllowance = await fetchSpendAllowance(
+          userId, probe.descriptor,
+          deferredRemainingOf(
+            ownBurnIntent(dbNow, userId, probe.intentId) || {}),
+          deps).catch(() => null);
+        const candidate = deferredDebitCandidateDb(dbNow, userId, {
+          allowance, dailyAllowance, bankBalance,
+        });
+        if (candidate) {
+          const claimToken = crypto.randomUUID();
+          let flight = await mutateDb((db) =>
+            claimDeferredDebitFlightDb(
+              db, userId, candidate, claimToken, Date.now()));
+          deferredFlight = flight;
+          if (flight) {
+            if (!flight.rawTx) {
+              const refId = flight.refId ||
+                deferredRefOf(ownBurnIntent(
+                  dbNow, userId, candidate.intentId) || {});
+              const data = selectorOf(
+                "spendGoldFor(address,uint256,uint8,uint8,bytes32)") +
+                bankAddressWord(userId) +
+                wordHex(BigInt(Math.round(flight.amount * 1e6)) *
+                  10n ** 12n) +
+                wordHex(candidate.category) +
+                wordHex(candidate.itemCount) + refId;
+              const prepared = await prepareBankOperatorTx({
+                data, allocateNonce, allowSellPaused: true,
+                revertErrors: {
+                  cap: "spend_daily_cap",
+                  insufficient: "one_click_allowance",
+                } }, deps);
+              flight = { ...flight, ...prepared };
+              deferredFlight = flight;
+              const persisted = await mutateDb((db) =>
+                persistDeferredDebitTxDb(
+                  db, userId, candidate.intentId, claimToken,
+                  prepared, Date.now()));
+              if (!persisted.persisted) {
+                await abandonNonce(prepared.nonce);
+                flight = persisted.prepared;
+                deferredFlight = flight;
+              }
+            }
+            if (flight && flight.rawTx) {
+              const sent = await broadcastDeferredDebitFlight(
+                userId, candidate.intentId, flight, deps);
+              await mutateDb((db) => finalizeDeferredDebitDb(
+                db, userId, candidate.intentId, flight));
+              deferredDebit = {
+                intentId: candidate.intentId,
+                amount: flight.amount, txHash: sent.txHash,
+              };
+              if (bankBalance !== null)
+                bankBalance = round2(Math.max(
+                  0, bankBalance - flight.amount));
+            }
+          }
+        }
+      }
+    } catch (error) {
+      if (error && error.sent === false && deferredFlight &&
+          deferredFlight.rawTx && deferredFlight.intentId) {
+        await mutateDb((db) => {
+          const intent = ownBurnIntent(
+            db, userId, deferredFlight.intentId);
+          if (intent && intent.deferredDebitFlight &&
+              intent.deferredDebitFlight.id === deferredFlight.id)
+            delete intent.deferredDebitFlight;
+          db.economyTxs = db.economyTxs &&
+            typeof db.economyTxs === "object" ? db.economyTxs : {};
+          if (deferredFlight.txHash)
+            db.economyTxs[lower(deferredFlight.txHash)] = {
+              userId, kind: "deferredDebitFailed",
+              amount: deferredFlight.amount, at: Date.now(),
+              events: [],
+            };
+          return { failed: true };
+        }).catch(() => undefined);
+      } else if (deferredFlight &&
+          typeof deferredFlight.nonce === "number" &&
+          !(error && error.sent === true)) {
+        await abandonNonce(deferredFlight.nonce);
+      }
+    }
+  }
+
+  // Ronda 18: si el crédito quedó bloqueado por deuda
+  // y este flush debitó consumo/diferido que la
+  // respaldaba, se reintenta una vez con el saldo ya
+  // actualizado; un crédito parcial ya emitido no se
+  // completa aquí (eso reabriría el exceso vendible).
+  if (!earnedCredit &&
+      (consumptionSettledExtra > 0 || deferredDebit))
+    await creditEarnedOnce(
+      Math.max(0, syncResult.earnedUncredited || 0));
+
+  if (!earnedCredit && !(consumptionSettledExtra > 0) &&
+      !deferredDebit) return null;
   const { db } = await docRead();
   const ledgerAfter = db.balances[userId];
   const ecoAfter = ledgerAfter ? ensureEconomy(ledgerAfter) : {};
   return {
     earnedCredit,
+    deferredDebit,
     consumptionSettled: round2(
       (syncResult.consumptionSettled || 0) + consumptionSettledExtra,
     ),
@@ -7579,6 +11481,373 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   };
 }
 
+/** Ronda 12 (alto): debita el diferido ANTES de entregar.
+ *  La reserva server-side no bloquea sellGold/sellGoldUsdc
+ *  en el contrato: entregar una compra de 1.677 firmando
+ *  solo 1.000 dejaba vender los 677 diferidos al 70% sin
+ *  pagarlos (el débito automático solo llegaba en un flush
+ *  posterior con 1 clic activo). Ahora ninguna entrega con
+ *  diferido ocurre sin débito real previo: se exige 1 clic
+ *  activo con autorización onchain >= diferido restante y
+ *  se debita entero con spendGoldFor (tramos de <=1.000,
+ *  tope por llamada del contrato, acotados además por el
+ *  allowance diario que quede) antes de marcar claimed.
+ *  Sin 1 clic suficiente la intención queda SIN reclamar
+ *  —reclamable cuando autorice— en vez de entregar. Cada
+ *  tramo va en el vuelo persistido de la intención
+ *  (rawTx+nonce antes de emitir): si la respuesta se
+ *  pierde, re-reclamar con el mismo intentId finaliza el
+ *  vuelo sin re-debitar ni re-entregar, y lo ya debitado
+ *  (deferredPrepaid) no se cobra dos veces. La deuda
+ *  pendingBurn heredada (ya entregada) no pasa por aquí:
+ *  sigue cobrándose en el flush como hasta ahora. */
+/** Ronda 17 (medio): relectura FRESCA de saldo+partida
+ *  justo antes de entregar/persistir/emitir, con fold
+ *  del devengado persistido en su propia mutación (un
+ *  rechazo no lo pierde). El saldo leído al inicio de la
+ *  petición quedaba stale: vender en cadena entre la
+ *  lectura y la entrega/emisión (sellGold no conoce la
+ *  reserva) dejaba la deuda/cola sin respaldo y aun así
+ *  se entregaba lo comerciable o se emitía la tx ya
+ *  firmada. Si la tx ya minó, el oro ya salió y se
+ *  finaliza sin revalidar ese importe. Sin lectura de
+ *  saldo solo se tolera lo que el contrato impone por
+ *  sí mismo (el pago/diferido mismo);
+ *  cualquier otra obligación sin saldo conocido bloquea.
+ *  Al bloquear se suelta el lease para reintentar en
+ *  cuanto el saldo vuelva a respaldar la obligación; la
+ *  tx firmada queda persistida, no se emite ni se pierde. */
+async function freshIntentCoverageGate(userId, intentId, deps = {},
+    opts = {}) {
+  const [bankState, serverSave] = await Promise.all([
+    fetchBankState(userId, deps),
+    deps.serverSave !== undefined
+      ? Promise.resolve(deps.serverSave)
+      : fetchServerSave(userId, deps).catch(() => null),
+  ]);
+  // Fold en su propia mutación: un rechazo del gate no
+  // pierde el devengado observado.
+  await mutateDb((db) => {
+    observeSaveDb(db, userId, serverSave, Date.now());
+    return { folded: true };
+  }).catch(() => undefined);
+  let mined = false;
+  if (opts.txHash) {
+    const existingTx = await rpc(
+      "eth_getTransactionByHash", [opts.txHash], deps)
+      .catch(() => null);
+    mined = Boolean(existingTx);
+  }
+  const freshBank = bankState.ok &&
+      typeof bankState.balance === "number" &&
+      Number.isFinite(bankState.balance)
+    ? bankState.balance : null;
+  if (mined && !opts.onValidated)
+    return { mined, bankState, serverSave, bankBalance: freshBank };
+  try {
+    // Ronda 18 (medio + medio-bajo): revalidación de
+    // respaldo y mutación de entrega/reclamo de vuelo
+    // en la MISMA mutación (opts.onValidated), bajo el
+    // mismo lock de documento: entre el gate y la
+    // entrega ya no cabe otra mutación que cree deuda o
+    // cambie la intención. Sin lectura fresca válida no
+    // hay fallback al saldo stale ni allowance por lo
+    // desconocido: no se paga/entrega/reclama y el
+    // error es reintentable. Residual on-chain: una
+    // venta directa sellGold entre la lectura fresca y
+    // la emisión/entrega no la puede bloquear el
+    // servidor (el contrato no conoce la reserva); la
+    // ventana queda reducida a esa lectura inmediata.
+    const result = await mutateDb((db) => {
+      const intent = ownBurnIntent(db, userId, intentId);
+      if (!intent) throw new Error("bad_burn_intent");
+      if (!mined) {
+        if (freshBank === null)
+          throw new Error(
+            `${opts.errorCode || "burn_intent_uncovered"}: ` +
+            "no se pudo leer tu saldo del Banco (lectura " +
+            "fresca no válida); no se paga ni se entrega " +
+            "nada, reinténtalo en un rato");
+        const { required } = intentBankRequiredDb(
+          db, userId, intent, Date.now(), { serverSave });
+        if (freshBank + 0.001 < required)
+          throw new Error(
+            `${opts.errorCode || "burn_intent_uncovered"}: ` +
+            `tu saldo del Banco (${round2(freshBank)}) ` +
+            `no cubre la deuda, la cola de consumo, el ` +
+            `devengado y este gasto (${required}); la ` +
+            `compra queda sin entregar/emitir hasta que el ` +
+            `saldo vuelva a respaldar la obligación o se ` +
+            `liquide el consumo pendiente`);
+        const ledger = db.balances[userId];
+        if (ledger)
+          ensureEconomy(ledger).lastBankBalance =
+            round2(freshBank);
+        refreshSellDebtBlockDb(
+          db, userId, freshBank, serverSave, Date.now());
+        const delivered = opts.onValidated
+          ? opts.onValidated(db, intent,
+              { bankBalance: freshBank, serverSave, mined })
+          : undefined;
+        return { required, bankBalance: freshBank, delivered };
+      }
+      const delivered = opts.onValidated(db, intent,
+        { bankBalance: freshBank, serverSave, mined });
+      return { required: 0, bankBalance: freshBank, delivered };
+    });
+    return { mined, bankState, serverSave, ...result };
+  } catch (error) {
+    if (opts.releaseLease === "operator" ||
+        opts.releaseLease === "deferred")
+      await mutateDb((db) => {
+        const intent = ownBurnIntent(db, userId, intentId);
+        if (intent && opts.releaseLease === "operator")
+          intent.operatorClaimUntil = 0;
+        if (intent && opts.releaseLease === "deferred" &&
+            intent.deferredDebitFlight)
+          intent.deferredDebitFlight.claimUntil = 0;
+        return { released: true };
+      }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function debitDeferredPreClaim(userId, intentId, deps = {}) {
+  const txHashes = [];
+  let debitedNow = 0;
+  let nonceRetries = 0;
+  // Ronda 16 (medio): partida para derivar el consumo
+  // devengado en la revalidación pre-entrega.
+  let serverSave = deps.serverSave !== undefined
+    ? deps.serverSave : undefined;
+  for (;;) {
+    const { db } = await docRead();
+    const intent = ownBurnIntent(db, userId, intentId);
+    if (!intent) throw new Error("bad_burn_intent");
+    const unpaid = deferredUnpaidOf(intent);
+    if (!(unpaid > 0.001))
+      return { amount: debitedNow, txHashes,
+        deferredPrepaid: round2(
+          Math.max(0, Number(intent.deferredPrepaid) || 0)) };
+    if (intent.status !== "burned" &&
+        intent.status !== "no_burn_required")
+      throw new Error("burn_intent_not_burned");
+    if (!operatorBankActive() || !oneClickAuth(db, userId))
+      throw new Error(
+        `deferred_one_click_required: para entregar esta ` +
+        `compra falta debitar ${unpaid} de oro diferido del ` +
+        `Banco; activa 1 solo clic y autoriza al menos ` +
+        `${unpaid}, luego reclama de nuevo. La compra queda ` +
+        `sin reclamar y no se cobra dos veces`);
+    if (!operatorPrivateKey(deps))
+      throw new Error(
+        `mint_not_configured: falta la variable de entorno ` +
+        `${OPERATOR_KEY_ENV} en el servidor; la compra queda ` +
+        `sin reclamar`);
+    const existingFlight = intent.deferredDebitFlight;
+    {
+      // Ronda 17: la revalidación corre también con vuelo
+      // ya firmado (existing) y con saldo+partida
+      // re-leídos en cada tramo, no solo al crear el vuelo.
+      if (!(existingFlight && existingFlight.rawTx)) {
+      // Autorización firme insuficiente: no se debita ni un
+      // tramo parcial; la intención espera a que autorice.
+      // Lectura caída (null): manda el contrato en
+      // spendGoldFor/estimateGas, como en operatorBurnIntent.
+      const allowance = await fetchSpendAllowanceOnChain(userId, deps);
+      if (allowance !== null && allowance + 0.001 < unpaid)
+        throw new Error(
+          `deferred_one_click_allowance: tu autorización de ` +
+          `1 solo clic (${round2(allowance)}) no cubre el ` +
+          `diferido de esta compra (${unpaid}); autoriza al ` +
+          `menos ${unpaid} y reclama de nuevo. La compra ` +
+          `queda sin reclamar`);
+      const bankState = await fetchBankState(userId, deps);
+      if (serverSave === undefined)
+        serverSave = await fetchServerSave(userId, deps)
+          .catch(() => null);
+      // Ronda 16 (medio): el saldo debe cubrir el
+      // diferido MÁS la deuda, la cola de consumo y el
+      // devengado sin derivar. Antes solo se comparaba
+      // contra el diferido: debitarlo dejaba el Banco
+      // por debajo de la cola y esa obligación se
+      // abandonaba al entregar. Un vuelo ya firmado no
+      // pasa por aquí: debe finalizarse.
+      const { required } = intentBankRequiredDb(
+        db, userId, intent, Date.now(), { serverSave });
+      // Ronda 18: sin fallback al saldo stale conocido.
+      const bankKnown = bankState.ok &&
+          typeof bankState.balance === "number"
+        ? bankState.balance : null;
+      if (bankKnown !== null && bankKnown + 0.001 < required)
+        throw new Error(
+          `deferred_insufficient_balance: tu saldo del Banco ` +
+          `(${round2(bankKnown)}) no cubre el diferido de ` +
+          `esta compra (${unpaid}) más la deuda y la cola ` +
+          `de consumo pendientes (${required} en total); ` +
+          `la compra queda sin reclamar hasta que el ` +
+          `saldo alcance o se liquide el consumo`);
+      if (bankKnown === null)
+        throw new Error(
+          `deferred_insufficient_balance: no se pudo leer ` +
+          `tu saldo del Banco (lectura fresca no válida) ` +
+          `para cubrir el diferido (${unpaid}) más la ` +
+          `deuda y la cola de consumo pendientes; la ` +
+          `compra queda sin reclamar, reinténtalo en un rato`);
+      }
+      var preclaimGate = null;
+    }
+    const dailyAllowance = existingFlight && existingFlight.rawTx
+      ? null
+      : await fetchSpendAllowance(
+          userId, intent.descriptor, Math.min(unpaid, 1000), deps,
+        ).catch(() => null);
+    const chunk = existingFlight && existingFlight.rawTx
+      ? existingFlight.amount
+      : round2(Math.min(unpaid, 1000,
+          dailyAllowance === null ? 1000 : dailyAllowance));
+    if (!(chunk > 0.001))
+      throw new Error(
+        `deferred_daily_cap: el tope diario de gasto del ` +
+        `Banco no deja debitar hoy el diferido de esta ` +
+        `compra (${unpaid} pendiente); reclama de nuevo ` +
+        `cuando vuelva el allowance diario. La compra queda ` +
+        `sin reclamar`);
+    const { category, itemCount } =
+      spendCategoryOf(intent.descriptor);
+    const claimToken = crypto.randomUUID();
+    // Ronda 18: gate fresco y reclamo del vuelo en la
+    // misma mutación (antes el gate revalidaba y el
+    // reclamo ocurría después, con ventana TOCTOU).
+    preclaimGate = await freshIntentCoverageGate(
+      userId, intentId, deps, {
+        txHash: existingFlight && existingFlight.rawTx
+          ? existingFlight.txHash : null,
+        errorCode: "deferred_insufficient_balance",
+        releaseLease: "deferred",
+        onValidated: (db2, intent2, gateInfo) =>
+          claimDeferredDebitFlightDb(db2, userId,
+            { intentId, amount: chunk, preClaim: true },
+            claimToken, Date.now(), {
+              bankBalance: gateInfo.bankBalance,
+              serverSave: gateInfo.serverSave,
+              txAlreadyMined: gateInfo.mined,
+            }),
+      });
+    serverSave = preclaimGate.serverSave;
+    let flight = preclaimGate.delivered;
+    if (!flight)
+      throw new Error(
+        "mint_pending: el débito del diferido ya se está " +
+        "firmando; reintenta reclamar para finalizarlo sin " +
+        "duplicar");
+    try {
+      if (!flight.rawTx) {
+        const data = selectorOf(
+          "spendGoldFor(address,uint256,uint8,uint8,bytes32)") +
+          bankAddressWord(userId) +
+          wordHex(BigInt(Math.round(flight.amount * 1e6)) *
+            10n ** 12n) +
+          wordHex(category) + wordHex(itemCount) +
+          (flight.refId || deferredRefOf(intent));
+        const prepared = await prepareBankOperatorTx({
+          data, allocateNonce: allocateOperatorNonce,
+          allowSellPaused: true,
+          revertErrors: {
+            cap: "deferred_daily_cap: el tope diario de gasto del Banco no deja debitar hoy el diferido de esta compra; reclama de nuevo cuando vuelva el allowance diario. La compra queda sin reclamar",
+            insufficient: `deferred_one_click_allowance: tu autorización de 1 solo clic o tu saldo no cubren el diferido de esta compra (${unpaid}); autoriza al menos ${unpaid} y reclama de nuevo. La compra queda sin reclamar`,
+          } }, deps);
+        // Ronda 17: saldo+partida re-leídos justo antes
+        // de persistir la tx firmada (preparar tardó y el
+        // saldo pudo venderse entre medias).
+        const [freshBankState, freshSave] = await Promise.all([
+          fetchBankState(userId, deps),
+          deps.serverSave !== undefined
+            ? Promise.resolve(deps.serverSave)
+            : fetchServerSave(userId, deps).catch(() => null),
+        ]);
+        serverSave = freshSave;
+        const persisted = await mutateDb((db2) =>
+          persistDeferredDebitTxDb(
+            db2, userId, intentId, claimToken, prepared,
+            Date.now(), {
+              bankBalance: freshBankState.ok
+                ? freshBankState.balance : null,
+              serverSave: freshSave,
+            }));
+        if (!persisted.persisted) {
+          await abandonOperatorNonce(prepared.nonce);
+          if (persisted.reason === "burn_intent_uncovered") {
+            await mutateDb((db2) =>
+              clearDeferredDebitFlightDb(
+                db2, userId, intentId, flight.id))
+              .catch(() => undefined);
+            throw new Error(
+              `deferred_insufficient_balance: tu saldo del ` +
+              `Banco ya no cubre el diferido (${unpaid}) más ` +
+              `la deuda y la cola de consumo pendientes; la ` +
+              `compra queda sin reclamar hasta que el saldo ` +
+              `vuelva a respaldar la obligación`);
+          }
+          if (!persisted.prepared)
+            throw new Error(
+              "mint_pending: el débito del diferido ya se " +
+              "está firmando; reintenta reclamar para " +
+              "finalizarlo sin duplicar");
+          flight = persisted.prepared;
+        } else {
+          flight = { ...flight, ...prepared };
+        }
+      }
+      // Ronda 17: gate fresco justo antes de emitir,
+      // también para la tx ya firmada (existing).
+      await freshIntentCoverageGate(userId, intentId, deps, {
+        txHash: flight.txHash,
+        errorCode: "deferred_insufficient_balance",
+        releaseLease: "deferred",
+      });
+      const sent = await broadcastDeferredDebitFlight(
+        userId, intentId, flight, deps);
+      await mutateDb((db2) => finalizeDeferredDebitDb(
+        db2, userId, intentId, flight));
+      txHashes.push(sent.txHash);
+      debitedNow = round2(debitedNow + flight.amount);
+      nonceRetries = 0;
+    } catch (error) {
+      if (error && error.nonceConsumed) {
+        // Vuelo ya limpio por el broadcast: re-emitir el
+        // mismo tramo con nonce nuevo en esta misma
+        // petición (acotado), sin cobrar dos veces.
+        if (++nonceRetries > 3) throw error;
+        continue;
+      }
+      if (error && error.sent === false && flight) {
+        // No se emitió (revertido en cadena o rechazado al
+        // preparar): el vuelo se limpia para reintentar al
+        // momento tras autorizar, sin esperar el lease. Lo
+        // ya debitado en tramos anteriores queda registrado
+        // en deferredPrepaid y no se re-cobra.
+        await mutateDb((db2) => clearDeferredDebitFlightDb(
+          db2, userId, intentId, flight.id)).catch(() => undefined);
+        if (flight.txHash)
+          await mutateDb((db2) => {
+            db2.economyTxs = db2.economyTxs &&
+              typeof db2.economyTxs === "object"
+              ? db2.economyTxs : {};
+            if (!db2.economyTxs[lower(flight.txHash)])
+              db2.economyTxs[lower(flight.txHash)] = {
+                userId, kind: "deferredDebitFailed",
+                amount: flight.amount, at: Date.now(),
+                intentId, events: [],
+              };
+            return { failed: true };
+          }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+}
+
 async function legacyMigrationBoundElsewhere(legacyUserId, userId) {
   // Gold y referrals migran a la MISMA wallet (v0.255): si
   // referrals ya ligó el legacy a otra wallet, gold no migra.
@@ -7592,6 +11861,51 @@ async function legacyMigrationBoundElsewhere(legacyUserId, userId) {
   } catch {
     return true; // fail-closed
   }
+}
+/** Ronda 9: LECTURA del binding compartido
+ *  ghorzun_migrated_legacy (sin reclamar nada: reclamar
+ *  antes de la prueba ligaría el legacy a quien lo pida).
+ *  Devuelve la wallet ligada, null si no hay fila y
+ *  undefined si no se pudo leer (no se salta la prueba). */
+async function readSharedLegacyBinding(legacyUserId) {
+  let cfg;
+  try { cfg = supabaseConfig(); } catch { return undefined; }
+  try {
+    const res = await fetch(
+      `${cfg.url}/rest/v1/ghorzun_migrated_legacy` +
+        `?legacy_id=eq.${encodeURIComponent(legacyUserId)}` +
+        `&select=user_id,status&limit=1`,
+      { headers: supabaseDocHeaders(cfg),
+        signal: AbortSignal.timeout(8000), redirect: "error" });
+    if (!res.ok) return undefined;
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) return undefined;
+    if (!rows.length) return null;
+    return rows[0] && typeof rows[0].user_id === "string"
+      ? rows[0].user_id : undefined;
+  } catch { return undefined; }
+}
+/** Ronda 9: si el binding compartido (tabla o legacyBinding
+ *  del doc gold) ya es ESTA wallet, la prueba Privy ya se
+ *  verificó cuando se ligó: se salta verifyLegacyProof y
+ *  se migra gold sin reclamar de nuevo. Ligado a otra
+ *  wallet: no se migra ni se verifica. */
+function legacyProofDecision(
+  { goldMigratedTo, legacyBindingTo, sharedBoundTo, userId },
+) {
+  const boundTo = sharedBoundTo || legacyBindingTo || null;
+  if (goldMigratedTo)
+    return { alreadyMigrated: goldMigratedTo === userId,
+      boundElsewhere: goldMigratedTo !== userId,
+      skipProof: true, migrateWithoutProof: false };
+  if (boundTo && boundTo !== userId)
+    return { alreadyMigrated: false, boundElsewhere: true,
+      skipProof: true, migrateWithoutProof: false };
+  if (boundTo === userId)
+    return { alreadyMigrated: false, boundElsewhere: false,
+      skipProof: true, migrateWithoutProof: true };
+  return { alreadyMigrated: false, boundElsewhere: false,
+    skipProof: false, migrateWithoutProof: false };
 }
 async function claimLegacyBinding(legacyUserId, userId) {
   // v0.336 (bajos 62/63): reclamo atómico en la tabla
@@ -7616,6 +11930,194 @@ async function claimLegacyBinding(legacyUserId, userId) {
     return data === true || (data && data.claimed === true);
   } catch { return false; }
 }
+/** Entrega/cancelación de una intención de quema sobre
+ *  el documento (ronda 18: extraída para ejecutarla
+ *  dentro de la misma mutación que revalida el respaldo
+ *  en freshIntentCoverageGate; fuera del gate solo se
+ *  usa para ya-reclamada/comercio/cancelar, sin entrega
+ *  nueva). */
+function claimOrCancelBurnIntentDb(db, userId, intentId,
+    action, now, opts = {}) {
+  const migrationOnChain = opts.migrationOnChain || null;
+  const bankBalanceForClaim =
+    typeof opts.bankBalance === "number" ? opts.bankBalance : null;
+  const serverSaveForClaim = opts.serverSave || null;
+  if (migrationOnChain)
+    refreshMigrationOnChainDb(db, userId, migrationOnChain);
+  const intent = ownBurnIntent(db, userId, intentId);
+  if (!intent) throw new Error("bad_burn_intent");
+  if (action === "claimBurnIntent") {
+    // v0.336 (bajo 126): comercio se liquida por social,
+    // reclamar aquí no inicia la poda de su prueba.
+    if (intent.descriptor && intent.descriptor.type === "trade")
+      throw new Error("burn_intent_trade_settlement");
+    if (intent.status === "burned" ||
+        intent.status === "no_burn_required") {
+      // Ronda 18: una entrega nueva solo ocurre dentro
+      // del gate fresco atómico; si la intención pasó a
+      // quemada entre la lectura previa y esta mutación
+      // se reintenta el reclamo y el gate revalida.
+      if (opts.requireGatedDelivery)
+        throw new Error(
+          "burn_intent_uncovered: reintenta reclamar " +
+          "para revalidar tu saldo del Banco antes de " +
+          "entregar la compra");
+      // Ronda 12: con diferido (ya debitado pre-entrega)
+      // la intención sigue reclamable tras expiresAt;
+      // caducarla perdería lo ya pagado. Sin diferido,
+      // la caducidad de siempre.
+      if (intent.status === "no_burn_required" &&
+          intent.expiresAt && now > intent.expiresAt &&
+          !((intent.deferredBurn || 0) > 0.001))
+        throw new Error("burn_intent_expired");
+      // Defensa en profundidad (ronda 12): ninguna
+      // entrega con diferido sin debitar, venga de la
+      // ruta que venga.
+      if (deferredUnpaidOf(intent) > 0.001)
+        throw new Error(
+          `deferred_one_click_required: para entregar ` +
+          `esta compra falta debitar ` +
+          `${deferredUnpaidOf(intent)} de oro diferido ` +
+          `del Banco; activa 1 solo clic y autoriza al ` +
+          `menos ${deferredUnpaidOf(intent)}, luego ` +
+          `reclama de nuevo. La compra queda sin reclamar`);
+      // Ronda 16 (medio): revalidar deuda/cola/
+      // devengado contra el Banco antes de entregar.
+      // La reserva de la creación no basta si la
+      // obligación apareció después del pago. Sin
+      // lectura fresca manda el último saldo conocido
+      // (ya bajado por pago/débito diferido); sin
+      // ninguno y con obligación viva, fail-closed.
+      assertIntentBankCoverageDb(
+        db, userId, intent, bankBalanceForClaim, now,
+        { serverSave: serverSaveForClaim });
+      if (bankBalanceForClaim !== null &&
+          db.balances[userId]) {
+        const ecoBank = ensureEconomy(db.balances[userId]);
+        ecoBank.lastBankBalance = bankBalanceForClaim;
+        // La tasa ya la reseteó el fold del assert a
+        // la actual; no se re-sube al high-water.
+      }
+      // Consumir cobertura ANTES de entregar (v0.255).
+      consumeBurnIntentCoverageDb(db, userId, intent, now);
+      intent.status = "claimed";
+      intent.claimedAt = now;
+      // ID exacto en BD (v0.483): qué ítem/mejora fue.
+      appendPurchaseLedger(db,
+        ledgerEntryForIntent(intent, "claimed", now));
+      const ledger = db.balances[userId];
+      if (ledger && intent.descriptor) {
+        const eco = ensureEconomy(ledger);
+        // Fundición pagada (quema en cadena o cobertura
+        // consumida): marca de pago; la verificación de
+        // sala la hace la sync con snapshot continuo.
+        if (intent.descriptor.type === "build" &&
+            intent.descriptor.roomType === "fundicion" &&
+            ((intent.onChainAmount || 0) > 0 && intent.txHash ||
+             (intent.coverageConsumed || 0) > 0 ||
+             Math.abs((intent.amount || 0) -
+               (intent.onChainAmount || 0)) < 0.001 && intent.txHash))
+          eco.smelteryBuildPaid = true;
+        // Procedencia comerciable (v0.255): comprar en la
+        // tienda con intención reclamada acredita el
+        // inventario servidor que escrow el comercio.
+        if (intent.descriptor.type === "buyItem") {
+          // Contador servidor de compras (v0.326, medio
+          // 48): el precio creciente siguiente sale de aquí.
+          eco.shopPurchases = eco.shopPurchases &&
+            typeof eco.shopPurchases === "object"
+            ? eco.shopPurchases : {};
+          const qtyBought = Math.max(
+            1, Math.min(5, intent.descriptor.qty || 1));
+          const seeded = typeof intent.shopOwnedSeed === "number"
+            ? intent.shopOwnedSeed : 0;
+          eco.shopPurchases[intent.descriptor.itemId] = Math.max(
+            eco.shopPurchases[intent.descriptor.itemId] || 0,
+            seeded + qtyBought);
+        }
+        if (intent.descriptor.type === "buyItem" &&
+            TRADEABLE_ITEMS.has(intent.descriptor.itemId)) {
+          const qty = Math.max(
+            1, Math.min(5, intent.descriptor.qty || 1),
+          );
+          if ((intent.coverageFromStart || 0) > 0.001 ||
+              deferredRemainingOf(intent) > 0.001) {
+            // v0.288/v0.301: si pagó startCredit (aunque sea
+            // parte), el ítem se entrega para usar pero sin
+            // procedencia comerciable Y marcado no
+            // sincronizable: syncTradeInventory lo descuenta
+            // de lo declarado, así el oro inicial no se
+            // convierte en ítem vendible declarando la
+            // mochila (auditoría run-4 reabría el startCredit).
+            // Ronda 9 (medio): con diferido sin liquidar
+            // tampoco se acredita procedencia comerciable;
+            // queda retenido/no comerciable y
+            // settleDeferredBurnDb lo libera al liquidar
+            // el diferido (salvo que también pagara
+            // startCredit: entonces nunca es comerciable).
+            eco.tradeNonTradeable =
+              eco.tradeNonTradeable &&
+                typeof eco.tradeNonTradeable === "object"
+                ? eco.tradeNonTradeable : {};
+            eco.tradeNonTradeable[intent.descriptor.itemId] =
+              (eco.tradeNonTradeable[intent.descriptor.itemId] || 0) +
+              qty;
+            if (deferredRemainingOf(intent) > 0.001 &&
+                !((intent.coverageFromStart || 0) > 0.001)) {
+              eco.tradeDeferredNonTradeable =
+                eco.tradeDeferredNonTradeable &&
+                  typeof eco.tradeDeferredNonTradeable === "object"
+                  ? eco.tradeDeferredNonTradeable : {};
+              eco.tradeDeferredInventory =
+                eco.tradeDeferredInventory &&
+                  typeof eco.tradeDeferredInventory === "object"
+                  ? eco.tradeDeferredInventory : {};
+              eco.tradeDeferredNonTradeable[
+                intent.descriptor.itemId] =
+                (eco.tradeDeferredNonTradeable[
+                  intent.descriptor.itemId] || 0) + qty;
+              eco.tradeDeferredInventory[
+                intent.descriptor.itemId] =
+                (eco.tradeDeferredInventory[
+                  intent.descriptor.itemId] || 0) + qty;
+              intent.deferredTradeRelease = qty;
+            }
+          } else {
+            const inv = tradeInventoryOf(eco);
+            inv[intent.descriptor.itemId] =
+              (inv[intent.descriptor.itemId] || 0) + qty;
+          }
+        }
+      }
+      // Ronda 9: un diferido anterior ya liquidado libera
+      // su ítem; el recién reclamado no (su deuda acaba
+      // de entrar en la quema pendiente).
+      settleDeferredBurnDb(db, userId);
+    } else if (intent.status !== "claimed") {
+      throw new Error("burn_intent_not_burned");
+    }
+  } else if (intent.status === "issued" ||
+      intent.status === "no_burn_required") {
+    // v0.506: con tx del operador ya firmada/en vuelo no
+    // se borra: si confirma, la intención debe seguir
+    // viva para entregar una sola vez (operatorBurnIntent
+    // la finaliza por su hash al reintentar).
+    if (intent.operatorRawTx || intent.txHash ||
+        // Ronda 12: con diferido ya debitado (o en vuelo)
+        // cancelar borraría una compra pagada sin entregar.
+        (intent.deferredPrepaid || 0) > 0.001 ||
+        intent.deferredDebitFlight)
+      return { intent: publicBurnIntent(intent),
+        ...clockFields(now) };
+    // Cancelar borra (v0.255): sin tombstones de 7 días
+    // que llenen el almacén global en bucle.
+    delete db.burnIntents[intent.id];
+    return { intent: { ...publicBurnIntent(intent),
+      status: "cancelled" }, ...clockFields(now) };
+  }
+  return { intent: publicBurnIntent(intent), ...clockFields(now) };
+}
+
 async function handleAction(userId, body, session = null, deps = {}) {
   return sessionContext.run(session, () =>
     handleActionWithSession(userId, body, session, deps));
@@ -7627,14 +12129,22 @@ async function handleActionWithSession(userId, body, session, deps) {
     // v0.336 (bajo 59): ya ligado a esta wallet -> no se
     // verifica la prueba otra vez en cada acción; intentos
     // con límite propio.
-    let alreadyBound = false;
-    let boundElsewhere = false;
+    // Ronda 9: el binding COMPARTIDO también cuenta, con
+    // LECTURA de la tabla (nunca claim antes de la prueba):
+    // si ya es esta wallet se salta verifyLegacyProof y se
+    // migra gold; si es otra, no se migra.
+    let goldMigratedTo = null;
+    let legacyBindingTo = null;
     try {
       const { db } = await docRead({ cached: true });
-      alreadyBound = db.migrated?.[legacyUserId] === userId;
-      boundElsewhere = Boolean(db.migrated?.[legacyUserId]) &&
-        !alreadyBound;
-    } catch { alreadyBound = false; }
+      goldMigratedTo = db.migrated?.[legacyUserId] || null;
+      legacyBindingTo = db.legacyBinding?.[legacyUserId] || null;
+    } catch { goldMigratedTo = null; }
+    const sharedBoundTo = goldMigratedTo
+      ? null : await readSharedLegacyBinding(legacyUserId);
+    const decision = legacyProofDecision({
+      goldMigratedTo, legacyBindingTo, sharedBoundTo, userId,
+    });
     // v0.593 (run-8): sin registro legacy no se reclama el
     // binding (antes quedaba bloqueado para siempre).
     let hasLegacyRecord = false;
@@ -7648,12 +12158,15 @@ async function handleActionWithSession(userId, body, session, deps) {
         Object.values(db.economyTxs || {}).some(
           (x) => x && x.userId === legacyUserId);
     } catch { hasLegacyRecord = false; }
-    if (!alreadyBound && !boundElsewhere && hasLegacyRecord &&
-        !rateLimited(`legacy-proof:${userId}:${legacyUserId}`, 10) &&
-        (await verifyLegacyProof(
-          legacyUserId, String(body.legacyProof || ""))) &&
-        !(await legacyMigrationBoundElsewhere(legacyUserId, userId)) &&
-        (await claimLegacyBinding(legacyUserId, userId))) {
+    if (!decision.alreadyMigrated && !decision.boundElsewhere &&
+        hasLegacyRecord &&
+        (decision.migrateWithoutProof ||
+          (!rateLimited(`legacy-proof:${userId}`, 10) &&
+            (await verifyLegacyProof(
+              legacyUserId, String(body.legacyProof || ""))) &&
+            !(await legacyMigrationBoundElsewhere(
+              legacyUserId, userId)) &&
+            (await claimLegacyBinding(legacyUserId, userId))))) {
       legacyMigrated = await mutateDb((db) => {
         const done = migrateLegacyDb(
           db, userId, legacyUserId,
@@ -7686,6 +12199,28 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   // cualquier acción no listada se rechaza.
   if (typeof action !== "string" || !GOLD_ACTIONS.has(action))
     throw new Error("bad_action");
+  // Ronda 18 (medio-bajo): toda acción de oro que puede
+  // leer la partida servidor la observa/foldea (con
+  // throttle por firma), no solo las acciones de oro
+  // que ya derivaban: cambiar la partida después de
+  // una lectura (historial, estado, inventario, verify)
+  // ya no borra el devengado ni deja acumular el
+  // periodo inactivo de fundición. Las acciones que ya
+  // foldean con su propia lectura quedan fuera.
+  if (!["syncBalance", "burnIntent", "operatorBurnIntent",
+        "claimBurnIntent", "cancelBurnIntent",
+        "syncTradeInventory", "inventoryConsume",
+        "inventoryRelease"].includes(action)) {
+    const observedSave = deps.serverSave !== undefined
+      ? deps.serverSave
+      : await fetchServerSave(userId, deps).catch(() => null);
+    if (observedSave && Array.isArray(observedSave.cells))
+      await mutateDb((db) => {
+        observeSaveDb(db, userId, observedSave, Date.now(),
+          { throttleMs: 60_000 });
+        return { folded: true };
+      }).catch(() => undefined);
+  }
   if (action === "bankStatus") {
     // Contrato Banco (v0.223): estado honesto sin desplegar;
     // con el Banco activo devuelve también el saldo único
@@ -7809,7 +12344,14 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       throw new Error("one_click_disabled: el 1 solo clic está desactivado; firma con tu wallet");
     if (intent0.expiresAt && now > intent0.expiresAt)
       throw new Error("burn_intent_expired");
-    const allowance = await fetchSpendAllowanceOnChain(userId, deps);
+    // Ronda 16 (medio): saldo fresco + partida para
+    // revalidar deuda/cola/devengado al pagar, no solo
+    // al crear la intención.
+    const [allowance, bankState, serverSave] = await Promise.all([
+      fetchSpendAllowanceOnChain(userId, deps),
+      fetchBankState(userId, deps),
+      fetchServerSave(userId, deps).catch(() => null),
+    ]);
     // v0.507: lectura fallida (null) ya no rechaza la compra
     // repetida: el contrato impone la autorización en
     // spendGoldFor y estimateGas revierte Insufficient si no
@@ -7818,6 +12360,25 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     if (allowance !== null && allowance + 0.001 < intent0.onChainAmount)
       throw new Error(
         "one_click_allowance: tu autorización de 1 solo clic no cubre este gasto; firma con tu wallet");
+    // Ronda 18 (medio-bajo): sin fallback al saldo stale
+    // ni firma sin lectura fresca; solo una tx ya
+    // firmada y minada se finaliza sin revalidar.
+    const bankBalanceForPay = bankState.ok &&
+        typeof bankState.balance === "number"
+      ? bankState.balance : null;
+    let operatorTxMined = false;
+    if (bankBalanceForPay === null &&
+        intent0.operatorRawTx && intent0.txHash) {
+      const existingTx = await rpc(
+        "eth_getTransactionByHash", [intent0.txHash], deps)
+        .catch(() => null);
+      operatorTxMined = Boolean(existingTx);
+    }
+    if (bankBalanceForPay === null && !operatorTxMined)
+      throw new Error(
+        "burn_intent_uncovered: no se pudo leer tu saldo " +
+        "del Banco (lectura fresca no válida); no se paga " +
+        "nada, reinténtalo en un rato");
     const descriptor = intent0.descriptor || {};
     const category = descriptor.type === "buyItem" ? 0
       : descriptor.type === "build" || descriptor.type === "floorBreak" ||
@@ -7825,13 +12386,42 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const itemCount = descriptor.type === "buyItem"
       ? Math.min(5, Math.max(1, Math.floor(descriptor.qty) || 1)) : 1;
     const refId = String(intent0.id).replace(/-/g, "").padStart(64, "0");
-    let prepared = intent0.operatorRawTx && intent0.txHash
-      ? { txHash: intent0.txHash, rawTx: intent0.operatorRawTx,
-          nonce: intent0.operatorNonce }
-      : null;
+    // Ronda 9 (bajo): lease CAS antes de firmar. Solo quien
+    // encuentra operatorRawTx vacío prepara; en carrera el
+    // otro ve la tx persistida o mint_pending, nunca firma
+    // una segunda ni pisa la primera. El lease revalida
+    // 1-clic/caducidad sobre el documento fresco.
+    const claimToken = crypto.randomUUID();
+    const leaseError = (reason) => new Error(
+      reason === "in_flight"
+        ? "mint_pending: el gasto de 1 solo clic ya se está firmando; reintenta para finalizarlo sin duplicar"
+        : reason === "one_click_disabled"
+          ? "one_click_disabled: el 1 solo clic está desactivado; firma con tu wallet"
+          : reason === "burn_intent_expired"
+            ? "burn_intent_expired"
+            : reason === "burn_intent_uncovered"
+              ? "burn_intent_uncovered: tu saldo del Banco " +
+                "no cubre la deuda, la cola de consumo y " +
+                "este gasto; liquida el consumo pendiente " +
+                "o recarga el Banco antes de pagar"
+              : reason === "one_click_not_eligible"
+                ? "one_click_not_eligible: este gasto se firma con tu wallet"
+                : "bad_burn_intent");
+    const lease = await mutateDb((db) =>
+      claimOperatorBurnLeaseDb(
+        db, userId, body.intentId, claimToken, Date.now(),
+        { bankBalance: bankBalanceForPay, serverSave,
+          txAlreadyMined: operatorTxMined }));
+    if (lease.reason === "burned")
+      return { txHash: lease.txHash, intent: lease.intent,
+        ...clockFields(Date.now()) };
+    let prepared = lease.reason === "existing"
+      ? lease.prepared : null;
+    if (!lease.claimed && !prepared) throw leaseError(lease.reason);
     // v0.593 (run-8): si el nonce ya lo consumió otra tx y
     // esta no existe en cadena, se reprepara con el mismo
-    // refId en vez de reemitir una rawTx varada.
+    // refId en vez de reemitir una rawTx varada. Ronda 9:
+    // limpiar la varada también va con lease/CAS.
     if (prepared && typeof prepared.nonce === "number") {
       try {
         const [countHex, existingTx] = await Promise.all([
@@ -7839,9 +12429,20 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             [GOLD_CONFIG.bankOperatorWallet, "latest"], deps),
           rpc("eth_getTransactionByHash", [prepared.txHash], deps),
         ]);
-        if (!existingTx && parseInt(countHex, 16) > prepared.nonce)
-          prepared = null;
-      } catch { /* se reemite la misma rawTx */ }
+        if (!existingTx && parseInt(countHex, 16) > prepared.nonce) {
+          const cleared = await mutateDb((db) =>
+            clearStrandedOperatorBurnTxDb(
+              db, userId, body.intentId, claimToken,
+              prepared.rawTx, Date.now()));
+          if (cleared.cleared) prepared = null;
+          else if (cleared.prepared) prepared = cleared.prepared;
+          else throw leaseError(cleared.reason);
+        }
+      } catch (error) {
+        if (error && /^(mint_pending|one_click_|burn_intent_|bad_)/.test(
+            String(error.message || ""))) throw error;
+        /* se reemite la misma rawTx */
+      }
     }
     if (!prepared) {
       const data = selectorOf(
@@ -7856,42 +12457,60 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             cap: "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe",
             insufficient: "one_click_allowance: tu autorización de 1 solo clic no cubre este gasto; firma con tu wallet",
           } }, deps);
-      // Persistir la tx firmada ANTES de emitir: un crash no
-      // puede gastar dos veces (refId idempotente en cadena).
-      await mutateDb((db) => {
-        const intent = ownBurnIntent(db, userId, body.intentId);
-        if (!intent || intent.status !== "issued")
-          throw new Error("bad_burn_intent");
-        intent.operatorRawTx = prepared.rawTx;
-        intent.operatorNonce = prepared.nonce;
-        intent.txHash = prepared.txHash;
-        return null;
-      });
+      // Persistir la tx firmada ANTES de emitir, solo si
+      // operatorRawTx sigue vacío y el lease es nuestro
+      // (CAS, revalidando 1-clic/caducidad): un crash no
+      // puede gastar dos veces y el perdedor de la carrera
+      // no emite su tx (abandona su nonce).
+      // Ronda 17: saldo+partida re-leídos justo antes de
+      // persistir (preparar tardó; el saldo pudo venderse
+      // entre la lectura inicial y la firma).
+      const [freshBankState, freshSave] = await Promise.all([
+        fetchBankState(userId, deps),
+        deps.serverSave !== undefined
+          ? Promise.resolve(deps.serverSave)
+          : fetchServerSave(userId, deps).catch(() => null),
+      ]);
+      const persisted = await mutateDb((db) =>
+        persistOperatorBurnTxDb(
+          db, userId, body.intentId, claimToken, prepared,
+          Date.now(), {
+            bankBalance: freshBankState.ok
+              ? freshBankState.balance : null,
+            serverSave: freshSave,
+          }));
+      if (!persisted.persisted) {
+        await abandonOperatorNonce(prepared.nonce);
+        if (persisted.prepared) prepared = persisted.prepared;
+        else throw leaseError(persisted.reason);
+      }
     }
     // v0.509: esperar el recibo ~20 s, no 45: el cliente
     // cortaba a los 30 s y la compra quedaba sin confirmar
     // en pantalla aunque la tx ya estaba minada. Si pasa el
     // plazo, mint_pending y el cliente sondea la intención
     // (tx ya persistida) hasta confirmarla sin doble cobro.
+    // Ronda 17 (medio): gate fresco justo antes de
+    // emitir, también para la tx ya firmada (existing):
+    // si una venta dejó la deuda/cola sin respaldo, la
+    // tx queda persistida sin emitir hasta que el saldo
+    // vuelva a cubrir todo (o ya minó: se finaliza).
+    await freshIntentCoverageGate(userId, body.intentId, deps, {
+      txHash: prepared.txHash,
+      releaseLease: "operator",
+    });
     const sent = await broadcastBankOperatorTx(prepared, (receipt) => {
       verifyBankEventReceipt(receipt,
         "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539",
         userId, intent0.onChainAmount);
     }, { ...deps, mintTimeoutMs: deps.mintTimeoutMs ?? 20_000,
       mintPollMs: deps.mintPollMs ?? 1_000 });
-    const result = await mutateDb((db) => {
-      const intent = ownBurnIntent(db, userId, body.intentId);
-      if (!intent) throw new Error("bad_burn_intent");
-      if (intent.status === "issued") {
-        intent.status = "burned";
-        intent.burnedAt = Date.now();
-        intent.txHash = sent.txHash;
-        intent.operatorConfirmedAt = Date.now();
-        delete intent.operatorRawTx;
-      }
-      return { txHash: intent.txHash,
-        intent: publicBurnIntent(intent) };
-    });
+    // Ronda 19: la finalización registra economyTxs (ver
+    // finalizeOperatorBurnDb); sin registro, verificar
+    // esta tx la contaba como débito diferido.
+    const result = await mutateDb((db) =>
+      finalizeOperatorBurnDb(
+        db, userId, body.intentId, sent.txHash, Date.now()));
     return { ...result, ...clockFields(Date.now()) };
   }
   if (action === "burnIntent") {
@@ -7905,16 +12524,20 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // que el timeout del cliente y la compra repetida
     // salía rechazada con error genérico.
     const spendDescriptor = sanitizeBurnDescriptor(body.descriptor);
-    const [bankState, serverSave, spendAllowance, oneClickState] =
+    const [bankState, serverSave, migrationOnChain, spendAllowance,
+      oneClickState] =
       await Promise.all([
         fetchBankState(userId, deps),
         fetchServerSave(userId, deps),
+        // Ronda 10 (alto): refresco fresco de migración
+        // antes de calcular cobertura de la intención.
+        fetchMigrationOnChain(userId, { ...deps, freshMigration: true }),
         // v0.473: allowance diario de spendGold que queda
         // hoy, para firmar solo lo que no revertirá.
         spendDescriptor
-          ? fetchSpendAllowance(
+            ? fetchSpendAllowance(
               userId, spendDescriptor,
-              Math.max(0, Number(body.amount) || 0), deps,
+              bodyAmount(body.amount), deps,
             ).catch(() => null)
           : Promise.resolve(null),
         (async () => {
@@ -7934,7 +12557,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     const bankBalance = bankState.ok ? bankState.balance : null;
     if (spendDescriptor && spendDescriptor.type === "trade" &&
         spendAllowance !== null &&
-        spendAllowance + 0.001 < (Number(body.amount) || 0))
+        spendAllowance + 0.001 < bodyAmount(body.amount))
       throw new Error(
         "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe",
       );
@@ -7947,13 +12570,37 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       if (!seller) throw new Error("listing_gone");
       body = { ...body, descriptor: { ...body.descriptor, seller } };
     }
-    return mutateDb((db) => ({
+    // Ronda 17 (medio): saldo+partida re-leídos justo
+    // antes de crear (las lecturas iniciales quedan
+    // stale si una venta drena el Banco entre medias) y
+    // devengado persistido en su propia mutación, para
+    // que un rechazo por reserva no lo pierda.
+    await mutateDb((db) => {
+      observeSaveDb(db, userId, serverSave, now);
+      return { folded: true };
+    }).catch(() => undefined);
+    const [freshBankState, freshSave] = await Promise.all([
+      fetchBankState(userId, deps),
+      deps.serverSave !== undefined
+        ? Promise.resolve(deps.serverSave)
+        : fetchServerSave(userId, deps).catch(() => null),
+    ]);
+    const freshBankBalance = freshBankState.ok
+      ? freshBankState.balance : null;
+    await mutateDb((db) => {
+      observeSaveDb(db, userId, freshSave, now);
+      return { folded: true };
+    }).catch(() => undefined);
+    return mutateDb((db) => {
+      refreshMigrationOnChainDb(db, userId, migrationOnChain);
+      return {
       intent: createBurnIntentDb(db, userId, body, now,
-        { bankBalance, serverSave, spendAllowance,
+        { bankBalance: freshBankBalance, serverSave: freshSave,
+          spendAllowance,
           oneClickEnabled: oneClickState.enabled,
           oneClickAllowance: oneClickState.allowance,
           variablePriceStrict: Boolean(supabaseConfig()) }),
-      bankBalance,
+      bankBalance: freshBankBalance,
       // v0.508 (orden del usuario): al llegar al tope de la
       // autorización 1 clic, el cliente debe volver a pedir
       // una firma para aumentarlo; para decidirlo necesita
@@ -7961,7 +12608,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       oneClickEnabled: oneClickState.enabled,
       oneClickAllowance: oneClickState.allowance,
       ...clockFields(now),
-    }));
+      };
+    });
   }
   if (action === "burnIntentStatus" || action === "burnIntents") {
     const { db } = await docRead({ cached: true });
@@ -7975,6 +12623,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       .filter((intent) => intent && intent.userId === userId &&
         intent.status !== "cancelled" &&
         ((intent.status !== "claimed" && intent.expiresAt > now) ||
+          // Ronda 12: pagada con diferido pendiente de
+          // debitar/entregar sigue visible tras expiresAt
+          // para reclamarla al autorizar 1 solo clic.
+          ((intent.status === "burned" ||
+            intent.status === "no_burn_required") &&
+            (intent.deferredBurn || 0) > 0.001) ||
           // Romper piso reclamado sin entregar (v0.399): el
           // claim confirmó pero la entrega local falló; si
           // desaparece de la lista, el piso pagado nunca se
@@ -7993,107 +12647,131 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   }
   if (action === "claimBurnIntent" || action === "cancelBurnIntent") {
     const now = Date.now();
-    return mutateDb((db) => {
-      const intent = ownBurnIntent(db, userId, body.intentId);
-      if (!intent) throw new Error("bad_burn_intent");
-      if (action === "claimBurnIntent") {
-        // v0.336 (bajo 126): comercio se liquida por social,
-        // reclamar aquí no inicia la poda de su prueba.
-        if (intent.descriptor && intent.descriptor.type === "trade")
-          throw new Error("burn_intent_trade_settlement");
-        if (intent.status === "burned" ||
-            intent.status === "no_burn_required") {
-          if (intent.status === "no_burn_required" &&
-              intent.expiresAt && now > intent.expiresAt)
-            throw new Error("burn_intent_expired");
-          // Consumir cobertura ANTES de entregar (v0.255).
-          consumeBurnIntentCoverageDb(db, userId, intent, now);
-          intent.status = "claimed";
-          intent.claimedAt = now;
-          // ID exacto en BD (v0.483): qué ítem/mejora fue.
-          appendPurchaseLedger(db,
-            ledgerEntryForIntent(intent, "claimed", now));
-          const ledger = db.balances[userId];
-          if (ledger && intent.descriptor) {
-            const eco = ensureEconomy(ledger);
-            // Fundición pagada (quema en cadena o cobertura
-            // consumida): marca de pago; la verificación de
-            // sala la hace la sync con snapshot continuo.
-            if (intent.descriptor.type === "build" &&
-                intent.descriptor.roomType === "fundicion" &&
-                ((intent.onChainAmount || 0) > 0 && intent.txHash ||
-                 (intent.coverageConsumed || 0) > 0 ||
-                 Math.abs((intent.amount || 0) -
-                   (intent.onChainAmount || 0)) < 0.001 && intent.txHash))
-              eco.smelteryBuildPaid = true;
-            // Procedencia comerciable (v0.255): comprar en la
-            // tienda con intención reclamada acredita el
-            // inventario servidor que escrow el comercio.
-            if (intent.descriptor.type === "buyItem") {
-              // Contador servidor de compras (v0.326, medio
-              // 48): el precio creciente siguiente sale de aquí.
-              eco.shopPurchases = eco.shopPurchases &&
-                typeof eco.shopPurchases === "object"
-                ? eco.shopPurchases : {};
-              const qtyBought = Math.max(
-                1, Math.min(5, intent.descriptor.qty || 1));
-              const seeded = typeof intent.shopOwnedSeed === "number"
-                ? intent.shopOwnedSeed : 0;
-              eco.shopPurchases[intent.descriptor.itemId] = Math.max(
-                eco.shopPurchases[intent.descriptor.itemId] || 0,
-                seeded + qtyBought);
-            }
-            if (intent.descriptor.type === "buyItem" &&
-                TRADEABLE_ITEMS.has(intent.descriptor.itemId)) {
-              const qty = Math.max(
-                1, Math.min(5, intent.descriptor.qty || 1),
-              );
-              if ((intent.coverageFromStart || 0) > 0.001) {
-                // v0.288/v0.301: si pagó startCredit (aunque sea
-                // parte), el ítem se entrega para usar pero sin
-                // procedencia comerciable Y marcado no
-                // sincronizable: syncTradeInventory lo descuenta
-                // de lo declarado, así el oro inicial no se
-                // convierte en ítem vendible declarando la
-                // mochila (auditoría run-4 reabría el startCredit).
-                eco.tradeNonTradeable =
-                  eco.tradeNonTradeable &&
-                    typeof eco.tradeNonTradeable === "object"
-                    ? eco.tradeNonTradeable : {};
-                eco.tradeNonTradeable[intent.descriptor.itemId] =
-                  (eco.tradeNonTradeable[intent.descriptor.itemId] || 0) +
-                  qty;
-              } else {
-                const inv = tradeInventoryOf(eco);
-                inv[intent.descriptor.itemId] =
-                  (inv[intent.descriptor.itemId] || 0) + qty;
-              }
-            }
-          }
-        } else if (intent.status !== "claimed") {
-          throw new Error("burn_intent_not_burned");
-        }
-      } else if (intent.status === "issued" ||
-          intent.status === "no_burn_required") {
-        // v0.506: con tx del operador ya firmada/en vuelo no
-        // se borra: si confirma, la intención debe seguir
-        // viva para entregar una sola vez (operatorBurnIntent
-        // la finaliza por su hash al reintentar).
-        if (intent.operatorRawTx || intent.txHash)
-          return { intent: publicBurnIntent(intent),
-            ...clockFields(now) };
-        // Cancelar borra (v0.255): sin tombstones de 7 días
-        // que llenen el almacén global en bucle.
-        delete db.burnIntents[intent.id];
-        return { intent: { ...publicBurnIntent(intent),
-          status: "cancelled" }, ...clockFields(now) };
+    // Ronda 10 (alto): refresco fresco de migración antes
+    // de consumir cobertura al reclamar. Ronda 16
+    // (medio): saldo fresco + partida para revalidar
+    // deuda/cola/devengado al reclamar y en el débito
+    // diferido pre-entrega, no solo al crear.
+    const [migrationOnChain, bankState, serverSave] =
+      action === "claimBurnIntent"
+        ? await Promise.all([
+            fetchMigrationOnChain(
+              userId, { ...deps, freshMigration: true }),
+            fetchBankState(userId, deps),
+            fetchServerSave(userId, deps).catch(() => null),
+          ])
+        : [null, null, null];
+    // Ronda 12 (alto): diferido sin debitar = sin entrega.
+    // Antes de la mutación que marca claimed se debita el
+    // diferido entero con spendGoldFor (1 clic con
+    // autorización >= diferido); sin eso la intención queda
+    // sin reclamar, reclamable cuando autorice. Ya
+    // reclamada (deuda heredada) no se re-debita aquí: su
+    // pendingBurn sigue cobrándose en el flush.
+    let deferredDebit = null;
+    if (action === "claimBurnIntent") {
+      let { db: db0 } = await docRead({ cached: true });
+      let intent0 = ownBurnIntent(db0, userId, body.intentId);
+      if (!intent0) {
+        docCache = { db: null, etag: null, backend: null, at: 0 };
+        ({ db: db0 } = await docRead());
+        intent0 = ownBurnIntent(db0, userId, body.intentId);
       }
-      return { intent: publicBurnIntent(intent), ...clockFields(now) };
-    });
+      if (intent0 &&
+          (intent0.status === "burned" ||
+            intent0.status === "no_burn_required") &&
+          !(intent0.descriptor &&
+            intent0.descriptor.type === "trade") &&
+          deferredUnpaidOf(intent0) > 0.001) {
+        // Sin cobertura neteable para el resto no diferido
+        // no se debita nada: el reclamo fallaría igual y el
+        // jugador quedaría debitado sin entrega.
+        const ledger0 = db0.balances[userId];
+        const remainder0 = round2(Math.max(0,
+          (intent0.amount || 0) - (intent0.onChainAmount || 0) -
+            (Number(intent0.deferredBurn) || 0)));
+        if (ledger0 && remainder0 > 0.001) {
+          const probeDb = {
+            balances: { [userId]: structuredClone(ledger0) },
+            burnIntents: db0.burnIntents,
+          };
+          const { available } = burnCoverageAvailable(
+            probeDb, userId, probeDb.balances[userId], intent0.id);
+          if (remainder0 > available + 0.001)
+            throw new Error(
+              "burn_intent_uncovered: no tienes oro suficiente en el Banco para este gasto");
+        }
+        // Ronda 17: sin serverSave heredado; el preclaim
+        // re-lee saldo+partida en cada tramo y antes de
+        // persistir/emitir.
+        deferredDebit = await debitDeferredPreClaim(
+          userId, intent0.id, deps);
+      }
+    }
+    // Ronda 17 (medio): gate con saldo+partida re-leídos
+    // justo antes de entregar, tras el débito pre-entrega
+    // (que pudo tardar y dar ventana a vender el saldo).
+    // Si la deuda/cola quedó sin respaldo, el ítem se
+    // retiene sin reclamar hasta que el saldo la respalde;
+    // lo ya debitado no se cobra dos veces al reintentar.
+    // Ya reclamada (recuperación) no se bloquea: la
+    // entrega ya ocurrió.
+    let bankBalanceForClaim = bankState && bankState.ok
+      ? round2(Math.max(0, bankState.balance -
+          (deferredDebit ? deferredDebit.amount || 0 : 0)))
+      : null;
+    let serverSaveForClaim = serverSave;
+    let gateDelivered;
+    if (action === "claimBurnIntent") {
+      const { db: dbGate } = await docRead();
+      const intentGate = ownBurnIntent(
+        dbGate, userId, body.intentId);
+      if (intentGate &&
+          (intentGate.status === "burned" ||
+            intentGate.status === "no_burn_required") &&
+          !(intentGate.descriptor &&
+            intentGate.descriptor.type === "trade")) {
+        // Ronda 18: revalidación fresca y entrega en la
+        // misma mutación; sin lectura fresca válida el
+        // gate rechaza y no se entrega nada.
+        const gate = await freshIntentCoverageGate(
+          userId, intentGate.id, deps, {
+            onValidated: (db, intent, gateInfo) =>
+              claimOrCancelBurnIntentDb(db, userId, intent.id,
+                action, now, {
+                  migrationOnChain,
+                  bankBalance: gateInfo.bankBalance,
+                  serverSave: gateInfo.serverSave,
+                }),
+          });
+        bankBalanceForClaim = gate.bankBalance;
+        serverSaveForClaim = gate.serverSave;
+        gateDelivered = gate.delivered;
+      }
+    }
+    let claimResult;
+    if (gateDelivered !== undefined) {
+      claimResult = gateDelivered;
+    } else {
+      claimResult = await mutateDb((db) =>
+        claimOrCancelBurnIntentDb(db, userId, body.intentId,
+          action, now, {
+            migrationOnChain,
+            bankBalance: bankBalanceForClaim,
+            serverSave: serverSaveForClaim,
+            requireGatedDelivery: action === "claimBurnIntent",
+          }));
+    }
+    if (deferredDebit && deferredDebit.amount > 0.001)
+      claimResult.deferredDebit = deferredDebit;
+    return claimResult;
   }
   if (action === "syncTradeInventory") {
     // Sincroniza mochila + equipo con el servidor (v0.289):
     // migración legacy una vez y ganancias nuevas con topes.
+    // Ronda 12: clientSyncId deduplica dentro de la misma
+    // mutación que acredita.
+    validClientSyncId(body.clientSyncId);
     const now = Date.now();
     const serverSave = await fetchServerSave(userId, deps);
     return mutateDb((db) => ({
@@ -8114,9 +12792,24 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   if (action === "inventoryConsume" || action === "inventoryRelease") {
     const itemId = String(body.itemId || "");
     if (!TRADEABLE_ITEMS.has(itemId)) throw new Error("bad_item");
-    return mutateDb((db) => action === "inventoryConsume"
-      ? inventoryConsumeDb(db, userId, itemId, body.equip === true)
-      : inventoryReleaseDb(db, userId, itemId, body.consumeId));
+    // Ronda 12: clientConsumeId deduplica el débito en la
+    // misma mutación (dos repeticiones concurrentes con el
+    // mismo id no debitan dos veces); consumeId libera solo
+    // ese consumo de equipo, una vez.
+    const clientConsumeId = action === "inventoryConsume"
+      ? validClientConsumeId(body.clientConsumeId) : null;
+    const serverSave = await fetchServerSave(userId, deps)
+      .catch(() => null);
+    return mutateDb((db) => {
+      // Ronda 18: fold de la partida recibida antes de
+      // consumir/liberar inventario comerciable.
+      if (serverSave)
+        observeSaveDb(db, userId, serverSave, Date.now());
+      return action === "inventoryConsume"
+        ? inventoryConsumeDb(db, userId, itemId, body.equip === true,
+            Date.now(), clientConsumeId)
+        : inventoryReleaseDb(db, userId, itemId, body.consumeId);
+    });
   }
   if (action === "history") {
     const { db } = await docRead({ cached: true });
@@ -8183,28 +12876,96 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
   }
   if (action === "syncBalance") {
     const now = Date.now();
-    const [ggoldBalance, legacyGgoldBalance, migrationOnChain, bankState] =
+    // Ronda 12 (extra): syncId opcional del cliente; sin él
+    // (cliente viejo) todo se comporta como hasta ahora.
+    const syncId = validSyncId(body);
+    if (syncId && body.smelteryClaim === true) {
+      // Claim: la repetición con el mismo syncId devuelve
+      // el resultado guardado sin re-ejecutar sync ni mint
+      // (el smelteryClaimId ya cubría el mint; esto cubre
+      // también la parte sync si el cliente reintenta).
+      const { db: dbDup } = await docRead();
+      const dup = findSyncReceiptDb(dbDup, userId, syncId, now);
+      if (dup)
+        return { ...structuredClone(dup.result), syncId,
+          syncDuplicate: true, ...clockFields(now) };
+    }
+    // Ronda 10 (medio): la partida servidor se lee también
+    // en el claim de Fundición; sin ella la sync del claim
+    // no derivaba upkeep/robo/restitución ni actividad.
+    const [ggoldBalance, legacyGgoldBalance, migrationOnChain,
+      bankState0, serverSave] =
       await Promise.all([
         fetchGgoldBalance(userId, null, deps),
         fetchLegacyGgoldBalance(userId, deps),
         fetchMigrationOnChain(userId, deps),
         fetchBankState(userId, deps),
+        fetchServerSave(userId, deps),
       ]);
+    // Ronda 10 (medio): tras el claim también se flushea
+    // consumo/ganado del operator, como en la sync normal;
+    // antes quedaba pendiente hasta la siguiente sync.
+    const flushAfterClaim = async (result) => {
+      try {
+        const flushed = await flushBankOperatorMovements(
+          userId, result, { ...deps, serverSave },
+        );
+        if (flushed) Object.assign(result, flushed);
+      } catch {
+        // El claim ya es válido sin el movimiento en cadena.
+      }
+      if (syncId) {
+        result.syncId = syncId;
+        // Un claim fallido (reserva devuelta) no se guarda:
+        // reintentar con el mismo syncId debe poder mintear.
+        if (!result.smelteryMintError)
+          await mutateDb((db) => storeSyncReceiptDb(
+            db, userId, syncId, result, Date.now()))
+            .catch(() => undefined);
+      }
+      return result;
+    };
+    // Ronda 17 (medio): saldo re-leído justo antes de la
+    // mutación de sync; una venta entre la lectura inicial
+    // y la sync ya no deja el flag de deuda sin respaldo
+    // ni el candidato de consumo calculados sobre stale.
+    const freshBankStateSync = await fetchBankState(userId, deps);
+    // Ronda 18: si la relectura fresca falla no se usa
+    // la lectura inicial (stale) para acreditar/mintear;
+    // la sync deriva deuda y el flush/claim quedan
+    // fail-closed hasta una lectura válida.
+    const bankState = freshBankStateSync;
+    void bankState0;
     if (body.smelteryClaim !== true) {
-      const serverSave = await fetchServerSave(userId, deps);
-      const result = await mutateDb((db) =>
-        syncBalanceDb(db, userId, body, now, {
+      // Ronda 12: deduplicación ATÓMICA con la sync (misma
+      // mutación): dos repeticiones concurrentes con el
+      // mismo syncId no pueden acreditar dos veces.
+      const result = await mutateDb((db) => {
+        if (syncId) {
+          const dup = findSyncReceiptDb(db, userId, syncId, now);
+          if (dup)
+            return { ...structuredClone(dup.result), syncId,
+              syncDuplicate: true, ...clockFields(now) };
+        }
+        const fresh = syncBalanceDb(db, userId, body, now, {
           ggoldBalance, legacyGgoldBalance, migrationOnChain, bankState,
           serverSave,
-        }),
-      );
+          serverSaveStrict: Boolean(supabaseConfig()),
+        });
+        if (syncId) {
+          fresh.syncId = syncId;
+          storeSyncReceiptDb(db, userId, syncId, fresh, now);
+        }
+        return fresh;
+      });
+      if (result.syncDuplicate) return result;
       // Ganar/consumir contra el saldo del Banco (v0.232):
       // crédito de oro ganado sin acreditar y débito de
       // consumo, idempotentes y persistidos antes de emitir.
       // Un fallo no pierde nada: queda sin acreditar/pendiente.
       try {
         const flushed = await flushBankOperatorMovements(
-          userId, result, deps,
+          userId, result, { ...deps, serverSave },
         );
         if (flushed) Object.assign(result, flushed);
       } catch {
@@ -8240,7 +13001,9 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           ...body, smelteryClaim: false, pendingSmelteryMint: 0,
           pendingEarned: 0, pendingSpent: 0,
           pendingBurnItem: 0, pendingBurnUpgrade: 0,
-        }, now, { ggoldBalance, legacyGgoldBalance, migrationOnChain, bankState });
+        }, now, { ggoldBalance, legacyGgoldBalance, migrationOnChain, bankState,
+          serverSave,
+          serverSaveStrict: Boolean(supabaseConfig()) });
         result.acceptedSmelteryMint = existing.newAmount || 0;
         result.smelteryMint = publicSmelteryMint(existing);
         result.smelteryClaimId = claimId;
@@ -8263,14 +13026,79 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             "mint_in_progress: ya hay un mint de Fundición en curso para tu wallet; espera a que confirme",
           );
       }
+      // Ronda 18 (medio-bajo): claim nuevo sin lectura
+      // fresca del Banco no mintea (fail-closed); un
+      // claim ya minteado/en curso se finaliza arriba.
+      if (!bankState || bankState.ok !== true ||
+          typeof bankState.balance !== "number")
+        throw new Error(
+          "mint_bank_unreadable: no se pudo leer tu saldo " +
+          "del Banco (lectura fresca no válida); el oro " +
+          "sigue acumulado sin acreditar, reinténtalo en " +
+          "un rato");
       const result = syncBalanceDb(db, userId, body, now, {
         ggoldBalance, legacyGgoldBalance, migrationOnChain, bankState,
-        smelteryReserve: true,
+        serverSave, smelteryReserve: true,
+        serverSaveStrict: Boolean(supabaseConfig()),
       });
       const ledger = db.balances[userId];
       const eco = ledger ? ensureEconomy(ledger) : {};
       const queuedAmount = round2(eco.pendingSmelteryMint || 0);
       const total = round2(result.acceptedSmelteryMint + queuedAmount);
+      // Ronda 18 (medio): el mint de fundición primero
+      // respalda la deuda sin cubrir; solo entra
+      // vendible el exceso sobre la obligación y el
+      // resto queda en cola del servidor hasta que la
+      // deuda se pague (neteo/débito), sin perderlo.
+      const mintable = total > 0
+        ? sellableCreditExcessDb(db, userId, total,
+            bankState.balance, serverSave, now).sellable
+        : 0;
+      if (total > 0 && mintable < 1) {
+        const counted = result.smelteryCountedAmount || 0;
+        if (counted > 0) {
+          eco.fundicionAllowance = round2(Math.min(360,
+            (eco.fundicionAllowance || 0) + counted));
+          eco.fundicionAllowanceConsumedTotal = round2(
+            Math.max(0,
+              (eco.fundicionAllowanceConsumedTotal || 0) -
+                counted));
+          if (eco.smelteryAcceptedByDay &&
+              typeof eco.smelteryAcceptedByDay[
+                result.smelteryDayKey] === "number")
+            eco.smelteryAcceptedByDay[result.smelteryDayKey] =
+              round2(Math.max(0,
+                eco.smelteryAcceptedByDay[
+                  result.smelteryDayKey] - counted));
+          if (db.globalCaps && db.globalCaps.smelteryByDay &&
+              typeof db.globalCaps.smelteryByDay[
+                result.smelteryDayKey] === "number")
+            db.globalCaps.smelteryByDay[result.smelteryDayKey] =
+              round2(Math.max(0,
+                db.globalCaps.smelteryByDay[
+                  result.smelteryDayKey] - counted));
+          if (result.smelteryVerified !== true &&
+              db.globalCaps &&
+              db.globalCaps.smelteryUnverifiedByDay &&
+              typeof db.globalCaps.smelteryUnverifiedByDay[
+                result.smelteryDayKey] === "number")
+            db.globalCaps.smelteryUnverifiedByDay[
+              result.smelteryDayKey] = round2(Math.max(0,
+                db.globalCaps.smelteryUnverifiedByDay[
+                  result.smelteryDayKey] - counted));
+        }
+        result.acceptedSmelteryMint = 0;
+        result.smelteryMint = null;
+        result.smelteryDebtBlocked = total;
+        result.smelteryMintError =
+          "mint_debt_blocked: tu deuda y cola de consumo " +
+          "pendientes no están respaldadas por tu saldo " +
+          "del Banco; el oro de Fundición queda en cola " +
+          "hasta liquidarlas o recargar el Banco";
+        result.smelteryClaimId = claimId;
+        result.economy = publicEconomy(ledger);
+        return { done: result };
+      }
       if (!(total > 0)) {
         // Los topes no cubren 1 oro y no hay cola: sigue
         // acumulándose, sin mint ni descuento.
@@ -8278,30 +13106,44 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         result.smelteryClaimId = claimId;
         return { done: result };
       }
+      const blockedByDebt = round2(total - mintable);
+      if (blockedByDebt > 0)
+        result.smelteryDebtBlocked = blockedByDebt;
       const claim = {
         id: claimId, userId,
         newAmount: result.acceptedSmelteryMint,
         countedAmount: result.smelteryCountedAmount || 0,
-        queuedAmount, total,
+        queuedAmount: round2(Math.max(0,
+          mintable - result.acceptedSmelteryMint)),
+        // Ronda 20 (alto): shortfall ya aplicado al partir
+        // el claim (total original - mintable). Viaja en el
+        // claim para que el gate previo a emitir no lo
+        // re-descuente y para que el refund retire de la
+        // cola sembrada la parte bloqueada de producción
+        // nueva (ver refundSmelteryClaimDb).
+        blockedAmount: blockedByDebt,
+        total: mintable,
         // Solo cola ya aceptada (sin producción nueva válida):
         // se mintea con el tope duro en cadena; la cola ya
         // pasó los topes cuando se aceptó.
+        // Ronda 11: nunca 12 por defecto en claim solo-cola;
+        // sync ya devuelve el fallback conservador.
         dailyCap: result.smelteryDailyCap ||
-          (result.acceptedSmelteryMint > 0 ? 0 : 12),
+          (result.acceptedSmelteryMint > 0 ? 0 : 1),
         dayKey: result.smelteryDayKey,
         unverified: result.smelteryVerified !== true,
         status: "minting", txHash: null,
         createdAt: now,
       };
       db.smelteryClaims[claimId] = claim;
-      eco.pendingSmelteryMint = 0;
+      eco.pendingSmelteryMint = blockedByDebt;
       eco.smelteryMintInFlight = round2(
-        (eco.smelteryMintInFlight || 0) + total,
+        (eco.smelteryMintInFlight || 0) + mintable,
       );
       result.economy = publicEconomy(ledger);
       return { claim: { ...claim }, result };
     });
-    if (phase1.done) return phase1.done;
+    if (phase1.done) return flushAfterClaim(phase1.done);
     // Retomar un mint ya enviado: se espera su recibo y se
     // finaliza sin enviar otra transacción.
     if (phase1.resume) {
@@ -8328,6 +13170,42 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         // emite; si ya se emitió, already-known y se espera
         // el mismo hash. Nunca se firma otra para este claim.
         if (claim.rawTx) {
+          // Ronda 18: reemitir un mint no minado también
+          // revalida respaldo con lectura fresca.
+          const existingTx = await rpc(
+            "eth_getTransactionByHash", [claim.txHash], deps)
+            .catch(() => null);
+          if (!existingTx) {
+            const gateBankState =
+              await fetchBankState(userId, deps);
+            const gateSave = deps.serverSave !== undefined
+              ? deps.serverSave
+              : await fetchServerSave(userId, deps)
+                  .catch(() => null);
+            const gateOk = gateBankState.ok &&
+              typeof gateBankState.balance === "number" &&
+              await mutateDb((db) => {
+                observeSaveDb(db, userId, gateSave, Date.now());
+                // Ronda 20 (alto): el crédito revalidado es
+                // mint + blockedAmount (el total original):
+                // el shortfall ya se aplicó al partir el
+                // claim en fase 1 y no se re-descuenta, o
+                // sellable(mintable) = mintable - blocked
+                // fallaba siempre con deuda y el claim
+                // parcial legítimo nunca minteaba.
+                return sellableCreditExcessDb(db, userId,
+                  (claim.mintAmount || claim.total) +
+                    (claim.blockedAmount || 0),
+                  gateBankState.balance, gateSave).sellable >=
+                  (claim.mintAmount || claim.total) - 0.001;
+              }).catch(() => false);
+            if (!gateOk)
+              throw new Error(
+                "mint_debt_blocked: no se pudo revalidar " +
+                "tu saldo del Banco o tu deuda pendiente " +
+                "quedó sin respaldo; el mint queda en " +
+                "curso sin emitir, reinténtalo en un rato");
+          }
           await broadcastSmelteryMint({
             amount: claim.mintAmount || claim.total,
             kind: claim.mintKind || "smeltery",
@@ -8378,7 +13256,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       }
       const freshGgold = await fetchGgoldBalance(userId, null, deps);
       const freshBankState = await fetchBankState(userId, deps);
-      return mutateDb((db) => {
+      const resumed = await mutateDb((db) => {
         const stored = db.smelteryClaims?.[claimId];
         if (!stored) throw new Error("bad_claim: claim no encontrado");
         if (stored.status !== "minted")
@@ -8392,13 +13270,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
           pendingBurnItem: 0, pendingBurnUpgrade: 0,
         }, Date.now(), {
           ggoldBalance: freshGgold, legacyGgoldBalance, migrationOnChain,
-          bankState: freshBankState,
+          bankState: freshBankState, serverSave,
+          serverSaveStrict: Boolean(supabaseConfig()),
         });
         result.acceptedSmelteryMint = stored.newAmount || 0;
         result.smelteryMint = publicSmelteryMint(stored);
         result.smelteryClaimId = claimId;
         return result;
       });
+      return flushAfterClaim(resumed);
     }
     // Fase 2 (v0.220): preparar/firmar con nonce asignado en
     // DB, PERSISTIR hash+rawTx en el claim y solo entonces
@@ -8428,6 +13308,44 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         }
         return { persisted: true };
       });
+      // Ronda 18: relectura fresca y revalidación en
+      // mutación justo antes de emitir el mint; si la
+      // deuda quedó sin respaldo o el saldo no se puede
+      // leer, no se emite y la reserva se devuelve.
+      {
+        const [gateBankState, gateSave] = await Promise.all([
+          fetchBankState(userId, deps),
+          deps.serverSave !== undefined
+            ? Promise.resolve(deps.serverSave)
+            : fetchServerSave(userId, deps).catch(() => null),
+        ]);
+        const gateOk = gateBankState.ok &&
+          typeof gateBankState.balance === "number" &&
+          await mutateDb((db) => {
+            observeSaveDb(db, userId, gateSave, Date.now());
+            // Ronda 20 (alto): revalidar el total ORIGINAL
+            // (claim.total + blockedAmount) contra el
+            // exceso vendible; exigir sellable(claim.total)
+            // >= claim.total re-descontaba el shortfall ya
+            // aplicado en fase 1 y bloqueaba todo claim
+            // parcial con deuda (y su refund duplicaba la
+            // producción bloqueada, ver
+            // refundSmelteryClaimDb). Si la deuda creció
+            // tras la fase 1, sellable cae bajo claim.total
+            // y el gate sigue bloqueando.
+            return sellableCreditExcessDb(db, userId,
+              claim.total + (claim.blockedAmount || 0),
+              gateBankState.balance,
+              gateSave).sellable >= claim.total - 0.001;
+          }).catch(() => false);
+        if (!gateOk)
+          throw new MintError(
+            "mint_debt_blocked: no se pudo revalidar tu " +
+            "saldo del Banco o tu deuda pendiente quedó " +
+            "sin respaldo; el oro sigue acumulado sin " +
+            "acreditar, reinténtalo en un rato",
+            { sent: false });
+      }
       minted = await broadcastSmelteryMint(prepared, userId, deps);
     } catch (error) {
       const mintError = error instanceof MintError
@@ -8462,10 +13380,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       result.smelteryMintError = mintError.message;
       result.smelteryClaimId = claimId;
       result.economy = refunded.economy;
-      return result;
+      return flushAfterClaim(result);
     }
     // Fase 3: acreditar solo con el mint confirmado.
     const freshGgold = await fetchGgoldBalance(userId, null, deps);
+    const freshBankState = await fetchBankState(userId, deps);
     const finalized = await mutateDb((db) => {
       const stored = db.smelteryClaims?.[claimId];
       if (!stored) throw new Error("bad_claim: claim no encontrado");
@@ -8490,7 +13409,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       result.ggoldBalance = freshGgold;
       if (result.economy) result.economy.ggoldBalance = freshGgold;
     }
-    return result;
+    if (freshBankState && freshBankState.ok &&
+        typeof freshBankState.balance === "number")
+      result.bankBalance = freshBankState.balance;
+    return flushAfterClaim(result);
   }
   if (action === "confirmApplied") {
     const txHash = lower(body.txHash);
@@ -8678,7 +13600,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // - Confirmaciones seguras antes de registrar.
     const txHash = lower(body.txHash);
     if (!isHash(txHash)) throw new Error("bad_tx_hash");
-    const intentId = body.intentId ? String(body.intentId) : null;
+    let intentId = body.intentId ? String(body.intentId) : null;
     const { db: before } = await docRead();
     // Vuelo del operator en curso con este hash (v0.326,
     // medios 49/50): su finalización es la única que limpia
@@ -8690,6 +13612,19 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       beforeEco?.earnedCreditInFlight?.txHash,
       beforeEco?.consumptionInFlight?.upkeep?.txHash,
       beforeEco?.consumptionInFlight?.steal?.txHash,
+      // Ronda 10: débito diferido del operator en vuelo.
+      ...Object.values(before.burnIntents || {})
+        .filter((i) => i && i.userId === userId &&
+          i.deferredDebitFlight && i.deferredDebitFlight.txHash)
+        .map((i) => i.deferredDebitFlight.txHash),
+      // Ronda 19 (medio): pago 1 clic del operator en
+      // vuelo (rawTx persistida, aún sin finalizar): su
+      // finalización registra economyTxs; verificarlo
+      // aquí lo registraba huérfano y limpiaba cola.
+      ...Object.values(before.burnIntents || {})
+        .filter((i) => i && i.userId === userId &&
+          i.operatorRawTx && i.txHash)
+        .map((i) => i.txHash),
     ].filter(Boolean).map((h) => lower(h));
     if (flightHashes.includes(txHash))
       return {
@@ -8697,6 +13632,35 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         intent: null, alreadyCredited: true,
         ...clockFields(Date.now()),
       };
+    // Ronda 19 (medio): tx ya finalizada de una intención
+    // propia sin economyTxs (operator anterior a esta
+    // ronda, que no registraba su pago): es el pago de
+    // esa intención, nunca un débito diferido ni quema
+    // de cola. Sin esta exclusión, verificarla sin
+    // intentId caía en la rama diferida (refId de la
+    // intención no-issued, importe <= diferido) y
+    // borraba deuda legacy sin pagarla. Con economyTxs
+    // registrado manda el chequeo priorTx de abajo
+    // (incluido el enlace huérfano de ronda 10).
+    if (!before.economyTxs[txHash]) {
+      const paidIntent = Object.values(before.burnIntents || {})
+        .find((i) => i && i.userId === userId && i.txHash &&
+          lower(i.txHash) === txHash && i.status !== "issued");
+      if (paidIntent) {
+        if (intentId && intentId !== paidIntent.id)
+          throw new Error(
+            "burn_intent_mismatch: esa quema ya se registró con otra intención");
+        return {
+          economy: publicEconomy(before.balances[userId]),
+          intent: publicBurnIntent(paidIntent),
+          kind: burnKindForDescriptor(paidIntent.descriptor),
+          amount: round2(Math.max(
+            0, Number(paidIntent.onChainAmount) || 0)),
+          alreadyCredited: true,
+          ...clockFields(Date.now()),
+        };
+      }
+    }
     // v0.460 (run-7 #87): hash podado = ya registrado.
     if (!before.economyTxs[txHash] &&
         before.economyTxTombstones &&
@@ -8787,7 +13751,11 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
     // la V7 activa (token nuevo) y en las economías legacy.
     const amounts = {};
     const legacyAmounts = {};
+    const kindsSeen = new Set();
     const bankSpends = [];
+    // Ronda 9: parte de consumo que es robo (categoría 4 de
+    // GoldConsumed); solo ella alimenta stealDebited.
+    let consumptionStealAmount = 0;
     for (const log of receipt.logs || []) {
       if (!log || !Array.isArray(log.topics)) continue;
       const topic = lower(log.topics[0]);
@@ -8814,7 +13782,10 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
         const refWord = String(log.data || "0x").replace(/^0x/, "")
           .slice(3 * 64, 4 * 64).toLowerCase();
         bankSpends.push({
-          amount: Number(wordOf(log, 0)) / 1e18,
+          // Ronda 11 (bajo): importe truncado a céntimos y
+          // wei exactos para comparar contra la intención.
+          amount: trunc2(Number(wordOf(log, 0)) / 1e18),
+          amountWei: wordOf(log, 0),
           category,
           itemCount: Number(wordOf(log, 2)),
           refId: refWord,
@@ -8833,8 +13804,15 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       else if (isBankLog && topic === BANK_EVENT_TOPICS.earnedCredited)
         kind = "earnedMint";
       else if ((isBankLog || isOldBankLog) &&
-          topic === BANK_EVENT_TOPICS.consumo)
+          topic === BANK_EVENT_TOPICS.consumo) {
         kind = "consumption";
+        // GoldConsumed(player,amount,category,debitId,...):
+        // categoría 4 = robo, 3 = upkeep.
+        if (Number(wordOf(log, 1)) === 4)
+          consumptionStealAmount = trunc2(
+            consumptionStealAmount +
+              trunc2(Number(wordOf(log, 0)) / 1e18));
+      }
       else if (topic === GOLD_BURNED_ITEM_V5_TOPIC ||
           topic === GOLD_BURNED_STEAL_V5_TOPIC) kind = "burnItem";
       else if (topic === GOLD_BURNED_UPGRADE_V5_TOPIC ||
@@ -8845,10 +13823,16 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       else if (topic === MIGRATION_CLAIMED_V5_TOPIC) kind = "migrationMint";
       else if (topic === EARNED_MINTED_V5_TOPIC) kind = "earnedMint";
       if (!kind) continue;
-      const amt = Number(wordOf(log, 0)) / 1e18;
-      amounts[kind] = round2((amounts[kind] || 0) + amt);
+      // Ronda 11 (bajo): truncar a céntimos desde los wei
+      // exactos (floor), nunca redondear hacia arriba lo
+      // que limpia cola o acredita derecho: quemar 0,005
+      // limpia 0,00, no 0,01.
+      const amtWei = wordOf(log, 0);
+      const amt = Number(amtWei / 10n ** 16n) / 100;
+      if (amtWei > 0n) kindsSeen.add(kind);
+      amounts[kind] = trunc2((amounts[kind] || 0) + amt);
       if (isLegacyEconomy)
-        legacyAmounts[kind] = round2((legacyAmounts[kind] || 0) + amt);
+        legacyAmounts[kind] = trunc2((legacyAmounts[kind] || 0) + amt);
     }
     // Logs legacy (V6/V5) tras el corte (v0.220 alto A2;
     // v0.221 activación V7): ya no pagan intenciones ni
@@ -8886,9 +13870,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       throw new Error(
         "legacy_log_closed: la economía anterior ya no paga compras ni ventas; reclama tu migración en el Banco entregando el GGOLD anterior",
       );
-    const events = Object.entries(amounts)
-      .filter(([, amount]) => amount > 0)
-      .map(([kind, amount]) => ({ kind, amount }));
+    const events = [...kindsSeen]
+      .map((kind) => ({ kind, amount: amounts[kind] || 0 }));
     if (!events.length)
       throw new Error("wrong_event: no se ve quema, venta ni mint de tu wallet en el recibo");
     const primary = isLegacyBurnConsume
@@ -8898,7 +13881,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             (sum, k) => sum + legacyAmounts[k], 0,
           )),
         }
-      : events[0];
+      : events.find((e) => e.amount > 0) || events[0];
     // GGOLD real tras la tx para la venta sin doble descuento,
     // y claimed de migración reconciliado antes de la
     // invariante de venta (v0.220, A4).
@@ -8942,8 +13925,34 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
               spend.refId === expectedRef);
             const burned = matching.reduce(
               (sum, spend) => sum + spend.amount, 0);
-            if (matching.length === 1 &&
-                Math.abs(burned - orphanIntent.onChainAmount) <= 0.001) {
+            // Ronda 11: comparación en wei exactos contra el
+            // onChainAmount en céntimos; tolerancia solo de
+            // error float (< 1e-6 oro), no 0,001.
+            const burnedWei = matching.reduce(
+              (sum, spend) => sum + (spend.amountWei || 0n), 0n);
+            const expectedWei = goldToWei(orphanIntent.onChainAmount);
+            const weiDiff = burnedWei > expectedWei
+              ? burnedWei - expectedWei : expectedWei - burnedWei;
+            if (matching.length === 1 && weiDiff < 10n ** 12n) {
+              // Ronda 10 (alto): al registrarse huérfana, la
+              // quema pudo limpiar cola pendiente además de
+              // pagar esta intención (doble uso). Al enlazar
+              // se repone lo limpiado de la cola; registros
+              // heredados sin queueCleared reponen el importe
+              // entero (fail-closed: la cola se vuelve a
+              // deber, no se regala).
+              const queueCleared = typeof db.economyTxs[txHash]
+                  .queueCleared === "number"
+                ? db.economyTxs[txHash].queueCleared : burned;
+              if (queueCleared > 0.001 && db.balances[userId]) {
+                const ecoOrphan = ensureEconomy(db.balances[userId]);
+                const queueKey = burnKindForDescriptor(
+                    orphanIntent.descriptor) === "burnUpgrade"
+                  ? "pendingBurnUpgrade" : "pendingBurnItem";
+                ecoOrphan[queueKey] = round2(
+                  (ecoOrphan[queueKey] || 0) + queueCleared);
+                db.economyTxs[txHash].queueRestored = queueCleared;
+              }
               db.economyTxs[txHash].intentId = intentId;
               orphanIntent.status = "burned";
               orphanIntent.txHash = txHash;
@@ -8972,6 +13981,69 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             ...clockFields(now),
           },
         };
+      }
+      // Ronda 10 (alto): un gasto del Banco cuyo refId es
+      // una intención propia emitida puede registrarse
+      // huérfano (flujo de recuperación v0.398), pero lo
+      // que limpie de la cola queda en queueCleared y al
+      // enlazarlo a su intención se repone (ver arriba):
+      // nunca paga la cola Y la compra. Ronda 19 (medio):
+      // el débito diferido de una intención ya reclamada
+      // solo se reconoce con el refId determinista del
+      // tramo (deferredRefOf) y nunca si el hash es el
+      // txHash ya finalizado de la intención: el refId
+      // de la intención es su pago onChainAmount (p. ej.
+      // el del operator, que antes no registraba
+      // economyTxs), y tratarlo como diferido borraba
+      // deuda legacy sin pagarla. Cualquier otro gasto
+      // ligado a una intención no-issued se deniega.
+      let deferredRefIntentId = null;
+      if (bankSpends.length) {
+        const refOf = (i) => String(i.id).replace(/-/g, "")
+          .toLowerCase().padStart(64, "0");
+        const byRef = new Map(Object.values(db.burnIntents || {})
+          .filter((i) => i && i.userId === userId)
+          .map((i) => [refOf(i), i]));
+        // Ronda 12: el refId determinista del tramo diferido
+        // en vuelo también ata la tx a su intención (sin
+        // esto, verificarla huérfana limpiaba cola ajena).
+        for (const i of Object.values(db.burnIntents || {}))
+          if (i && i.userId === userId &&
+              i.deferredDebitFlight && i.deferredDebitFlight.refId)
+            byRef.set(
+              String(i.deferredDebitFlight.refId).toLowerCase(), i);
+        const refMatches = bankSpends
+          .map((spend) => ({ spend, intent: byRef.get(spend.refId) }))
+          .filter((m) => m.intent);
+        if (refMatches.length) {
+          if (intentId && refMatches.some(
+              (m) => m.intent.id !== intentId))
+            throw new Error(
+              "burn_intent_mismatch: la quema no coincide con la intención");
+          if (!intentId) {
+            const candidate = refMatches[0].intent;
+            if (candidate.status === "issued") {
+              // Huérfana enlazable: queueCleared + reposición
+              // al enlazar impiden el doble uso.
+            } else if (refMatches.length === 1 &&
+                // Ronda 19: tramo diferido de verdad =
+                // refId determinista deferredRefOf, y el
+                // hash no es el pago ya finalizado de la
+                // intención (intent.txHash excluido).
+                refMatches[0].spend.refId ===
+                  deferredRefOf(candidate).toLowerCase() &&
+                !(candidate.txHash &&
+                  lower(candidate.txHash) === txHash) &&
+                deferredRemainingOf(candidate) > 0.001 &&
+                refMatches[0].spend.amount <=
+                  deferredRemainingOf(candidate) + 0.001) {
+              deferredRefIntentId = candidate.id;
+            } else {
+              throw new Error(
+                "burn_intent_mismatch: ese gasto ya está ligado a una intención");
+            }
+          }
+        }
       }
       // Intención de quema: debe ser de esta wallet, estar
       // emitida, no caducada, y la quema agregada de su tipo
@@ -9004,9 +14076,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             .padStart(64, "0");
           const matching = bankSpends.filter((spend) =>
             spend.category === expectedCategory && spend.refId === expectedRef);
-          const burned = matching.reduce((sum, spend) => sum + spend.amount, 0);
-          if (matching.length !== 1 ||
-              Math.abs(burned - intent.onChainAmount) > 0.001)
+          const burnedWei = matching.reduce(
+            (sum, spend) => sum + (spend.amountWei || 0n), 0n);
+          const expectedWei = goldToWei(intent.onChainAmount);
+          const weiDiff = burnedWei > expectedWei
+            ? burnedWei - expectedWei : expectedWei - burnedWei;
+          if (matching.length !== 1 || weiDiff >= 10n ** 12n)
             throw new Error(
               "burn_intent_mismatch: la quema no coincide con la intención",
             );
@@ -9015,7 +14090,12 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       db.economyTxs[txHash] = {
         userId, kind: primary.kind, amount: primary.amount, at: now,
         events,
+        ...(consumptionStealAmount > 0
+          ? { stealAmount: consumptionStealAmount } : {}),
         ...(intentId ? { intentId } : {}),
+        ...(deferredRefIntentId
+          ? { intentId: deferredRefIntentId, deferredDebit: true }
+          : {}),
       };
       const ledger = db.balances[userId];
       if (ledger) {
@@ -9062,6 +14142,8 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             ),
           ));
         }
+        let queueClearedTotal = 0;
+        let smelteryCountedTotal = 0;
         for (const { kind, amount } of isLegacyBurnConsume ? [] : events) {
           if (kind === "burnItem" || kind === "burnUpgrade") {
             // v0.301: la parte de la quema que paga la intención
@@ -9072,8 +14154,16 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             const intentPart = intent &&
               burnKindForDescriptor(intent.descriptor) === kind
               ? Math.min(amount, intent.onChainAmount || 0) : 0;
-            const queuePart = round2(Math.max(0, amount - intentPart));
+            const queuePart = trunc2(Math.max(0, amount - intentPart));
             if (queuePart > 0) {
+              // Ronda 10: lo que de verdad limpió de la cola
+              // queda registrado para reponerlo si esta tx
+              // se enlaza luego a una intención huérfana.
+              const queueBefore = kind === "burnItem"
+                ? (eco.pendingBurnItem || 0)
+                : (eco.pendingBurnUpgrade || 0);
+              queueClearedTotal = round2(queueClearedTotal +
+                Math.min(queuePart, queueBefore));
               if (kind === "burnItem") {
                 eco.pendingBurnItem = round2(
                   Math.max(0, (eco.pendingBurnItem || 0) - queuePart),
@@ -9114,12 +14204,35 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
                   Math.max(0, eco.startCredit || 0) + legacyClaim,
               ));
               if (ledger.balance > claim) ledger.balance = claim;
+              // Ronda 17 (medio): registrar la venta marca
+              // si dejó deuda/cola/diferido sin respaldo;
+              // el bloqueo servidor (sync/claim/pago) rige
+              // hasta que el saldo vuelva a respaldarla.
+              // La venta misma es on-chain y el contrato no
+              // conoce la reserva: límite documentado en
+              // obligationReserveDb.
+              refreshSellDebtBlockDb(db, userId,
+                bankAfter && bankAfter.ok
+                  ? bankAfter.balance : null, null, now);
             } else {
               const counted = Math.min(amount, Math.max(0, ledger.balance));
               ledger.balance = round2(ledger.balance - counted);
             }
           } else if (kind === "smelteryMint") {
-            const counted = Math.min(amount, eco.pendingSmelteryMint || 0);
+            // Ronda 10 (bajo): un mint ya finalizado por su
+            // claim (o el último mint registrado) no vuelve
+            // a contar: ni duplica smelteryMintedOnChain ni
+            // consume la cola nueva de producción.
+            const knownMint = Object.values(db.smelteryClaims || {})
+                .some((c) => c && c.userId === userId &&
+                  c.status === "minted" &&
+                  lower(c.txHash || "") === txHash) ||
+              (eco.lastSmelteryMint &&
+                lower(eco.lastSmelteryMint.txHash || "") === txHash);
+            const counted = knownMint ? 0
+              : Math.min(amount, eco.pendingSmelteryMint || 0);
+            smelteryCountedTotal = round2(
+              smelteryCountedTotal + counted);
             eco.pendingSmelteryMint = round2(
               (eco.pendingSmelteryMint || 0) - counted,
             );
@@ -9151,15 +14264,57 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             eco.consumptionDebited = round2(
               (eco.consumptionDebited || 0) + amount,
             );
-            let left = amount;
-            const clearUpgrade = Math.min(left, eco.pendingBurnUpgrade || 0);
-            eco.pendingBurnUpgrade = round2(
-              (eco.pendingBurnUpgrade || 0) - clearUpgrade,
-            );
-            left = round2(left - clearUpgrade);
-            eco.pendingBurnItem = round2(
-              Math.max(0, (eco.pendingBurnItem || 0) - left),
-            );
+            // Ronda 9: solo la categoría robo (4) es
+            // restituible; upkeep (3) no.
+            const stealPart = Math.min(
+              amount, consumptionStealAmount);
+            if (stealPart > 0) {
+              // Ronda 10 (medio): el débito de robo
+              // verificado solo alimenta la restitución de
+              // la clave derivada/recuperación vigente y
+              // hasta lo robado de esa clave sin debitar.
+              const stealKey = eco.stealDerived && eco.stealDerived.key
+                ? eco.stealDerived.key
+                : eco.stealRecoveryPending &&
+                    eco.stealRecoveryPending.key
+                  ? eco.stealRecoveryPending.key : null;
+              const derivedAmt = stealKey
+                ? (eco.stealDerived &&
+                      eco.stealDerived.key === stealKey
+                    ? eco.stealDerived.amount || 0
+                    : eco.stealRecoveryPending.amount || 0)
+                : 0;
+              const attributed = stealKey ? round2(Math.min(
+                stealPart,
+                Math.max(0, derivedAmt -
+                  stealDebitedForKey(eco, stealKey)))) : 0;
+              eco.stealDebited = round2(
+                (eco.stealDebited || 0) + attributed);
+              if (attributed > 0)
+                recordStealDebitForKey(eco, stealKey, attributed);
+              if (attributed > 0 && db.economyTxs[txHash])
+                db.economyTxs[txHash].stealKey = stealKey;
+            }
+            // Ronda 13: el débito verificado liquida la
+            // cola de consumo por categoría.
+            deductConsumptionQueue(eco, "upkeep",
+              round2(amount - stealPart));
+            if (stealPart > 0)
+              deductConsumptionQueue(eco, "steal", stealPart,
+                eco.stealDerived && eco.stealDerived.key
+                  ? eco.stealDerived.key
+                  : eco.stealRecoveryPending &&
+                      eco.stealRecoveryPending.key
+                    ? eco.stealRecoveryPending.key : null);
+            // Ronda 15: cada categoría limpia solo su tipo
+            // (upkeep->upgrade, robo->item), sin cruzar a
+            // la deuda de una compra ajena.
+            eco.pendingBurnUpgrade = round2(Math.max(
+              0, (eco.pendingBurnUpgrade || 0) -
+                round2(amount - stealPart)));
+            if (stealPart > 0)
+              eco.pendingBurnItem = round2(Math.max(
+                0, (eco.pendingBurnItem || 0) - stealPart));
           } else if (kind === "earnedMint") {
             const remaining = Math.max(
               0,
@@ -9170,12 +14325,20 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             );
           }
         }
+        if (db.economyTxs[txHash]) {
+          db.economyTxs[txHash].queueCleared = queueClearedTotal;
+          if (smelteryCountedTotal > 0)
+            db.economyTxs[txHash].smelteryCounted =
+              smelteryCountedTotal;
+        }
       }
       if (intent) {
         intent.status = "burned";
         intent.txHash = txHash;
         intent.burnedAt = now;
       }
+      // Ronda 9: quema/débito real puede liquidar diferido.
+      if (ledger) settleDeferredBurnDb(db, userId);
       return {
         economy: publicEconomy(ledger),
         intent: intent ? publicBurnIntent(intent) : null,
@@ -9331,7 +14494,7 @@ module.exports = async (req, res) => {
   } catch (error) {
     const message = String(error.message || "server_error");
     const clientError =
-      /^(bad_|wrong_|tx_|hash_|wallet_|legacy_|mint_|bank_|burn_|doc_conflict|rate_|sync_required|insufficient_|account_cap)/.test(message);
+      /^(bad_|wrong_|tx_|hash_|wallet_|legacy_|mint_|bank_|burn_|deferred_|one_click_|doc_conflict|rate_|sync_required|insufficient_|account_cap)/.test(message);
     return send(res, clientError ? 400 : 500, { error: message });
   }
 };
@@ -9469,6 +14632,13 @@ module.exports._test = {
   inventoryReleaseDb,
   finalizeEarnedFlightDb,
   finalizeConsumptionFlightDb,
+  // Ronda 13.
+  deductConsumptionQueue,
+  stealQueueEntries,
+  // Ronda 14.
+  consumptionQueueTotals,
+  consumptionFlightTotals,
+  intentCoverageClearableTotal,
   shopGrowthExactTotal,
   bankBytes32Word,
   fetchSpendAllowance,
@@ -9479,4 +14649,79 @@ module.exports._test = {
   appendPurchaseLedger,
   publicPurchaseLedger,
   oneClickAuth,
+  // Ronda 9.
+  deferredRemainingOf,
+  deferredBurnOutstandingDb,
+  settleDeferredBurnDb,
+  claimOperatorBurnLeaseDb,
+  persistOperatorBurnTxDb,
+  clearStrandedOperatorBurnTxDb,
+  readSharedLegacyBinding,
+  legacyProofDecision,
+  // Ronda 11.
+  deriveFundicionFromSave,
+  trunc2,
+  // Ronda 10.
+  refreshMigrationOnChainDb,
+  stealDebitedForKey,
+  recordStealDebitForKey,
+  deferredDebitCandidateDb,
+  claimDeferredDebitFlightDb,
+  persistDeferredDebitTxDb,
+  finalizeDeferredDebitDb,
+  // Ronda 12.
+  deferredUnpaidOf,
+  deferredRefOf,
+  clearDeferredDebitFlightDb,
+  broadcastDeferredDebitFlight,
+  debitDeferredPreClaim,
+  validSyncId,
+  findSyncReceiptDb,
+  storeSyncReceiptDb,
+  pruneSyncReceiptsDb,
+  SYNC_RECEIPT_TTL_MS,
+  SYNC_RECEIPT_MAX_PER_WALLET,
+  // Ronda 12 (residuales inventario).
+  validClientConsumeId,
+  validClientSyncId,
+  findReceiptDb,
+  storeReceiptDb,
+  pruneReceiptsDb,
+  pruneTradeConsumeLog,
+  isOpenEquipConsume,
+  INVENTORY_CONSUME_RECEIPT_TTL_MS,
+  INVENTORY_CONSUME_RECEIPT_MAX_PER_WALLET,
+  INVENTORY_SYNC_RECEIPT_TTL_MS,
+  INVENTORY_SYNC_RECEIPT_MAX_PER_WALLET,
+  TRADE_CONSUME_LOG_MAX_CLOSED,
+  // Ronda 16.
+  accruedConsumptionDb,
+  consumptionQueueShortfall,
+  intentBankRequiredDb,
+  assertIntentBankCoverageDb,
+  // Ronda 17.
+  persistAccruedConsumptionDb,
+  obligationReserveDb,
+  debtBackingShortfallDb,
+  refreshSellDebtBlockDb,
+  freshIntentCoverageGate,
+  // Ronda 18.
+  observeSaveDb,
+  sellableCreditExcessDb,
+  consumptionCandidateDb,
+  ruinedUpkeepCells,
+  peekSessionChallengeDb,
+  checkSessionChallengeDb,
+  statelessChallengeNonce,
+  // Ronda 19.
+  finalizeOperatorBurnDb,
+  // Ronda 19b.
+  saveEscrowOwedDb,
+  // Ronda 21.
+  bodyAmount,
+  bodyInt,
+  assertFiniteNumbers,
+  BODY_AMOUNT_MAX,
+  cleanItemCounts,
+  storeReceiptDb,
 };
