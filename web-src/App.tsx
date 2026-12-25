@@ -6,6 +6,11 @@ import { createPortal } from "react-dom";
 // anterior reclamada o el formato de una sola partida se
 // adoptan al conectar la wallet, sin perder nada).
 const SAVE_KEY = "orc-shelter-partida-v1";
+// URL absoluta de producción, como gold/referrals/social:
+// una ruta relativa ("api/save") resolvería contra el origen
+// que sirva la página (itch.io, un iframe o un clon) y el
+// token de sesión viajaría a ese origen ajeno.
+const SAVE_API_URL = "https://orc-shelter.vercel.app/api/save";
 // Respaldo del libro tal como estaba al abrir el juego: si el
 // principal se corrompe o desaparece, se restaura este en vez de
 // empezar de cero y pisar lo que hubiera. Nunca se borra al
@@ -31,11 +36,30 @@ function validSave(raw: string | null): raw is string {
     return false;
   }
 }
-function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
+// Ronda 13: versión de escritura/base CAS por partida.
+// saveWriteVersion sube en cada escritura persistida y
+// saveBaseVersion es la versión de la que partía esa
+// escritura. lastSeen es el reloj del tick (offline), NO
+// una versión: una pestaña vieja con el tick corriendo
+// parecía «más nueva» y su score resucitaba la copia
+// vieja sobre la nueva, con pérdida irreversible al
+// unir tombstones sobre la ganadora equivocada.
+interface SaveVersionMeta {
+  fresh: boolean;
+  score: number;
+  writeVersion: number;
+  baseVersion: number;
+}
+function saveVersionOf(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value) : 0;
+}
+function saveProgressOf(raw: string): SaveVersionMeta | null {
   try {
     const parsed = JSON.parse(raw) as {
       version?: unknown; cells?: unknown; orcs?: unknown;
       levelFloor?: unknown;
+      saveWriteVersion?: unknown; saveBaseVersion?: unknown;
       counters?: { built?: unknown; recruited?: unknown; upgraded?: unknown };
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.cells) ||
@@ -54,6 +78,8 @@ function saveProgressOf(raw: string): { fresh: boolean; score: number } | null {
         built <= 0 && recruited <= 0 && upgraded <= 0 && roomLevelSum <= 4,
       score: level * 100000 + parsed.orcs.length * 1000 +
         rooms.length * 100 + roomLevelSum * 10 + built + recruited,
+      writeVersion: saveVersionOf(parsed.saveWriteVersion),
+      baseVersion: saveVersionOf(parsed.saveBaseVersion),
     };
   } catch {
     return null;
@@ -63,6 +89,18 @@ function mergeSaveBooks(
   current: string | null,
   incoming: string,
 ): string {
+  return mergeSaveBooksInfo(current, incoming).book;
+}
+// Ronda 13: igual que mergeSaveBooks pero dice qué claves
+// entrantes fueron DESCARTADAS por la fusión (ganó la
+// copia ya guardada). Quien guarda (doSave/flush) no debe
+// limpiar dirty ni dar el flush por bueno si su copia
+// entrante se descartó: su progreso no quedó persistido.
+function mergeSaveBooksInfo(
+  current: string | null,
+  incoming: string,
+): { book: string; discarded: Set<string> } {
+  const discarded = new Set<string>();
   // Fusión por wallet (v0.220) + protección v0.243: claves de
   // wallet en minúsculas y una partida vacía recién creada
   // nunca pisa la guardada con progreso de esa wallet, ni en
@@ -72,9 +110,9 @@ function mergeSaveBooks(
       v?: unknown; saves?: Record<string, unknown>;
     };
     if (inc.v !== 2 || !inc.saves || typeof inc.saves !== "object")
-      return incoming;
+      return { book: incoming, discarded };
     const saves: Record<string, string> = {};
-    const put = (key: string, value: unknown) => {
+    const put = (key: string, value: unknown, isIncoming = false) => {
       if (typeof value !== "string") return;
       const k = /^0x[0-9a-fA-F]{40}$/.test(key) ? key.toLowerCase() : key;
       const prev = saves[k];
@@ -83,14 +121,16 @@ function mergeSaveBooks(
       // Al autoguardar solo cambia la wallet propia; las demás
       // ya no se parsean enteras en cada guardado.
       if (prev === value) return;
-      const prevP = saveProgressOf(prev);
-      const nextP = saveProgressOf(value);
-      if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) return;
-      // v0.244: una partida mucho peor tampoco pisa la mucho
-      // mejor (la restaurada nivel 26 frente a la vacía ya
-      // jugada un rato, que ya no cuenta como «fresh»).
-      if (prevP && nextP && prevP.score > nextP.score + 50000) return;
-      saves[k] = value;
+      // Ronda 13: elegir copia por versión escritura/base
+      // CAS (mergeTwoSavesInfo) y unir SIEMPRE tombstones/
+      // bienvenida/misiones de la perdedora en la ganadora.
+      // Si la entrante pierde, se anota como descartada.
+      const merged = mergeTwoSavesInfo(prev, value);
+      saves[k] = merged.merged;
+      // Ronda 15: si el delta entrante se fusionó sobre la
+      // ganadora, su progreso SÍ quedó persistido.
+      if (isIncoming && merged.winner === "prev" &&
+          !merged.deltaMerged) discarded.add(k);
     };
     if (validSave(current)) {
       const cur = JSON.parse(current as string) as {
@@ -102,11 +142,2683 @@ function mergeSaveBooks(
         put("__legacy__", current);
       }
     }
-    for (const [k, v] of Object.entries(inc.saves)) put(k, v);
-    return JSON.stringify({ v: 2, saves });
+    for (const [k, v] of Object.entries(inc.saves)) put(k, v, true);
+    return { book: JSON.stringify({ v: 2, saves }), discarded };
   } catch {
-    return incoming;
+    return { book: incoming, discarded };
   }
+}
+// Ronda 11 (rollback entre pestañas): los tombstones de
+// recompensas ya reclamadas/entregadas se fusionan por unión
+// desde la copia guardada por otra pestaña antes de reclamar
+// o entregar nada, y al recibir el evento `storage`. Sin esto
+// una pestaña con estado viejo re-reclamaba objetivos/misiones
+// locales (y re-entregaba quemas/social) ya cobrados en otra,
+// y su autoguardado pisaba el libro con el estado anterior.
+const TOMBSTONE_FIELDS = [
+  "appliedBurnIntentIds", "socialAppliedIds", "objectivesClaimed",
+  "missionsClaimedKeys", "referralClaimIds", "goldPurchaseTxHashes",
+  // Ronda 12: bono del Heraldo de clan ya sumado, por
+  // clan+semana («<clanId>:<week>»). Sin tombstone, una
+  // pestaña con wasClaimed viejo sumaba el bono otra vez.
+  "clanHeraldBonusKeys",
+  // Ronda 18 (ALTA): clientConsumeIds cuyo efecto local ya
+  // se aplicó en alguna copia; se unen entre copias para
+  // que un reintento tras fallo ambiguo no re-aplique.
+  "saveConsumeAppliedIds",
+  // Ronda 15: goldSyncAppliedIds/goldSyncSubtractedIds NO
+  // se unen entre copias. Son estado POR COPIA, ligado a
+  // los pendientes de esa copia: unir el subtractedIds de
+  // la copia que ya restó en la copia que aún trae los
+  // pendientes pre-reducción hacía que esta saltara la
+  // resta y el pendiente ya acreditado resucitara (doble
+  // crédito). mergeStoredGoldState los adopta solo junto
+  // con los pendientes de la copia que los refleja.
+] as const;
+function mergeTombstonesInto(
+  target: Record<string, unknown>,
+  sourceRaw: string | null,
+): boolean {
+  if (!sourceRaw) return false;
+  try {
+    const source = JSON.parse(sourceRaw) as Record<string, unknown>;
+    if (!source || typeof source !== "object") return false;
+    let changed = false;
+    for (const field of TOMBSTONE_FIELDS) {
+      const incoming = source[field];
+      if (!Array.isArray(incoming)) continue;
+      const current = Array.isArray(target[field])
+        ? (target[field] as unknown[]) : [];
+      const merged = [...new Set([...current, ...incoming]
+        .filter((x) => typeof x === "string"))];
+      if (merged.length !== current.length) {
+        target[field] = merged;
+        changed = true;
+      }
+    }
+    // Caja de bienvenida: mismo id, gana el tramo más aplicado;
+    // si la otra pestaña ya la aplicó y esta no, se adopta su
+    // marca para no sumar el hierro/ítem otra vez.
+    if (typeof source.referralWelcomeId === "string" &&
+        source.referralWelcomeId) {
+      const applied = typeof source.referralWelcomeApplied === "number"
+        ? source.referralWelcomeApplied : 0;
+      if (target.referralWelcomeId !== source.referralWelcomeId ||
+          (typeof target.referralWelcomeApplied !== "number" ||
+            target.referralWelcomeApplied < applied)) {
+        const prevApplied =
+          target.referralWelcomeId === source.referralWelcomeId &&
+            typeof target.referralWelcomeApplied === "number"
+            ? target.referralWelcomeApplied : 0;
+        target.referralWelcomeId = source.referralWelcomeId;
+        target.referralWelcomeApplied = Math.max(prevApplied, applied);
+        changed = true;
+      }
+    }
+    // Entradas de misión ya reclamadas en la otra pestaña: se
+    // marcan claimed por id (el libro missionsClaimedKeys de
+    // arriba es la segunda cerradura en claimMission).
+    // Ronda 13: entregas sociales gastadas antes de aplicar
+    // van ligadas a ids de entrega concretos
+    // (socialDeliveryPendingIds: deliveryId->itemId sin
+    // aplicar; socialDeliveryConsumedIds: itemId->[ids ya
+    // gastados en servidor]). El contador viejo
+    // socialDeliveryConsumed se fusionaba por máximo: un
+    // decremento (entrega ya aplicada) resucitaba desde la
+    // copia vieja y se tragaba la siguiente entrega del
+    // mismo ítem. Ahora, si la fuente es una copia más
+    // nueva (versión de escritura mayor) mandan sus mapas
+    // tal cual, decrementos y borrados incluidos; si es
+    // vieja/divergente se unen ids excluyendo los ya
+    // aplicados, que nunca pueden tragarse otra entrega.
+    const sourceWrite = saveVersionOf(source.saveWriteVersion);
+    const targetWrite = saveVersionOf(target.saveWriteVersion);
+    // Ronda 14: adoptar los mapas tal cual SOLO si la
+    // fuente desciende CAS del destino (su base alcanza
+    // la escritura destino). Una copia divergente con
+    // escritura mayor pero base anterior a la escritura
+    // destino es un ancestro de otra rama: adoptarla
+    // pisaba los mapas locales (entregas pendientes/
+    // gastadas y contador legacy) y resucitaba o perdía
+    // entregas. Divergente = unir, nunca pisar.
+    const sourceBase = saveVersionOf(source.saveBaseVersion);
+    const sourceNewer = sourceWrite > targetWrite &&
+      sourceBase >= targetWrite &&
+      !saveProgressOf(sourceRaw)?.fresh;
+    const appliedIds = new Set(
+      (Array.isArray(target.socialAppliedIds)
+        ? target.socialAppliedIds : [])
+        .filter((x): x is string => typeof x === "string"));
+    const cleanPending = (
+      raw: unknown,
+    ): Record<string, string> => {
+      const out: Record<string, string> = {};
+      if (raw && typeof raw === "object") {
+        for (const [id, itemId] of Object.entries(
+          raw as Record<string, unknown>)) {
+          if (typeof itemId === "string" && itemId &&
+              !appliedIds.has(id)) out[id] = itemId;
+        }
+      }
+      return out;
+    };
+    const cleanConsumedIds = (
+      raw: unknown,
+    ): Record<string, string[]> => {
+      const out: Record<string, string[]> = {};
+      if (raw && typeof raw === "object") {
+        for (const [itemId, ids] of Object.entries(
+          raw as Record<string, unknown>)) {
+          if (!Array.isArray(ids)) continue;
+          const clean = [...new Set(ids.filter(
+            (x): x is string => typeof x === "string" &&
+              !!x && !appliedIds.has(x)))];
+          if (clean.length) out[itemId] = clean;
+        }
+      }
+      return out;
+    };
+    const srcPending = cleanPending(source.socialDeliveryPendingIds);
+    const dstPending = cleanPending(target.socialDeliveryPendingIds);
+    const mergedPending = sourceNewer
+      ? srcPending
+      : { ...dstPending, ...srcPending };
+    // Comparar contra el mapa CRUDO destino, no el limpio:
+    // si la descendiente ya aplicó/borró una entrega, su
+    // entrada pendiente destino debe desaparecer aunque el
+    // mapa limpio ya la excluyera por aplicada.
+    if (JSON.stringify(mergedPending) !==
+        JSON.stringify(target.socialDeliveryPendingIds ?? {})) {
+      target.socialDeliveryPendingIds = mergedPending;
+      changed = true;
+    }
+    const srcConsumedIds =
+      cleanConsumedIds(source.socialDeliveryConsumedIds);
+    const dstConsumedIds =
+      cleanConsumedIds(target.socialDeliveryConsumedIds);
+    const mergedConsumedIds: Record<string, string[]> = {};
+    if (sourceNewer) {
+      Object.assign(mergedConsumedIds, srcConsumedIds);
+    } else {
+      for (const itemId of new Set([
+        ...Object.keys(dstConsumedIds),
+        ...Object.keys(srcConsumedIds),
+      ])) {
+        mergedConsumedIds[itemId] = [...new Set([
+          ...(dstConsumedIds[itemId] ?? []),
+          ...(srcConsumedIds[itemId] ?? []),
+        ])];
+      }
+    }
+    if (JSON.stringify(mergedConsumedIds) !==
+        JSON.stringify(target.socialDeliveryConsumedIds ?? {})) {
+      target.socialDeliveryConsumedIds = mergedConsumedIds;
+      changed = true;
+    }
+    // Contador legacy: solo manda la copia más nueva (su
+    // decremento se respeta); una vieja nunca lo resucita
+    // por máximo. Ya no se incrementa al equipar/usar.
+    if (sourceNewer &&
+        source.socialDeliveryConsumed &&
+        typeof source.socialDeliveryConsumed === "object" &&
+        JSON.stringify(source.socialDeliveryConsumed) !==
+          JSON.stringify(target.socialDeliveryConsumed ?? {})) {
+      target.socialDeliveryConsumed = {
+        ...(source.socialDeliveryConsumed as Record<string, unknown>),
+      };
+      changed = true;
+    }
+    // Ronda 12: consumeId del equipo puesto por orco+slot
+    // (equipConsumeIds). Se rellenan los que falten en la
+    // copia destino; nunca se pisa uno presente, para que
+    // liberar el equipo libere solo ese consumo.
+    const srcEquipIds = source.equipConsumeIds as
+      Record<string, unknown> | undefined;
+    if (srcEquipIds && typeof srcEquipIds === "object") {
+      const dstEquipIds = (target.equipConsumeIds &&
+          typeof target.equipConsumeIds === "object"
+        ? target.equipConsumeIds
+        : {}) as Record<string, unknown>;
+      if (sourceNewer) {
+        // Descendiente CAS: su mapa manda entero, borrados
+        // incluidos (equipo ya liberado en esa copia no
+        // resucita su consumeId aquí).
+        const adopted: Record<string, string> = {};
+        for (const [slot, id] of Object.entries(srcEquipIds))
+          if (typeof id === "string" && id) adopted[slot] = id;
+        if (JSON.stringify(adopted) !==
+            JSON.stringify(dstEquipIds)) {
+          target.equipConsumeIds = adopted;
+          changed = true;
+        }
+      } else {
+        // Divergente/vieja: unir rellenando huecos, nunca
+        // pisar un consumeId presente.
+        for (const [slot, id] of Object.entries(srcEquipIds)) {
+          if (typeof id === "string" && id &&
+              typeof dstEquipIds[slot] !== "string") {
+            dstEquipIds[slot] = id;
+            changed = true;
+          }
+        }
+        if (changed) target.equipConsumeIds = dstEquipIds;
+      }
+    }
+    // Ronda 16: ids/entradas de acción se unen por máximo
+    // de ocurrencias (multiconjunto), nunca por conjunto:
+    // vender dos veces la misma copia deja dos ocurrencias
+    // y una perdedora gemela no debe re-sumar ninguna.
+    // Ronda 17 (ALTA): ANTES de unir se fotografía el
+    // journal PROPIO (saveActionOwnIds/OwnGoldIds: ids cuyo
+    // delta sí está en los valores de ESTA copia). Las
+    // entradas ajenas unionadas son solo tombstone: si
+    // entraran en el journal propio, su delta contaminaba
+    // el residuo (total propio - journal con ajenas) y un
+    // gasto propio resucitaba al fusionar. El residuo se
+    // calcula solo con entradas propias (filteredJournalOf).
+    {
+      ensureOwnActionIds(target);
+      const mergedIds = mergeAppliedActionIds(
+        appliedActionIdsOf(target), appliedActionIdsOf(source));
+      if (JSON.stringify(mergedIds) !==
+          JSON.stringify(appliedActionIdsOf(target))) {
+        target.saveAppliedActionIds = mergedIds;
+        changed = true;
+      }
+      const srcEntries = actionEntriesOf(source);
+      if (srcEntries?.length) {
+        const merged = mergeActionEntriesInfo(
+          actionEntriesOf(target) ?? [], srcEntries);
+        if (JSON.stringify(merged.entries) !==
+            JSON.stringify(actionEntriesOf(target) ?? [])) {
+          target.saveActionEntries = merged.entries;
+          changed = true;
+        }
+        // Ronda 17 (BAJA): solo bloquea el residuo si el
+        // recorte a 300 expulsó entradas PROPIAS; expulsar
+        // ajenas unionadas no contamina el journal propio.
+        if (merged.droppedOwn > 0) {
+          target.saveActionEntriesTruncated = true;
+          target.saveActionEntriesTruncatedCount =
+            truncatedCountOf(target) + merged.droppedOwn;
+          changed = true;
+        }
+      }
+    }
+    // Ronda 17 (MEDIA): marcadores de decremento comerciable
+    // DENTRO de la partida (saveTradeDecrementCeilings), no
+    // solo en localStorage del dispositivo: se unen entre
+    // copias y viajan a la BD antes del escrow/consumo, para
+    // que otro dispositivo respete el techo al sincronizar.
+    // La limpieza viaja con su marca temporal
+    // (saveTradeDecrementClearedAt): gana lo más reciente.
+    if (mergeTradeDecrementMarkersInto(target, source))
+      changed = true;
+    const srcMissions = source.missions as
+      Record<string, unknown> | undefined;
+    const dstMissions = target.missions as
+      Record<string, unknown> | undefined;
+    if (srcMissions && dstMissions) {
+      for (const period of ["daily", "weekly"]) {
+        const src = srcMissions[period];
+        const dst = dstMissions[period];
+        if (!Array.isArray(src) || !Array.isArray(dst)) continue;
+        const claimedIds = new Set(src
+          .filter((e) => e && typeof e === "object" &&
+            (e as { claimed?: unknown }).claimed === true)
+          .map((e) => String((e as { id?: unknown }).id)));
+        for (const entry of dst) {
+          if (entry && typeof entry === "object" &&
+              claimedIds.has(String(
+                (entry as { id?: unknown }).id)) &&
+              (entry as { claimed?: unknown }).claimed !== true) {
+            (entry as { claimed?: unknown }).claimed = true;
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
+  } catch {
+    return false;
+  }
+}
+// Ronda 12: une en la copia ganadora los tombstones, la
+// caja de bienvenida y las misiones reclamadas de la otra
+// copia de la MISMA wallet. Devuelve la ganadora tal cual
+// si no había nada que unir (sin re-serializar en vano).
+function unionSaveTombstones(winnerRaw: string, loserRaw: string): string {
+  try {
+    const winner = JSON.parse(winnerRaw) as Record<string, unknown>;
+    if (!winner || typeof winner !== "object") return winnerRaw;
+    return mergeTombstonesInto(winner, loserRaw)
+      ? JSON.stringify(winner)
+      : winnerRaw;
+  } catch {
+    return winnerRaw;
+  }
+}
+// Ronda 13: elección entre dos copias de la misma wallet
+// por versión de escritura/base CAS, nunca por score ni
+// por lastSeen (reloj del tick): una copia vieja con más
+// score (antes de demoler/gastar) o con el tick corriendo
+// resucitaba sobre la copia más nueva y la pérdida era
+// irreversible. Orden:
+//  1. Descendiente CAS (base >= escritura de la otra y
+//     escritura mayor): gana, sea cual sea su score.
+//  2. Vacía contra progreso (solo aquí manda el score/
+//     fresh): la vacía que no desciende de la de progreso
+//     nunca la pisa; una inválida tampoco pisa progreso.
+//  3. Mayor versión de escritura: gana la más nueva.
+//  4. Misma versión >0 divergente: gana la ya guardada
+//     (prev, primer escritor CAS); la entrante se descarta
+//     y quien guarda debe saberlo (winner="prev").
+//  5. Ambas legacy sin versión (0): la entrante, como
+//     siempre, hasta que el primer guardado las versione.
+// Gane quien gane, los tombstones/bienvenida/misiones de
+// ambas se unen: ninguna copia puede reabrir un reclamo
+// ya cobrado en la otra.
+// Ronda 15: además, si se conoce la base común de ambas
+// copias, el DELTA de la perdedora se fusiona sobre la
+// ganadora (mergeLocalDeltaOntoStored, con producción
+// temporal compartida suprimida/escalada y recompensas
+// con tombstone duplicado sin sumar). Antes la fusión
+// servidor/libro descartaba el delta perdedor entero:
+// acciones ya confirmadas por servidor/cadena en la
+// copia perdedora resucitaban o se perdían. Bases:
+//  - localBaseRawByWallet: última copia cargada/persistida
+//    por ESTA pestaña (base de su delta en memoria).
+//  - serverBaseRawByWallet: última copia conocida de la
+//    BD (carga o guardado confirmado), ancestro común de
+//    la copia local y de la de otro dispositivo.
+const localBaseRawByWallet = new Map<string, string>();
+const serverBaseRawByWallet = new Map<string, string>();
+function registerLocalSaveBase(wallet: string, raw: string): void {
+  if (wallet && raw) localBaseRawByWallet.set(wallet.toLowerCase(), raw);
+}
+function registerServerSaveBase(wallet: string, raw: string): void {
+  if (!wallet || !raw) return;
+  const key = wallet.toLowerCase();
+  const existing = serverBaseRawByWallet.get(key);
+  const existingWrite = existing
+    ? (saveProgressOf(existing)?.writeVersion ?? 0) : -1;
+  const write = saveProgressOf(raw)?.writeVersion ?? 0;
+  // Solo avanza: registrar una copia vieja tras una nueva
+  // acortaría el journal de acciones del delta perdedor.
+  if (write >= existingWrite) serverBaseRawByWallet.set(key, raw);
+}
+function saveOwnerOf(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as {
+      ownerUserId?: unknown; walletAddress?: unknown;
+    };
+    return String(parsed.ownerUserId ?? parsed.walletAddress ?? "")
+      .toLowerCase();
+  } catch {
+    return "";
+  }
+}
+function saveFieldOf(raw: string, field: string): unknown {
+  try {
+    return (JSON.parse(raw) as Record<string, unknown>)[field];
+  } catch {
+    return undefined;
+  }
+}
+function mergeTwoSavesInfo(
+  prev: string, next: string,
+  // Base común explícita; null = sin delta (p. ej. fusionar
+  // pendientes locales descendientes, donde el delta ya
+  // está en la ganadora y sumarlo duplicaría). Sin
+  // argumento se usa la base local registrada.
+  deltaBase?: string | null,
+): { merged: string; winner: "prev" | "next"; deltaMerged: boolean } {
+  if (prev === next)
+    return { merged: prev, winner: "next", deltaMerged: false };
+  const prevP = saveProgressOf(prev);
+  const nextP = saveProgressOf(next);
+  let winner: "prev" | "next";
+  const nextDescends = !!prevP && !!nextP &&
+    nextP.writeVersion > prevP.writeVersion &&
+    nextP.baseVersion >= prevP.writeVersion;
+  const prevDescends = !!prevP && !!nextP &&
+    prevP.writeVersion > nextP.writeVersion &&
+    prevP.baseVersion >= nextP.writeVersion;
+  if (nextDescends) {
+    winner = "next";
+  } else if (prevDescends) {
+    winner = "prev";
+  } else if (prevP && !prevP.fresh && (!nextP || nextP.fresh)) {
+    winner = "prev";
+  } else if (nextP && !nextP.fresh && (!prevP || prevP.fresh)) {
+    winner = "next";
+  } else if (prevP && nextP &&
+      prevP.writeVersion !== nextP.writeVersion) {
+    winner = prevP.writeVersion > nextP.writeVersion
+      ? "prev" : "next";
+  } else if (prevP && nextP && prevP.writeVersion > 0) {
+    winner = "prev";
+  } else {
+    winner = "next";
+  }
+  const winnerRaw = winner === "prev" ? prev : next;
+  const loserRaw = winner === "prev" ? next : prev;
+  const winnerP = winner === "prev" ? prevP : nextP;
+  const loserP = winner === "prev" ? nextP : prevP;
+  // Ronda 15: delta seguro de la perdedora sobre la
+  // ganadora si hay base común conocida y la perdedora no
+  // es ancestro ya contenido en la ganadora:
+  //  - base estrictamente anterior a ambas escrituras y
+  //    distinta de ambas copias;
+  //  - la ganadora no desciende EXACTAMENTE de la
+  //    perdedora (saveBaseHash) ni ya fusionó su delta
+  //    (saveDeltaFromHash/saveDeltaOntoHash);
+  //  - sin saveBaseHash (copias viejas) se confía en la
+  //    descendencia por versión CAS y no se suma delta.
+  const owner = saveOwnerOf(winnerRaw) || saveOwnerOf(loserRaw);
+  const baseRaw = deltaBase === undefined
+    ? (owner ? localBaseRawByWallet.get(owner) : undefined)
+    : (deltaBase ?? undefined);
+  let deltaMerged = false;
+  let merged = unionSaveTombstones(winnerRaw, loserRaw);
+  if (baseRaw && baseRaw !== winnerRaw && baseRaw !== loserRaw &&
+      winnerP && loserP && !loserP.fresh && !winnerP.fresh) {
+    const baseWrite = saveProgressOf(baseRaw)?.writeVersion ?? 0;
+    const winnerBaseHash = saveFieldOf(winnerRaw, "saveBaseHash");
+    const loserHash = saveHash(loserRaw);
+    const alreadyContained =
+      winnerBaseHash === loserHash ||
+      saveFieldOf(winnerRaw, "saveDeltaFromHash") === loserHash ||
+      saveFieldOf(winnerRaw, "saveDeltaOntoHash") === loserHash ||
+      (typeof winnerBaseHash !== "string" &&
+        winnerP.baseVersion >= loserP.writeVersion &&
+        winnerP.writeVersion > loserP.writeVersion);
+    if (baseWrite < winnerP.writeVersion &&
+        baseWrite < loserP.writeVersion && !alreadyContained) {
+      const withDelta = mergeLocalDeltaOntoStored(
+        baseRaw, loserRaw, winnerRaw);
+      if (withDelta) {
+        merged = withDelta;
+        deltaMerged = true;
+      }
+    }
+  }
+  return { merged, winner, deltaMerged };
+}
+function mergeTwoSaves(
+  prev: string, next: string, deltaBase?: string | null,
+): string {
+  return mergeTwoSavesInfo(prev, next, deltaBase).merged;
+}
+function storedSaveForWallet(wallet: string): string | null {
+  try {
+    const raw = window.localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      v?: unknown; saves?: Record<string, unknown>;
+    };
+    if (parsed.v !== 2 || !parsed.saves) return null;
+    const value = parsed.saves[wallet.toLowerCase()];
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+// Ronda 15: journal de acciones explícitas desde la base
+// CAS (saveActionDelta en la partida). update() anota el
+// delta numérico de cada acción del jugador/servidor; el
+// tick NO anota: su producción/consumo temporal es
+// compartido entre pestañas/dispositivos que simulan el
+// mismo periodo. Sin esta distinción, fusionar el delta
+// de la segunda pestaña sobre la guardada de la primera
+// sumaba la producción del periodo dos veces (~Nx con N
+// pestañas). El journal se reinicia cuando la base CAS
+// avanza (persistir, cargar, re-vincular a la fusión).
+// Ronda 16 (ALTA): los escalares de Tesorería/prisión/oro
+// conocido entran en el snapshot del journal. Fuera de él
+// caían en el genérico escalado por `excess`: retirar
+// hierro sumaba el hierro entero (journal) pero el
+// decremento de treasuryIron se escalaba a 0 si la
+// guardada ya había tickeado el periodo (hierro
+// duplicable), y los topes diarios (treasuryPaidToday,
+// prisonersCapturedToday) se reseteaban/escalaban al
+// fusionar. Ahora su delta explícito suma entero; solo
+// el residuo temporal (interés/capturas del tick) escala
+// por el exceso, como el resto.
+const GOLD_DELTA_KEYS = [
+  "goldPendingEarned", "goldPendingSpent",
+  "goldPendingBurnItem", "goldPendingBurnUpgrade",
+  "goldPendingConsumptionUpkeep",
+  "goldPendingConsumptionSteal", "goldPendingRestitution",
+  "goldPendingSmelteryMint", "ggoldBalance",
+  "goldGeneratedTotal", "radioProgress",
+  "overflowGoldPending",
+] as const;
+const SCALAR_DELTA_KEYS = [
+  "treasuryIron", "treasuryIronAcc", "treasuryAcc",
+  "treasuryPaidToday", "treasuryIronPaidToday",
+  "prisonersCapturedToday", "prisonersSoldToday",
+  "prisoners", "goldStartCreditKnown",
+  "goldEarnedUncreditedKnown",
+] as const;
+// Ronda 18 (MEDIA): absolutos con semántica explícita al
+// fusionar, nunca delta x excess. Contadores diarios por
+// fecha (día más nuevo manda; mismo día, máximo: ni reset
+// ni fracciones del cap), saldos/créditos absolutos de
+// servidor (unilateral manda; ambos cambiados, mínimo
+// fail-closed: dos ramas sincronizando el mismo saldo no
+// lo suman), ids/secuencias (máximo + unicidad), boosts/
+// plazos (mínimo: ni extender boost ni retrasar incidente)
+// y porcentajes (en conflicto manda la guardada).
+const DAILY_COUNTER_PAIRS = [
+  ["patrolLootToday", "patrolDay"],
+  ["armoryCraftsToday", "armoryDay"],
+  ["expeditionsToday", "expeditionDay"],
+  ["labPotionsToday", "labDay"],
+  ["prisonersCapturedToday", "prisonerDay"],
+  ["prisonersSoldToday", "prisonerDay"],
+  ["treasuryPaidToday", "treasuryDay"],
+  ["treasuryIronPaidToday", "treasuryIronDay"],
+] as const;
+const SERVER_ABSOLUTE_KEYS = [
+  "ggoldBalance", "goldStartCreditKnown",
+  "goldEarnedUncreditedKnown", "goldMigrationEntitlement",
+  "levelPointsCredit",
+] as const;
+const ABSOLUTE_MAX_KEYS = [
+  "nextOrcId", "goldJournalSeq",
+] as const;
+const ABSOLUTE_MIN_TIME_KEYS = [
+  "templeBlessingUntil", "labBoostUntil", "guardBoostUntil",
+  "floorBossCooldownUntil", "nextIncidentAt",
+  "nextTempleVisitAt", "nurseryReadyAt", "nextRomanceAt",
+  "nextChatAt", "nextIdleAiAt", "labNextAt",
+  "prisonEscapeCheckAt",
+] as const;
+const ABSOLUTE_PERCENT_KEYS = ["clanDefensePct"] as const;
+const TEMPORAL_ACCUMULATOR_KEYS = [
+  "ironProdAcc", "ironUseAcc", "goldUpkeepLogAcc",
+] as const;
+type NumericDeltaSnapshot = {
+  resources: Record<string, number>;
+  inventory: Record<string, number>;
+  upgrades: Record<string, number>;
+  counters: Record<string, number>;
+  produced: Record<string, number>;
+  gold: Record<string, number>;
+  scalars: Record<string, number>;
+};
+function numericDeltaSnapshot(
+  state: Record<string, unknown>,
+): NumericDeltaSnapshot {
+  const recordOf = (raw: unknown): Record<string, number> => {
+    const out: Record<string, number> = {};
+    if (raw && typeof raw === "object") {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>))
+        if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  };
+  const countersRaw = (state.counters ?? {}) as Record<string, unknown>;
+  const gold: Record<string, number> = {};
+  for (const key of GOLD_DELTA_KEYS) {
+    const v = state[key];
+    gold[key] = typeof v === "number" && Number.isFinite(v) ? v : 0;
+  }
+  const scalars: Record<string, number> = {};
+  for (const key of SCALAR_DELTA_KEYS) {
+    const v = state[key];
+    scalars[key] =
+      typeof v === "number" && Number.isFinite(v) ? v : 0;
+  }
+  return {
+    resources: recordOf(state.resources),
+    inventory: recordOf(state.inventory),
+    upgrades: recordOf(state.upgrades),
+    counters: recordOf(countersRaw),
+    produced: recordOf(countersRaw.produced),
+    gold,
+    scalars,
+  };
+}
+function emptyActionDelta(): NumericDeltaSnapshot {
+  return {
+    resources: {}, inventory: {}, upgrades: {},
+    counters: {}, produced: {}, gold: {}, scalars: {},
+  };
+}
+function actionDeltaOf(
+  state: Record<string, unknown>,
+): NumericDeltaSnapshot | null {
+  const raw = state.saveActionDelta;
+  if (!raw || typeof raw !== "object") return null;
+  const snap = emptyActionDelta();
+  for (const section of Object.keys(snap) as
+      (keyof NumericDeltaSnapshot)[]) {
+    const part = (raw as Record<string, unknown>)[section];
+    if (part && typeof part === "object") {
+      for (const [k, v] of Object.entries(part as Record<string, unknown>))
+        if (typeof v === "number" && Number.isFinite(v) && v !== 0)
+          snap[section][k] = v;
+    }
+  }
+  return snap;
+}
+// Ronda 16 (MEDIA): entradas de acción con id genérico.
+// El journal agregado no era idempotente: demoler/vender/
+// vender prisionero en AMBAS ramas desde la misma base
+// sumaba el reembolso/precio dos veces (sin tombstone que
+// lo frenara), dos copias perdedoras re-fusionadas
+// repetían el delta, y una recompensa duplicada junto a
+// una única escalaba todo el journal positivo a 1
+// (journalPositiveScale global) duplicando la duplicada.
+// Cada acción explícita deja una entrada
+// {id, d, r, c, o}:
+//  - id: huella determinista del delta + valores previos
+//    de las claves tocadas + cambio estructural +
+//    recompensas. La misma acción desde el mismo estado
+//    en otra rama produce el mismo id; repetirla de
+//    verdad en serie cambia los valores previos (o suma
+//    una ocurrencia más: los ids aplicados son
+//    multiconjunto, sin poda, como el resto de
+//    tombstones).
+//  - d: delta numérico aplanado «sección.clave».
+//  - r: recompensas con tombstone ganadas en la acción
+//    («campo:id»); al fusionar, el positivo de ESTA
+//    entrada escala por la fracción de recompensas aún
+//    no presentes en la guardada (escala por recompensa,
+//    no global). Los escalares nunca escalan (ronda 16
+//    ALTA: delta entero).
+//  - c/o: precondición estructural (celdas desde->hasta,
+//    orcos retirados/añadidos) para no re-aplicar una
+//    demolición/venta ya reflejada en la guardada ni
+//    fusionar positivo sin prueba cuando la base no es
+//    ancestro probado de la perdedora.
+// saveAppliedActionIds (multiconjunto) viaja en la
+// partida y se une entre copias por máximo de
+// ocurrencias: una acción ya aplicada en la ganadora no
+// se suma otra vez venga de la rama que venga.
+interface SaveActionEntry {
+  id: string;
+  at?: number;
+  // Ronda 18: own=1 si el delta está en los valores de
+  // ESTA copia; og=1 si su delta de oro está en los
+  // pendientes de esta copia; b=1 si la entrada ya estaba
+  // en la base CAS al último reset (expulsarla del cap de
+  // 300 no bloquea el residuo: no es journal post-base).
+  own?: 1;
+  og?: 1;
+  b?: 1;
+  d: Record<string, number>;
+  r?: string[];
+  // Ronda 17 (MEDIA): importe positivo ATRIBUIDO a cada
+  // recompensa de la entrada («campo:id» -> delta plano).
+  // Escalar por conteo de recompensas (1 dup + 1 única =
+  // 50%) duplicaba la dup si era la grande y recortaba la
+  // única si era la pequeña; al fusionar suma el importe
+  // exacto de las recompensas aún únicas y nada de las dup.
+  rd?: Record<string, Record<string, number>>;
+  c?: { i: number; from: string; to: string | null }[];
+  o?: { rm?: number[]; add?: number[] };
+  // Ronda 20 (MEDIA-ALTA): campos NO numéricos que la
+  // acción cambió en orcos existentes / celdas / estado
+  // genérico («orc:<id>:<campo>», «cell:<i>:<campo>»,
+  // «gen:<clave>»; «*» = demasiados, bloqueo amplio).
+  // Sin esto, una entrada impagada al fusionar retiraba
+  // su delta y bloqueaba celda/alta/baja, pero el campo
+  // de orco existente que pagaba (entrenar: room/
+  // trainEndsAt/trainPaid/stats) se adoptaba campo a
+  // campo si la guardada seguía en la base: dos ramas
+  // entrenando orcos distintos con el mismo pool
+  // conservaban ambos entrenamientos pagando una vez.
+  // f presente (aunque vacío) = registro fiable; f
+  // ausente = entrada legacy sin registro: si no se
+  // aplica (impagada/duplicada/conflicto) el bloqueo de
+  // campos es amplio fail-closed. Los nombres de campo
+  // entran en la huella del id (sin valores volátiles):
+  // entrenar al orco 1 y al orco 2 ya no comparten id.
+  f?: string[];
+}
+const ACTION_ENTRIES_CAP = 300;
+const REWARD_TOMBSTONE_FIELDS = [
+  "objectivesClaimed", "missionsClaimedKeys",
+  "socialAppliedIds", "referralClaimIds",
+  "clanHeraldBonusKeys", "appliedBurnIntentIds",
+] as const;
+function hashActionFingerprint(text: string): string {
+  let h1 = 5381;
+  let h2 = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = ((h1 << 5) + h1 + ch) >>> 0;
+    h2 ^= ch;
+    h2 = Math.imul(h2, 16777619);
+  }
+  return h1.toString(36) + "." + (h2 >>> 0).toString(36) +
+    "." + text.length.toString(36);
+}
+function actionEntriesOf(
+  state: Record<string, unknown>,
+): SaveActionEntry[] | null {
+  const raw = state.saveActionEntries;
+  if (!Array.isArray(raw)) return null;
+  return raw.filter((e): e is SaveActionEntry =>
+    !!e && typeof e === "object" &&
+    typeof (e as SaveActionEntry).id === "string" &&
+    !!(e as SaveActionEntry).d &&
+    typeof (e as SaveActionEntry).d === "object");
+}
+function appliedActionIdsOf(
+  state: Record<string, unknown>,
+): string[] {
+  const raw = state.saveAppliedActionIds;
+  return Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === "string")
+    : [];
+}
+function countActionIds(ids: string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return counts;
+}
+/** Une ids aplicados por máximo de ocurrencias (multiconjunto). */
+function mergeAppliedActionIds(
+  a: string[], b: string[],
+): string[] {
+  const countsA = countActionIds(a);
+  const countsB = countActionIds(b);
+  const out: string[] = [];
+  for (const id of new Set([...countsA.keys(), ...countsB.keys()])) {
+    const n = Math.max(countsA.get(id) ?? 0, countsB.get(id) ?? 0);
+    for (let i = 0; i < n; i++) out.push(id);
+  }
+  return out;
+}
+/** Ids de entradas cuyo delta SÍ está en los valores de
+ *  esta copia (journal propio, ronda 17 ALTA). Sin el campo
+ *  (copia vieja) se asume que todas sus entradas son propias
+ *  hasta la primera unión, que fotografía el snapshot. */
+function ownActionIdsOf(
+  state: Record<string, unknown>,
+  field: "saveActionOwnIds" | "saveActionOwnGoldIds",
+): string[] | null {
+  const raw = state[field];
+  return Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === "string")
+    : null;
+}
+/** Fotografía el journal propio ANTES de unir entradas
+ *  ajenas: lo ya presente es propio, lo unionado después
+ *  queda como tombstone ajeno y no entra en el residuo. */
+function ensureOwnActionIds(
+  state: Record<string, unknown>,
+): void {
+  const entries = actionEntriesOf(state) ?? [];
+  const entryIds = entries.map((e) => e.id);
+  // Sin snapshot pero con flags (ronda 18): el journal
+  // propio son las entradas marcadas, no todas (las
+  // ajenas unionadas van sin flag).
+  if (!ownActionIdsOf(state, "saveActionOwnIds"))
+    state.saveActionOwnIds = entries.some((e) => e.own === 1)
+      ? entries.filter((e) => e.own === 1).map((e) => e.id)
+      : [...entryIds];
+  if (!ownActionIdsOf(state, "saveActionOwnGoldIds"))
+    state.saveActionOwnGoldIds = entries.some((e) => e.og === 1)
+      ? entries.filter((e) => e.og === 1).map((e) => e.id)
+      : [...entryIds];
+  // Ronda 18: materializar own/og por entrada desde los
+  // snapshots (primeras N ocurrencias de cada id) para
+  // distinguir ocurrencias propias de ajenas unionadas
+  // con el mismo id pero distinto importe.
+  const materialize = (
+    field: "saveActionOwnIds" | "saveActionOwnGoldIds",
+    flag: "own" | "og",
+  ): void => {
+    if (entries.some((e) => e[flag] === 1)) return;
+    const counts = countActionIds(
+      ownActionIdsOf(state, field) ?? []);
+    const seen = new Map<string, number>();
+    for (const e of entries) {
+      const n = (seen.get(e.id) ?? 0) + 1;
+      seen.set(e.id, n);
+      if (n <= (counts.get(e.id) ?? 0)) e[flag] = 1;
+    }
+  };
+  materialize("saveActionOwnIds", "own");
+  materialize("saveActionOwnGoldIds", "og");
+}
+/** Cuenta de truncados de entradas (ronda 17 BAJA): la
+ *  marca booleana sola no distinguía un truncado nuevo tras
+ *  la base de uno ya contenido en ella. */
+function truncatedCountOf(
+  state: Record<string, unknown>,
+): number {
+  const n = state.saveActionEntriesTruncatedCount;
+  if (typeof n === "number" && Number.isFinite(n) && n > 0)
+    return Math.floor(n);
+  return state.saveActionEntriesTruncated === true ? 1 : 0;
+}
+/** Une entradas por id con el máximo de ocurrencias de cada
+ *  copia, conservando primero las del destino (propias) y
+ *  añadiendo solo las ocurrencias ajenas que falten. El
+ *  recorte a 300 expulsa ajenas antes que propias y dice
+ *  cuántas propias cayeron (esas bloquean el residuo). */
+function mergeActionEntriesInfo(
+  a: SaveActionEntry[], b: SaveActionEntry[],
+): { entries: SaveActionEntry[]; droppedOwn: number } {
+  const countsA = countActionIds(a.map((e) => e.id));
+  const seenB = new Map<string, number>();
+  const extra: SaveActionEntry[] = [];
+  for (const e of b) {
+    const seen = (seenB.get(e.id) ?? 0) + 1;
+    seenB.set(e.id, seen);
+    if (seen > (countsA.get(e.id) ?? 0)) {
+      // Ronda 18: la ocurrencia ajena entra como tombstone:
+      // su delta no está en los valores destino (own/og
+      // fuera) ni en su base (b fuera).
+      const copy = { ...e };
+      delete copy.own;
+      delete copy.og;
+      delete copy.b;
+      extra.push(copy);
+    }
+  }
+  const all = [...a, ...extra];
+  if (all.length <= ACTION_ENTRIES_CAP)
+    return { entries: all, droppedOwn: 0 };
+  const overflow = all.length - ACTION_ENTRIES_CAP;
+  const dropExtra = Math.min(overflow, extra.length);
+  const dropOwn = overflow - dropExtra;
+  return {
+    entries: [
+      ...a.slice(dropOwn),
+      ...extra.slice(0, extra.length - dropExtra),
+    ],
+    // Ronda 18: solo bloquea el residuo expulsar entradas
+    // propias POST-base; expulsar entradas de la base (b)
+    // o ajenas no contamina el journal desde la base.
+    droppedOwn: a.slice(0, dropOwn)
+      .filter((e) => e.own === 1 && e.b !== 1).length,
+  };
+}
+function rewardKeysOf(state: Record<string, unknown>): Set<string> {
+  const keys = new Set<string>();
+  for (const field of REWARD_TOMBSTONE_FIELDS) {
+    const raw = state[field];
+    if (Array.isArray(raw))
+      for (const id of raw)
+        if (typeof id === "string") keys.add(field + ":" + id);
+  }
+  if (typeof state.referralWelcomeId === "string" &&
+      state.referralWelcomeId &&
+      typeof state.referralWelcomeApplied === "number" &&
+      state.referralWelcomeApplied > 0)
+    keys.add("referralWelcome:" + state.referralWelcomeId +
+      ":" + state.referralWelcomeApplied);
+  return keys;
+}
+/** Ronda 18 (ALTA): solape parcial de tranche welcome:
+ *  la guardada ya aplicó parte de la MISMA tranche
+ *  (identidad por id de caja, no por importe). Devuelve
+ *  el tramo ya aplicado si es parcial (0 < aplicado <
+ *  tranche), para aplicar solo el remanente y el ítem
+ *  una sola vez. */
+function welcomePartialOf(
+  key: string, stored: Record<string, unknown>,
+): { tranche: number; storedApplied: number } | null {
+  if (!key.startsWith("referralWelcome:")) return null;
+  const parts = key.split(":");
+  const tranche = Number(parts[parts.length - 1]);
+  const id = parts.slice(1, -1).join(":");
+  const storedApplied = stored.referralWelcomeId === id &&
+      typeof stored.referralWelcomeApplied === "number"
+    ? stored.referralWelcomeApplied : 0;
+  return storedApplied > 0 && storedApplied < tranche
+    ? { tranche, storedApplied } : null;
+}
+function rewardKeyInStored(
+  key: string, stored: Record<string, unknown>,
+): boolean {
+  if (key.startsWith("referralWelcome:")) {
+    const parts = key.split(":");
+    const id = parts.slice(1, -1).join(":");
+    // Ronda 18: cualquier aplicado >0 de la misma caja ya
+    // es duplicado (parcial o completo) para el agregado
+    // sin entradas; el journal con rd aplica el remanente.
+    return stored.referralWelcomeId === id &&
+      typeof stored.referralWelcomeApplied === "number" &&
+      stored.referralWelcomeApplied > 0;
+  }
+  const sep = key.indexOf(":");
+  const field = key.slice(0, sep);
+  const id = key.slice(sep + 1);
+  const raw = stored[field];
+  return Array.isArray(raw) && raw.includes(id);
+}
+interface FilteredJournal {
+  /** Journal explícito que sí se aplica sobre la guardada. */
+  applied: NumericDeltaSnapshot;
+  /** Journal explícito total desde la base (para el residuo). */
+  raw: NumericDeltaSnapshot;
+  hasEntries: boolean;
+  dupReward: boolean;
+  uniqueReward: boolean;
+  /** Ronda 17 (BAJA): entradas propias truncadas tras la
+   *  base: el journal está incompleto y el residuo (total -
+   *  journal) ya no es producción temporal fiable. */
+  truncatedBlocked: boolean;
+  /** Entradas aplicadas (para precondiciones estructurales). */
+  appliedEntries: SaveActionEntry[];
+  /** Ronda 19: delta aplicado exacto por entrada aplicada
+   *  (paralelo a appliedEntries, claves «sección.clave»),
+   *  para retirar entera una entrada cuyo coste no cabe
+   *  en el saldo guardado sin tocar el resto del journal. */
+  appliedEntryDeltas: Record<string, number>[];
+  /** Ronda 20: campos registrados de entradas post-base
+   *  que NO se aplican (duplicadas ya en la guardada o
+   *  saltadas por precondición): su ganancia de campo no
+   *  se adopta, porque su coste tampoco se aplicó aquí
+   *  (lo pagó la otra rama o quedó en conflicto). */
+  notAppliedFields: string[];
+  /** Ronda 20: alguna entrada no aplicada era legacy
+   *  sin registro de campos (f ausente) con coste o
+   *  recompensa: no se sabe qué campos pagaba, así que
+   *  el bloqueo de campos al fusionar es amplio.
+   *  Ronda 21: igual el agregado legacy sin entradas
+   *  con recompensa duplicada (netea contra el gasto). */
+  notAppliedBroad: boolean;
+}
+/**
+ * Journal de la copia local filtrado contra la guardada:
+ * fuera las acciones ya aplicadas en ella (id en su
+ * multiconjunto) o ya contenidas en la base, y el
+ * positivo de cada entrada escalado por sus recompensas
+ * aún únicas. Sin entradas (copias viejas) cae al
+ * agregado con escala por fracción de recompensas
+ * duplicadas/únicas en vez del todo-o-nada anterior; si
+ * la base no es ancestro probado, el positivo agregado
+ * sin entradas no se fusiona (sin prueba no suma).
+ */
+function filteredJournalOf(
+  base: Record<string, unknown>,
+  local: Record<string, unknown>,
+  stored: Record<string, unknown>,
+  baseProven: boolean,
+): FilteredJournal | null {
+  const aggregate = actionDeltaOf(local);
+  const entries = actionEntriesOf(local);
+  if (!aggregate && !entries) return null;
+  const applied = emptyActionDelta();
+  const raw = emptyActionDelta();
+  let dupReward = false;
+  let uniqueReward = false;
+  const truncatedBlocked =
+    truncatedCountOf(local) > truncatedCountOf(base);
+  // Journal crudo PROPIO: la sección oro puede tener más
+  // ocurrencias propias que el resto si los pendientes de
+  // la guardada se adoptaron (mergeStoredGoldState promueve
+  // esos ids solo para oro, no para el resto de valores).
+  const addFlatRaw = (
+    flat: Record<string, number>,
+    times: number,
+    goldTimes: number,
+  ): void => {
+    for (const [key, v] of Object.entries(flat)) {
+      if (typeof v !== "number" || !Number.isFinite(v) || v === 0)
+        continue;
+      const sep = key.indexOf(".");
+      const section = key.slice(0, sep) as keyof NumericDeltaSnapshot;
+      const name = key.slice(sep + 1);
+      if (!raw[section]) continue;
+      const n = section === "gold" ? goldTimes : times;
+      if (n > 0)
+        raw[section][name] = (raw[section][name] ?? 0) + v * n;
+    }
+  };
+  // Aplicado de una entrada: negativo y escalares enteros;
+  // positivo por IMPORTE de recompensa (rd), nunca por
+  // conteo. Sin rd y con recompensas mezcladas dup/únicas
+  // el positivo no suma (fail-closed: sin importe atribuido
+  // no se puede saber cuánto es de la única).
+  const addAppliedEntry = (
+    entry: SaveActionEntry,
+    times: number,
+    dupRewards: Set<string>,
+    uniqueRewards: Set<string>,
+  ): Record<string, number> => {
+    const flat: Record<string, number> = {};
+    const rewards = entry.r ?? [];
+    const rd = entry.rd;
+    for (const [key, v] of Object.entries(entry.d)) {
+      if (typeof v !== "number" || !Number.isFinite(v) || v === 0)
+        continue;
+      const sep = key.indexOf(".");
+      const section = key.slice(0, sep) as keyof NumericDeltaSnapshot;
+      const name = key.slice(sep + 1);
+      if (!applied[section]) continue;
+      let amount = v;
+      if (v > 0 && section !== "scalars" && rewards.length) {
+        if (rd) {
+          let attributed = 0;
+          let uniqueAmount = 0;
+          for (const reward of rewards) {
+            const part = rd[reward]?.[key] ?? 0;
+            if (typeof part === "number" && Number.isFinite(part)) {
+              attributed += part;
+              if (!uniqueRewards.has(reward)) continue;
+              const partial = welcomePartialOf(reward, stored);
+              if (partial) {
+                // Ronda 18: solo el remanente de la tranche
+                // (tranche - ya aplicado en guardada), y el
+                // ítem nunca otra vez si ya hubo aplicado.
+                uniqueAmount += key.startsWith("inventory.")
+                  ? 0
+                  : Math.min(part,
+                      partial.tranche - partial.storedApplied);
+              } else {
+                uniqueAmount += part;
+              }
+            }
+          }
+          // Parte no atribuida a recompensa (acción mixta)
+          // suma entera; la atribuida solo si es única.
+          amount = Math.max(0, v - attributed) + uniqueAmount;
+        } else if (dupRewards.size && uniqueRewards.size) {
+          amount = 0;
+        } else if (dupRewards.size) {
+          amount = 0;
+        }
+      }
+      if (amount !== 0) {
+        applied[section][name] =
+          (applied[section][name] ?? 0) + amount * times;
+        flat[key] = (flat[key] ?? 0) + amount * times;
+      }
+    }
+    return flat;
+  };
+  const appliedEntries: SaveActionEntry[] = [];
+  const appliedEntryDeltas: Record<string, number>[] = [];
+  if (entries) {
+    const baseCounts = countActionIds(appliedActionIdsOf(base));
+    const storedCounts =
+      countActionIds(appliedActionIdsOf(stored));
+    const storedCells = Array.isArray(stored.cells)
+      ? stored.cells as unknown[] : [];
+    const storedOrcIds = new Set(
+      (Array.isArray(stored.orcs) ? stored.orcs as { id?: unknown }[] : [])
+        .map((o) => o?.id)
+        .filter((id): id is number => typeof id === "number"));
+    const groups = new Map<string, SaveActionEntry[]>();
+    for (const e of entries) {
+      const arr = groups.get(e.id) ?? [];
+      arr.push(e);
+      groups.set(e.id, arr);
+    }
+    // Ronda 17 (ALTA): solo ocurrencias PROPIAS cuentan
+    // para journal/residuo/aplicado. Las ajenas unionadas
+    // (tombstone) no están en los valores locales: contarlas
+    // contaminaba el residuo y resucitaba gastos propios.
+    const ownCounts = countActionIds(
+      ownActionIdsOf(local, "saveActionOwnIds") ??
+        entries.map((e) => e.id));
+    const ownGoldCounts = countActionIds(
+      ownActionIdsOf(local, "saveActionOwnGoldIds") ??
+        entries.map((e) => e.id));
+    const baseOwnCounts = countActionIds(
+      ownActionIdsOf(base, "saveActionOwnIds") ??
+        appliedActionIdsOf(base));
+    const baseOwnGoldCounts = countActionIds(
+      ownActionIdsOf(base, "saveActionOwnGoldIds") ??
+        appliedActionIdsOf(base));
+    const storedGroups = new Map<string, SaveActionEntry[]>();
+    for (const e of actionEntriesOf(stored) ?? []) {
+      const arr = storedGroups.get(e.id) ?? [];
+      arr.push(e);
+      storedGroups.set(e.id, arr);
+    }
+    const flatFingerprint = (d: Record<string, number>): string =>
+      JSON.stringify(Object.entries(d).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0));
+    // Ronda 20: entradas post-base que no se aplican
+    // (duplicadas en la guardada o saltadas por
+    // precondición) tampoco entregan sus campos: el
+    // coste lo pagó la otra rama (o quedó en conflicto)
+    // y adoptar el campo local sería la ganancia gratis
+    // (entrenar al orco 2 con el pool que entrenó al 1).
+    // Con registro f se bloquean solo esos campos, y
+    // solo si la guardada no trae la misma entrada con
+    // los mismos campos (gemela/descendiente: el campo
+    // ya está en la guardada y bloquear sería colateral).
+    // Sin registro (legacy) y con coste/recompensa no se
+    // sabe qué pagaba: bloqueo amplio fail-closed.
+    const notAppliedFields: string[] = [];
+    let notAppliedBroad = false;
+    const recordNotApplied = (entry: SaveActionEntry): void => {
+      if (Array.isArray(entry.f)) {
+        const sameStored = (storedGroups.get(entry.id) ?? [])
+          .some((e) => Array.isArray(e.f) &&
+            JSON.stringify([...e.f].sort()) ===
+              JSON.stringify([...(entry.f ?? [])].sort()));
+        if (!sameStored) notAppliedFields.push(...entry.f);
+        return;
+      }
+      const hasCost = Object.entries(entry.d).some(
+        ([key, v]) => v < 0 &&
+          /^(resources|inventory|upgrades|gold|scalars)\./
+            .test(key));
+      if (hasCost || entry.r?.length) notAppliedBroad = true;
+    };
+    // Ronda 18 (ALTA): cada ocurrencia con SU importe.
+    // Antes group[0] representaba a todas: dos
+    // treasuryWithdrawAll legítimos de 700 y 500 compartían
+    // id y la ocurrencia extra aplicaba 700 (+200 fantasma).
+    // Ocurrencias propias por flag own/og (o primeras N del
+    // snapshot legacy); las post-base son las últimas
+    // rawTimes; las duplicadas se retiran casando por
+    // importe con las entradas de la guardada (multiconjunto
+    // por importe) y luego las más antiguas.
+    const ownEntriesOf = (
+      group: SaveActionEntry[],
+      flag: "own" | "og",
+      counts: Map<string, number>,
+      id: string,
+    ): SaveActionEntry[] => {
+      const flagged = group.filter((e) => e[flag] === 1);
+      if (flagged.length) return flagged;
+      return group.slice(0, Math.min(
+        group.length, counts.get(id) ?? 0));
+    };
+    for (const [id, group] of groups) {
+      const inBase = baseCounts.get(id) ?? 0;
+      const ownEntries = ownEntriesOf(
+        group, "own", ownCounts, id);
+      const ownGoldEntries = ownEntriesOf(
+        group, "og", ownGoldCounts, id);
+      const ownTimes = ownEntries.length;
+      const rawTimes = Math.max(
+        0, ownTimes - (baseOwnCounts.get(id) ?? 0));
+      const rawGoldTimes = Math.max(
+        0, ownGoldEntries.length -
+          (baseOwnGoldCounts.get(id) ?? 0));
+      if (rawTimes <= 0 && rawGoldTimes <= 0) continue;
+      const rawEntries = rawTimes > 0
+        ? ownEntries.slice(-rawTimes) : [];
+      const rawGoldEntries = rawGoldTimes > 0
+        ? ownGoldEntries.slice(-rawGoldTimes) : [];
+      for (const e of rawEntries) addFlatRaw(e.d, 1, 0);
+      for (const e of rawGoldEntries) addFlatRaw(e.d, 0, 1);
+      const applyCount = Math.min(
+        rawTimes,
+        Math.max(0, ownTimes -
+          Math.max(inBase, storedCounts.get(id) ?? 0)));
+      let candidates = [...rawEntries];
+      let dupToRemove = candidates.length - applyCount;
+      if (dupToRemove > 0) {
+        const storedPrints = (storedGroups.get(id) ?? [])
+          .map((e) => flatFingerprint(e.d));
+        const duplicates: SaveActionEntry[] = [];
+        candidates = candidates.filter((e) => {
+          if (dupToRemove <= 0) return true;
+          const idx = storedPrints.indexOf(
+            flatFingerprint(e.d));
+          if (idx < 0) return true;
+          storedPrints.splice(idx, 1);
+          dupToRemove--;
+          duplicates.push(e);
+          return false;
+        });
+        if (dupToRemove > 0) {
+          duplicates.push(...candidates.slice(0, dupToRemove));
+          candidates = candidates.slice(dupToRemove);
+        }
+        // Solo es riesgo de ganancia gratis si la
+        // duplicada consta en la guardada más allá de la
+        // base (la otra rama pagó); si solo estaba en la
+        // base, su efecto ya está en ambas copias.
+        if ((storedCounts.get(id) ?? 0) > inBase)
+          for (const e of duplicates) recordNotApplied(e);
+      }
+      if (applyCount <= 0) continue;
+      for (const entry of candidates) {
+        // Precondición estructural ya reflejada/conflicto
+        // en la guardada: esa ocurrencia no suma (ronda 17).
+        if (entry.c?.length) {
+          const allTo = entry.c.every((c) =>
+            JSON.stringify(storedCells[c.i] ?? null) === c.to ||
+            (c.to === null && storedCells[c.i] == null));
+          const anyConflict = entry.c.some((c) => {
+            const cur = storedCells[c.i] ?? null;
+            return hashActionFingerprint(JSON.stringify(cur)) !==
+                c.from &&
+              JSON.stringify(cur) !== c.to &&
+              !(c.to === null && cur == null);
+          });
+          if (allTo || anyConflict) {
+            recordNotApplied(entry);
+            continue;
+          }
+        }
+        if (entry.o?.rm?.length &&
+            entry.o.rm.every((orcId) => !storedOrcIds.has(orcId))) {
+          recordNotApplied(entry);
+          continue;
+        }
+        if (entry.o?.add?.length &&
+            entry.o.add.every((orcId) => storedOrcIds.has(orcId))) {
+          recordNotApplied(entry);
+          continue;
+        }
+        const rewards = entry.r ?? [];
+        const dupRewards = new Set<string>();
+        const uniqueRewards = new Set<string>();
+        for (const key of rewards) {
+          if (welcomePartialOf(key, stored)) {
+            // Parcial: duplicada en lo ya aplicado y única
+            // en el remanente; sin rd el positivo no suma.
+            dupRewards.add(key);
+            uniqueRewards.add(key);
+          } else if (rewardKeyInStored(key, stored)) {
+            dupRewards.add(key);
+          } else {
+            uniqueRewards.add(key);
+          }
+        }
+        if (dupRewards.size > 0) dupReward = true;
+        if (uniqueRewards.size > 0) uniqueReward = true;
+        appliedEntryDeltas.push(
+          addAppliedEntry(entry, 1, dupRewards, uniqueRewards));
+        appliedEntries.push(entry);
+      }
+    }
+    return {
+      applied, raw, hasEntries: true,
+      dupReward, uniqueReward, truncatedBlocked, appliedEntries,
+      appliedEntryDeltas, notAppliedFields, notAppliedBroad,
+    };
+  }
+  // Copia vieja sin entradas: agregado sin escala por
+  // conteo (ronda 17 MEDIA). Sin importe por recompensa,
+  // dup+única mezcladas no suman positivo (fail-closed);
+  // solo única suma entera y solo dup no suma.
+  // Ronda 21 (MEDIA-BAJA): el agregado netea la
+  // recompensa duplicada contra el gasto que pagaba
+  // (100-100=0, 100-60=+40 anulado, 60-100=-40 entero):
+  // el neto no dice qué campos pagó, igual que una
+  // entrada legacy sin registro f no aplicada. Con dup
+  // el bloqueo de campos al fusionar es amplio
+  // fail-closed (notAppliedBroad), o la ganancia local
+  // (entrenar/sala/genérico) entraba gratis con la
+  // recompensa que ya pagó la otra rama. El negativo
+  // agregado sigue entero: no resucitan decrementos.
+  const baseRewards = rewardKeysOf(base);
+  let dup = 0;
+  let unique = 0;
+  for (const key of rewardKeysOf(local)) {
+    if (baseRewards.has(key)) continue;
+    if (rewardKeyInStored(key, stored)) dup++;
+    else unique++;
+  }
+  dupReward = dup > 0;
+  uniqueReward = unique > 0;
+  const positiveScale = !baseProven || dup > 0 ? 0 : 1;
+  if (aggregate) {
+    for (const section of Object.keys(aggregate) as
+        (keyof NumericDeltaSnapshot)[]) {
+      for (const [name, v] of Object.entries(aggregate[section])) {
+        raw[section][name] = v;
+        applied[section][name] =
+          v > 0 && section !== "scalars" ? v * positiveScale : v;
+      }
+    }
+  }
+  return {
+    applied, raw, hasEntries: false,
+    dupReward, uniqueReward, truncatedBlocked, appliedEntries,
+    appliedEntryDeltas,
+    notAppliedFields: [], notAppliedBroad: dup > 0,
+  };
+}
+function addActionDelta(
+  state: Record<string, unknown>,
+  before: NumericDeltaSnapshot,
+  after: NumericDeltaSnapshot,
+  meta?: {
+    rewards?: string[];
+    // Ronda 17 (MEDIA): importe positivo por recompensa.
+    rewardDeltas?: Record<string, Record<string, number>>;
+    // Ronda 17 (ALTA): id semántico acción+objeto para
+    // acciones con valores volátiles (tesorería/prisión/
+    // mercado/salvamento): la huella con valores previos
+    // divergía entre gemelas y la acción sumaba dos veces.
+    semantic?: string;
+    extra?: string;
+    cells?: { i: number; from: string; to: string | null }[];
+    orcsRemoved?: number[];
+    orcsAdded?: number[];
+    // Ronda 20: campos no numéricos cambiados por la
+    // acción (ver SaveActionEntry.f). undefined = sin
+    // registro (legacy); [] = registro fiable sin campos.
+    fields?: string[];
+  },
+): void {
+  const journal = actionDeltaOf(state) ?? emptyActionDelta();
+  const flat: Record<string, number> = {};
+  const beforeValues: Record<string, number> = {};
+  for (const section of Object.keys(journal) as
+      (keyof NumericDeltaSnapshot)[]) {
+    const keys = new Set([
+      ...Object.keys(before[section]),
+      ...Object.keys(after[section]),
+    ]);
+    for (const k of keys) {
+      const d = (after[section][k] ?? 0) - (before[section][k] ?? 0);
+      if (d === 0) continue;
+      flat[section + "." + k] = d;
+      beforeValues[section + "." + k] = before[section][k] ?? 0;
+      const next = (journal[section][k] ?? 0) + d;
+      if (Math.abs(next) < 1e-12) delete journal[section][k];
+      else journal[section][k] = next;
+    }
+  }
+  state.saveActionDelta = journal;
+  const rewards = [...new Set(meta?.rewards ?? [])].sort();
+  const cells = meta?.cells ?? [];
+  const orcsRemoved = meta?.orcsRemoved ?? [];
+  const orcsAdded = meta?.orcsAdded ?? [];
+  if (!Object.keys(flat).length && !rewards.length &&
+      !cells.length && !orcsRemoved.length && !orcsAdded.length)
+    return;
+  // Ronda 20: registro de campos con tope; si la acción
+  // tocó demasiados (mayordomo reasignando a toda la
+  // tribu) se marca «*» y el bloqueo al fusionar es
+  // amplio en vez de inflar la partida con la lista.
+  const fields = meta?.fields === undefined
+    ? undefined
+    : meta.fields.length > 512
+      ? ["*"]
+      : [...new Set(meta.fields)].sort();
+  const id = meta?.semantic
+    ? hashActionFingerprint("semantic:" + meta.semantic)
+    : hashActionFingerprint(JSON.stringify({
+        d: flat, b: beforeValues, r: rewards, c: cells,
+        o: { rm: orcsRemoved, add: orcsAdded },
+        // Nombres de campo (sin valores volátiles) en la
+        // huella: entrenar/curar/equipar a orcos distintos
+        // con el mismo coste ya no comparte id, y la
+        // gemela sobre el mismo orco sigue compartiéndolo.
+        f: fields ?? null,
+        x: meta?.extra ?? "",
+      }));
+  const entry: SaveActionEntry = {
+    id, d: flat, at: Date.now(), own: 1, og: 1,
+  };
+  if (fields !== undefined) entry.f = fields;
+  if (rewards.length) {
+    entry.r = rewards;
+    // Importe por recompensa: con una sola, todo el
+    // positivo no escalar es suyo; con varias, solo se
+    // acepta la atribución del llamador si no supera el
+    // positivo real de cada clave (si no cuadra, sin rd y
+    // la fusión mezclada no suma positivo).
+    const positiveFlat: Record<string, number> = {};
+    for (const [key, v] of Object.entries(flat))
+      if (v > 0 && !key.startsWith("scalars."))
+        positiveFlat[key] = v;
+    if (rewards.length === 1) {
+      if (Object.keys(positiveFlat).length)
+        entry.rd = { [rewards[0]!]: positiveFlat };
+    } else if (meta?.rewardDeltas) {
+      const rd: Record<string, Record<string, number>> = {};
+      let valid = true;
+      for (const reward of rewards) {
+        const part = meta.rewardDeltas[reward];
+        if (!part) { valid = false; break; }
+        rd[reward] = {};
+        for (const [key, v] of Object.entries(part)) {
+          if (typeof v !== "number" || !Number.isFinite(v) ||
+              v < 0 || key.startsWith("scalars."))
+            { valid = false; break; }
+          if (v > 0) rd[reward][key] = v;
+        }
+        if (!valid) break;
+      }
+      if (valid) {
+        for (const key of Object.keys(positiveFlat)) {
+          const sum = rewards.reduce(
+            (acc, reward) => acc + (rd[reward]?.[key] ?? 0), 0);
+          if (sum > positiveFlat[key]! + 1e-9) {
+            valid = false;
+            break;
+          }
+        }
+      }
+      if (valid) entry.rd = rd;
+    }
+  }
+  if (cells.length) entry.c = cells;
+  if (orcsRemoved.length || orcsAdded.length)
+    entry.o = {
+      ...(orcsRemoved.length ? { rm: orcsRemoved } : {}),
+      ...(orcsAdded.length ? { add: orcsAdded } : {}),
+    };
+  // Snapshot propio antes de añadir: las entradas ya
+  // presentes se asumen propias si aún no había snapshot;
+  // la nueva es propia por definición (su delta acaba de
+  // aplicarse a los valores de esta copia).
+  ensureOwnActionIds(state);
+  const entries = actionEntriesOf(state) ?? [];
+  entries.push(entry);
+  if (entries.length > ACTION_ENTRIES_CAP) {
+    const dropped = entries.length - ACTION_ENTRIES_CAP;
+    const droppedEntries = entries.splice(0, dropped);
+    // Ronda 18 (MEDIA): solo bloquea el residuo expulsar
+    // entradas propias POST-base. Antes el contador subía
+    // con cada acción tras el cap y el reset lo conservaba:
+    // con la base fotografiada tras el reset, todo merge
+    // bloqueaba el residuo para siempre (>300 acciones =
+    // producción temporal perdida en cada merge).
+    const droppedPostBase = droppedEntries
+      .filter((e) => e.own === 1 && e.b !== 1).length;
+    if (droppedPostBase > 0) {
+      state.saveActionEntriesTruncatedCount =
+        truncatedCountOf(state) + droppedPostBase;
+      state.saveActionEntriesTruncated = true;
+    }
+  }
+  state.saveActionEntries = entries;
+  state.saveAppliedActionIds = [
+    ...appliedActionIdsOf(state), id,
+  ];
+  state.saveActionOwnIds = [
+    ...(ownActionIdsOf(state, "saveActionOwnIds") ?? []), id,
+  ];
+  state.saveActionOwnGoldIds = [
+    ...(ownActionIdsOf(state, "saveActionOwnGoldIds") ?? []), id,
+  ];
+}
+function resetActionDelta(state: Record<string, unknown>): void {
+  state.saveActionDelta = emptyActionDelta();
+  // Las entradas/ids aplicados NO se reinician con la
+  // base: son el tombstone que hace idempotente re-fusionar
+  // esta copia (o una perdedora gemela) sobre una ganadora
+  // que ya refleja la acción. Al fusionar se filtran por
+  // los ids ya contenidos en la base/ganadora.
+  if (!Array.isArray(state.saveActionEntries))
+    state.saveActionEntries = [];
+  if (!Array.isArray(state.saveAppliedActionIds))
+    state.saveAppliedActionIds = [];
+  // Ronda 18 (MEDIA): la copia pasa a ser la base, pero
+  // NO se promueven ids ajenos a journal propio: un
+  // tombstone unionado cuyo delta no está en los valores
+  // de esta copia, promovido a propio, transfería como
+  // journal en el siguiente merge y el residuo compensaba
+  // x excess (ganancia neta (1-excess) x delta). Solo se
+  // conserva el journal propio previo (snapshot/flags);
+  // sin snapshot legacy, las entradas presentes se asumen
+  // propias, nunca el multiconjunto aplicado entero.
+  ensureOwnActionIds(state);
+  const entries = actionEntriesOf(state) ?? [];
+  // Todas las entradas presentes quedan en la base (b=1):
+  // expulsarlas del cap ya no bloquea el residuo futuro, y
+  // el contador de truncado post-base vuelve a cero.
+  for (const e of entries) e.b = 1;
+  state.saveActionEntries = entries;
+  state.saveActionEntriesTruncated = false;
+  state.saveActionEntriesTruncatedCount = 0;
+}
+/** Hash normalizado de una copia base (sin su propio saveBaseHash). */
+function saveBaseHashOf(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    delete parsed.saveBaseHash;
+    return saveHash(JSON.stringify(parsed));
+  } catch {
+    return saveHash(raw);
+  }
+}
+function setSaveBaseHash(state: Record<string, unknown>): void {
+  const copy = { ...state };
+  delete copy.saveBaseHash;
+  state.saveBaseHash = saveHash(JSON.stringify(copy));
+}
+
+// Ronda 14 (ALTA CAS): fusiona el DELTA local (base CAS ->
+// copia en memoria) sobre la copia guardada que avanzó en
+// otra pestaña/dispositivo, en vez de descartar la copia
+// local entera al re-vincular. Antes, una acción ya
+// confirmada por servidor/cadena (vender, equipar,
+// entrega social, objetivo) aplicada en memoria y cuyo
+// flush chocaba con una guardada más nueva se perdía al
+// re-vincular: el ítem vendido resucitaba en mochila o
+// la recompensa entregada desaparecía. Reglas:
+//  - Ronda 15 (CRÍTICA): el delta numérico se descompone
+//    en journal de acciones explícitas (suma entera) +
+//    residuo temporal del tick (producción/consumo del
+//    periodo compartido), que solo suma la fracción del
+//    periodo local que la guardada aún no simuló
+//    (exceso tras su lastSeen). Dos pestañas tickeando el
+//    mismo periodo ya no duplican producción, y una
+//    recompensa cuyo tombstone ya está en la guardada no
+//    suma su importe otra vez (tombstone, no numérico).
+//  - tombstones/mapas: unión (mergeTombstonesInto con la
+//    local como fuente divergente), salvo applied/
+//    subtracted de oro, que en la fusión sí se unen
+//    porque los pendientes fusionados reflejan ambas
+//    reducciones (delta negativo entero).
+//  - campos/salas/orcos: si la guardada no tocó ese campo
+//    desde la base, manda el cambio local; si ambas lo
+//    tocaron, manda la guardada (más nueva) salvo
+//    borrados/alta locales explícitos (demoler/desterrar/
+//    reclutar), que no resucitan;
+//  - misiones: claimed local se marca; progreso temporal
+//    escalado por el exceso; log sin duplicar.
+// Devuelve null si alguna copia es ilegible: quien guarda
+// cae entonces a la recuperación anterior.
+function mergeLocalDeltaOntoStored(
+  baseRaw: string, localRaw: string, storedRaw: string,
+): string | null {
+  try {
+    type Obj = Record<string, unknown>;
+    const base = JSON.parse(baseRaw) as Obj;
+    const local = JSON.parse(localRaw) as Obj;
+    const stored = JSON.parse(storedRaw) as Obj;
+    if (!base || !local || !stored ||
+        !Array.isArray(local.cells) || !Array.isArray(stored.cells) ||
+        !Array.isArray(local.orcs) || !Array.isArray(stored.orcs))
+      return null;
+    const merged = JSON.parse(storedRaw) as Obj;
+    const eq = (a: unknown, b: unknown): boolean =>
+      JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const num = (v: unknown): number =>
+      typeof v === "number" && Number.isFinite(v) ? v : 0;
+    // Fracción del periodo local que la guardada aún no
+    // simuló: si su lastSeen ya cubre el periodo local, el
+    // residuo temporal local es producción duplicada (0);
+    // si la local tickeó más allá, solo ese exceso suma.
+    const baseT = num(base.lastSeen);
+    const localT = num(local.lastSeen);
+    const storedT = num(stored.lastSeen);
+    const excess = localT <= baseT || storedT <= baseT
+      ? 1
+      : localT <= storedT
+        ? 0
+        : Math.min(1, (localT - storedT) / (localT - baseT));
+    const idsOf = (obj: Obj, field: string): Set<string> =>
+      new Set((Array.isArray(obj[field]) ? obj[field] as unknown[] : [])
+        .filter((x): x is string => typeof x === "string"));
+    // Ronda 16 (MEDIA): ¿la base es ancestro PROBADO de la
+    // copia local? Hash de base exacto/normalizado, o los
+    // ids de acción aplicados en la base contenidos en la
+    // local con versión base alcanzada. Sin prueba, el
+    // delta total contra esa base puede traer diferencias
+    // de otra rama: solo se fusiona el journal explícito
+    // filtrado por id/recompensa/precondición estructural
+    // (positivo sin prueba no suma) y los tombstones; el
+    // residuo temporal y los campos genéricos/celdas/
+    // orcos/misiones contra esa base no se aplican.
+    const baseAppliedCounts =
+      countActionIds(appliedActionIdsOf(base));
+    const localAppliedCounts =
+      countActionIds(appliedActionIdsOf(local));
+    const baseProven =
+      local.saveBaseHash === saveHash(baseRaw) ||
+      local.saveBaseHash === saveBaseHashOf(baseRaw) ||
+      (baseAppliedCounts.size > 0 &&
+        saveVersionOf(base.saveWriteVersion) <=
+          saveVersionOf(local.saveBaseVersion) &&
+        [...baseAppliedCounts.entries()].every(
+          ([id, n]) => (localAppliedCounts.get(id) ?? 0) >= n));
+    // Journal filtrado: acciones ya en la guardada/base
+    // fuera por id, positivo de cada entrada escalado por
+    // sus recompensas únicas (ronda 16: antes dup+única
+    // escalaba TODO el positivo a 1 y duplicaba la dup).
+    const journalInfo =
+      filteredJournalOf(base, local, stored, baseProven);
+    let dupReward = journalInfo?.dupReward ?? false;
+    let uniqueReward = journalInfo?.uniqueReward ?? false;
+    if (!journalInfo) {
+      const baseRewards = rewardKeysOf(base);
+      for (const key of rewardKeysOf(local)) {
+        if (baseRewards.has(key)) continue;
+        if (rewardKeyInStored(key, stored)) dupReward = true;
+        else uniqueReward = true;
+      }
+    }
+    // Ronda 17 (BAJA): con entradas propias truncadas tras
+    // la base el residuo no es fiable (trae acciones
+    // explícitas expulsadas del journal): se bloquea entero,
+    // positivo y negativo, y solo suma el journal presente.
+    const truncatedBlocked =
+      journalInfo?.truncatedBlocked ??
+        (truncatedCountOf(local) > truncatedCountOf(base));
+    const residualPositiveScale = !baseProven || truncatedBlocked
+      ? 0
+      : !journalInfo && dupReward && !uniqueReward ? 0 : excess;
+    // Ronda 19 (ALTA): doble gasto entre ramas. Antes el
+    // coste local se truncaba en el suelo 0 de deltaSafe
+    // pero su ganancia estructural (sala/nivel/orco) se
+    // adoptaba igual: dos ramas gastando el mismo pool
+    // conservaban ambas ganancias pagando una vez (con N
+    // ramas, (N-1) pools gratis). Ahora cada entrada
+    // aplicada se simula en orden contra el saldo
+    // guardado (sembrado con el residuo temporal que de
+    // verdad se aplicará, para que la producción local no
+    // simulada por la guardada sí pueda financiarla): si
+    // algún negativo de recurso genérico del journal
+    // (resources/inventory/upgrades/gold/scalars, no solo
+    // hierro) supera el saldo simulado, la entrada es
+    // impagada y fail-closed: su delta entero sale del
+    // agregado (ni coste parcial ni positivo/reembolso),
+    // su celda/orco no se adopta y las entradas que
+    // dependen estructuralmente de ella tampoco. El saldo
+    // guardado se conserva para la ganancia ya pagada en
+    // esa rama. Sin journal (copia vieja) o con residuo
+    // que trunca en el suelo, aggregateShortfall bloquea
+    // la ganancia estructural sin entrada pagada que la
+    // cubra (ver celdas/orcos/genéricos).
+    const RESOURCE_SECTIONS = [
+      "resources", "inventory", "upgrades", "gold", "scalars",
+    ] as const;
+    const flatParts = (flatKey: string):
+        { section: string; name: string } => {
+      const sep = flatKey.indexOf(".");
+      return {
+        section: flatKey.slice(0, sep),
+        name: flatKey.slice(sep + 1),
+      };
+    };
+    const flatValueOf = (
+      obj: Obj, section: string, name: string,
+    ): number =>
+      section === "resources" || section === "inventory" ||
+          section === "upgrades"
+        ? num(((obj[section] ?? {}) as Obj)[name])
+        : num(obj[name]);
+    const simBalance = new Map<string, number>();
+    const simOf = (flatKey: string): number => {
+      const { section, name } = flatParts(flatKey);
+      return simBalance.get(flatKey) ??
+        flatValueOf(stored, section, name);
+    };
+    if (journalInfo && baseProven && !truncatedBlocked) {
+      const flatKeys = new Set<string>();
+      for (const section of
+          ["resources", "inventory", "upgrades"] as const)
+        for (const src of [base, local])
+          for (const k of Object.keys((src[section] ?? {}) as Obj))
+            flatKeys.add(section + "." + k);
+      for (const k of GOLD_DELTA_KEYS)
+        if (!(SERVER_ABSOLUTE_KEYS as readonly string[])
+            .includes(k))
+          flatKeys.add("gold." + k);
+      for (const k of SCALAR_DELTA_KEYS)
+        if (!(SERVER_ABSOLUTE_KEYS as readonly string[])
+              .includes(k) &&
+            !DAILY_COUNTER_PAIRS.some(([today]) => today === k))
+          flatKeys.add("scalars." + k);
+      for (const flatKey of flatKeys) {
+        const { section, name } = flatParts(flatKey);
+        const total = flatValueOf(local, section, name) -
+          flatValueOf(base, section, name);
+        const rawPart = journalInfo.raw[
+          section as keyof NumericDeltaSnapshot][name] ?? 0;
+        const residual = total - rawPart;
+        let appliedResidual = residual > 0
+          ? residual * residualPositiveScale
+          : residual * excess;
+        if (section === "inventory" || section === "upgrades")
+          appliedResidual = Math.trunc(appliedResidual);
+        if (appliedResidual !== 0)
+          simBalance.set(flatKey, Math.max(0,
+            flatValueOf(stored, section, name) +
+              appliedResidual));
+      }
+    }
+    const blockedCells = new Set<number>();
+    const blockedOrcAdds = new Set<number>();
+    const blockedOrcRemovals = new Set<number>();
+    let unpaidGenericGain = false;
+    let aggregateShortfall = false;
+    // Ronda 20 (MEDIA-ALTA): campos de orco existente /
+    // celda / genérico que una entrada impagada o no
+    // aplicada pagaba no se adoptan campo a campo aunque
+    // la guardada siga en la base (entrenar al orco 2 con
+    // el pool que ya entrenó al 1 en la otra rama; con N
+    // ramas, N entrenamientos pagando una vez). Con
+    // registro f el bloqueo es preciso y los campos de
+    // entradas pagadas y los cambios temporales del tick
+    // (sin entrada) se siguen adoptando. Sin registro
+    // (legacy), con journal truncado o con gasto agregado
+    // que truncó en el suelo 0, el bloqueo es amplio
+    // fail-closed: no se sabe qué campo pagaba el coste
+    // que no cupo. Se conservan tombstones (unión aparte)
+    // y decrementos seguros (delta negativo ya aplicado,
+    // daño health/hp a la baja, bajas de orco).
+    const blockedOrcFields = new Map<number, Set<string>>();
+    const blockedCellFields = new Map<number, Set<string>>();
+    const blockedGenericFields = new Set<string>();
+    let broadFieldBlock = truncatedBlocked ||
+      (journalInfo?.notAppliedBroad ?? false);
+    const blockFields = (
+      fields: string[] | undefined,
+    ): void => {
+      if (!Array.isArray(fields)) {
+        broadFieldBlock = true;
+        return;
+      }
+      for (const field of fields) {
+        if (field === "*") {
+          broadFieldBlock = true;
+          continue;
+        }
+        const parts = field.split(":");
+        if (parts[0] === "orc" && parts.length >= 3) {
+          const orcId = Number(parts[1]);
+          if (!Number.isFinite(orcId)) continue;
+          const set = blockedOrcFields.get(orcId) ??
+            new Set<string>();
+          set.add(parts.slice(2).join(":"));
+          blockedOrcFields.set(orcId, set);
+        } else if (parts[0] === "cell" && parts.length >= 3) {
+          const cellIdx = Number(parts[1]);
+          if (!Number.isFinite(cellIdx)) continue;
+          const set = blockedCellFields.get(cellIdx) ??
+            new Set<string>();
+          set.add(parts.slice(2).join(":"));
+          blockedCellFields.set(cellIdx, set);
+        } else if (parts[0] === "gen" && parts.length >= 2) {
+          blockedGenericFields.add(parts.slice(1).join(":"));
+        }
+      }
+    };
+    blockFields(journalInfo?.notAppliedFields ?? []);
+    // El gasto agregado truncado se conoce tras deltaSafe
+    // (recursos/oro/escalares), antes de adoptar campos.
+    const broadFields = (): boolean =>
+      broadFieldBlock || aggregateShortfall;
+    const genericFieldBlocked = (key: string): boolean =>
+      broadFields() || blockedGenericFields.has(key);
+    if (journalInfo?.appliedEntries.length) {
+      const order = journalInfo.appliedEntries
+        .map((entry, idx) => ({
+          entry, idx,
+          flat: journalInfo.appliedEntryDeltas[idx] ?? {},
+        }))
+        .sort((a, b) =>
+          (a.entry.at ?? 0) - (b.entry.at ?? 0) || a.idx - b.idx);
+      const unpaid = new Set<SaveActionEntry>();
+      const unpaidCellTo = new Map<number, string>();
+      const unpaidOrcAdd = new Set<number>();
+      for (const { entry, flat } of order) {
+        const dependsUnpaid =
+          (entry.c ?? []).some(
+            (c) => unpaidCellTo.get(c.i) === c.from) ||
+          (entry.o?.rm ?? []).some((id) => unpaidOrcAdd.has(id));
+        const unaffordable = Object.entries(flat).some(
+          ([flatKey, v]) => {
+            if (v >= 0) return false;
+            const { section } = flatParts(flatKey);
+            return (RESOURCE_SECTIONS as readonly string[])
+                .includes(section) &&
+              simOf(flatKey) + v < -1e-9;
+          });
+        if (dependsUnpaid || unaffordable) {
+          unpaid.add(entry);
+          for (const c of entry.c ?? []) {
+            blockedCells.add(c.i);
+            unpaidCellTo.set(
+              c.i, hashActionFingerprint(c.to ?? "null"));
+          }
+          for (const id of entry.o?.add ?? []) {
+            blockedOrcAdds.add(id);
+            unpaidOrcAdd.add(id);
+          }
+          for (const id of entry.o?.rm ?? [])
+            blockedOrcRemovals.add(id);
+          if (!entry.c?.length && !entry.o?.add?.length)
+            unpaidGenericGain = true;
+          // Ronda 20: los campos que esta entrada pagaba
+          // tampoco entran (preciso con f, amplio legacy).
+          blockFields(entry.f);
+          continue;
+        }
+        for (const [flatKey, v] of Object.entries(flat)) {
+          const { section } = flatParts(flatKey);
+          if ((RESOURCE_SECTIONS as readonly string[])
+              .includes(section))
+            simBalance.set(
+              flatKey, Math.max(0, simOf(flatKey) + v));
+        }
+      }
+      if (unpaid.size) {
+        journalInfo.appliedEntries.forEach((entry, idx) => {
+          if (!unpaid.has(entry)) return;
+          for (const [flatKey, v] of Object.entries(
+              journalInfo.appliedEntryDeltas[idx] ?? {})) {
+            const { section, name } = flatParts(flatKey);
+            const snap = journalInfo.applied[
+              section as keyof NumericDeltaSnapshot];
+            if (snap) snap[name] = (snap[name] ?? 0) - v;
+          }
+        });
+        const kept = journalInfo.appliedEntries
+          .map((entry, idx) => ({
+            entry,
+            flat: journalInfo.appliedEntryDeltas[idx] ?? {},
+          }))
+          .filter((x) => !unpaid.has(x.entry));
+        journalInfo.appliedEntries = kept.map((x) => x.entry);
+        journalInfo.appliedEntryDeltas = kept.map((x) => x.flat);
+      }
+    }
+    // Delta seguro: journal explícito ya filtrado por
+    // id/recompensa (entero, escalares incluidos) +
+    // residuo temporal escalado por el exceso no simulado
+    // por la guardada, solo con base probada. Sin journal
+    // (copias viejas): negativo entero (gasto/liquidación
+    // no resucita), positivo residual salvo recompensa
+    // única con tombstone, que suma entera.
+    const deltaSafe = (
+      target: Obj, key: string, b: Obj, l: Obj,
+      journalValue: number | undefined,
+      rawJournalValue?: number,
+      opts?: {
+        integer?: boolean; negativeFull?: boolean;
+        resource?: boolean;
+      },
+    ): void => {
+      const total = num(l[key]) - num(b[key]);
+      if (total === 0 && !journalValue) return;
+      let journalPart: number;
+      let rawPart: number;
+      if (journalInfo) {
+        journalPart = journalValue ?? 0;
+        rawPart = rawJournalValue ?? journalPart;
+      } else if (total < 0 || (uniqueReward && !dupReward)) {
+        journalPart = total;
+        rawPart = total;
+      } else {
+        journalPart = 0;
+        rawPart = 0;
+      }
+      const residual = total - rawPart;
+      let applied = journalPart +
+        (!baseProven || truncatedBlocked
+          ? 0
+          : residual > 0
+            ? residual * residualPositiveScale
+            : opts?.negativeFull
+              ? residual
+              : residual * excess);
+      if (opts?.integer) applied = Math.trunc(applied);
+      if (applied !== 0) {
+        const next = num(target[key]) + applied;
+        // Ronda 19: truncar un recurso en el suelo 0 es
+        // gasto no pagado; sin entrada pagada que cubra la
+        // ganancia estructural, esta no se adopta.
+        if (next < 0 && opts?.resource)
+          aggregateShortfall = true;
+        target[key] = Math.max(0, next);
+      }
+    };
+    const deltaRecord = (
+      key: "resources" | "inventory" | "upgrades",
+    ): void => {
+      const b = (base[key] ?? {}) as Obj;
+      const l = (local[key] ?? {}) as Obj;
+      const m = { ...((merged[key] ?? {}) as Obj) };
+      for (const k of new Set([...Object.keys(b), ...Object.keys(l)]))
+        deltaSafe(m, k, b, l, journalInfo?.applied[key][k],
+          journalInfo?.raw[key][k],
+          { integer: key !== "resources", resource: true });
+      merged[key] = m;
+    };
+    deltaRecord("resources");
+    deltaRecord("inventory");
+    deltaRecord("upgrades");
+    // Pendientes/saldos de oro y totales con signo: el
+    // negativo journalizado (liquidación/gasto explícito)
+    // suma entero y no resucita pendientes acreditados;
+    // el residuo (adopción de pendientes ajenos o
+    // producción temporal) escala por el exceso, para no
+    // restar dos veces una reducción ya reflejada en la
+    // guardada adoptada.
+    for (const key of GOLD_DELTA_KEYS) {
+      // Ronda 18: ggoldBalance es saldo absoluto de
+      // servidor, no delta sumable (ver absolutos abajo).
+      if ((SERVER_ABSOLUTE_KEYS as readonly string[])
+          .includes(key)) continue;
+      deltaSafe(merged, key, base, local,
+        journalInfo?.applied.gold[key],
+        journalInfo?.raw.gold[key], { resource: true });
+    }
+    // Ronda 16 (ALTA): escalares Tesorería/prisión/oro
+    // conocido con delta explícito entero; el residuo
+    // temporal (interés/capturas del tick) escala por el
+    // exceso y sin base probada no suma.
+    for (const key of SCALAR_DELTA_KEYS) {
+      // Ronda 18: contadores diarios y créditos conocidos
+      // de servidor son absolutos, no delta (ver abajo).
+      if ((SERVER_ABSOLUTE_KEYS as readonly string[])
+            .includes(key) ||
+          DAILY_COUNTER_PAIRS.some(([today]) => today === key))
+        continue;
+      deltaSafe(merged, key, base, local,
+        journalInfo?.applied.scalars[key],
+        journalInfo?.raw.scalars[key], { resource: true });
+    }
+    // Ronda 18 (MEDIA): absolutos explícitos. Solo con
+    // base probada se adopta el cambio local; sin ella
+    // manda la guardada (salvo ids, máximo siempre para
+    // no colisionar con orcos/diario ya fusionados).
+    if (baseProven) {
+      const absoluteMerge = (
+        key: string,
+        both: (localValue: number, storedValue: number) => number,
+      ): void => {
+        if (eq(local[key], base[key])) return;
+        if (eq(merged[key], base[key])) merged[key] = local[key];
+        else if (typeof local[key] === "number" &&
+            typeof merged[key] === "number")
+          merged[key] = both(num(local[key]), num(merged[key]));
+      };
+      for (const [todayKey, dayKey] of DAILY_COUNTER_PAIRS) {
+        const localDay = String(local[dayKey] ?? "");
+        const storedDay = String(merged[dayKey] ?? "");
+        if (localDay > storedDay) {
+          merged[dayKey] = local[dayKey];
+          merged[todayKey] = local[todayKey];
+        } else if (localDay === storedDay) {
+          merged[todayKey] = Math.max(
+            num(local[todayKey]), num(merged[todayKey]));
+        }
+        // Día guardado más nuevo: manda la guardada entera.
+      }
+      for (const key of SERVER_ABSOLUTE_KEYS)
+        absoluteMerge(key, (l, m) => Math.min(l, m));
+      for (const key of ABSOLUTE_MAX_KEYS)
+        absoluteMerge(key, (l, m) =>
+          Math.floor(Math.max(l, m)));
+      // Ronda 20: boost/porcentaje pagado por una entrada
+      // impagada/no aplicada no se adopta; ids (máximo),
+      // saldos servidor (mínimo) y contadores diarios
+      // (tope consumido) son seguros y se conservan.
+      for (const key of ABSOLUTE_MIN_TIME_KEYS) {
+        if (genericFieldBlocked(key)) continue;
+        absoluteMerge(key, (l, m) => Math.min(l, m));
+      }
+      for (const key of ABSOLUTE_PERCENT_KEYS) {
+        if (genericFieldBlocked(key)) continue;
+        absoluteMerge(key, (_l, m) =>
+          Math.min(100, Math.max(0, m)));
+      }
+      // Mayordomo: goldPaidToday absoluto por fecha.
+      {
+        const lButler = local.butler as
+          { day?: unknown; goldPaidToday?: unknown } | undefined;
+        const mButler = merged.butler as
+          { day?: unknown; goldPaidToday?: unknown } | undefined;
+        if (lButler && mButler &&
+            typeof lButler.day === "string" &&
+            typeof mButler.day === "string") {
+          if (lButler.day > mButler.day) {
+            merged.butler = {
+              ...(merged.butler as Obj),
+              day: lButler.day,
+              goldPaidToday: num(lButler.goldPaidToday),
+            };
+          } else if (lButler.day === mButler.day) {
+            merged.butler = {
+              ...(merged.butler as Obj),
+              goldPaidToday: Math.max(
+                num(lButler.goldPaidToday),
+                num(mButler.goldPaidToday)),
+            };
+          }
+        }
+      }
+      // Fundición: objeto día+producido absoluto por fecha.
+      {
+        const lDay = local.fundicionDay as
+          { day?: unknown; produced?: unknown } | undefined;
+        const mDay = merged.fundicionDay as
+          { day?: unknown; produced?: unknown } | undefined;
+        if (lDay && typeof lDay.day === "string" &&
+            (!mDay || typeof mDay.day !== "string" ||
+              lDay.day > mDay.day)) {
+          merged.fundicionDay = local.fundicionDay;
+        } else if (lDay && mDay && lDay.day === mDay.day) {
+          merged.fundicionDay = {
+            day: mDay.day,
+            produced: Math.max(
+              num(lDay.produced), num(mDay.produced)),
+          };
+        }
+      }
+    }
+    // Picos y marcas temporales: máximo, nunca retroceso
+    // (solo con base probada: sin ella, adoptar lastSeen/
+    // nivel de otra rama saltaría producción o progreso).
+    for (const key of baseProven ? [
+      "levelFloor", "peakOrcs", "peakRooms",
+      "peakRoomLevelSum", "emergencySalvageAt", "lastSeen",
+      "referralWelcomeApplied",
+    ] : []) {
+      // Ronda 20: picos/nivel pagados por entrada
+      // impagada no entran (objetivo gratis); lastSeen y
+      // marcas tombstone (salvamento/bienvenida) se
+      // conservan siempre.
+      if (["levelFloor", "peakOrcs", "peakRooms",
+          "peakRoomLevelSum"].includes(key) &&
+          genericFieldBlocked(key))
+        continue;
+      if (num(local[key]) > num(merged[key]))
+        merged[key] = local[key];
+    }
+    // Contadores: delta numérico profundo + unión de tipos.
+    {
+      const b = (base.counters ?? {}) as Obj;
+      const l = (local.counters ?? {}) as Obj;
+      const m = { ...((merged.counters ?? {}) as Obj) };
+      const produced = { ...((m.produced ?? {}) as Obj) };
+      const bProd = (b.produced ?? {}) as Obj;
+      const lProd = (l.produced ?? {}) as Obj;
+      for (const k of new Set(
+        [...Object.keys(bProd), ...Object.keys(lProd)]))
+        deltaSafe(produced, k, bProd, lProd,
+          journalInfo?.applied.produced[k],
+          journalInfo?.raw.produced[k]);
+      m.produced = produced;
+      for (const k of new Set([...Object.keys(b), ...Object.keys(l)])) {
+        if (k === "produced") continue;
+        if (typeof l[k] === "number" || typeof b[k] === "number")
+          deltaSafe(m, k, b, l, journalInfo?.applied.counters[k],
+            journalInfo?.raw.counters[k]);
+        // Ronda 20: tipos construidos y demás contadores
+        // no numéricos de una acción impagada no se unen
+        // (progreso de objetivo gratis); el delta numérico
+        // ya retiró el coste/ganancia de esa entrada.
+        else if (genericFieldBlocked("counters"))
+          continue;
+        else if (Array.isArray(l[k]) && Array.isArray(m[k]))
+          m[k] = [...new Set([...(m[k] as unknown[]),
+            ...(l[k] as unknown[])])];
+        else if (baseProven && !eq(l[k], b[k]) && eq(m[k], b[k]))
+          m[k] = l[k];
+      }
+      merged.counters = m;
+    }
+    // Tombstones, bienvenida, mapas sociales, misiones
+    // reclamadas y consumeIds: unión con la local.
+    mergeTombstonesInto(merged, localRaw);
+    // Campos genéricos: cambio local sobre campo que la
+    // guardada no tocó desde la base.
+    // Todo lo ya fusionado arriba queda fuera del bucle
+    // genérico: antes los pendientes de oro/picos se
+    // sumaban DOS veces (delta específico + genérico).
+    const handled = new Set<string>([
+      "resources", "inventory", "upgrades", "counters",
+      "cells", "orcs", "log", "missions", "settings",
+      "saveWriteVersion", "saveBaseVersion", "saveBaseHash",
+      "saveDeltaFromHash", "saveDeltaOntoHash",
+      "saveActionDelta", "saveActionEntries",
+      "saveAppliedActionIds", "saveActionEntriesTruncated",
+      "saveActionEntriesTruncatedCount",
+      "saveActionOwnIds", "saveActionOwnGoldIds",
+      "saveTradeDecrementCeilings",
+      "saveTradeDecrementClearedAt",
+      "goldPendingBaseActionIds",
+      "goldPendingBase", "goldPendingBaseSubtractedIds",
+      "goldStoredAdoptedWrite",
+      "goldSyncAppliedIds", "goldSyncSubtractedIds",
+      "goldSyncSubtractedOwnIds", "goldPendingBaseAt",
+      "lastSeen", "ownerUserId", "walletAddress",
+      "levelFloor", "peakOrcs", "peakRooms",
+      "peakRoomLevelSum", "emergencySalvageAt",
+      "referralWelcomeId", "referralWelcomeApplied",
+      "socialDeliveryPendingIds", "socialDeliveryConsumedIds",
+      "socialDeliveryConsumed", "equipConsumeIds",
+      ...GOLD_DELTA_KEYS,
+      ...SCALAR_DELTA_KEYS,
+      ...SERVER_ABSOLUTE_KEYS,
+      ...ABSOLUTE_MAX_KEYS,
+      ...ABSOLUTE_MIN_TIME_KEYS,
+      ...ABSOLUTE_PERCENT_KEYS,
+      ...DAILY_COUNTER_PAIRS.flatMap(([today, day]) =>
+        [today, day]),
+      "fundicionDay",
+      ...TOMBSTONE_FIELDS,
+    ]);
+    for (const key of baseProven ? Object.keys(local) : []) {
+      if (handled.has(key) || eq(local[key], base[key])) continue;
+      // Ronda 18 (ALTA): con journal truncado, la ganancia
+      // estructural genérica (excavaciones, salas de jefe
+      // pendientes, pisos rotos, expediciones) no se adopta
+      // sin su entrada de coste: la entrada build/buy pudo
+      // ser expulsada y adoptar daría la sala gratis. Manda
+      // la guardada (la excavación guardada completará sola).
+      // Ronda 19: igual si la entrada sin celda/orco que la
+      // pagaba era impagada o el gasto agregado truncó en
+      // el suelo 0 sin entrada que lo cubra.
+      // Ronda 21: y con bloqueo amplio de campos
+      // (broadFields: legacy sin f o agregado con
+      // recompensa duplicada), explícito además del
+      // genericFieldBlocked de abajo.
+      if ((truncatedBlocked || unpaidGenericGain ||
+            aggregateShortfall || broadFields()) &&
+          ["digs", "pendingFloorRooms", "pendingFloorRoom",
+            "floorBreak", "brokenFloors", "floorsCleared",
+            "expeditions"].includes(key))
+        continue;
+      // Ronda 20: campo genérico cambiado por una entrada
+      // impagada/no aplicada (preciso con f) o cualquier
+      // ganancia genérica si el bloqueo es amplio legacy/
+      // truncado/agregado. Tombstones ya se unieron arriba
+      // y no pasan por este bucle.
+      if (genericFieldBlocked(key)) continue;
+      if (eq(merged[key], base[key])) {
+        merged[key] = local[key];
+      } else if (Array.isArray(local[key]) &&
+          Array.isArray(merged[key]) &&
+          (local[key] as unknown[]).every(
+            (x) => typeof x === "string")) {
+        merged[key] = [...new Set([
+          ...(merged[key] as string[]),
+          ...(local[key] as string[]),
+        ])];
+      } else if (typeof local[key] === "number" &&
+          typeof base[key] === "number" &&
+          typeof merged[key] === "number") {
+        // Ronda 17 (BAJA): timestamps y porcentajes/tasas
+        // son ABSOLUTOS, no deltas: sumarlos en conflicto
+        // daba fechas futuras imposibles y porcentajes
+        // >100. Timestamp manda el máximo (último), porcentaje
+        // manda el valor absoluto local acotado a su rango.
+        const isTimestamp =
+          /(At|Until|Deadline|Timestamp|Expires|Expiry|Ends|Started|Last|Next|Day|Week|Month)$/.test(key) ||
+          Math.abs(num(local[key])) > 1e11 ||
+          Math.abs(num(merged[key])) > 1e11;
+        const isPercent =
+          /(Pct|Percent|Percentage|Rate|Frac|Fraction|Ratio|Chance|Mult)$/.test(key);
+        if (isTimestamp) {
+          // Ronda 18: plazos/boosts ya van en la lista
+          // explícita (mínimo); el resto de marcas son
+          // «última vez» y manda el máximo.
+          merged[key] = Math.max(num(merged[key]), num(local[key]));
+        } else if (isPercent) {
+          // Ronda 18: en conflicto manda la guardada; el
+          // porcentaje local viejo no la sobrescribe.
+          const cap = /(Pct|Percent|Percentage|Chance)$/.test(key)
+            ? 100 : /(Frac|Fraction|Ratio)$/.test(key) ? 1 : Infinity;
+          merged[key] = Math.min(cap, Math.max(0, num(merged[key])));
+        } else if ((TEMPORAL_ACCUMULATOR_KEYS as
+            readonly string[]).includes(key) &&
+            !truncatedBlocked) {
+          // Solo acumuladores temporales explícitos escalan
+          // por el exceso; ningún otro absoluto genérico
+          // suma delta x excess (ronda 18).
+          const total = num(local[key]) - num(base[key]);
+          merged[key] = num(merged[key]) + total * excess;
+        }
+        // Resto numérico en conflicto: manda la guardada.
+      }
+      // Resto en conflicto real: manda la guardada nueva.
+    }
+    // Salas por celda. Sin base probada solo se aplican
+    // las precondiciones estructurales de las entradas
+    // aplicadas (celda aún en su estado «desde»): demoler
+    // cobra su reembolso solo si la sala sigue ahí.
+    if (baseProven) {
+      const bCells = (base.cells ?? []) as unknown[];
+      const lCells = local.cells as unknown[];
+      const mCells = [...(merged.cells as unknown[])];
+      // Ronda 18 (ALTA): ganancia estructural local (sala
+      // nueva/nivel/tipo) con journal truncado solo se
+      // adopta si una entrada aplicada cubre esa celda (su
+      // coste viajó en el journal) o la excavación ya
+      // estaba pagada en la base. Si no, fail-closed: no
+      // adoptar la sala sin coste conocido (sala gratis).
+      const coveredCells = new Set(
+        (journalInfo?.appliedEntries ?? [])
+          .flatMap((e) => (e.c ?? []).map((c) => c.i)));
+      const baseDigCells = new Set<number>([
+        ...((Array.isArray(base.digs) ? base.digs : []) as
+          { cell?: unknown }[])
+          .map((d) => d?.cell)
+          .filter((c): c is number => typeof c === "number"),
+        ...((Array.isArray(base.pendingFloorRooms)
+            ? base.pendingFloorRooms : []) as
+          { cell?: unknown }[])
+          .map((d) => d?.cell)
+          .filter((c): c is number => typeof c === "number"),
+        ...((base.pendingFloorRoom &&
+            typeof (base.pendingFloorRoom as { cell?: unknown })
+              .cell === "number")
+          ? [(base.pendingFloorRoom as { cell: number }).cell]
+          : []),
+      ]);
+      // Ronda 19: la misma guarda cubre el gasto agregado
+      // truncado en el suelo 0 (sin journal o residuo que
+      // no cabe): ganancia sin entrada pagada que la cubra
+      // no se adopta. Las celdas de entradas impagadas ya
+      // vienen en blockedCells y no se tocan en absoluto
+      // (ni demolición: su reembolso salió del agregado).
+      // Ronda 21: también con bloqueo amplio de campos
+      // (broadFields), incluido construir en celda vacía
+      // (b null): wholeCellBlocked solo cubría celda
+      // existente y la sala nueva entraba gratis con la
+      // recompensa duplicada del agregado legacy. Solo
+      // exime cobertura pagada (entrada aplicada o
+      // excavación ya pagada en la base).
+      const structuralGainUnpaid = (i: number): boolean => {
+        if ((!truncatedBlocked && !aggregateShortfall &&
+              !broadFields()) ||
+            coveredCells.has(i) ||
+            baseDigCells.has(i)) return false;
+        const l = lCells[i] as Obj | null;
+        if (!l) return false;
+        const b = bCells[i] as Obj | null;
+        return !b || l.type !== b.type ||
+          num(l.level) > num(b.level);
+      };
+      // Ronda 19: cobertura exacta de la ganancia. Una
+      // cadena construir->mejorar en la rama local dejaba
+      // la entrada de mejora fuera por precondición (la
+      // guardada seguía en la base, no en el estado
+      // intermedio) pero la celda final se adoptaba entera
+      // pagando solo la construcción. La ganancia solo se
+      // adopta si una entrada aplicada pagada llega a ese
+      // tipo/nivel; si solo llega a un intermedio, se
+      // adopta el intermedio pagado, y si no hay cobertura
+      // el nivel local no entra (fail-closed).
+      const coveredCellTo = new Map<number, Obj>();
+      for (const e of journalInfo?.appliedEntries ?? [])
+        for (const c of e.c ?? []) {
+          if (!c.to) continue;
+          try {
+            const to = JSON.parse(c.to) as Obj;
+            const prev = coveredCellTo.get(c.i);
+            if (!prev || num(to.level) >= num(prev.level))
+              coveredCellTo.set(c.i, to);
+          } catch { /* celda ilegible: sin cobertura */ }
+        }
+      for (let i = 0; i < lCells.length; i++) {
+        if (eq(lCells[i], bCells[i])) continue;
+        if (blockedCells.has(i)) continue;
+        if (structuralGainUnpaid(i)) continue;
+        const lCell = lCells[i] as Obj | null;
+        const bCell = bCells[i] as Obj | null;
+        const mCell = mCells[i] as Obj | null;
+        const isGain = !!lCell && (!bCell ||
+          lCell.type !== bCell.type ||
+          num(lCell.level) > num(bCell.level));
+        let levelGainBlocked = false;
+        if (isGain && journalInfo?.hasEntries &&
+            !baseDigCells.has(i)) {
+          const coveredTo = coveredCellTo.get(i);
+          const covered = !!coveredTo &&
+            coveredTo.type === lCell.type &&
+            num(coveredTo.level) >= num(lCell.level);
+          if (!covered) {
+            if (coveredTo && eq(mCells[i], bCells[i])) {
+              mCells[i] = typeof coveredTo.hp === "number"
+                ? { ...coveredTo, hp: Math.min(
+                    roomMaxHp(num(coveredTo.level) || 1),
+                    Math.max(0, coveredTo.hp)) }
+                : coveredTo;
+              continue;
+            }
+            if (bCell && mCell && bCell.type === lCell.type &&
+                bCell.type === mCell.type)
+              levelGainBlocked = true;
+            else continue;
+          }
+        }
+        // Ronda 17 (MEDIA): el null local (demolición) solo
+        // borra si la guardada sigue en la celda de la base.
+        // Si la guardada construyó/cambió otra sala encima,
+        // su sala manda y el null no la borra (y el reembolso
+        // ya quedó bloqueado por la precondición de celda).
+        if (lCells[i] === null && !eq(mCells[i], bCells[i]) &&
+            mCells[i] != null)
+          continue;
+        // Ronda 20: celda existente con campos pagados por
+        // entrada impagada/no aplicada (reparación hp,
+        // nivel/invested sin precondición c) no se adopta
+        // entera; cae a campo a campo con esos campos
+        // bloqueados. Construir (b null) y demoler (l null,
+        // decremento seguro) siguen su regla anterior.
+        const cellFieldsBlocked = broadFields() ||
+          blockedCellFields.has(i);
+        const wholeCellBlocked = !!lCell && !!bCell &&
+          cellFieldsBlocked;
+        if (!levelGainBlocked && !wholeCellBlocked &&
+            (eq(mCells[i], bCells[i]) || lCells[i] === null ||
+            bCells[i] === null || bCells[i] === undefined)) {
+          // Construir/demoler local no resucita ni se pierde
+          // si la guardada no construyó otra cosa encima;
+          // si construyó, su sala manda y el gasto local ya
+          // quedó reflejado en el delta de recursos.
+          if (bCells[i] == null && mCells[i] != null &&
+              lCells[i] != null) continue;
+          mCells[i] = lCells[i];
+          const adoptedCell = mCells[i] as Obj | null;
+          if (adoptedCell && typeof adoptedCell.hp === "number")
+            mCells[i] = {
+              ...adoptedCell,
+              hp: Math.min(
+                roomMaxHp(num(adoptedCell.level) || 1),
+                Math.max(0, adoptedCell.hp)),
+            };
+        } else if (lCells[i] && mCells[i] && bCells[i]) {
+          const b = bCells[i] as Obj;
+          const l = lCells[i] as Obj;
+          const m = { ...(mCells[i] as Obj) };
+          // Ronda 18 (MEDIA): invested/investedGold solo se
+          // fusionan si es la MISMA sala (mismo tipo que la
+          // base en ambas ramas); copiarlos a una sala
+          // reconstruida daba reembolso de demolición sobre
+          // inversión no hecha en esa sala. En conflicto de
+          // identidad manda la sala guardada entera.
+          const sameRoom = b.type === l.type && b.type === m.type;
+          if (sameRoom) {
+            // Ronda 19 (MEDIA): invested/investedGold nunca
+            // suman el delta de ambas ramas: la misma mejora
+            // hecha en las dos (nv2->nv3, invested 100->150
+            // en ambas) fusionaba a 200 y la demolición
+            // reembolsaba +50 de base no pagada. Si el nivel
+            // fusionado coincide con ambas, manda el máximo;
+            // si solo coincide con una rama, manda el
+            // invested de esa rama (el nivel adoptado es el
+            // que se pagó en ella).
+            const cellFieldBlocked = (k: string): boolean =>
+              broadFields() ||
+              (blockedCellFields.get(i)?.has(k) ?? false);
+            const mergedLevel = levelGainBlocked ||
+                cellFieldBlocked("level") ||
+                eq(l.level, b.level) || !eq(m.level, b.level)
+              ? m.level : l.level;
+            for (const k of Object.keys(l)) {
+              if (eq(l[k], b[k])) continue;
+              if (k === "invested" || k === "investedGold" ||
+                  (levelGainBlocked && k === "level"))
+                continue;
+              // Ronda 20: campo pagado por entrada impagada
+              // no entra; el daño hp a la baja sí (decremento
+              // seguro, no es ganancia).
+              if (cellFieldBlocked(k) &&
+                  !(k === "hp" && num(l[k]) < num(b[k])))
+                continue;
+              else if (eq(m[k], b[k])) m[k] = l[k];
+              else if (k === "hp")
+                // Daño/reparación temporal compartido: solo
+                // el exceso no simulado por la guardada.
+                deltaSafe(m, k, b, l, undefined);
+            }
+            for (const k of ["invested", "investedGold"]) {
+              if (cellFieldBlocked(k)) continue;
+              if (eq(l[k], b[k]) && eq(m[k], b[k])) continue;
+              if (num(mergedLevel) === num(l.level) &&
+                  num(mergedLevel) === num(m.level))
+                m[k] = Math.max(num(l[k]), num(m[k]));
+              else if (num(mergedLevel) === num(l.level))
+                m[k] = l[k];
+              // Nivel guardado: su invested ya está en m.
+            }
+          }
+          // Ronda 18: hp siempre acotado a [0, maxHp].
+          if (typeof m.hp === "number")
+            m.hp = Math.min(
+              roomMaxHp(num(m.level) || 1),
+              Math.max(0, m.hp));
+          mCells[i] = m;
+        }
+      }
+      merged.cells = mCells;
+    } else {
+      const mCells = [...(merged.cells as unknown[])];
+      for (const entry of journalInfo?.appliedEntries ?? []) {
+        for (const c of entry.c ?? []) {
+          const cur = mCells[c.i] ?? null;
+          if (hashActionFingerprint(JSON.stringify(cur)) === c.from)
+            mCells[c.i] = c.to === null ? null : JSON.parse(c.to);
+        }
+      }
+      merged.cells = mCells;
+    }
+    // Orcos por id: alta local entra, baja local sale,
+    // resto campo a campo como las salas. Sin base
+    // probada solo altas/bajas de entradas aplicadas con
+    // id aún ausente/presente en la guardada.
+    if (baseProven) {
+      const byId = (list: unknown[]): Map<number, Obj> =>
+        new Map((list as Obj[])
+          .filter((o) => o && typeof o.id === "number")
+          .map((o) => [o.id as number, o]));
+      const bOrcs = byId((base.orcs ?? []) as unknown[]);
+      const lOrcs = byId(local.orcs as unknown[]);
+      const mList = [...(merged.orcs as Obj[])];
+      const mOrcs = byId(mList);
+      for (const [id, l] of lOrcs) {
+        const b = bOrcs.get(id);
+        const m = mOrcs.get(id);
+        if (!b) {
+          // Ronda 18 (ALTA): alta local con journal
+          // truncado sin entrada aplicada que la cubra no
+          // se adopta (reclutamiento sin coste conocido).
+          // Ronda 19: tampoco si su entrada era impagada
+          // (blockedOrcAdds) o el gasto agregado truncó en
+          // el suelo 0 sin entrada pagada que la cubra.
+          const covered = (journalInfo?.appliedEntries ?? [])
+            .some((e) => (e.o?.add ?? []).includes(id));
+          if (!m && !blockedOrcAdds.has(id) &&
+              !((truncatedBlocked || aggregateShortfall ||
+                  broadFields()) &&
+                !covered))
+            mList.push(l);
+          continue;
+        }
+        if (!m || eq(l, b)) continue;
+        const next = { ...m };
+        for (const k of Object.keys(l)) {
+          if (eq(l[k], b[k])) continue;
+          // Ronda 20: campo de orco existente pagado por
+          // entrada impagada/no aplicada no se adopta
+          // aunque la guardada siga en la base (probe:
+          // entrenar orco2 con el pool de orco1). Preciso
+          // con registro f; amplio legacy/truncado/
+          // agregado. El daño health a la baja sí entra
+          // (decremento seguro); curar/entrenar/equipar no.
+          const fieldBlocked = broadFields() ||
+            (blockedOrcFields.get(id)?.has(k) ?? false);
+          if (fieldBlocked &&
+              !(k === "health" &&
+                typeof l[k] === "number" &&
+                typeof b[k] === "number" &&
+                (l[k] as number) < (b[k] as number)))
+            continue;
+          if (eq(next[k], b[k])) next[k] = l[k];
+        }
+        const idx = mList.findIndex((o) => o.id === id);
+        if (idx >= 0) mList[idx] = next;
+      }
+      for (const id of bOrcs.keys()) {
+        // Ronda 19: baja de entrada impagada no se aplica
+        // (su reembolso/positivo salió del agregado).
+        if (!lOrcs.has(id) && !blockedOrcRemovals.has(id)) {
+          const idx = mList.findIndex((o) => o.id === id);
+          if (idx >= 0) mList.splice(idx, 1);
+        }
+      }
+      merged.orcs = mList;
+    } else {
+      const mList = [...(merged.orcs as Obj[])];
+      const localById = new Map(
+        (local.orcs as Obj[])
+          .filter((o) => o && typeof o.id === "number")
+          .map((o) => [o.id as number, o]));
+      for (const entry of journalInfo?.appliedEntries ?? []) {
+        for (const id of entry.o?.add ?? []) {
+          const orc = localById.get(id);
+          if (orc && !mList.some((o) => o.id === id))
+            mList.push(orc);
+        }
+        for (const id of entry.o?.rm ?? []) {
+          const idx = mList.findIndex((o) => o.id === id);
+          if (idx >= 0) mList.splice(idx, 1);
+        }
+      }
+      merged.orcs = mList;
+    }
+    // Misiones: claimed local manda; progreso por delta.
+    // Sin base probada manda el tombstone unido, sin
+    // progreso contra una base ajena.
+    if (baseProven) {
+      const bM = (base.missions ?? {}) as Obj;
+      const lM = (local.missions ?? {}) as Obj;
+      const mM = { ...((merged.missions ?? {}) as Obj) };
+      for (const period of ["daily", "weekly"]) {
+        const bList = Array.isArray(bM[period])
+          ? bM[period] as Obj[] : [];
+        const lList = Array.isArray(lM[period])
+          ? lM[period] as Obj[] : [];
+        if (!Array.isArray(mM[period])) continue;
+        const mList = [...(mM[period] as Obj[])];
+        for (const l of lList) {
+          const b = bList.find((e) => e.id === l.id);
+          const idx = mList.findIndex((e) => e.id === l.id);
+          if (idx < 0 || !b) continue;
+          const next = { ...mList[idx] };
+          // claimed es tombstone: se conserva aunque la
+          // recompensa de esa entrada fuera impagada (no
+          // se puede re-reclamar); el progreso de una
+          // acción impagada no entra.
+          if (l.claimed === true) next.claimed = true;
+          if (!genericFieldBlocked("missions"))
+            for (const k of ["progress", "current", "count"])
+              if (typeof l[k] === "number")
+                deltaSafe(next, k, b, l, undefined);
+          mList[idx] = next;
+        }
+        mM[period] = mList;
+      }
+      merged.missions = mM;
+    }
+    // Log: entradas nuevas locales (multiconjunto vs base)
+    // antepuestas sin duplicar las ya guardadas.
+    if (baseProven) {
+      const bLog = Array.isArray(base.log) ? base.log as string[] : [];
+      const lLog = Array.isArray(local.log) ? local.log as string[] : [];
+      const mLog = Array.isArray(merged.log)
+        ? merged.log as string[] : [];
+      const counts = new Map<string, number>();
+      for (const entry of bLog)
+        counts.set(entry, (counts.get(entry) ?? 0) + 1);
+      const fresh: string[] = [];
+      for (const entry of lLog) {
+        const left = counts.get(entry) ?? 0;
+        if (left > 0) counts.set(entry, left - 1);
+        else fresh.push(entry);
+      }
+      merged.log = [...fresh, ...mLog].slice(0, 30);
+    }
+    // Ronda 18: ids únicos tras fusionar: nextOrcId por
+    // encima de todo orco presente y goldJournalSeq por
+    // encima de todo id del diario presente, vengan de la
+    // rama que vengan.
+    {
+      const maxOrcId = (merged.orcs as Obj[])
+        .reduce((acc, o) =>
+          typeof o?.id === "number" ? Math.max(acc, o.id) : acc,
+          0);
+      merged.nextOrcId = Math.max(
+        num(local.nextOrcId), num(stored.nextOrcId),
+        maxOrcId + 1);
+      const journal = Array.isArray(merged.goldJournal)
+        ? merged.goldJournal as { id?: unknown }[] : [];
+      const maxJournalId = journal.reduce((acc, e) =>
+        typeof e?.id === "number" ? Math.max(acc, e.id) : acc,
+        0);
+      merged.goldJournalSeq = Math.max(
+        num(local.goldJournalSeq), num(stored.goldJournalSeq),
+        maxJournalId);
+    }
+    // Applied/subtracted de oro: en la fusión SÍ se unen
+    // (sin poda), porque los pendientes fusionados ya
+    // reflejan las reducciones de ambas copias (delta
+    // negativo entero). Unirlos en una copia cuyos
+    // pendientes no las reflejan es lo que resucitaba.
+    for (const field of
+        ["goldSyncAppliedIds", "goldSyncSubtractedIds",
+          "goldSyncSubtractedOwnIds"]) {
+      merged[field] = [...new Set([
+        ...idsOf(stored, field), ...idsOf(local, field),
+      ])];
+    }
+    const storedWrite = saveVersionOf(stored.saveWriteVersion);
+    merged.saveBaseVersion = storedWrite;
+    merged.saveWriteVersion = storedWrite;
+    // Ronda 18: las entradas locales APLICADAS en la
+    // fusión sí pasan a propias de la copia fusionada (su
+    // delta está en sus valores); las ajenas no aplicadas
+    // quedan tombstone sin promover.
+    {
+      ensureOwnActionIds(merged);
+      const mergedEntries = actionEntriesOf(merged) ?? [];
+      for (const appliedEntry of
+          journalInfo?.appliedEntries ?? []) {
+        const match = mergedEntries.find((e) =>
+          e.id === appliedEntry.id && e.own !== 1 &&
+          JSON.stringify(e.d) === JSON.stringify(appliedEntry.d));
+        if (match) { match.own = 1; match.og = 1; }
+      }
+      merged.saveActionEntries = mergedEntries;
+      merged.saveActionOwnIds = mergeAppliedActionIds(
+        ownActionIdsOf(merged, "saveActionOwnIds") ?? [],
+        (journalInfo?.appliedEntries ?? []).map((e) => e.id));
+      merged.saveActionOwnGoldIds = mergeAppliedActionIds(
+        ownActionIdsOf(merged, "saveActionOwnGoldIds") ?? [],
+        (journalInfo?.appliedEntries ?? []).map((e) => e.id));
+    }
+    // La fusión es la nueva base: journal a cero y hashes
+    // para no re-fusionar el mismo delta sobre ella.
+    resetActionDelta(merged);
+    merged.saveBaseHash = saveHash(storedRaw);
+    merged.saveDeltaFromHash = saveHash(localRaw);
+    merged.saveDeltaOntoHash = saveHash(storedRaw);
+    return JSON.stringify(merged);
+  } catch {
+    return null;
+  }
+}
+// Ronda 15: identidad de pestaña y lease de líder de tick
+// para navegadores sin Web Locks. La líder renueva cada
+// tick (1 s); si su lease caduca (>3,5 s, p. ej. pestaña
+// oculta con intervalos estrangulados o cerrada), otra
+// pestaña toma el liderazgo. Con Web Locks manda el lock
+// (ver efecto de elección en App) y el lease no se usa.
+const TICK_TAB_ID = typeof crypto !== "undefined" && crypto.randomUUID
+  ? crypto.randomUUID()
+  : `tab-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+const TICK_LEADER_KEY = "ghorzun-tick-leader-v1:";
+function tickLeaderLeaseCheck(wallet: string, now: number): boolean {
+  try {
+    const key = TICK_LEADER_KEY + wallet.toLowerCase();
+    const read = (): { tab?: unknown; at?: unknown } | null => {
+      try {
+        return JSON.parse(
+          window.localStorage.getItem(key) ?? "null",
+        ) as { tab?: unknown; at?: unknown } | null;
+      } catch {
+        return null;
+      }
+    };
+    const current = read();
+    const mine = current?.tab === TICK_TAB_ID;
+    const stale = !current || typeof current.at !== "number" ||
+      now - current.at > 3_500;
+    if (!mine && !stale) return false;
+    window.localStorage.setItem(
+      key, JSON.stringify({ tab: TICK_TAB_ID, at: now }));
+    // Releer: si otra pestaña reclamó en el mismo instante,
+    // manda la última escritura y esta se retira.
+    return read()?.tab === TICK_TAB_ID;
+  } catch {
+    // Sin almacenamiento no hay coordinación posible: se
+    // tickea como antes y el delta seguro evita duplicar.
+    return true;
+  }
+}
+function releaseTickLeaderLease(wallet: string): void {
+  try {
+    const key = TICK_LEADER_KEY + wallet.toLowerCase();
+    const parsed = JSON.parse(
+      window.localStorage.getItem(key) ?? "null",
+    ) as { tab?: unknown } | null;
+    if (parsed?.tab === TICK_TAB_ID)
+      window.localStorage.removeItem(key);
+  } catch { /* nada que liberar */ }
+}
+// Candado entre pestañas (Web Locks) para reclamar+guardar en
+// serie: dos pestañas reclamando a la vez no pueden intercalar
+// «leer tombstones -> reclamar -> persistir». Sin Web Locks
+// (navegador viejo) se ejecuta directo; la fusión previa de
+// tombstones y el guardado inmediato siguen aplicando.
+async function withCrossTabLock<T>(
+  fn: () => T | Promise<T>,
+  // Ronda 12: nombre por flujo (reclamos, sync de oro,
+  // fundición, inventario, clan). Locks distintos pueden
+  // anidarse (fundición -> sync) sin interbloqueo; el mismo
+  // flujo en dos pestañas se serializa.
+  name = "ghorzun-claim-lock",
+): Promise<T> {
+  const locks = (navigator as unknown as {
+    locks?: { request: (name: string, cb: () => Promise<T>) => Promise<T> };
+  }).locks;
+  if (!locks) return fn();
+  return locks.request(name, async () => fn());
 }
 // Sincronización con la BD (v0.243): la partida vive en
 // Supabase (ghorzun_saves por wallet, /api/save) como fuente
@@ -115,8 +2827,24 @@ function mergeSaveBooks(
 // libro entero en cada tick. Cargar: al conectar, la de la BD
 // se fusiona con protección (progreso gana a vacía).
 let lastSentSaveHash = "";
+// Ronda 15: hash confirmado en BD por wallet, para esperar
+// persistencia real antes de confirmar recompensas.
+const lastSentSaveHashByWallet: Record<string, string> = {};
 let saveSyncTimer: number | undefined = undefined;
-let pendingServerSave: { wallet: string; state: string } | null = null;
+// Ronda 13: pendientes por wallet, no uno solo. Con un
+// único hueco, un 409 de otra wallet o un pendiente nuevo
+// en pleno envío descartaba el anterior sin rastro.
+const pendingServerSaves = new Map<string, string>();
+function setPendingServerSave(wallet: string, state: string): void {
+  const key = wallet.toLowerCase();
+  const existing = pendingServerSaves.get(key);
+  // Fusionar, nunca pisar: la versión CAS decide y los
+  // tombstones de ambas quedan unidos en el pendiente.
+  // Sin delta: el pendiente nuevo desciende del anterior
+  // de esta misma pestaña; sumar su delta duplicaría.
+  pendingServerSaves.set(
+    key, existing ? mergeTwoSaves(existing, state, null) : state);
+}
 // v0.314 (menos consumo Vercel): el servidor recibe la
 // partida como mucho una vez por minuto (antes cada ~15 s,
 // 240/h por jugador: la mayor fuente de CPU). Lo local se
@@ -131,6 +2859,12 @@ let lastServerSaveAt = 0;
 // fila en minúsculas y tapar la restaurada con clave checksum.
 let serverSaveGateWallet = "";
 let serverSaveGateFailed = false;
+// Ronda 18 (MEDIA): resultado de la ÚLTIMA carga BD por
+// wallet. La sync de inventario declara absolutos solo
+// con copia BD fresca cargada en esta pasada (o sin fila
+// confirmada); si la carga falla, diferir, no declarar
+// contra la copia local stale ni absolutos locales.
+const serverSaveLoadOkByWallet: Record<string, boolean> = {};
 const serverSaveVersionByWallet: Record<string, number> = {};
 // v0.311 (run-5 UI): guardar con reintento y aviso. Un fallo
 // ya no pierde el pendiente ni calla: restaura, avisa a la UI
@@ -146,7 +2880,9 @@ let saveInFlight = false;
 let saveFlushAgain = false;
 let saveConflictRetries = 0;
 function saveFailed(pending: { wallet: string; state: string }) {
-  if (!pendingServerSave) pendingServerSave = pending;
+  // Restaurar fusionando con lo que hubiera llegado en
+  // pleno envío (ronda 13): nunca se descarta un pendiente.
+  setPendingServerSave(pending.wallet, pending.state);
   window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
   const delay = Math.min(60_000, 5_000 * 2 ** saveFailures);
   saveFailures += 1;
@@ -160,20 +2896,24 @@ function saveHash(text: string): string {
 }
 async function flushServerSave(urgent = false) {
   if (saveInFlight) { saveFlushAgain = true; return; }
-  const pending = pendingServerSave;
-  if (!pending) return;
+  // Solo sale el pendiente de la wallet conectada; los de
+  // otras wallets quedan guardados hasta que reconecten
+  // (v0.288: nunca enviar la partida de A con token de B).
+  const wallet = currentWalletAddress().toLowerCase();
+  const pendingState = wallet
+    ? pendingServerSaves.get(wallet) : undefined;
+  if (!wallet || !pendingState) return;
+  const pending = { wallet, state: pendingState };
   const token = getWalletToken();
   if (!token) { saveFailed(pending); return; }
-  // v0.288: nunca enviar la partida de A con el token de B.
-  if (currentWalletAddress().toLowerCase() !== pending.wallet) return;
-  pendingServerSave = null;
+  pendingServerSaves.delete(wallet);
   saveInFlight = true;
   let failed = false;
   try {
     const body = JSON.stringify({ action: "save", state: pending.state,
       // v0.301: obligatorio en servidor; 0 = aún sin fila.
       expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 });
-    const res = await fetch("api/save", {
+    const res = await fetch(SAVE_API_URL, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -193,7 +2933,14 @@ async function flushServerSave(urgent = false) {
       const data = (await res.json().catch(() => null)) as
         { state?: unknown; version?: unknown; wallet?: unknown } | null;
       if (data && typeof data.wallet === "string" &&
-          data.wallet.toLowerCase() !== pending.wallet) return;
+          data.wallet.toLowerCase() !== pending.wallet) {
+        // Ronda 13: 409 de otra wallet no pierde el
+        // pendiente: se restaura fusionado y reintenta con
+        // backoff cuando esa wallet vuelva a conectar.
+        failed = true;
+        saveFailed(pending);
+        return;
+      }
       if (data && typeof data.version === "number")
         serverSaveVersionByWallet[pending.wallet] = data.version;
       // v0.315: conflicto CAS puro (respuesta perdida u otra
@@ -206,11 +2953,32 @@ async function flushServerSave(urgent = false) {
       const serverP = data && typeof data.state === "string"
         ? saveProgressOf(data.state) : null;
       const errKind = (data as { error?: unknown } | null)?.error;
+      // Ronda 13: reintentar si lo nuestro no es vacío y no
+      // es una copia más vieja que la del servidor (versión
+      // CAS; el score ya no decide contra una copia nueva).
+      // Ronda 15: también si lo nuestro es más viejo pero
+      // su delta seguro se fusionó sobre la copia BD (base
+      // común = última copia BD conocida): el reintento
+      // sube esa fusión y el delta perdedor no se descarta.
+      const retryMerge = data && typeof data.state === "string"
+        ? mergeTwoSavesInfo(
+            data.state, pending.state,
+            serverBaseRawByWallet.get(pending.wallet) ?? null)
+        : null;
       if (errKind === "save_conflict" && ownP && !ownP.fresh &&
-          (!serverP || ownP.score >= serverP.score - 20_000) &&
+          (!serverP || ownP.writeVersion >= serverP.writeVersion ||
+            retryMerge?.deltaMerged) &&
           saveConflictRetries < 3) {
         saveConflictRetries += 1;
-        if (!pendingServerSave) pendingServerSave = pending;
+        // El reintento sube la fusión con la copia del
+        // servidor (tombstones unidos + delta seguro),
+        // nunca la nuestra cruda pisando reclamos ya
+        // anotados en la BD. Y esa fusión se une TAMBIÉN
+        // al pendiente que hubiera llegado en pleno envío.
+        const retryState = retryMerge?.merged ?? pending.state;
+        if (data && typeof data.state === "string")
+          registerServerSaveBase(pending.wallet, data.state);
+        setPendingServerSave(pending.wallet, retryState);
         saveFlushAgain = true;
         return;
       }
@@ -221,20 +2989,51 @@ async function flushServerSave(urgent = false) {
         const book = JSON.stringify({
           v: 2, saves: { [pending.wallet.toLowerCase()]: data.state },
         });
+        let mergedEntry: string | null = null;
         try {
           const current = window.localStorage.getItem(SAVE_KEY);
-          window.localStorage.setItem(SAVE_KEY, mergeSaveBooks(current, book));
+          const mergedBook = mergeSaveBooks(current, book);
+          window.localStorage.setItem(SAVE_KEY, mergedBook);
           window.localStorage.setItem(
             SAVE_BACKUP_KEY,
             mergeSaveBooks(window.localStorage.getItem(SAVE_BACKUP_KEY), book),
           );
+          const parsedBook = JSON.parse(mergedBook) as {
+            saves?: Record<string, unknown>;
+          };
+          const entry = parsedBook.saves?.[pending.wallet];
+          mergedEntry = typeof entry === "string" ? entry : null;
         } catch { /* sin almacenamiento */ }
+        // Ronda 13: la copia del servidor se fusiona
+        // también en el pendiente existente (llegado en
+        // pleno envío) y, si la fusión local difiere de lo
+        // que la BD tiene, queda pendiente de subir con la
+        // versión ya adoptada. Nada se descarta en silencio.
+        const existingPending =
+          pendingServerSaves.get(pending.wallet);
+        if (existingPending) {
+          setPendingServerSave(
+            pending.wallet,
+            mergeTwoSaves(
+              data.state, existingPending,
+              serverBaseRawByWallet.get(pending.wallet) ?? null));
+          saveFlushAgain = true;
+        } else if (mergedEntry &&
+            saveHash(mergedEntry) !== saveHash(data.state)) {
+          setPendingServerSave(pending.wallet, mergedEntry);
+          saveFlushAgain = true;
+        }
+        registerServerSaveBase(pending.wallet, data.state);
         window.dispatchEvent(new CustomEvent("ghorzun-save-recovered"));
+      } else if (pendingServerSaves.has(pending.wallet)) {
+        saveFlushAgain = true;
       }
       return;
     }
     if (res.ok) {
       lastSentSaveHash = saveHash(pending.state);
+      lastSentSaveHashByWallet[pending.wallet] = lastSentSaveHash;
+      registerServerSaveBase(pending.wallet, pending.state);
       lastServerSaveAt = Date.now();
       saveFailures = 0;
       saveConflictRetries = 0;
@@ -270,6 +3069,70 @@ async function flushServerSave(urgent = false) {
     }
   }
 }
+// Ronda 15 (MEDIA): esperar a que la copia guardada en
+// local (con el tombstone ya aplicado) esté persistida en
+// la BD antes de confirmar una recompensa/entrega al
+// servidor. Confirmar tras el flush local pero antes de
+// persistir en BD dejaba que otro dispositivo, cargando
+// la copia BD vieja sin tombstone, re-aplicara la
+// recompensa cuando el servidor liberaba el siguiente
+// tramo/reclamo. Fuerza el envío pendiente ya (sin el
+// suelo de 1/min: las confirmaciones son raras) y solo
+// devuelve true si el hash confirmado en BD es el de la
+// copia local y, si se pide, esa copia contiene el
+// tombstone. Si la BD no responde o la puerta de carga
+// sigue cerrada, devuelve false y la confirmación se
+// difiere a su reintento (la recompensa no se re-suma en
+// esta copia por el tombstone local).
+async function waitForServerSavePersisted(
+  walletRaw: string,
+  check?: (storedRaw: string) => boolean,
+  timeoutMs = 20_000,
+): Promise<boolean> {
+  const wallet = walletRaw.toLowerCase();
+  if (!wallet || currentWalletAddress().toLowerCase() !== wallet)
+    return false;
+  const deadline = Date.now() + timeoutMs;
+  const failuresAtStart = saveFailures;
+  for (;;) {
+    const stored = storedSaveForWallet(wallet);
+    if (stored &&
+        !pendingServerSaves.has(wallet) && !saveInFlight &&
+        lastSentSaveHashByWallet[wallet] === saveHash(stored) &&
+        (!check || check(stored)))
+      return true;
+    if (Date.now() >= deadline) return false;
+    // Sin carga BD resuelta no se sube nada (puerta
+    // v0.245) y con un fallo en backoff no se martillea:
+    // el reintento programado persistirá y la siguiente
+    // pasada confirmará.
+    if (serverSaveGateWallet !== wallet) return false;
+    if (saveFailures > failuresAtStart) return false;
+    if (currentWalletAddress().toLowerCase() !== wallet)
+      return false;
+    if (pendingServerSaves.has(wallet) && !saveInFlight) {
+      window.clearTimeout(saveSyncTimer);
+      await flushServerSave();
+      continue;
+    }
+    await new Promise((r) => window.setTimeout(r, 250));
+  }
+}
+// ¿La copia local ya es exactamente la confirmada en BD
+// (y contiene el tombstone pedido)? Versión síncrona de
+// waitForServerSavePersisted para decidir si una
+// confirmación puede darse por segura en el acto.
+function serverSaveAlreadyPersisted(
+  walletRaw: string,
+  check?: (storedRaw: string) => boolean,
+): boolean {
+  const wallet = walletRaw.toLowerCase();
+  const stored = storedSaveForWallet(wallet);
+  return !!stored &&
+    !pendingServerSaves.has(wallet) && !saveInFlight &&
+    lastSentSaveHashByWallet[wallet] === saveHash(stored) &&
+    (!check || check(stored));
+}
 function scheduleServerSave(bookJson: string) {
   try {
     const parsed = JSON.parse(bookJson) as { saves?: Record<string, string> };
@@ -280,13 +3143,13 @@ function scheduleServerSave(bookJson: string) {
       // Puerta de carga aún cerrada (v0.350): el pendiente se
       // guarda en vez de perderse y, si la carga ya falló, el
       // aviso sale en vez de fallar en silencio.
-      pendingServerSave = { wallet, state: own };
+      setPendingServerSave(wallet, own);
       if (serverSaveGateFailed)
         window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
       return;
     }
-    if (saveHash(own) === lastSentSaveHash) return;
-    pendingServerSave = { wallet, state: own };
+    if (saveHash(own) === lastSentSaveHashByWallet[wallet]) return;
+    setPendingServerSave(wallet, own);
     window.clearTimeout(saveSyncTimer);
     // Debounce corto + suelo de 1/min entre envíos: los
     // autoguardados intermedios se agrupan en el último.
@@ -313,9 +3176,12 @@ async function loadServerSave(
 ): Promise<string | null> {
   const wallet = rawWallet.toLowerCase();
   const token = getWalletToken();
-  if (!token || !wallet) return null;
+  if (!token || !wallet) {
+    if (wallet) serverSaveLoadOkByWallet[wallet] = false;
+    return null;
+  }
   try {
-    const res = await fetch("api/save", {
+    const res = await fetch(SAVE_API_URL, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -325,6 +3191,7 @@ async function loadServerSave(
     });
     if (res.status === 401) {
       // Sesión muerta: reconectar, no reintentar la carga.
+      serverSaveLoadOkByWallet[wallet] = false;
       expireWalletSession();
       return null;
     }
@@ -332,30 +3199,48 @@ async function loadServerSave(
     const data = (await res.json().catch(() => null)) as
       { state?: unknown; version?: unknown; wallet?: unknown } | null;
     if (!data || typeof data.wallet !== "string" ||
-        data.wallet.toLowerCase() !== wallet) return null;
-    if (currentWalletAddress().toLowerCase() !== wallet) return null;
+        data.wallet.toLowerCase() !== wallet) {
+      serverSaveLoadOkByWallet[wallet] = false;
+      return null;
+    }
+    if (currentWalletAddress().toLowerCase() !== wallet) {
+      serverSaveLoadOkByWallet[wallet] = false;
+      return null;
+    }
+    serverSaveLoadOkByWallet[wallet] = true;
     if (typeof data.version === "number")
       serverSaveVersionByWallet[wallet] = data.version;
     serverSaveGateWallet = wallet;
     serverSaveGateFailed = false;
     if (typeof data.state !== "string") {
       // Sin fila en servidor: lo pendiente local sube ya.
-      if (pendingServerSave?.wallet === wallet)
+      if (pendingServerSaves.has(wallet))
         window.setTimeout(() => void flushServerSave(), 2500);
       return null;
     }
     lastSentSaveHash = saveHash(data.state);
-    // Pendiente local con progreso igual o mayor que el de la
-    // BD: sube tras la fusión; si era menor, se descarta y
-    // manda la BD (el autoguardado subirá lo fusionado).
-    if (pendingServerSave?.wallet === wallet) {
-      const ownP = saveProgressOf(pendingServerSave.state);
-      const serverP = saveProgressOf(data.state);
-      if (ownP && (!serverP || ownP.score >= serverP.score) &&
-          saveHash(pendingServerSave.state) !== lastSentSaveHash)
+    lastSentSaveHashByWallet[wallet] = lastSentSaveHash;
+    // Ronda 13: el pendiente local y la copia de la BD se
+    // fusionan por versión CAS + tombstones unidos antes
+    // de decidir. Solo sube si la fusión difiere de lo
+    // que la BD ya tiene; si es igual, el pendiente de
+    // ESTA wallet se limpia sin tocar los de otras.
+    // Ronda 15: con delta seguro del perdedor sobre la
+    // ganadora usando la base BD anterior como ancestro
+    // común (registrar la nueva DESPUÉS de fusionar).
+    const pendingLocal = pendingServerSaves.get(wallet);
+    if (pendingLocal) {
+      const mergedPending = mergeTwoSaves(
+        data.state, pendingLocal,
+        serverBaseRawByWallet.get(wallet) ?? null);
+      if (saveHash(mergedPending) !== lastSentSaveHash) {
+        pendingServerSaves.set(wallet, mergedPending);
         window.setTimeout(() => void flushServerSave(), 2500);
-      else pendingServerSave = null;
+      } else {
+        pendingServerSaves.delete(wallet);
+      }
     }
+    registerServerSaveBase(wallet, data.state);
     return JSON.stringify({ v: 2, saves: { [wallet]: data.state } });
   } catch {
     // v0.311: reintentar la carga (3 veces rápidas y luego
@@ -367,8 +3252,9 @@ async function loadServerSave(
       return loadServerSave(rawWallet, attempt + 1);
     }
     serverSaveGateFailed = true;
+    serverSaveLoadOkByWallet[wallet] = false;
     window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
-    if (pendingServerSave?.wallet === wallet)
+    if (pendingServerSaves.has(wallet))
       window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
     window.clearTimeout(loadRetryTimer);
     // v0.314: backoff 30 s -> 5 min; sin red o con el servidor
@@ -404,11 +3290,25 @@ function loadSavedGame(): string | null {
   }
 }
 let lastBackupWriteAt = 0;
-function persistGame(state: string): boolean {
+// Ronda 13: devuelve el libro fusionado SOLO si la copia
+// entrante quedó persistida en local (no descartada por
+// la fusión CAS y sin fallo de almacenamiento). Si la
+// fusión la descarta, devuelve null: doSave no limpia
+// dirty ni da el flush por bueno.
+function persistGame(
+  state: string, wallet?: string,
+): string | null {
   let localOk = true;
+  let mergedForServer = state;
+  let incomingDiscarded = false;
   try {
     const current = window.localStorage.getItem(SAVE_KEY);
-    const merged = mergeSaveBooks(current, state);
+    const info = mergeSaveBooksInfo(current, state);
+    const merged = info.book;
+    incomingDiscarded = wallet
+      ? info.discarded.has(wallet.toLowerCase())
+      : info.discarded.size > 0;
+    mergedForServer = merged;
     // Solo se escribe si cambió (v0.243).
     if (merged !== current) {
       window.localStorage.setItem(SAVE_KEY, merged);
@@ -429,8 +3329,12 @@ function persistGame(state: string): boolean {
     localOk = false;
     window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
   }
-  scheduleServerSave(state);
-  return localOk;
+  // Al servidor sube el libro FUSIONADO (con los
+  // tombstones unidos de la copia guardada), no el estado
+  // crudo de esta pestaña. Aunque la entrante se descarte,
+  // la ganadora fusionada sí debe subir a la BD.
+  scheduleServerSave(mergedForServer);
+  return localOk && !incomingDiscarded ? mergedForServer : null;
 }
 import {
   BUILD_ORDER, FINISH_TRAIN_GOLD_COST, FUNDICION_GOLD_BUILD_COST, FUNDICION_ORC_LEVEL,
@@ -446,7 +3350,7 @@ import {
   saveProgress, wouldOverwriteProgress,
   rebuildCost, rebuildRoom, rejectCandidate, repairCost, repairRoom, roomEnergyUse, roomInvested, roomMaxHp,
   newGame, objectiveGoldReward, orcArrived, orcOnBreak, radioEtaSec, rerollCandidates, rerollMissions, reviveWithGold, roomOrcs, roomStatus, roomUnderAttack,
-  roomWorkers, sellResource, shopPrice, shopPriceTotal, MAX_BUY_QTY, startBreak, tick, trainCostFor, trainCostFactor,
+  roomWorkers, sellResource, shopPrice, validEquippedItem, shopPriceTotal, MAX_BUY_QTY, startBreak, tick, trainCostFor, trainCostFactor,
   trainCostForSkill, trainDurationMin, trainingGate, trainingOutcomes, upgradeCost,
   upgradeRoom, useItem, usePotion, wakeOrc, workCycleSec, workSpeedFactor, xpForLevel,
   claimEmergencySalvage, emergencySalvageAvailable,
@@ -499,7 +3403,7 @@ import { StatisticsPage } from "./game/StatisticsPage";
 import { DemoPage } from "./game/DemoPage";
 import {
   WALLET_CHAIN_ID, WALLET_NETWORK_NAME, connectWallet,
-  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,
+  currentWalletAddress, disconnectWallet, ensureWalletChain, expireWalletSession, getWalletToken,
   addTokenToWallet, confirmLegacyClaim, isMobileBrowser, legacyClaim, pendingLegacyClaim, shortAddress, startWallet,
   subscribeWallet, walletErrorDetail, type WalletState
 } from "./game/wallet";
@@ -522,11 +3426,13 @@ import {
   payGoldPackage, payGoldPackageUsdc, quoteSellDetailedGold,
   quoteSellDetailedUsdcGold, registerGoldIntent,
   savePendingBurnDelivery, savePendingBurnVerify,
-  inventoryConsume, inventoryRelease, syncTradeInventory,
+  inventoryConsume, inventoryRelease, isDefinitiveTradeRejection,
+  isDefinitiveBurnCancel,
+  syncTradeInventory,
   sellGoldOnChain, sellGoldUsdcOnChain, syncGoldBalance,
   verifyEconomyTx,
   verifyGoldPurchase, waitForReceipt,
-  type BankTransaction, type BurnDescriptor,
+  type BankTransaction, type BurnDescriptor, type BurnIntent,
   type EconomyChainState, type GoldEconomyServerState,
   type GoldMovement, type GoldPurchase, type PurchaseLedgerEntry,
 } from "./game/gold";
@@ -603,6 +3509,23 @@ function saveOneClickCap(cap: number): void {
  *  similares) al jugador. */
 function burnErrorText(lang: Lang, error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
+  // Ronda 12: diferido sin débito previo. El flujo de claim
+  // muestra el importe exacto y pide autorizar 1 solo clic;
+  // este texto es el respaldo claro si llega por otra vía.
+  // La compra no se entrega hasta completar ese pago y la
+  // intención queda pendiente, sin caducar.
+  if (/deferred_one_click_required|deferred_one_click_allowance/i.test(message))
+    return lang === "es"
+      ? "Falta pagar el resto diferido con 1 solo clic para entregar tu compra. Autoriza 1 solo clic por ese importe y se reintentará la entrega sin crear otra compra."
+      : "The deferred remainder must be paid with 1-click before your purchase is delivered. Authorize 1-click for that amount and delivery will be retried without creating a new purchase.";
+  if (/deferred_insufficient_balance/i.test(message))
+    return lang === "es"
+      ? "Tu saldo del Banco no cubre el resto diferido de esta compra. No se entregó nada; la compra queda pendiente hasta que tengas saldo."
+      : "Your Bank balance does not cover this purchase's deferred remainder. Nothing was delivered; the purchase stays pending until you have balance.";
+  if (/deferred_daily_cap/i.test(message))
+    return lang === "es"
+      ? "Alcanzaste el tope diario de gasto: el resto diferido se podrá pagar cuando se renueve el tope. No se entregó nada; tu compra queda pendiente."
+      : "You reached the daily spend cap: the deferred remainder can be paid when the cap renews. Nothing was delivered; your purchase stays pending.";
   if (/signing_rejected|user rejected|rejected the request/i.test(message))
     return t(lang, "burnRejected");
   if (/burn_intent_uncovered|insufficient_gold|insufficient|not enough/i.test(message))
@@ -651,40 +3574,1420 @@ function tradeInventoryCounts(game: GameState): {
   return { inventory, equipped };
 }
 
+// Ronda 12 (inventario comerciable): el servidor no
+// versiona el inventario ni deduplica la sync absoluta, así
+// que el cliente mitiga la resurrección de ítems consumidos
+// con tres registros locales por wallet (compartidos entre
+// pestañas vía localStorage):
+//  - ítems que el servidor ya conoce (sincronizados o
+//    consumidos alguna vez): si un consumo responde
+//    «legacy» (servidor sin copias) de un ítem conocido, es
+//    que ya se consumió/vendió en otra pestaña: se rechaza
+//    el uso y NO se sincronizan conteos absolutos, que era
+//    lo que resucitaba la copia.
+//  - consumo en vuelo con clientConsumeId persistido antes
+//    de enviar: tras un fallo de red no se sincroniza nada
+//    ni se aplica en local; el próximo intento reutiliza el
+//    mismo id (dedupe servidor cuando exista).
+//  - liberaciones pendientes (desequipar/desterrar) con su
+//    consumeId, reintentadas hasta que el servidor las
+//    acepte; liberar sin id solo queda para equipo legacy
+//    anterior a este registro.
+const TRADE_KNOWN_KEY = "ghorzun-trade-known-items-v1:";
+const TRADE_CONSUME_PENDING_KEY = "ghorzun-trade-consume-pending-v1:";
+const TRADE_RELEASE_PENDING_KEY = "ghorzun-trade-release-pending-v1:";
+const TRADE_SYNC_ID_KEY = "ghorzun-trade-sync-id-v1:";
+// Ronda 16 (MEDIA): tombstone de decremento comerciable.
+// Un decremento (consumir/equipar/escrow al listar) que
+// aún no estaba persistido en BD dejaba que otra copia
+// declarara el conteo absoluto viejo y resucitara la
+// copia consumida/en escrow en el inventario servidor.
+// Registro por wallet con el techo mochila/total tras el
+// decremento, escrito ANTES de la acción servidor y
+// antes de sincronizar; la sync absoluta además espera
+// a que la copia con el decremento esté en BD.
+const TRADE_DECLARED_KEY = "ghorzun-trade-declared-v1:";
+const TRADE_DECREMENT_KEY = "ghorzun-trade-decrement-v1:";
+interface TradeDecrementCeiling {
+  bag: number;
+  total: number;
+  at: number;
+}
+function readTradeDecrementCeilings(
+  wallet: string,
+): Record<string, TradeDecrementCeiling> {
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(TRADE_DECREMENT_KEY + wallet) ??
+        "{}",
+    ) as Record<string, unknown>;
+    const out: Record<string, TradeDecrementCeiling> = {};
+    for (const [itemId, raw] of Object.entries(parsed)) {
+      const c = raw as Partial<TradeDecrementCeiling> | null;
+      if (c && typeof c.bag === "number" &&
+          typeof c.total === "number")
+        out[itemId] = {
+          bag: Math.max(0, Math.floor(c.bag)),
+          total: Math.max(0, Math.floor(c.total)),
+          at: typeof c.at === "number" ? c.at : 0,
+        };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function writeTradeDecrementCeilings(
+  wallet: string,
+  ceilings: Record<string, TradeDecrementCeiling>,
+): void {
+  try {
+    window.localStorage.setItem(
+      TRADE_DECREMENT_KEY + wallet, JSON.stringify(ceilings));
+  } catch { /* sin almacenamiento: manda la espera BD */ }
+}
+/** Anota el techo tras un decremento ANTES de consumir/listar en servidor. */
+function recordTradeDecrement(
+  game: GameState, itemId: string,
+  bagCeiling: number, totalCeiling: number,
+): void {
+  const wallet = tradeWalletKey(game);
+  const ceilings = readTradeDecrementCeilings(wallet);
+  const prev = ceilings[itemId];
+  ceilings[itemId] = {
+    bag: Math.min(prev?.bag ?? bagCeiling, Math.max(0, bagCeiling)),
+    total: Math.min(
+      prev?.total ?? totalCeiling, Math.max(0, totalCeiling)),
+    at: Date.now(),
+  };
+  writeTradeDecrementCeilings(wallet, ceilings);
+}
+function clearTradeDecrement(game: GameState, itemId: string): void {
+  const wallet = tradeWalletKey(game);
+  const ceilings = readTradeDecrementCeilings(wallet);
+  if (itemId in ceilings) {
+    delete ceilings[itemId];
+    writeTradeDecrementCeilings(wallet, ceilings);
+  }
+}
+// Ronda 17 (MEDIA): el tombstone de decremento también vive
+// DENTRO de la partida (saveTradeDecrementCeilings +
+// saveTradeDecrementClearedAt), no solo en localStorage de
+// este dispositivo. Se persiste en BD ANTES del escrow/
+// consumo en servidor y se une entre copias
+// (mergeTombstonesInto), así otro dispositivo que carga la
+// copia BD respeta el techo al sincronizar conteos
+// absolutos durante la ventana escrow/consumo.
+function parseTradeDecrementMarkers(
+  state: Record<string, unknown>,
+): {
+  ceilings: Record<string, TradeDecrementCeiling>;
+  clearedAt: Record<string, number>;
+} {
+  const ceilings: Record<string, TradeDecrementCeiling> = {};
+  const rawCeilings = state.saveTradeDecrementCeilings;
+  if (rawCeilings && typeof rawCeilings === "object") {
+    for (const [itemId, raw] of Object.entries(
+      rawCeilings as Record<string, unknown>)) {
+      const c = raw as Partial<TradeDecrementCeiling> | null;
+      if (c && typeof c.bag === "number" &&
+          typeof c.total === "number")
+        ceilings[itemId] = {
+          bag: Math.max(0, Math.floor(c.bag)),
+          total: Math.max(0, Math.floor(c.total)),
+          at: typeof c.at === "number" ? c.at : 0,
+        };
+    }
+  }
+  const clearedAt: Record<string, number> = {};
+  const rawCleared = state.saveTradeDecrementClearedAt;
+  if (rawCleared && typeof rawCleared === "object") {
+    for (const [itemId, raw] of Object.entries(
+      rawCleared as Record<string, unknown>)) {
+      if (typeof raw === "number" && Number.isFinite(raw))
+        clearedAt[itemId] = raw;
+    }
+  }
+  // Gana lo más reciente: una limpieza posterior al marcador
+  // lo retira; un marcador posterior a la limpieza manda.
+  for (const [itemId, ceiling] of Object.entries(ceilings)) {
+    if ((clearedAt[itemId] ?? 0) >= ceiling.at && ceiling.at > 0)
+      delete ceilings[itemId];
+  }
+  return { ceilings, clearedAt };
+}
+function mergeTradeDecrementMarkersInto(
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+): boolean {
+  const dst = parseTradeDecrementMarkers(target);
+  const src = parseTradeDecrementMarkers(source);
+  const ceilings: Record<string, TradeDecrementCeiling> = {};
+  const clearedAt: Record<string, number> = {};
+  const itemIds = new Set([
+    ...Object.keys(dst.ceilings), ...Object.keys(src.ceilings),
+    ...Object.keys(dst.clearedAt), ...Object.keys(src.clearedAt),
+  ]);
+  for (const itemId of itemIds) {
+    const cleared = Math.max(
+      dst.clearedAt[itemId] ?? 0, src.clearedAt[itemId] ?? 0);
+    if (cleared > 0) clearedAt[itemId] = cleared;
+    const candidates = [
+      dst.ceilings[itemId], src.ceilings[itemId],
+    ].filter((c): c is TradeDecrementCeiling =>
+      !!c && c.at > cleared);
+    if (candidates.length) {
+      ceilings[itemId] = {
+        bag: Math.min(...candidates.map((c) => c.bag)),
+        total: Math.min(...candidates.map((c) => c.total)),
+        at: Math.max(...candidates.map((c) => c.at)),
+      };
+    }
+  }
+  const before = JSON.stringify({
+    c: target.saveTradeDecrementCeilings ?? {},
+    x: target.saveTradeDecrementClearedAt ?? {},
+  });
+  const after = JSON.stringify({ c: ceilings, x: clearedAt });
+  if (before === after) return false;
+  target.saveTradeDecrementCeilings = ceilings;
+  target.saveTradeDecrementClearedAt = clearedAt;
+  return true;
+}
+/** Anota el marcador de decremento en el estado (para
+ *  persistirlo en BD antes de la acción servidor). */
+function applyTradeDecrementMarker(
+  state: Record<string, unknown>, itemId: string,
+  bagCeiling: number, totalCeiling: number,
+): void {
+  const { ceilings, clearedAt } =
+    parseTradeDecrementMarkers(state);
+  const prev = ceilings[itemId];
+  ceilings[itemId] = {
+    bag: Math.min(prev?.bag ?? bagCeiling, Math.max(0, bagCeiling)),
+    total: Math.min(
+      prev?.total ?? totalCeiling, Math.max(0, totalCeiling)),
+    at: Math.max(Date.now(), (clearedAt[itemId] ?? 0) + 1),
+  };
+  state.saveTradeDecrementCeilings = ceilings;
+  state.saveTradeDecrementClearedAt = clearedAt;
+}
+/** Limpia el marcador dejando marca temporal de limpieza,
+ *  para que la unión con una copia vieja no lo resucite.
+ *  Solo tras rechazo definitivo o sync aceptada (ronda 17). */
+function clearTradeDecrementMarker(
+  state: Record<string, unknown>, itemId: string,
+): void {
+  const { ceilings, clearedAt } =
+    parseTradeDecrementMarkers(state);
+  const prevAt = ceilings[itemId]?.at ?? 0;
+  delete ceilings[itemId];
+  clearedAt[itemId] = Math.max(Date.now(), prevAt + 1);
+  state.saveTradeDecrementCeilings = ceilings;
+  state.saveTradeDecrementClearedAt = clearedAt;
+}
+/** Ronda 13: wallet vinculada de la partida si sigue
+ *  siendo la conectada; null si la cuenta cambió. Toda
+ *  acción de sync/inventario/comercio/clan de la partida
+ *  A debe abortar antes de acreditar nada a B. */
+function assertGameWallet(game: GameState): string | null {
+  const owner = (game.ownerUserId ?? "").toLowerCase();
+  if (!owner || currentWalletAddress().toLowerCase() !== owner)
+    return null;
+  return owner;
+}
+function tradeWalletKey(game: GameState): string {
+  return (game.ownerUserId ?? currentWalletAddress() ?? "local")
+    .toLowerCase();
+}
+function readTradeKnownItems(game: GameState): Set<string> {
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(TRADE_KNOWN_KEY + tradeWalletKey(game)) ??
+        "[]",
+    ) as unknown;
+    return new Set(Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : []);
+  } catch {
+    return new Set();
+  }
+}
+function markTradeKnownItems(game: GameState, itemIds: string[]): void {
+  if (!itemIds.length) return;
+  try {
+    const known = readTradeKnownItems(game);
+    for (const id of itemIds) known.add(id);
+    window.localStorage.setItem(
+      TRADE_KNOWN_KEY + tradeWalletKey(game),
+      JSON.stringify([...known].slice(-200)),
+    );
+  } catch { /* sin almacenamiento: manda el servidor */ }
+}
+/** Conteos efectivos para declarar al servidor (ronda 13):
+ *  fusión por TOTAL mochila+equipo por ítem, no por cubo.
+ *  Antes, mover un ítem de mochila a equipo entre copias
+ *  declaraba 0+0 (mínimo por cubo) y borraba la copia en
+ *  servidor; y un ítem solo en la copia guardada no se
+ *  declaraba, así que la sync absoluta lo borraba (o al
+ *  revés, lo resucitaba al re-declararlo una pestaña
+ *  vieja). Ronda 17 (ALTA): total declarado = mínimo de
+ *  totales SIEMPRE, también para ítems desconocidos en
+ *  este dispositivo: el registro de conocidos es local y
+ *  un dispositivo nuevo declaraba el conteo viejo
+ *  ignorando el decremento ya persistido en BD,
+ *  resucitando la copia. La ganancia fresca se declara
+ *  cuando consta en la copia guardada/BD (underDeclared
+ *  pide re-sincronizar tras guardar). Los ítems
+ *  solo-almacenados se declaran solo si la copia guardada
+ *  es más nueva. El marcador de decremento de la copia
+ *  guardada/en memoria capa además mochila/total.
+ *  El total se reparte mochila/equipo según la copia que
+ *  aporta el total. underDeclared = se declaró menos que
+ *  lo que hay en memoria: re-sincronizar tras guardar. */
+function effectiveTradeCounts(game: GameState): {
+  inventory: Record<string, number>;
+  equipped: Record<string, number>;
+  underDeclared: boolean;
+} {
+  const local = tradeInventoryCounts(game);
+  const wallet = tradeWalletKey(game);
+  const storedRaw = /^0x[0-9a-f]{40}$/.test(wallet)
+    ? storedSaveForWallet(wallet)
+    : null;
+  if (!storedRaw) return { ...local, underDeclared: false };
+  let stored: GameState;
+  try {
+    stored = JSON.parse(storedRaw) as GameState;
+  } catch {
+    return { ...local, underDeclared: false };
+  }
+  if (!stored || typeof stored !== "object" ||
+      !stored.inventory || !Array.isArray(stored.orcs))
+    return { ...local, underDeclared: false };
+  const storedCounts = tradeInventoryCounts(stored);
+  // Marcadores de decremento de ambas copias (el de la
+  // guardada/BD cubre el escrow/consumo de otro dispositivo).
+  const markerCeilings: Record<string, TradeDecrementCeiling> = {};
+  for (const state of [
+    game as unknown as Record<string, unknown>,
+    stored as unknown as Record<string, unknown>,
+  ]) {
+    const { ceilings } = parseTradeDecrementMarkers(state);
+    for (const [itemId, ceiling] of Object.entries(ceilings)) {
+      const prev = markerCeilings[itemId];
+      markerCeilings[itemId] = prev
+        ? {
+            bag: Math.min(prev.bag, ceiling.bag),
+            total: Math.min(prev.total, ceiling.total),
+            at: Math.max(prev.at, ceiling.at),
+          }
+        : ceiling;
+    }
+  }
+  const storedMeta = saveProgressOf(storedRaw);
+  const localBase = saveVersionOf(
+    (game as unknown as Record<string, unknown>).saveBaseVersion);
+  const storedNewer = !!storedMeta &&
+    storedMeta.writeVersion > localBase;
+  const inventory: Record<string, number> = {};
+  const equipped: Record<string, number> = {};
+  let underDeclared = false;
+  const itemIds = new Set([
+    ...Object.keys(local.inventory),
+    ...Object.keys(local.equipped),
+    ...Object.keys(storedCounts.inventory),
+    ...Object.keys(storedCounts.equipped),
+  ]);
+  for (const itemId of itemIds) {
+    const localBag = local.inventory[itemId] ?? 0;
+    const localEquip = local.equipped[itemId] ?? 0;
+    const localTotal = localBag + localEquip;
+    const storedBag = storedCounts.inventory[itemId] ?? 0;
+    const storedEquip = storedCounts.equipped[itemId] ?? 0;
+    const storedTotal = storedBag + storedEquip;
+    let declaredTotal: number;
+    let equipShare: number;
+    if (localTotal === 0) {
+      // Solo-almacenado: declarar solo si la guardada es
+      // más nueva; si es vieja, lo consumimos aquí y
+      // declararlo resucitaría la copia vendible.
+      if (!storedNewer || storedTotal === 0) continue;
+      declaredTotal = storedTotal;
+      equipShare = storedEquip;
+    } else {
+      // Respetar la copia guardada/BD siempre (ronda 17
+      // ALTA), conocido o no en este dispositivo.
+      declaredTotal = Math.min(localTotal, storedTotal);
+      // Reparto según la copia que limita el total.
+      equipShare = storedTotal < localTotal
+        ? Math.min(storedEquip, declaredTotal)
+        : Math.min(localEquip, declaredTotal);
+    }
+    const marker = markerCeilings[itemId];
+    if (marker) {
+      declaredTotal = Math.min(declaredTotal, marker.total);
+      equipShare = Math.min(equipShare, declaredTotal);
+    }
+    if (declaredTotal < localTotal) underDeclared = true;
+    if (declaredTotal <= 0) continue;
+    let equipDeclared = Math.min(equipShare, declaredTotal);
+    let bagDeclared = declaredTotal - equipDeclared;
+    if (marker && bagDeclared > marker.bag) {
+      bagDeclared = marker.bag;
+      equipDeclared = Math.min(
+        Math.max(localEquip, storedEquip),
+        Math.max(0, declaredTotal - bagDeclared));
+      if (bagDeclared + equipDeclared < localTotal)
+        underDeclared = true;
+    }
+    if (bagDeclared > 0) inventory[itemId] = bagDeclared;
+    if (equipDeclared > 0) equipped[itemId] = equipDeclared;
+  }
+  return { inventory, equipped, underDeclared };
+}
+function effectiveInventoryCount(game: GameState, itemId: string): number {
+  return effectiveTradeCounts(game).inventory[itemId] ?? 0;
+}
+/** Fusiona en la partida en memoria lo guardado por otra
+ *  pestaña antes de consumir/vender: tombstones, bienvenida,
+ *  misiones y entregas gastadas (mergeTombstonesInto). Los
+ *  conteos se fusionan aparte en effectiveTradeCounts sin
+ *  mutar la mochila (una ganancia fresca no se borra). */
+function mergeStoredTradeState(game: GameState): void {
+  const wallet = tradeWalletKey(game);
+  if (!/^0x[0-9a-f]{40}$/.test(wallet)) return;
+  mergeTombstonesInto(
+    game as unknown as Record<string, unknown>,
+    storedSaveForWallet(wallet),
+  );
+}
+
+/** Ronda 18 (MEDIA): puerta BD de la sync de inventario.
+ *  Sin carga BD fresca OK en esta pasada o sin copia
+ *  guardada contra la que declarar, no se declaran
+ *  absolutos: se difiere y el llamador reintenta. */
+function tradeSyncDbGate(
+  loadOk: boolean, storedRaw: string | null,
+): boolean {
+  return loadOk && !!storedRaw;
+}
+/** Ronda 19 (MEDIA): tras la espera BD solo se declaran
+ *  conteos ESTABLES. Si el recálculo difiere de lo que se
+ *  iba a declarar, se repite el chequeo con los conteos
+ *  frescos; en el último intento se difiere (return
+ *  false) en vez de declarar el absoluto viejo, que
+ *  resucitaba en el servidor una copia consumida por otro
+ *  dispositivo durante la espera. */
+function tradeSyncAttemptDecision(
+  counts: unknown, nextCounts: unknown,
+  attempt: number, lastAttempt: number,
+): "declare" | "retry" | "defer" {
+  if (JSON.stringify(nextCounts) === JSON.stringify(counts))
+    return "declare";
+  return attempt < lastAttempt ? "retry" : "defer";
+}
+/** Ronda 20 (BAJA): resultado de la sync que precede al
+ *  segundo intento de consumo, para decidir si un segundo
+ *  «legacy» puede aceptarse. syncOk solo si el servidor
+ *  respondió a la sync en esta pasada (diferir por BD/
+ *  inestabilidad no prueba nada). */
+interface TradeSyncProbe {
+  itemId: string;
+  syncOk?: boolean;
+  /** Copias de itemId acreditadas por ESTA sync. */
+  credited?: number;
+  /** Conteos servidor tras la sync (mochila/puesto). */
+  serverBag?: number;
+  serverEquipped?: number;
+  /** La cuenta aún no tiene progreso servidor: la sync
+   *  no puede acreditar nada todavía. */
+  progressRequired?: boolean;
+}
+/** Ronda 20: segundo «legacy» aceptado solo con prueba.
+ *  Antes se aceptaba siempre: un ítem recién ganado y aún
+ *  sin sincronizar, usado en dos dispositivos, devolvía
+ *  legacy en ambos y ambos conservaban el efecto (pocion
+ *  curaba dos veces, equipo en dos orcos) pagando cero
+ *  copias servidor. Ahora:
+ *  - equipar: la sync acreditó >=1 copia (queda puesta en
+ *    servidor; el consumo de mochila sigue legacy porque
+ *    la copia acreditada es la puesta, no una de mochila).
+ *  - cuenta sin progreso servidor: la sync no puede
+ *    acreditar aún; se usa en local como legacy.
+ *  - resto (sync diferida/fallida, tope de sync, copia no
+ *    acreditada con progreso): rechazo definitivo y el
+ *    llamador revierte el efecto local; tras el rollback
+ *    la sync acredita la copia en mochila y el reintento
+ *    consume en servidor una sola vez. Usar (no equipar)
+ *    con copia acreditada en mochila debe salir consumed,
+ *    no legacy: si sale legacy, otro dispositivo la
+ *    consumió entre la sync y el intento, y aceptar
+ *    duplicaría el efecto. */
+function secondLegacyDecision(
+  equip: boolean, probe: TradeSyncProbe | null,
+): "accept" | "reject" {
+  if (!probe?.syncOk) return "reject";
+  if (probe.progressRequired) return "accept";
+  if (equip && (probe.credited ?? 0) >= 1) return "accept";
+  return "reject";
+}
+/** Ronda 18 (MEDIA): ganancia que levanta el techo de
+ *  decremento. Solo entradas PROPIAS, netas (positivos
+ *  menos negativos posteriores al techo) y presentes en
+ *  la copia BD/guardada (exceso sobre el techo en esa
+ *  copia). Antes sumaban todas las entradas positivas,
+ *  ajenas incluidas, sin restar negativos ni exigir que
+ *  la ganancia siguiera en la copia BD: el techo se
+ *  levantaba y la copia consumida resucitaba. */
+function netOwnInventoryGain(
+  state: Record<string, unknown>,
+  itemId: string,
+  ceiling: { bag: number; total: number; at: number },
+  storedBag: number,
+  storedTotal: number,
+): { bag: number; total: number } {
+  const entries = actionEntriesOf(state) ?? [];
+  const ownCounts = countActionIds(
+    ownActionIdsOf(state, "saveActionOwnIds") ??
+      entries.map((e) => e.id));
+  const seen = new Map<string, number>();
+  let net = 0;
+  for (const entry of entries) {
+    const n = (seen.get(entry.id) ?? 0) + 1;
+    seen.set(entry.id, n);
+    const own = entry.own === 1 ||
+      (!entries.some((e) => e.own === 1) &&
+        n <= (ownCounts.get(entry.id) ?? 0));
+    if (!own) continue;
+    if ((entry.at ?? 0) < ceiling.at) continue;
+    const delta = entry.d["inventory." + itemId] ?? 0;
+    if (typeof delta === "number" && Number.isFinite(delta))
+      net += delta;
+  }
+  const total = Math.max(0, Math.min(
+    net, storedTotal - ceiling.total));
+  const bag = Math.max(0, Math.min(
+    net, storedBag - ceiling.bag, total));
+  return { bag, total };
+}
+
 /** Sincroniza el inventario comerciable (v0.289): migra los
  *  ítems legacy una vez y acredita lo ganado en tienda,
  *  armería, laboratorio, bienvenida, cajas o botín para que
  *  vender en comercio no salga «item_not_in_server_inventory».
  *  Silencioso: si falla (sin red/sesión) se reintenta al
- *  cambiar el inventario o al vender. */
-async function syncTradeInventoryFor(game: GameState): Promise<boolean> {
+ *  cambiar el inventario o al vender.
+ *  Ronda 13: aborta si la wallet conectada ya no es la de
+ *  la partida, declara conteos efectivos fusionados por
+ *  total (nunca absolutos de una pestaña vieja) con un
+ *  clientSyncId persistido por snapshot de conteos: el
+ *  reintento del mismo snapshot reutiliza el id hasta
+ *  respuesta definitiva, en vez de estrenar uno cada vez.
+ *  Devuelve false si se declaró de menos, para que el
+ *  llamador re-sincronice tras el autoguardado. */
+async function syncTradeInventoryFor(
+  game: GameState, probe?: TradeSyncProbe,
+): Promise<boolean> {
+  const wallet = assertGameWallet(game);
+  if (!wallet) return false;
   try {
-    const { inventory, equipped } = tradeInventoryCounts(game);
-    await syncTradeInventory(inventory, equipped);
-    return true;
+    // Ronda 16 (MEDIA): antes de declarar conteos
+    // absolutos se carga/fusiona la copia BD y se espera
+    // a que la copia local fusionada esté persistida en
+    // BD. Sin esto, un decremento aún no persistido en BD
+    // (consumido/equipado/en escrow) era re-declarado por
+    // otra copia/dispositivo con el conteo viejo y la
+    // copia resucitaba vendible en el servidor. El
+    // tombstone de decremento (techo mochila/total) se
+    // escribe antes de sincronizar y capa lo declarado
+    // hasta que el decremento consta en BD; una ganancia
+    // posterior probada por entrada de acción o ya en la
+    // copia BD levanta el techo.
+    const serverBook = await loadServerSave(wallet)
+      .catch(() => null);
+    if (currentWalletAddress().toLowerCase() !== wallet)
+      return false;
+    // Ronda 18 (MEDIA): sin copia BD fresca cargada no se
+    // declara nada (antes load null continuaba contra la
+    // copia local stale, y sin copia stored declaraba
+    // absolutos locales). Diferir con aviso: el llamador
+    // reintenta la sync; la carga ya avisó del error.
+    if (!serverSaveLoadOkByWallet[wallet]) {
+      try {
+        window.dispatchEvent(new CustomEvent(
+          "ghorzun-save-load-error"));
+      } catch { /* aviso best-effort */ }
+      return false;
+    }
+    if (serverBook) {
+      try {
+        const current = window.localStorage.getItem(SAVE_KEY);
+        const mergedBook = mergeSaveBooks(current, serverBook);
+        if (mergedBook !== current)
+          window.localStorage.setItem(SAVE_KEY, mergedBook);
+        const backup = window.localStorage.getItem(SAVE_BACKUP_KEY);
+        const mergedBackup = mergeSaveBooks(backup, serverBook);
+        if (mergedBackup !== backup)
+          window.localStorage.setItem(SAVE_BACKUP_KEY, mergedBackup);
+      } catch { /* sin almacenamiento: manda la espera BD */ }
+    }
+    if (!tradeSyncDbGate(
+        !!serverSaveLoadOkByWallet[wallet],
+        storedSaveForWallet(wallet)))
+      return false;
+    mergeStoredTradeState(game);
+    let counts = effectiveTradeCounts(game);
+    let inventory: Record<string, number> = {};
+    let equipped: Record<string, number> = {};
+    let underDeclared = false;
+    let cappedByDecrement = false;
+    const ceilingsOf = (
+      inv: Record<string, number>, eq: Record<string, number>,
+    ): Record<string, { bag: number; total: number }> => {
+      const out: Record<string, { bag: number; total: number }> = {};
+      for (const itemId of new Set([
+        ...Object.keys(inv), ...Object.keys(eq),
+      ])) {
+        const bag = inv[itemId] ?? 0;
+        out[itemId] = { bag, total: bag + (eq[itemId] ?? 0) };
+      }
+      return out;
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      inventory = { ...counts.inventory };
+      equipped = { ...counts.equipped };
+      underDeclared = counts.underDeclared;
+      cappedByDecrement = false;
+      const declared = ceilingsOf(inventory, equipped);
+      let lastDeclared: {
+        at: number;
+        counts: Record<string, { bag: number; total: number }>;
+      } = { at: 0, counts: {} };
+      try {
+        const parsed = JSON.parse(
+          window.localStorage.getItem(TRADE_DECLARED_KEY + wallet) ??
+            "null",
+        ) as typeof lastDeclared | null;
+        if (parsed && parsed.counts) lastDeclared = parsed;
+      } catch { /* registro ilegible: sin baseline */ }
+      const decrements = readTradeDecrementCeilings(wallet);
+      let decrementsChanged = false;
+      for (const itemId of new Set([
+        ...Object.keys(lastDeclared.counts),
+        ...Object.keys(declared),
+      ])) {
+        const prev = lastDeclared.counts[itemId];
+        const cur = declared[itemId] ?? { bag: 0, total: 0 };
+        if (prev && (cur.bag < prev.bag || cur.total < prev.total)) {
+          const existing = decrements[itemId];
+          const next = {
+            bag: Math.min(existing?.bag ?? cur.bag, cur.bag),
+            total: Math.min(existing?.total ?? cur.total, cur.total),
+            at: existing?.at ?? lastDeclared.at,
+          };
+          if (JSON.stringify(next) !== JSON.stringify(existing)) {
+            decrements[itemId] = next;
+            decrementsChanged = true;
+          }
+        }
+      }
+      // Ganancias posteriores al decremento probadas por
+      // entrada propia neta levantan el techo (ronda 18).
+      const storedRaw = storedSaveForWallet(wallet);
+      let storedCounts: Record<string,
+        { bag: number; total: number }> = {};
+      if (storedRaw) {
+        try {
+          const storedGame = JSON.parse(storedRaw) as GameState;
+          const sc = tradeInventoryCounts(storedGame);
+          storedCounts = ceilingsOf(sc.inventory, sc.equipped);
+          // Ronda 17 (MEDIA): marcadores de decremento de la
+          // copia guardada/BD y de memoria capan la sync de
+          // ESTE dispositivo aunque el tombstone localStorage
+          // sea de otro (ventana escrow/consumo ajena).
+          for (const state of [
+            game as unknown as Record<string, unknown>,
+            storedGame as unknown as Record<string, unknown>,
+          ]) {
+            const { ceilings } =
+              parseTradeDecrementMarkers(state);
+            for (const [itemId, ceiling] of
+                Object.entries(ceilings)) {
+              const existing = decrements[itemId];
+              const next = existing
+                ? {
+                    bag: Math.min(existing.bag, ceiling.bag),
+                    total: Math.min(
+                      existing.total, ceiling.total),
+                    at: Math.max(existing.at, ceiling.at),
+                  }
+                : ceiling;
+              if (JSON.stringify(next) !==
+                  JSON.stringify(existing)) {
+                decrements[itemId] = next;
+                decrementsChanged = true;
+              }
+            }
+          }
+        } catch {
+          return false;
+        }
+      }
+      const storedIsDbCopy = !!storedRaw &&
+        lastSentSaveHashByWallet[wallet] === saveHash(storedRaw);
+      for (const [itemId, ceiling] of Object.entries(decrements)) {
+        const cur = declared[itemId] ?? { bag: 0, total: 0 };
+        const storedCur = storedCounts[itemId] ??
+          { bag: 0, total: 0 };
+        // La copia BD ya trae conteos >= lo declarado
+        // (ganancia persistida): el techo cumplió.
+        if (storedIsDbCopy && storedCur.bag >= cur.bag &&
+            storedCur.total >= cur.total &&
+            (cur.bag > ceiling.bag || cur.total > ceiling.total)) {
+          delete decrements[itemId];
+          decrementsChanged = true;
+          continue;
+        }
+        const gain = netOwnInventoryGain(
+          game as unknown as Record<string, unknown>,
+          itemId, ceiling, storedCur.bag, storedCur.total);
+        const bagCeiling = ceiling.bag + gain.bag;
+        const totalCeiling = ceiling.total + gain.total;
+        if (cur.bag > bagCeiling || cur.total > totalCeiling) {
+          cappedByDecrement = true;
+          const bag = Math.min(cur.bag, bagCeiling, totalCeiling);
+          const equip = Math.min(
+            equipped[itemId] ?? 0, Math.max(0, totalCeiling - bag));
+          if (bag > 0) inventory[itemId] = bag;
+          else delete inventory[itemId];
+          if (equip > 0) equipped[itemId] = equip;
+          else delete equipped[itemId];
+          declared[itemId] = { bag, total: bag + equip };
+        }
+      }
+      if (decrementsChanged)
+        writeTradeDecrementCeilings(wallet, decrements);
+      // Decremento aún no reflejado en la copia guardada
+      // local: no declarar nada hasta que el flush lo
+      // persista (reintento del llamador/efecto).
+      for (const [itemId, ceiling] of Object.entries(decrements)) {
+        const storedCur = storedCounts[itemId] ??
+          { bag: 0, total: 0 };
+        const gain = netOwnInventoryGain(
+          game as unknown as Record<string, unknown>,
+          itemId, ceiling, storedCur.bag, storedCur.total);
+        if (storedCur.bag > ceiling.bag + gain.bag ||
+            storedCur.total > ceiling.total + gain.total)
+          return false;
+      }
+      if (storedRaw && !pendingServerSaves.has(wallet) &&
+          lastSentSaveHashByWallet[wallet] !== saveHash(storedRaw))
+        scheduleServerSave(JSON.stringify({
+          v: 2, saves: { [wallet]: storedRaw },
+        }));
+      const persisted = await waitForServerSavePersisted(
+        wallet,
+        (raw) => {
+          try {
+            const storedGame = JSON.parse(raw) as GameState;
+            const sc = tradeInventoryCounts(storedGame);
+            const scCeilings = ceilingsOf(sc.inventory, sc.equipped);
+            return Object.entries(decrements).every(
+              ([itemId, ceiling]) => {
+                const cur = scCeilings[itemId] ??
+                  { bag: 0, total: 0 };
+                const gain = netOwnInventoryGain(
+                  game as unknown as Record<string, unknown>,
+                  itemId, ceiling, cur.bag, cur.total);
+                return cur.bag <= ceiling.bag + gain.bag &&
+                  cur.total <= ceiling.total + gain.total;
+              });
+          } catch {
+            return false;
+          }
+        },
+      );
+      if (!persisted) return false;
+      if (currentWalletAddress().toLowerCase() !== wallet)
+        return false;
+      // La espera pudo fusionar una copia BD más nueva
+      // (409): recalcular y, si cambió, repetir el chequeo
+      // con los conteos frescos antes de declarar. Ronda
+      // 19: si en el último intento sigue cambiando, se
+      // difiere la sync entera; declarar el absoluto viejo
+      // resucitaba la copia consumida en otro dispositivo.
+      mergeStoredTradeState(game);
+      const nextCounts = effectiveTradeCounts(game);
+      const decision = tradeSyncAttemptDecision(
+        counts, nextCounts, attempt, 1);
+      if (decision === "retry") {
+        counts = nextCounts;
+        continue;
+      }
+      if (decision === "defer") return false;
+      break;
+    }
+    const snapshot = JSON.stringify({
+      inventory: Object.entries(inventory).sort(),
+      equipped: Object.entries(equipped).sort(),
+    });
+    const syncIdKey = TRADE_SYNC_ID_KEY + wallet;
+    let clientSyncId = "";
+    try {
+      const parsed = JSON.parse(
+        window.localStorage.getItem(syncIdKey) ?? "null",
+      ) as { id?: unknown; snapshot?: unknown } | null;
+      if (parsed && parsed.snapshot === snapshot &&
+          typeof parsed.id === "string" && parsed.id) {
+        clientSyncId = parsed.id;
+      }
+    } catch { /* registro ilegible: id nuevo */ }
+    if (!clientSyncId) {
+      clientSyncId = typeof crypto !== "undefined" &&
+          crypto.randomUUID
+        ? crypto.randomUUID()
+        : `inv-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+      try {
+        window.localStorage.setItem(syncIdKey, JSON.stringify(
+          { id: clientSyncId, snapshot }));
+      } catch { /* sin almacenamiento: id solo en sesión */ }
+    }
+    const result = await syncTradeInventory(inventory, equipped, {
+      clientSyncId, expectedWallet: wallet, dbPersisted: true,
+    });
+    // Ronda 20: sonda para el segundo legacy del consumo.
+    // Solo una respuesta servidor real la rellena; diferir
+    // antes de declarar deja syncOk sin marcar.
+    if (probe) {
+      probe.syncOk = true;
+      probe.credited = result.credited[probe.itemId] ?? 0;
+      probe.serverBag = result.inventory[probe.itemId] ?? 0;
+      probe.serverEquipped =
+        result.equipped[probe.itemId] ?? 0;
+      probe.progressRequired = result.progressRequired;
+    }
+    // Respuesta definitiva: el snapshot ya no está en
+    // vuelo; el mismo conteo futuro estrena id. Solo se
+    // limpia si el registro sigue siendo este id/snapshot.
+    try {
+      const parsed = JSON.parse(
+        window.localStorage.getItem(syncIdKey) ?? "null",
+      ) as { id?: unknown; snapshot?: unknown } | null;
+      if (parsed && parsed.id === clientSyncId &&
+          parsed.snapshot === snapshot)
+        window.localStorage.removeItem(syncIdKey);
+    } catch { /* nada que limpiar */ }
+    markTradeKnownItems(game, [
+      ...Object.keys(inventory),
+      ...Object.keys(equipped),
+      ...Object.entries(result.inventory)
+        .filter(([, n]) => n > 0).map(([id]) => id),
+      ...Object.entries(result.equipped)
+        .filter(([, n]) => n > 0).map(([id]) => id),
+    ]);
+    // Baseline declarado y tombstone cumplido: el
+    // decremento ya consta en BD (espera anterior) y la
+    // sync absoluta fue aceptada. Si el techo capó una
+    // ganancia aún no probada/persistida, se conserva y
+    // se devuelve false para re-sincronizar tras guardar.
+    try {
+      const declaredCounts: Record<string,
+        { bag: number; total: number }> = {};
+      for (const itemId of new Set([
+        ...Object.keys(inventory), ...Object.keys(equipped),
+        ...Object.keys(readTradeDecrementCeilings(wallet)),
+      ])) {
+        const bag = inventory[itemId] ?? 0;
+        declaredCounts[itemId] = {
+          bag, total: bag + (equipped[itemId] ?? 0),
+        };
+      }
+      window.localStorage.setItem(
+        TRADE_DECLARED_KEY + wallet,
+        JSON.stringify({ at: Date.now(), counts: declaredCounts }));
+      if (!cappedByDecrement) {
+        writeTradeDecrementCeilings(wallet, {});
+        // Marcadores en partida cumplidos: limpieza con
+        // marca temporal para que no resuciten por unión.
+        // Solo aquí, tras sync aceptada (respuesta
+        // definitiva); un fallo ambiguo los conserva.
+        const gameRec = game as unknown as Record<string, unknown>;
+        const { ceilings } = parseTradeDecrementMarkers(gameRec);
+        for (const itemId of Object.keys(ceilings))
+          clearTradeDecrementMarker(gameRec, itemId);
+      }
+    } catch { /* sin almacenamiento: manda la espera BD */ }
+    return !underDeclared && !cappedByDecrement;
   } catch {
     return false;
   }
 }
 
-/** Debita un ítem en el servidor al equipar/usar (v0.289):
- *  si el servidor aún no lo conoce (legacy o recién ganado),
- *  sincroniza primero y reintenta, para que no quede una
- *  copia vendible de un ítem ya usado/equipado.
- *  v0.326 (medio 56): devuelve si se puede aplicar en local.
- *  Consumido o legacy sin copia servidor = sí; fallo de
- *  servidor/red tras reintentar = NO, se aborta con aviso. */
+interface PendingTradeRelease {
+  itemId: string;
+  consumeId?: string;
+  tries: number;
+  /** Ronda 14: próximo reintento (backoff largo). Nunca
+   *  se descarta por intentos: liberar es devolver una
+   *  copia real al inventario del servidor. */
+  nextRetryAt?: number;
+}
+function releaseBackoffMs(tries: number): number {
+  // 1 min -> 2 -> 4 ... con techo de 6 h. Sin descarte:
+  // una liberación real espera lo que haga falta.
+  return Math.min(6 * 3600_000, 60_000 * 2 ** Math.min(9, tries));
+}
+function readPendingReleases(game: GameState): PendingTradeRelease[] {
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(
+        TRADE_RELEASE_PENDING_KEY + tradeWalletKey(game)) ?? "[]",
+    ) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is PendingTradeRelease =>
+          !!x && typeof x === "object" &&
+          typeof (x as PendingTradeRelease).itemId === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+function writePendingReleases(
+  game: GameState, list: PendingTradeRelease[],
+): void {
+  // Ronda 14: sin recorte a 50. Recortar bajo entradas
+  // reales perdía liberaciones (copias que nunca volvían
+  // al inventario vendible). Solo se deduplica la misma
+  // liberación exacta (ítem+consumeId), que no es una
+  // entrada real distinta. Si la cola crece, se avisa.
+  // Ronda 15: entradas legacy sin consumeId se descartan
+  // sin llamar al servidor: liberar «una copia» sin id
+  // exacto duplicaba copias al reintentar tras una
+  // respuesta perdida, y dos liberaciones legacy del
+  // mismo ítem se colapsaban en una. El equipo legacy
+  // nunca se debitó con consumeId; al desequipar, la
+  // sync de conteos declara la mochila tal cual.
+  const deduped: PendingTradeRelease[] = [];
+  const seen = new Set<string>();
+  for (const entry of list) {
+    if (!entry.consumeId) continue;
+    const id = `${entry.itemId}\u0000${entry.consumeId}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    deduped.push(entry);
+  }
+  if (deduped.length > 50) {
+    console.warn(
+      `[ghorzun] cola de liberaciones pendientes: ${deduped.length}`);
+    try {
+      window.dispatchEvent(new CustomEvent(
+        "ghorzun-release-queue-growing",
+        { detail: { length: deduped.length } }));
+    } catch { /* aviso best-effort */ }
+  }
+  try {
+    const key = TRADE_RELEASE_PENDING_KEY + tradeWalletKey(game);
+    if (deduped.length)
+      window.localStorage.setItem(key, JSON.stringify(deduped));
+    else window.localStorage.removeItem(key);
+  } catch { /* sin almacenamiento: se reintenta en sesión */ }
+}
+/** Encola una liberación SIN enviarla todavía (ronda 14):
+ *  cuando el guardado local no persistió, no se confirma
+ *  nada al servidor, pero la liberación exacta queda
+ *  persistida para el próximo ciclo de inventario. */
+function queuePendingRelease(
+  game: GameState, itemId: string, consumeId?: string,
+): void {
+  // Ronda 15: sin consumeId no hay liberación exacta que
+  // encolar (legacy: no se llama al servidor, ver arriba).
+  if (!consumeId) return;
+  const queue = readPendingReleases(game);
+  if (!queue.some((r) =>
+      r.itemId === itemId && r.consumeId === consumeId))
+    queue.push({ itemId, consumeId, tries: 0, nextRetryAt: 0 });
+  writePendingReleases(game, queue);
+}
+/** Libera en servidor SOLO el consumo indicado (ronda 12).
+ *  Si la llamada falla o el servidor aún no acepta liberar
+ *  por consumeId, queda en la cola persistida y se
+ *  reintenta en la siguiente sincronización de inventario;
+ *  nunca se cae a liberar «una copia cualquiera». */
+async function releaseTradeItem(
+  game: GameState, itemId: string, consumeId?: string,
+): Promise<boolean> {
+  // Ronda 17 (MEDIA): true solo si la liberación consta
+  // definitiva en servidor; false si quedó encolada por
+  // fallo ambiguo/definitivo sin liberar (el tombstone de
+  // decremento se conserva en ese caso).
+  // Ronda 15: exigir consumeId. Sin id exacto el servidor
+  // libera «una copia» y un reintento tras respuesta
+  // perdida libera otra: duplicación. Legacy sin id no
+  // se libera en servidor; la sync de conteos basta.
+  if (!consumeId) return true;
+  const wallet = assertGameWallet(game);
+  const queue = readPendingReleases(game)
+    .filter((r) => !(r.itemId === itemId && r.consumeId === consumeId));
+  try {
+    if (!wallet) throw new Error("stale_session");
+    const result = await inventoryRelease(itemId, consumeId, wallet);
+    // alreadyReleased: el servidor ya liberó este consumeId
+    // (la respuesta anterior se perdió); es definitivo, no
+    // se encola para reintentar.
+    if (result.released || result.legacy || result.alreadyReleased) {
+      writePendingReleases(game, queue);
+      return true;
+    }
+    // Respuesta definitiva sin liberar (p. ej. servidor que
+    // aún trata el consumeId como anti-reembolso): encolar
+    // sin tope de intentos, con backoff largo, para cuando
+    // lo soporte (ronda 14).
+    queue.push({
+      itemId, consumeId, tries: 1,
+      nextRetryAt: Date.now() + releaseBackoffMs(1),
+    });
+  } catch {
+    queue.push({
+      itemId, consumeId, tries: 1,
+      nextRetryAt: Date.now() + releaseBackoffMs(1),
+    });
+  }
+  writePendingReleases(game, queue);
+  return false;
+}
+async function retryPendingReleases(game: GameState): Promise<void> {
+  const wallet = assertGameWallet(game);
+  if (!wallet) return;
+  const queue = readPendingReleases(game);
+  if (!queue.length) return;
+  const remaining: PendingTradeRelease[] = [];
+  const now = Date.now();
+  for (const entry of queue) {
+    // Ronda 15: legacy sin consumeId se descarta sin
+    // llamar (liberar sin id exacto duplicaba copias).
+    if (!entry.consumeId) continue;
+    // Ronda 14: nunca descartar por intentos (antes a los
+    // 20 la liberación desaparecía y la copia no volvía
+    // nunca). Backoff largo entre reintentos y la entrada
+    // real se conserva hasta respuesta definitiva.
+    if (entry.nextRetryAt && entry.nextRetryAt > now) {
+      remaining.push(entry);
+      continue;
+    }
+    try {
+      const result = await inventoryRelease(
+        entry.itemId, entry.consumeId, wallet);
+      // alreadyReleased es definitivo: se descarta de la
+      // cola persistida sin seguir reintentando.
+      if (!result.released && !result.legacy && !result.alreadyReleased) {
+        const tries = entry.tries + 1;
+        remaining.push({
+          ...entry, tries,
+          nextRetryAt: now + releaseBackoffMs(tries),
+        });
+      }
+    } catch {
+      const tries = entry.tries + 1;
+      remaining.push({
+        ...entry, tries,
+        nextRetryAt: now + releaseBackoffMs(tries),
+      });
+    }
+  }
+  writePendingReleases(game, remaining);
+}
+
+// Ronda 18 (ALTA): registro persistido de efectos locales
+// ya aplicados por clientConsumeId (localStorage por
+// wallet + saveConsumeAppliedIds en la partida, unido
+// entre copias). Las intenciones son estables
+// (potion:<orcId>, equip:<orc>:<slot>): tras un fallo
+// ambiguo el reintento reutilizaba el mismo
+// clientConsumeId en servidor (un débito) pero re-aplicaba
+// el efecto local (dos efectos). Ahora el id se asigna
+// ANTES de aplicar, se anota aplicado en la misma
+// actualización que el efecto y el reintento con ese id
+// pendiente solo reintenta el servidor, sin re-aplicar.
+const TRADE_CONSUME_APPLIED_KEY =
+  "ghorzun-trade-consume-applied-v1:";
+type PendingConsumeMap = Record<string, { id: string; at: number }>;
+function consumeMapKey(
+  itemId: string, equip: boolean, intention: string,
+): string {
+  return `${itemId}|${equip ? "equip" : "use"}|${intention}`;
+}
+function readPendingConsumeMap(
+  game: GameState,
+): PendingConsumeMap {
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(
+        TRADE_CONSUME_PENDING_KEY + tradeWalletKey(game)) ??
+        "null",
+    ) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return {};
+    if (typeof parsed.id === "string" &&
+        typeof parsed.itemId === "string") {
+      const legacyKey = `${parsed.itemId}|${
+        parsed.equip ? "equip" : "use"}|`;
+      return { [legacyKey]: {
+        id: parsed.id,
+        at: typeof parsed.at === "number" ? parsed.at : Date.now(),
+      } };
+    }
+    const out: PendingConsumeMap = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value && typeof value === "object" &&
+          typeof (value as { id?: unknown }).id === "string") {
+        out[key] = {
+          id: (value as { id: string }).id,
+          at: typeof (value as { at?: unknown }).at === "number"
+            ? (value as { at: number }).at : Date.now(),
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function writePendingConsumeMap(
+  game: GameState, map: PendingConsumeMap,
+): void {
+  try {
+    const key = TRADE_CONSUME_PENDING_KEY + tradeWalletKey(game);
+    if (Object.keys(map).length)
+      window.localStorage.setItem(key, JSON.stringify(map));
+    else window.localStorage.removeItem(key);
+  } catch { /* sin almacenamiento: ids solo en sesión */ }
+}
+function peekPendingConsumeId(
+  game: GameState, itemId: string, equip: boolean,
+  intention: string,
+): string | null {
+  const map = readPendingConsumeMap(game);
+  return map[consumeMapKey(itemId, equip, intention)]?.id ??
+    map[consumeMapKey(itemId, equip, "")]?.id ?? null;
+}
+function allocatePendingConsumeId(
+  game: GameState, itemId: string, equip: boolean,
+  intention: string,
+): string {
+  const map = readPendingConsumeMap(game);
+  const mapKey = consumeMapKey(itemId, equip, intention);
+  const existing = map[mapKey];
+  if (existing?.id) return existing.id;
+  const legacyKey = consumeMapKey(itemId, equip, "");
+  if (legacyKey !== mapKey && map[legacyKey]?.id) {
+    map[mapKey] = map[legacyKey];
+    delete map[legacyKey];
+    writePendingConsumeMap(game, map);
+    return map[mapKey].id;
+  }
+  const id = typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `consume-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  map[mapKey] = { id, at: Date.now() };
+  writePendingConsumeMap(game, map);
+  return id;
+}
+function clearPendingConsumeId(
+  game: GameState, itemId: string, equip: boolean,
+  intention: string, id: string,
+): void {
+  const map = readPendingConsumeMap(game);
+  const mapKey = consumeMapKey(itemId, equip, intention);
+  if (map[mapKey]?.id !== id) return;
+  delete map[mapKey];
+  writePendingConsumeMap(game, map);
+}
+function readConsumeAppliedIds(game: GameState): Set<string> {
+  const ids = new Set<string>();
+  const inSave = (game as unknown as {
+    saveConsumeAppliedIds?: unknown;
+  }).saveConsumeAppliedIds;
+  if (Array.isArray(inSave))
+    for (const id of inSave)
+      if (typeof id === "string") ids.add(id);
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(
+        TRADE_CONSUME_APPLIED_KEY + tradeWalletKey(game)) ??
+        "[]",
+    ) as unknown;
+    if (Array.isArray(parsed))
+      for (const id of parsed)
+        if (typeof id === "string") ids.add(id);
+  } catch { /* manda el registro en partida */ }
+  return ids;
+}
+function markConsumeApplied(
+  game: GameState, clientConsumeId: string,
+): void {
+  try {
+    const ids = readConsumeAppliedIds(game);
+    ids.add(clientConsumeId);
+    window.localStorage.setItem(
+      TRADE_CONSUME_APPLIED_KEY + tradeWalletKey(game),
+      JSON.stringify([...ids]));
+  } catch { /* manda el registro en partida */ }
+}
+function clearConsumeApplied(
+  game: GameState, clientConsumeId: string,
+): void {
+  try {
+    const ids = readConsumeAppliedIds(game);
+    ids.delete(clientConsumeId);
+    window.localStorage.setItem(
+      TRADE_CONSUME_APPLIED_KEY + tradeWalletKey(game),
+      JSON.stringify([...ids]));
+  } catch { /* nada que limpiar */ }
+}
+/** Ronda 18: con id pendiente ya aplicado en local, el
+ *  reintento solo reintenta el servidor; sin pendiente o
+ *  sin aplicar, se aplica en local (uso legítimo nuevo). */
+function consumeRetryDecision(
+  pendingId: string | null,
+  appliedIds: Set<string>,
+): "retry-server-only" | "apply-local" {
+  return pendingId && appliedIds.has(pendingId)
+    ? "retry-server-only" : "apply-local";
+}
+
+/** Debita un ítem en el servidor al equipar/usar (v0.289).
+ *  Ronda 13: mapa de consumos pendientes por
+ *  ítem+equipar/usar+intención (orco/slot), persistido
+ *  antes de enviar y SIN caducidad hasta respuesta
+ *  definitiva. Antes había un solo id pendiente
+ *  sobrescribible que caducaba a las 24 h: equipar otro
+ *  ítem pisaba el id en vuelo y el reintento del primero
+ *  debitaba otra copia. La limpieza solo borra la entrada
+ *  si el id coincide con el enviado. Tras un fallo de red
+ *  NO se sincronizan conteos absolutos (resucitaban lo ya
+ *  consumido) ni se aplica en local; «legacy» de un ítem
+ *  que el servidor ya conocía = ya consumido en otra
+ *  pestaña, se rechaza sin sincronizar. Solo un ítem nunca
+ *  conocido migra por sync absoluta y reintenta. Devuelve
+ *  el consumeId del servidor para guardarlo si se equipa. */
 async function consumeTradeItem(
   game: GameState, itemId: string, equip: boolean,
-): Promise<boolean> {
-  const first = await inventoryConsume(itemId, equip).catch(() => null);
-  if (first?.consumed || first?.legacy) return true;
-  if (await syncTradeInventoryFor(game)) {
-    const second = await inventoryConsume(itemId, equip)
-      .catch(() => null);
-    return Boolean(second?.consumed || second?.legacy);
+  intention = "",
+  // Ronda 17 (MEDIA): el decremento local ya se aplicó y
+  // persistió en BD antes de consumir en servidor; la
+  // mochila puede quedar a 0 y no es motivo de rechazo.
+  alreadyDecremented = false,
+  // Ronda 18: cada id asignado (incluido el segundo tras
+  // migración legacy) se anota como aplicado en local.
+  onConsumeId?: (clientConsumeId: string) => void,
+): Promise<{
+  ok: boolean; consumeId?: string; legacy?: boolean;
+  // Ronda 17 (MEDIA): false = fallo ambiguo (pudo
+  // consumirse y perderse la respuesta): el tombstone de
+  // decremento se conserva, no se borra.
+  definitive?: boolean;
+}> {
+  const wallet = assertGameWallet(game);
+  // Ronda 18 (ALTA): cuenta cambiada = ambiguo, nunca
+  // rechazo definitivo: el servidor pudo ya consumir
+  // para la wallet de la partida. No revertir nada.
+  if (!wallet) return { ok: false, definitive: false };
+  mergeStoredTradeState(game);
+  if (!alreadyDecremented &&
+      (game.inventory[itemId] ?? 0) <= 0)
+    return { ok: false, definitive: true };
+  const clientConsumeIdForAttempt = (): string => {
+    const id = allocatePendingConsumeId(
+      game, itemId, equip, intention);
+    onConsumeId?.(id);
+    return id;
+  };
+  const clearPendingIfMatches = (id: string): void =>
+    clearPendingConsumeId(game, itemId, equip, intention, id);
+  const attempt = async (): Promise<{
+    result: {
+      consumed: boolean; legacy: boolean; consumeId?: string;
+    } | null;
+    definitive: boolean;
+  }> => {
+    if (!assertGameWallet(game))
+      // Cuenta cambiada en vuelo: ambiguo (ronda 18).
+      return { result: null, definitive: false };
+    const clientConsumeId = clientConsumeIdForAttempt();
+    let definitive = true;
+    const result = await inventoryConsume(
+      itemId, equip, clientConsumeId, wallet,
+    ).catch((error: unknown) => {
+      definitive = isDefinitiveTradeRejection(error);
+      return null;
+    });
+    // Solo una respuesta definitiva limpia ESTA entrada,
+    // y solo si sigue siendo el id que se envió. Un fallo
+    // ambiguo conserva el id para reintentar el MISMO
+    // consumo sin debitar otra copia.
+    if (result || definitive)
+      clearPendingIfMatches(clientConsumeId);
+    return { result, definitive };
+  };
+  const firstAttempt = await attempt();
+  const first = firstAttempt.result;
+  if (!first)
+    return { ok: false, definitive: firstAttempt.definitive };
+  if (first.consumed) {
+    markTradeKnownItems(game, [itemId]);
+    return { ok: true, consumeId: first.consumeId, definitive: true };
   }
-  return false;
+  if (!first.legacy) return { ok: false, definitive: true };
+  if (readTradeKnownItems(game).has(itemId)) {
+    // El servidor lo conocía y ya no tiene copias: se
+    // consumió/vendió en otra pestaña. Sincronizar conteos
+    // absolutos aquí resucitaría la copia vendible.
+    return { ok: false, definitive: true };
+  }
+  // Ítem nunca conocido por el servidor (legacy o recién
+  // ganado): migración por sync absoluta fusionada y un
+  // reintento de consumo (id nuevo: el anterior ya tuvo
+  // respuesta definitiva legacy).
+  const probe: TradeSyncProbe = { itemId };
+  await syncTradeInventoryFor(game, probe);
+  const secondAttempt = await attempt();
+  const second = secondAttempt.result;
+  if (!second)
+    return { ok: false, definitive: secondAttempt.definitive };
+  if (second.consumed) {
+    markTradeKnownItems(game, [itemId]);
+    return {
+      ok: true, consumeId: second.consumeId, definitive: true,
+    };
+  }
+  if (second.legacy) {
+    // Ronda 20: segundo legacy solo si la sync acreditó
+    // la copia puesta (equipar) o la cuenta aún no tiene
+    // progreso servidor. Sin esa prueba es rechazo
+    // DEFINITIVO: el llamador revierte el efecto local
+    // (rollbackLocal) y el ítem vuelve a la mochila para
+    // que la sync lo acredite y el reintento consuma en
+    // servidor. No se marca conocido: marcarlo bloquearía
+    // ese reintento como «ya consumido en otra pestaña».
+    if (secondLegacyDecision(equip, probe) === "accept") {
+      markTradeKnownItems(game, [itemId]);
+      return { ok: true, legacy: true, definitive: true };
+    }
+    return { ok: false, definitive: true };
+  }
+  return { ok: false, definitive: true };
+}
+// Ronda 12 (sync de oro idempotente): registro persistido
+// por wallet de sincronizaciones del libro mayor. Antes de
+// enviar se guarda {syncId, importes exactos, pending}; si
+// la respuesta se pierde, el reintento reenvía ESOS importes
+// con el MISMO syncId (el servidor deduplica por syncId) en
+// vez de reenviar los pendientes actuales con id nuevo y
+// re-acreditar. Al llegar respuesta definitiva el registro
+// pasa a «done» con las reducciones aplicadas, para que una
+// pestaña vieja reste esas reducciones de sus pendientes
+// antes de sincronizar (ver mergeStoredGoldState).
+interface GoldSyncAmounts {
+  earned: number;
+  spent: number;
+  burnItem: number;
+  burnUpgrade: number;
+  consumptionUpkeep: number;
+  consumptionSteal: number;
+  restitution: number;
+  smeltery: number;
+  claim: boolean;
+  claimId?: string;
+}
+interface GoldSyncRecord {
+  syncId: string;
+  amounts: GoldSyncAmounts;
+  reductions?: GoldSyncAmounts;
+  status: "pending" | "done";
+  at: number;
+}
+const GOLD_SYNC_RECORDS_KEY = "ghorzun-gold-sync-records-v1:";
+function readGoldSyncRecords(wallet: string): GoldSyncRecord[] {
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(GOLD_SYNC_RECORDS_KEY + wallet) ?? "[]",
+    ) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((r): r is GoldSyncRecord =>
+          !!r && typeof r === "object" &&
+          typeof (r as GoldSyncRecord).syncId === "string" &&
+          !!(r as GoldSyncRecord).amounts)
+      : [];
+  } catch {
+    return [];
+  }
+}
+function writeGoldSyncRecords(
+  wallet: string, records: GoldSyncRecord[],
+): void {
+  try {
+    // Ronda 15: SIN poda de definitivos. Recortar a los
+    // últimos 5 hacía que una pestaña vieja, al volver,
+    // ya no encontrara la reducción de un syncId antiguo
+    // y reenviara el pendiente ya acreditado con syncId
+    // nuevo (doble crédito). Igual que los tombstones de
+    // recompensas: no se podan.
+    const pending = records.filter((r) => r.status === "pending");
+    const done = records.filter((r) => r.status === "done");
+    window.localStorage.setItem(
+      GOLD_SYNC_RECORDS_KEY + wallet,
+      JSON.stringify([...done, ...pending]),
+    );
+  } catch { /* sin almacenamiento: manda el lock entre pestañas */ }
+}
+function goldSyncAmountsOf(
+  g: GameState, claim: boolean, claimId?: string,
+): GoldSyncAmounts {
+  return {
+    earned: g.goldPendingEarned ?? 0,
+    spent: g.goldPendingSpent ?? 0,
+    burnItem: g.goldPendingBurnItem ?? 0,
+    burnUpgrade: g.goldPendingBurnUpgrade ?? 0,
+    consumptionUpkeep: g.goldPendingConsumptionUpkeep ?? 0,
+    consumptionSteal: g.goldPendingConsumptionSteal ?? 0,
+    restitution: g.goldPendingRestitution ?? 0,
+    smeltery: claim ? (g.goldPendingSmelteryMint ?? 0) : 0,
+    claim,
+    claimId: claim ? claimId : undefined,
+  };
+}
+// Ronda 13: snapshot de pendientes en la base CAS (copia
+// cargada o última escritura persistida). Permite fusionar
+// los deltas locales sobre una copia guardada más nueva
+// sin adoptar sus pendientes mayorista ni borrar los
+// ganados aquí desde la base.
+function goldPendingBaseOf(g: GameState): Record<string, number> {
+  const amounts = goldSyncAmountsOf(g, true);
+  return {
+    earned: amounts.earned,
+    spent: amounts.spent,
+    burnItem: amounts.burnItem,
+    burnUpgrade: amounts.burnUpgrade,
+    consumptionUpkeep: amounts.consumptionUpkeep,
+    consumptionSteal: amounts.consumptionSteal,
+    restitution: amounts.restitution,
+    smeltery: g.goldPendingSmelteryMint ?? 0,
+  };
+}
+function sameGoldSyncAmounts(
+  a: GoldSyncAmounts, b: GoldSyncAmounts,
+): boolean {
+  return a.earned === b.earned && a.spent === b.spent &&
+    a.burnItem === b.burnItem && a.burnUpgrade === b.burnUpgrade &&
+    a.consumptionUpkeep === b.consumptionUpkeep &&
+    a.consumptionSteal === b.consumptionSteal &&
+    a.restitution === b.restitution && a.smeltery === b.smeltery &&
+    a.claim === b.claim && a.claimId === b.claimId;
+}
+function newGoldSyncId(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `sync-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
 }
 const CONSUME_FAILED_MSG = {
   es: "No se pudo confirmar el ítem con el servidor. Inténtalo de nuevo en unos segundos.",
@@ -698,6 +5001,10 @@ function socialErrorText(lang: Lang, error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const code = message.split(":")[0]?.trim() ?? "";
   const known: Record<string, [string, string]> = {
+    stale_session: [
+      "La cuenta cambió; la acción se canceló para no aplicarla a otra wallet.",
+      "The account changed; the action was cancelled so it is not applied to another wallet.",
+    ],
     item_not_in_server_inventory: [
       "Ese ítem aún se está sincronizando. Espera unos segundos e inténtalo de nuevo.",
       "That item is still syncing. Wait a few seconds and try again.",
@@ -1005,6 +5312,10 @@ function MaintenanceGate() {
     () => loadSettings().settings,
   );
   const lang = settings.lang;
+  // Ronda 10: lang del documento según el idioma elegido.
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
   const onLang = (code: Lang) => {
     const next = { ...settings, lang: code };
     setSettings(next);
@@ -1230,6 +5541,9 @@ export function App() {
     pendingRefRef.current = capturePendingRef() ?? "";
   }
   const referralsInitForRef = useRef<string>("");
+  const applyReferralPendingRef = useRef<
+    ((state: ReferralState, attempt?: number) => string[]) | null
+  >(null);
   const initialSettingsRef = useRef<{ settings: Settings; stored: boolean } | null>(null);
   if (!initialSettingsRef.current) initialSettingsRef.current = loadSettings();
   const [settings, setSettingsState] = useState<Settings>(initialSettingsRef.current.settings);
@@ -1253,6 +5567,21 @@ export function App() {
   // y la anterior sin dueño (__legacy__) también, sin perder
   // nada; otra wallet en el mismo navegador empieza la suya.
   const saveBookRef = useRef<Record<string, string>>({});
+  // Ronda 14: snapshot (string) de la copia base CAS de la
+  // partida vinculada: la cargada o la última persistida.
+  // Permite fusionar el delta local sobre una guardada que
+  // avanzó (mergeLocalDeltaOntoStored) en vez de descartar
+  // la acción local ya confirmada por servidor/cadena.
+  const baseSnapshotRef = useRef<
+    { wallet: string; raw: string } | null>(null);
+  // Ronda 15 (CRÍTICA): líder de tick entre pestañas. Solo
+  // la pestaña líder simula el periodo; las seguidoras no
+  // tickean (su producción duplicaba la de la líder al
+  // fusionar deltas) y adoptan la copia guardada de la
+  // líder con delta seguro de sus acciones explícitas.
+  const tickLeaderRef = useRef(false);
+  const tickLeaderWalletRef = useRef("");
+  const wasTickLeaderRef = useRef(false);
   const [bookLoaded, setBookLoaded] = useState(false);
   // v0.243: sube en cada carga/fusión del libro para re-vincular
   // si llega (BD/local) una partida con progreso y la vinculada
@@ -1274,7 +5603,9 @@ export function App() {
   const saveTimerRef = useRef<number | undefined>(undefined);
   // Guardado inmediato a demanda (antes de recargar por una
   // actualización): lo registra el efecto de autoguardado.
-  const flushSaveRef = useRef<() => void>(() => undefined);
+  // Ronda 13: flush devuelve si la copia quedó persistida;
+  // si la fusión CAS la descarta, no es un flush bueno.
+  const flushSaveRef = useRef<() => boolean>(() => false);
   const floaterIdRef = useRef(0);
   const burstIdRef = useRef(0);
   const assigningRef = useRef<number | null>(null);
@@ -1436,14 +5767,102 @@ export function App() {
     [],
   );
 
+  // Ronda 15 (ALTA): re-vincular a la copia guardada que
+  // avanzó (otra pestaña/dispositivo) fusionando el delta
+  // local SEGURO sobre ella, en vez de descartarlo. Antes
+  // update() adoptaba la guardada con solo tombstones
+  // unidos: el delta local no persistido (acción ya
+  // confirmada por servidor/cadena durante el await) se
+  // perdía y lo externo confirmado resucitaba. Ahora el
+  // journal de acciones suma entero y la producción
+  // temporal compartida no se duplica. La fusión pasa a
+  // ser la nueva base CAS (journal a cero).
+  const rebaseOntoStored = useCallback((): boolean => {
+    const prev = gameRef.current;
+    const wallet = boundUserRef.current;
+    if (!prev || !wallet || prev.ownerUserId !== wallet)
+      return false;
+    const baseVersion = saveVersionOf(
+      (prev as unknown as Record<string, unknown>)
+        .saveBaseVersion);
+    const storedRaw = storedSaveForWallet(wallet);
+    const storedMeta = storedRaw
+      ? saveProgressOf(storedRaw) : null;
+    if (!storedRaw || !storedMeta ||
+        storedMeta.writeVersion <= baseVersion ||
+        (storedMeta.fresh && !saveProgress(prev)?.fresh))
+      return false;
+    try {
+      const baseRaw =
+        baseSnapshotRef.current?.wallet === wallet
+          ? baseSnapshotRef.current.raw : null;
+      const rebasedRaw = (baseRaw
+        ? mergeLocalDeltaOntoStored(
+            baseRaw, JSON.stringify(prev), storedRaw)
+        : null) ??
+        unionSaveTombstones(storedRaw, JSON.stringify(prev));
+      const rebased = ensureState(
+        JSON.parse(rebasedRaw) as GameState);
+      if (rebased.version !== 1 ||
+          !Array.isArray(rebased.cells) ||
+          !isValidCellCount(rebased.cells.length) ||
+          (rebased.ownerUserId &&
+            rebased.ownerUserId.toLowerCase() !== wallet))
+        return false;
+      rebased.ownerUserId = wallet;
+      rebased.walletAddress = wallet;
+      const cas = rebased as unknown as {
+        saveWriteVersion?: number;
+        saveBaseVersion?: number;
+        saveBaseHash?: string;
+        goldPendingBase?: Record<string, number>;
+        goldPendingBaseSubtractedIds?: string[];
+        goldPendingBaseAt?: number;
+        goldPendingBaseActionIds?: string[];
+        goldSyncSubtractedIds?: string[];
+        goldStoredAdoptedWrite?: number;
+      };
+      cas.saveWriteVersion = storedMeta.writeVersion;
+      cas.saveBaseVersion = storedMeta.writeVersion;
+      cas.goldPendingBase = goldPendingBaseOf(rebased);
+      cas.goldPendingBaseSubtractedIds = [
+        ...(cas.goldSyncSubtractedIds ?? []),
+      ];
+      cas.goldPendingBaseAt = rebased.lastSeen;
+      cas.goldPendingBaseActionIds = appliedActionIdsOf(
+        rebased as unknown as Record<string, unknown>);
+      cas.goldStoredAdoptedWrite = storedMeta.writeVersion;
+      rebased.settings = settingsRef.current;
+      resetActionDelta(
+        rebased as unknown as Record<string, unknown>);
+      setSaveBaseHash(
+        rebased as unknown as Record<string, unknown>);
+      const raw = JSON.stringify(rebased);
+      baseSnapshotRef.current = { wallet, raw };
+      registerLocalSaveBase(wallet, raw);
+      gameRef.current = rebased;
+      setGame(rebased);
+      dirtyRef.current = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const update = useCallback(
     (
       fn: (s: GameState) => { ok: boolean; msg: string } | void,
       opts?: { burstCell?: number; burstKind?: "build" | "upgrade" | "demolish"; sfx?: SfxKind },
     ) => {
+      // Ronda 14/15: re-vincular con delta seguro antes de
+      // aplicar, para que la acción caiga sobre la copia
+      // fresca sin perder el delta local ya confirmado.
+      rebaseOntoStored();
       const prev = gameRef.current;
       if (!prev) return;
       const before = { ...prev.resources };
+      const beforeDelta = numericDeltaSnapshot(
+        prev as unknown as Record<string, unknown>);
       const s = structuredClone(prev);
       const ironSnap = ironLedgerSnap(s);
       const result = fn(s);
@@ -1461,8 +5880,272 @@ export function App() {
       // ya cambió y el historial debe decirlo).
       settleIronLedger(
         s, ironSnap,
-        result?.msg ? result.msg : "Acción del jugador",
+        result && result.msg ? result.msg : "Acción del jugador",
       );
+      // Ronda 15: journal de la acción explícita (también
+      // si falló a mitad y el saldo ya cambió). El tick no
+      // pasa por aquí: su producción temporal compartida
+      // no se journaliza y no se duplica al fusionar.
+      // Ronda 16: la entrada lleva id genérico con las
+      // recompensas ganadas en ESTA acción y su
+      // precondición estructural (celdas desde->hasta,
+      // orcos alta/baja, primitivos y equipo cambiados):
+      // demoler/vender/prisionero en ambas ramas o una
+      // recompensa duplicada junto a una única ya no
+      // suman dos veces al fusionar.
+      {
+        const prevRec = prev as unknown as Record<string, unknown>;
+        const nextRec = s as unknown as Record<string, unknown>;
+        const prevRewards = rewardKeysOf(prevRec);
+        const rewards = [...rewardKeysOf(nextRec)]
+          .filter((key) => !prevRewards.has(key));
+        const cells: { i: number; from: string; to: string | null }[] = [];
+        const prevCells = Array.isArray(prev.cells) ? prev.cells : [];
+        const nextCells = Array.isArray(s.cells) ? s.cells : [];
+        for (let i = 0; i < Math.max(prevCells.length, nextCells.length); i++) {
+          const fromJson = JSON.stringify(prevCells[i] ?? null);
+          const toJson = JSON.stringify(nextCells[i] ?? null);
+          if (fromJson !== toJson)
+            cells.push({
+              i,
+              from: hashActionFingerprint(fromJson),
+              to: nextCells[i] == null ? null : toJson,
+            });
+        }
+        const prevOrcIds = new Set(prev.orcs.map((o) => o.id));
+        const nextOrcIds = new Set(s.orcs.map((o) => o.id));
+        const orcsRemoved = [...prevOrcIds]
+          .filter((id) => !nextOrcIds.has(id));
+        const orcsAdded = [...nextOrcIds]
+          .filter((id) => !prevOrcIds.has(id));
+        const primitiveDiff: Record<string, unknown> = {};
+        for (const key of Object.keys(nextRec)) {
+          if (["lastSeen", "saveWriteVersion", "saveBaseVersion",
+              "saveBaseHash", "goldStoredAdoptedWrite", "log",
+              "saveActionDelta", "saveActionEntries",
+              "saveAppliedActionIds", "saveActionOwnIds",
+              "saveActionOwnGoldIds",
+              "saveActionEntriesTruncated",
+              "saveActionEntriesTruncatedCount",
+              "saveTradeDecrementCeilings",
+              "saveTradeDecrementClearedAt"].includes(key)) continue;
+          // Ronda 17 (ALTA): valores volátiles fuera de la
+          // huella (timestamps, días, porcentajes/tasas): dos
+          // gemelas divergentes en el tick producían huellas
+          // distintas para la MISMA acción y sumaba dos veces.
+          if (/(At|Until|Deadline|Timestamp|Expires|Expiry|Ends|Day|Week|Month|Pct|Percent|Percentage|Rate|Frac|Fraction|Ratio|Chance|Mult)$/.test(key))
+            continue;
+          const a = prevRec[key];
+          const b = nextRec[key];
+          if ((typeof b === "number" || typeof b === "string" ||
+              typeof b === "boolean") && a !== b)
+            primitiveDiff[key] = [a ?? null, b];
+        }
+        const equipDiff: Record<string, unknown> = {};
+        const prevOrcById = new Map(prev.orcs.map((o) => [o.id, o]));
+        for (const orc of s.orcs) {
+          const beforeOrc = prevOrcById.get(orc.id);
+          if (beforeOrc &&
+              JSON.stringify(beforeOrc.equip) !==
+                JSON.stringify(orc.equip))
+            equipDiff[orc.id] = [beforeOrc.equip, orc.equip];
+        }
+        // Ronda 20: campos no numéricos cambiados por la
+        // acción, para bloquear su adopción si la entrada
+        // resulta impagada/no aplicada al fusionar (ver
+        // SaveActionEntry.f). Solo nombres, sin valores:
+        // los volátiles (trainEndsAt, arrivesAt...) no
+        // deben separar la huella de dos gemelas.
+        const actionFields: string[] = [];
+        for (const orc of s.orcs) {
+          const beforeOrc = prevOrcById.get(orc.id);
+          if (!beforeOrc) continue;
+          const beforeRec = beforeOrc as unknown as
+            Record<string, unknown>;
+          const afterRec = orc as unknown as
+            Record<string, unknown>;
+          for (const key of new Set([
+            ...Object.keys(beforeRec),
+            ...Object.keys(afterRec),
+          ])) {
+            if (JSON.stringify(beforeRec[key] ?? null) !==
+                JSON.stringify(afterRec[key] ?? null))
+              actionFields.push(`orc:${orc.id}:${key}`);
+          }
+        }
+        for (let i = 0;
+            i < Math.max(prevCells.length, nextCells.length);
+            i++) {
+          const beforeCell = prevCells[i] as unknown as
+            Record<string, unknown> | null;
+          const afterCell = nextCells[i] as unknown as
+            Record<string, unknown> | null;
+          if (!beforeCell || !afterCell) continue;
+          for (const key of new Set([
+            ...Object.keys(beforeCell),
+            ...Object.keys(afterCell),
+          ])) {
+            if (JSON.stringify(beforeCell[key] ?? null) !==
+                JSON.stringify(afterCell[key] ?? null))
+              actionFields.push(`cell:${i}:${key}`);
+          }
+        }
+        for (const key of new Set([
+          ...Object.keys(prevRec), ...Object.keys(nextRec),
+        ])) {
+          // Numéricos del journal, estructura con su propia
+          // precondición (cells/orcs), tombstones y marcas
+          // de guardado no son ganancia genérica bloqueable.
+          if (["resources", "inventory", "upgrades",
+              "cells", "orcs", "log", "settings", "lastSeen",
+              "ownerUserId", "walletAddress",
+              "saveWriteVersion", "saveBaseVersion",
+              "saveBaseHash", "saveDeltaFromHash",
+              "saveDeltaOntoHash", "saveActionDelta",
+              "saveActionEntries", "saveAppliedActionIds",
+              "saveActionOwnIds", "saveActionOwnGoldIds",
+              "saveActionEntriesTruncated",
+              "saveActionEntriesTruncatedCount",
+              "saveTradeDecrementCeilings",
+              "saveTradeDecrementClearedAt",
+              "goldPendingBaseActionIds", "goldPendingBase",
+              "goldPendingBaseSubtractedIds",
+              "goldStoredAdoptedWrite", "goldSyncAppliedIds",
+              "goldSyncSubtractedIds",
+              "goldSyncSubtractedOwnIds", "goldPendingBaseAt",
+              "socialDeliveryPendingIds",
+              "socialDeliveryConsumedIds",
+              "socialDeliveryConsumed", "equipConsumeIds",
+              ...TOMBSTONE_FIELDS,
+            ].includes(key))
+            continue;
+          if (JSON.stringify(prevRec[key] ?? null) !==
+              JSON.stringify(nextRec[key] ?? null))
+            actionFields.push(`gen:${key}`);
+        }
+        // Ronda 17 (ALTA): id semántico acción+objeto para
+        // tesorería/prisión/mercado/salvamento. Sus valores
+        // previos son volátiles (interés, capturas, precio
+        // por hora, déficit) y la huella divergía entre
+        // gemelas: la misma acción sumaba dos veces al
+        // fusionar. El id semántico es estable entre ramas;
+        // repetir de verdad suma una ocurrencia más al
+        // multiconjunto, así que no se pierde la repetición.
+        const afterDelta = numericDeltaSnapshot(nextRec);
+        const dOf = (
+          section: keyof NumericDeltaSnapshot, key: string,
+        ): number =>
+          (afterDelta[section][key] ?? 0) -
+          (beforeDelta[section][key] ?? 0);
+        let semantic: string | undefined;
+        if ((s.emergencySalvageAt ?? 0) >
+            (prev.emergencySalvageAt ?? 0)) {
+          semantic =
+            `salvage:${prev.emergencySalvageAt ?? 0}`;
+        } else if (dOf("scalars", "prisoners") === -1 &&
+            orcsAdded.length === 0 &&
+            (dOf("scalars", "prisonersSoldToday") >= 1 ||
+              (prev.prisonerDay !== s.prisonerDay &&
+                (s.prisonersSoldToday ?? 0) === 1))) {
+          const soldBefore =
+            prev.prisonerDay === s.prisonerDay
+              ? (prev.prisonersSoldToday ?? 0) : 0;
+          semantic =
+            `prisonSell:${s.prisonerDay ?? ""}:${soldBefore}`;
+        } else if (dOf("scalars", "prisoners") === -1 &&
+            orcsAdded.length === 1) {
+          semantic = `prisonConvert:${prev.nextOrcId}`;
+        } else if (dOf("scalars", "treasuryIron") !== 0 &&
+            Math.abs(dOf("resources", "hierro") +
+              dOf("scalars", "treasuryIron")) < 1e-9) {
+          const amount = Math.abs(dOf("scalars", "treasuryIron"));
+          semantic = dOf("scalars", "treasuryIron") < 0
+            ? (s.treasuryIron ?? 0) < 1
+              ? "treasuryWithdrawAll"
+              : `treasuryWithdraw:${amount}`
+            : s.resources.hierro < 1
+              ? "treasuryDepositAll"
+              : `treasuryDeposit:${amount}`;
+        } else if (dOf("counters", "soldUnits") > 0 &&
+            dOf("resources", "hierro") > 0) {
+          const resource = (["comida", "agua", "energia",
+            "minerales"] as const).find(
+            (r) => dOf("resources", r) < 0);
+          if (resource)
+            semantic = s.resources[resource] < 1
+              ? `marketSellAll:${resource}`
+              : `marketSell:${resource}:${
+                  dOf("counters", "soldUnits")}`;
+        }
+        // Ronda 17 (MEDIA): importe por recompensa cuando
+        // una acción agrupa varias (objetivo/misión/entrega
+        // social de ítem). Sin atribución completa, la
+        // entrada va sin rd y la fusión mezclada no suma
+        // positivo en vez de escalar por conteo.
+        let rewardDeltas:
+          Record<string, Record<string, number>> | undefined;
+        if (rewards.length > 1) {
+          rewardDeltas = {};
+          for (const reward of rewards) {
+            const sep = reward.indexOf(":");
+            const field = reward.slice(0, sep);
+            const id = reward.slice(sep + 1);
+            const part: Record<string, number> = {};
+            const addRewardAmounts = (
+              iron: number, gold: number,
+            ): void => {
+              if (iron > 0) {
+                part["resources.hierro"] = iron;
+                part["gold.goldGeneratedTotal"] = iron;
+              }
+              if (gold > 0) {
+                part["resources.oro"] = gold;
+                part["gold.goldPendingEarned"] = gold;
+                if (typeof prev.ggoldBalance === "number")
+                  part["gold.ggoldBalance"] = gold;
+              }
+            };
+            if (field === "objectivesClaimed") {
+              const obj = OBJECTIVES.find((o) => o.id === id);
+              if (obj)
+                addRewardAmounts(
+                  obj.reward, objectiveGoldReward(obj));
+            } else if (field === "missionsClaimedKeys") {
+              const parts = id.split(":");
+              const period = parts[0] as "daily" | "weekly";
+              const type = parts[parts.length - 1];
+              const entry = prev.missions?.[period]?.find(
+                (e) => e.type === type);
+              if (entry)
+                addRewardAmounts(
+                  entry.reward ?? 0, entry.goldReward ?? 0);
+            } else if (field === "socialAppliedIds") {
+              const pending = (prev as unknown as {
+                socialDeliveryPendingIds?:
+                  Record<string, string>;
+              }).socialDeliveryPendingIds;
+              const itemId = pending?.[id];
+              if (itemId) part["inventory." + itemId] = 1;
+            }
+            rewardDeltas[reward] = part;
+          }
+        }
+        addActionDelta(
+          nextRec,
+          beforeDelta,
+          afterDelta,
+          {
+            rewards,
+            rewardDeltas,
+            semantic,
+            cells,
+            orcsRemoved,
+            orcsAdded,
+            fields: actionFields,
+            extra: JSON.stringify({ primitiveDiff, equipDiff }),
+          },
+        );
+      }
       if (!result || result.ok) {
         spawnFloaters(before, s.resources);
         if (opts?.burstCell !== undefined) {
@@ -1481,7 +6164,66 @@ export function App() {
       gameRef.current = s;
       setGame(s);
     },
-    [showToast, spawnFloaters],
+    [rebaseOntoStored, showToast, spawnFloaters],
+  );
+
+  // Ronda 11: fusiona en la partida en memoria los tombstones
+  // que otra pestaña ya guardó (recompensas reclamadas, quemas
+  // y entregas sociales aplicadas). Se llama antes de reclamar
+  // o entregar y al recibir el evento `storage` de otra
+  // pestaña; así el estado viejo de esta pestaña ya no puede
+  // re-reclamar lo cobrado en la otra.
+  const mergeStoredTombstones = useCallback((): boolean => {
+    const g = gameRef.current;
+    const wallet = boundUserRef.current;
+    if (!g || !wallet || g.ownerUserId !== wallet) return false;
+    const changed = mergeTombstonesInto(
+      g as unknown as Record<string, unknown>,
+      storedSaveForWallet(wallet),
+    );
+    if (changed) {
+      dirtyRef.current = true;
+      setRenderTick((v) => v + 1);
+    }
+    return changed;
+  }, []);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SAVE_KEY || !e.newValue) return;
+      const g = gameRef.current;
+      const wallet = boundUserRef.current;
+      if (!g || !wallet || g.ownerUserId !== wallet) return;
+      try {
+        const parsed = JSON.parse(e.newValue) as {
+          v?: unknown; saves?: Record<string, unknown>;
+        };
+        const raw = parsed.v === 2 ? parsed.saves?.[wallet] : null;
+        if (typeof raw !== "string") return;
+        if (mergeTombstonesInto(
+          g as unknown as Record<string, unknown>, raw,
+        )) {
+          dirtyRef.current = true;
+          setRenderTick((v) => v + 1);
+        }
+      } catch { /* libro ajeno ilegible: nada que fusionar */ }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  // Ronda 14: onGame social único (comercio/clan/
+  // expedición): fusionar tombstones guardados, aplicar
+  // sobre la partida fresca y devolver si el flush
+  // persistió. Antes el clan (sala) aplicaba con
+  // onRoomAction sin fusionar ni guardar, y comercio
+  // ignoraba el resultado del flush al confirmar.
+  const socialOnGame = useCallback(
+    (fn: (s: GameState) => { ok: boolean; msg: string }): boolean => {
+      mergeStoredTombstones();
+      update(fn, { sfx: "objective" });
+      return flushSaveRef.current();
+    },
+    [mergeStoredTombstones, update],
   );
 
   // Carga del libro de partidas (una por wallet). El formato
@@ -1506,7 +6248,9 @@ export function App() {
             // (v0.243): 0x8981…5A0a y 0x8981…5a0a son la misma.
             const key = /^0x[0-9a-fA-F]{40}$/.test(k) ? k.toLowerCase() : k;
             const prev = saves[key];
-            if (!prev || !wouldOverwriteProgress(prev, v)) saves[key] = v;
+            // Ronda 12: misma wallet bajo dos capitalizaciones
+            // se fusiona (tombstones unidos), no se pisa.
+            saves[key] = prev ? mergeTwoSaves(prev, v) : v;
           }
         } else if (
           parsed.version === 1 && Array.isArray(parsed.cells) &&
@@ -1521,10 +6265,16 @@ export function App() {
     // Fusión protectora (v0.243): una partida vacía recién
     // creada nunca pisa la guardada con progreso de esa wallet,
     // venga de la BD, del respaldo local o de otra pestaña.
+    // Ronda 13: además se unen tombstones/bienvenida/misiones
+    // entre copias de la misma wallet y manda la versión
+    // de escritura/base CAS (score solo vacía-vs-progreso);
+    // la copia vieja de la BD ya no puede dejar el libro
+    // en memoria sin tombstones aunque el localStorage
+    // fusionado estuviera bien.
     const merged = { ...saveBookRef.current };
     for (const [key, value] of Object.entries(saves)) {
       const prev = merged[key];
-      if (!prev || !wouldOverwriteProgress(prev, value)) merged[key] = value;
+      merged[key] = prev ? mergeTwoSaves(prev, value) : value;
     }
     saveBookRef.current = merged;
     setBookLoaded(true);
@@ -1579,14 +6329,20 @@ export function App() {
       const boundProgress = saveProgress(gameRef.current);
       const stored = saveBookRef.current[currentUserId];
       const storedProgress = stored ? saveProgress(stored) : null;
-      // v0.244: también re-vincula si lo guardado es MUCHO
-      // mejor que lo vinculado (la partida restaurada nivel 26
-      // frente a la vacía ya jugada un rato, que ya no es
-      // «fresh»): seguir con la mala la autoguardaría encima.
-      const muchBetter = !!boundProgress && !!storedProgress &&
-        storedProgress.score > boundProgress.score + 50_000;
+      // Ronda 13: re-vincula si lo guardado es una copia
+      // más nueva (versión de escritura mayor que la base
+      // vinculada: otra pestaña/dispositivo avanzó) o si
+      // lo vinculado es vacío y lo guardado tiene progreso.
+      // El score ya no re-vincula contra una copia nueva:
+      // una vieja con más score no resucita.
+      const boundBase = saveVersionOf(
+        (gameRef.current as unknown as Record<string, unknown>)
+          .saveBaseVersion);
+      const storedMeta = stored ? saveProgressOf(stored) : null;
+      const storedNewer = !!storedMeta &&
+        storedMeta.writeVersion > boundBase;
       if (!((boundProgress?.fresh && storedProgress &&
-          !storedProgress.fresh) || muchBetter))
+          !storedProgress.fresh) || storedNewer))
         return;
     }
     const saves = saveBookRef.current;
@@ -1654,9 +6410,13 @@ export function App() {
             claim && c.key === claim.userId ? 0
             : ownerOf(c.value) === currentUserId ? 1
             : c.key === "__legacy__" ? 2 : 3;
+          // Ronda 13: entre candidatas de adopción manda
+          // la versión de escritura; score solo desempata
+          // legacy sin versión, lastSeen nunca.
           return rank(a) - rank(b) ||
-            (b.progress?.score ?? 0) - (a.progress?.score ?? 0) ||
-            (b.progress?.lastSeen ?? 0) - (a.progress?.lastSeen ?? 0);
+            (saveProgressOf(b.value)?.writeVersion ?? 0) -
+              (saveProgressOf(a.value)?.writeVersion ?? 0) ||
+            (b.progress?.score ?? 0) - (a.progress?.score ?? 0);
         });
       const best = candidates[0];
       if (best && (!rawProgress || best.progress!.score > rawProgress.score) &&
@@ -1683,7 +6443,9 @@ export function App() {
             adoptedHashes.add(saveHash(best.value));
             window.localStorage.setItem(
               "ghorzun-adopted-saves-v1",
-              JSON.stringify([...adoptedHashes].slice(-50)),
+              // Ronda 15: sin poda; recortar a 50 re-adoptaba
+            // una partida alt ya adoptada al expulsar su hash.
+              JSON.stringify([...adoptedHashes]),
             );
           } catch { /* sin almacenamiento */ }
         }
@@ -1696,10 +6458,30 @@ export function App() {
           adoptedHashes.add(saveHash(best.value));
           window.localStorage.setItem(
             "ghorzun-adopted-saves-v1",
-            JSON.stringify([...adoptedHashes].slice(-50)),
+            // Ronda 15: sin poda; recortar a 50 re-adoptaba
+              // una partida alt ya adoptada al expulsar su hash.
+              JSON.stringify([...adoptedHashes]),
           );
         } catch { /* sin almacenamiento: la clave ya se borró */ }
       }
+    }
+    // Ronda 12: si se re-vincula a otra copia de la misma
+    // wallet (recuperación), los tombstones de la partida en
+    // memoria se unen a la copia entrante: reclamar en la
+    // copia mala y recuperar la buena no reabre el reclamo.
+    // Ronda 15: además se fusiona el delta local seguro
+    // (journal de acciones, sin duplicar producción
+    // temporal) sobre la entrante; antes el delta no
+    // persistido se descartaba y lo confirmado resucitaba.
+    if (raw && prevGame && boundUserRef.current === currentUserId) {
+      const baseRaw =
+        baseSnapshotRef.current?.wallet === currentUserId
+          ? baseSnapshotRef.current.raw : null;
+      raw = (baseRaw
+        ? mergeLocalDeltaOntoStored(
+            baseRaw, JSON.stringify(prevGame), raw)
+        : null) ??
+        unionSaveTombstones(raw, JSON.stringify(prevGame));
     }
     const now = Date.now();
     let state: GameState | null = null;
@@ -1735,6 +6517,41 @@ export function App() {
     }
     state.ownerUserId = currentUserId;
     state.walletAddress = currentUserId;
+    // Ronda 13: base CAS = versión de la copia cargada;
+    // la próxima escritura será base+1. Y base de
+    // pendientes de oro = los de la copia cargada, para
+    // fusionar deltas locales sin adoptar mayorista.
+    {
+      const cas = state as unknown as {
+        saveWriteVersion?: number; saveBaseVersion?: number;
+        saveBaseHash?: string;
+        goldPendingBase?: Record<string, number>;
+        goldPendingBaseSubtractedIds?: string[];
+        goldPendingBaseAt?: number;
+        goldPendingBaseActionIds?: string[];
+        goldSyncSubtractedIds?: string[];
+      };
+      const loadedWrite = raw
+        ? (saveProgressOf(raw)?.writeVersion ?? 0)
+        : saveVersionOf(cas.saveWriteVersion);
+      cas.saveWriteVersion = loadedWrite;
+      cas.saveBaseVersion = loadedWrite;
+      if (raw) cas.saveBaseHash = saveHash(raw);
+      cas.goldPendingBase = goldPendingBaseOf(state);
+      // Ronda 15: reducciones ya reflejadas en la base de
+      // pendientes cargada (resta por copia, ver
+      // mergeStoredGoldState).
+      cas.goldPendingBaseSubtractedIds = [
+        ...(cas.goldSyncSubtractedIds ?? []),
+      ];
+      cas.goldPendingBaseAt = state.lastSeen;
+      cas.goldPendingBaseActionIds = appliedActionIdsOf(
+        state as unknown as Record<string, unknown>);
+      // La copia cargada es la nueva base: journal a cero
+      // (el que trajera era contra su base anterior).
+      resetActionDelta(
+        state as unknown as Record<string, unknown>);
+    }
     if (!initialSettingsRef.current?.stored && state.settings) {
       const merged: Settings = sanitizeSettings(state.settings);
       setSettingsState(merged);
@@ -1744,6 +6561,15 @@ export function App() {
     state.settings = settingsRef.current;
     boundUserRef.current = currentUserId;
     saves[currentUserId] = JSON.stringify(state);
+    // Ronda 14: base CAS para fusionar deltas = copia
+    // cargada tal cual (antes de offline/ensure); sin
+    // copia previa, la partida recién creada.
+    baseSnapshotRef.current = {
+      wallet: currentUserId,
+      raw: raw ?? JSON.stringify(state),
+    };
+    registerLocalSaveBase(
+      currentUserId, baseSnapshotRef.current.raw);
     gameRef.current = state;
     setGame(state);
     setSheet(null);
@@ -1796,11 +6622,20 @@ export function App() {
   // ahora se re-confirma siempre y se aplican TODOS los reclamos
   // sin aplicar que devuelva el servidor (claims[]), en orden.
   const applyReferralPending = useCallback(
-    (state: ReferralState): string[] => {
+    (state: ReferralState, attempt = 0): string[] => {
+      // Ronda 11: no re-aplicar lo ya aplicado en otra pestaña.
+      mergeStoredTombstones();
       const g = gameRef.current;
       // La caja/reclamos solo se aplican a la partida DE ESTA
       // cuenta: nunca encima de la partida de otra.
       if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current) return [];
+      // Ronda 14: la confirmación al servidor espera a que
+      // lo aplicado persista en local (flush bueno). Antes
+      // se confirmaba antes de guardar: si el guardado se
+      // descartaba/re-vinculaba, el servidor daba la caja/
+      // reclamo por aplicado y la recompensa se perdía.
+      let welcomeConfirm: { id: string; tranche: number } | null =
+        null;
       if (state.welcome) {
         const welcome = state.welcome;
         // Tramos v0.134: la caja se libera por progreso real
@@ -1833,11 +6668,7 @@ export function App() {
             itemId: first ? welcome.itemId : "",
           });
         }
-        void confirmWelcomeClaimed(
-          referralProfile(), welcome.id, trancheTotal,
-        )
-          .then(setReferrals)
-          .catch(() => undefined);
+        welcomeConfirm = { id: welcome.id, tranche: trancheTotal };
       }
       const claims =
         state.claims && state.claims.length
@@ -1851,21 +6682,27 @@ export function App() {
           ? [gameRef.current.referralClaimId]
           : []),
       ]);
+      const appliedBeforeFresh = new Set(applied);
       const fresh = claims.filter((c) => !applied.has(c.id));
       if (fresh.length) {
         const total = fresh.reduce((sum, c) => sum + c.amount, 0);
-        update((s) => {
-          // Saldo de referidos: se reclama en hierro 1:1 (los
-          // saldos ya ganados conservan su valor nominal).
-          addIron(s, total, "Referidos: hierro reclamado");
-          s.referralClaimIds = [
-            ...new Set([
-              ...(s.referralClaimIds ?? []),
-              ...fresh.map((c) => c.id),
-            ]),
-          ];
-          s.referralClaimId = fresh[fresh.length - 1]?.id;
-        }, { sfx: "sell" });
+        // Ronda 17 (MEDIA): un reclamo por update/entrada,
+        // con su importe exacto; agruparlos escalaba por
+        // conteo al fusionar con una dup de otro importe.
+        for (const claim of fresh) {
+          update((s) => {
+            // Saldo de referidos: se reclama en hierro 1:1
+            // (los saldos ya ganados conservan su valor).
+            addIron(s, claim.amount, "Referidos: hierro reclamado");
+            s.referralClaimIds = [
+              ...new Set([
+                ...(s.referralClaimIds ?? []),
+                claim.id,
+              ]),
+            ];
+            s.referralClaimId = claim.id;
+          }, { sfx: "sell" });
+        }
         showToast(
           t(settingsRef.current.lang, "refClaimedToast", {
             gold: fmt(total, settingsRef.current.lang),
@@ -1873,26 +6710,101 @@ export function App() {
         );
         for (const c of fresh) applied.add(c.id);
       }
-      // Confirmar (o re-confirmar) cada reclamo ya aplicado: si
-      // una confirmación se perdió, el servidor lo sigue viendo
-      // sin aplicar y antes bloqueaba el siguiente reclamo.
-      for (const claim of claims) {
-        if (!applied.has(claim.id)) continue;
-        void confirmClaimApplied(referralProfile(), claim.id)
-          .then((next) => {
-            // Solo refrescar si no pisa un estado más nuevo con
-            // saldo pendiente ya movido a un reclamo posterior.
-            setReferrals((prev) =>
-              prev && prev.pending > next.pending ? prev : next,
-            );
-          })
-          .catch(() => undefined);
+      // Persistir ANTES de confirmar nada al servidor. Si
+      // el flush falla, no se confirma: se reintenta esta
+      // misma pasada (lo ya aplicado no se suma otra vez
+      // por tombstone/tramo) hasta que persista, y la
+      // siguiente lectura de referidos también re-confirma.
+      const flushed = flushSaveRef.current();
+      if (!flushed) {
+        if (attempt < 12)
+          window.setTimeout(() => {
+            applyReferralPendingRef.current?.(state, attempt + 1);
+          }, 5_000);
+        // Solo constan como aplicados los que ya estaban
+        // antes de esta pasada: devolver los frescos haría
+        // que el siguiente claim los confirmara al servidor
+        // sin haber persistido.
+        return [...appliedBeforeFresh];
       }
-      return [...applied];
+      // Ronda 15: confirmar al servidor SOLO tras persistir
+      // en BD la copia con los tombstones (no basta el
+      // flush local: otro dispositivo con la copia BD
+      // vieja re-aplicaba al liberarse el siguiente
+      // tramo/reclamo). Si la BD aún no confirmó, se
+      // espera forzando el envío; si no llega, se reintenta
+      // esta pasada y no se devuelven los frescos como
+      // aplicados (el siguiente claim no los confirma).
+      const wallet = boundUserRef.current;
+      const tombstoneCheck = (storedRaw: string): boolean => {
+        try {
+          const stored = JSON.parse(storedRaw) as {
+            referralClaimIds?: unknown;
+            referralWelcomeId?: unknown;
+            referralWelcomeApplied?: unknown;
+          };
+          const ids = new Set(
+            Array.isArray(stored.referralClaimIds)
+              ? stored.referralClaimIds.filter(
+                  (x): x is string => typeof x === "string")
+              : []);
+          if (claims.some(
+              (c) => applied.has(c.id) && !ids.has(c.id)))
+            return false;
+          if (welcomeConfirm &&
+              (stored.referralWelcomeId !== welcomeConfirm.id ||
+                (typeof stored.referralWelcomeApplied !== "number" ||
+                  stored.referralWelcomeApplied <
+                    welcomeConfirm.tranche)))
+            return false;
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const alreadyPersisted = !!wallet &&
+        serverSaveAlreadyPersisted(wallet, tombstoneCheck);
+      void (async () => {
+        const persisted = alreadyPersisted || (!!wallet &&
+          await waitForServerSavePersisted(wallet, tombstoneCheck));
+        if (!persisted) {
+          if (attempt < 12)
+            window.setTimeout(() => {
+              applyReferralPendingRef.current?.(state, attempt + 1);
+            }, 5_000);
+          return;
+        }
+        if (boundUserRef.current !== wallet) return;
+        if (welcomeConfirm) {
+          void confirmWelcomeClaimed(
+            referralProfile(), welcomeConfirm.id,
+            welcomeConfirm.tranche,
+          )
+            .then(setReferrals)
+            .catch(() => undefined);
+        }
+        // Confirmar (o re-confirmar) cada reclamo ya
+        // aplicado: si una confirmación se perdió, el
+        // servidor lo sigue viendo sin aplicar.
+        for (const claim of claims) {
+          if (!applied.has(claim.id)) continue;
+          void confirmClaimApplied(referralProfile(), claim.id)
+            .then((next) => {
+              setReferrals((prev) =>
+                prev && prev.pending > next.pending ? prev : next,
+              );
+            })
+            .catch(() => undefined);
+        }
+      })();
+      return alreadyPersisted
+        ? [...applied]
+        : [...appliedBeforeFresh];
     },
-    [referralProfile, showToast, update],
+    [mergeStoredTombstones, referralProfile, showToast, update],
   );
 
+  applyReferralPendingRef.current = applyReferralPending;
   const refreshReferrals = useCallback(async () => {
     setReferralsBusy(true);
     try {
@@ -1949,14 +6861,33 @@ export function App() {
     // entregas seguidas suben en una sola llamada; vender
     // sincroniza explícito antes de listar.
     const timer = window.setTimeout(() => {
-      void syncTradeInventoryFor(game).then((ok) => {
+      // Ronda 12: reintentar liberaciones pendientes (con su
+      // consumeId) antes de declarar conteos, en serie entre
+      // pestañas con el resto de operaciones de inventario.
+      void withCrossTabLock(async () => {
+        const g = gameRef.current;
+        if (!g || g.ownerUserId !== currentUserId ||
+            currentWalletAddress() !== boundUserRef.current)
+          return false;
+        await retryPendingReleases(g);
+        // Recalcular desde la partida actual, no la closure.
+        return syncTradeInventoryFor(g);
+      }, "ghorzun-inventory-lock").then((ok) => {
         if (!ok && tradeSyncSigRef.current === sig) {
-          // Reintento diferido: la sync de oro puede crear el
-          // libro mayor justo después de cargar.
+          // Ronda 13: reintento diferido DENTRO del lock de
+          // inventario y recalculando conteos al momento;
+          // fuera del lock declaraba conteos viejos que
+          // borraban/resucitaban copias ya movidas.
           window.setTimeout(() => {
-            const g = gameRef.current;
-            if (g && tradeSyncSigRef.current === sig)
-              void syncTradeInventoryFor(g);
+            if (tradeSyncSigRef.current !== sig) return;
+            void withCrossTabLock(async () => {
+              const g = gameRef.current;
+              if (!g || g.ownerUserId !== currentUserId ||
+                  currentWalletAddress() !== boundUserRef.current)
+                return false;
+              await retryPendingReleases(g);
+              return syncTradeInventoryFor(g);
+            }, "ghorzun-inventory-lock");
           }, 60_000);
         }
       });
@@ -2010,6 +6941,15 @@ export function App() {
   }, [sheet, authenticated, refreshReferrals, referralProfile]);
 
   const onClaimReferrals = useCallback(async () => {
+    // Ronda 14: persistir antes de reclamar en servidor;
+    // si el guardado falla no se crea el reclamo.
+    if (!flushSaveRef.current()) {
+      setReferralsError(lang === "es"
+        ? "No se pudo guardar tu partida; no se reclamó nada. Inténtalo de nuevo."
+        : "Your game could not be saved; nothing was claimed. Try again.");
+      gameAudio.play("error");
+      return;
+    }
     setReferralsBusy(true);
     try {
       // Hasta 3 vueltas en una sola pulsación: aplicar reclamos
@@ -2022,6 +6962,34 @@ export function App() {
           : []),
       ];
       for (let round = 0; round < 3; round++) {
+        // Ronda 15: enviar ids aplicados al servidor es una
+        // confirmación; solo tras persistirlos en BD, o
+        // otro dispositivo con la copia vieja re-aplica.
+        if (appliedIds.length) {
+          const wallet = boundUserRef.current;
+          const persisted = !!wallet &&
+            await waitForServerSavePersisted(wallet, (storedRaw) => {
+              try {
+                const stored = JSON.parse(storedRaw) as {
+                  referralClaimIds?: unknown;
+                };
+                const ids = new Set(
+                  Array.isArray(stored.referralClaimIds)
+                    ? stored.referralClaimIds.filter(
+                        (x): x is string => typeof x === "string")
+                    : []);
+                return appliedIds.every((id) => ids.has(id));
+              } catch {
+                return false;
+              }
+            });
+          if (!persisted) {
+            setReferralsError(lang === "es"
+              ? "Guardando tu partida antes de confirmar el reclamo; inténtalo de nuevo en unos segundos."
+              : "Saving your game before confirming the claim; try again in a few seconds.");
+            break;
+          }
+        }
         const state = await claimReferralGold(referralProfile(), appliedIds);
         setReferrals(state);
         setReferralsError(null);
@@ -2061,6 +7029,24 @@ export function App() {
   // confirma, el tick se pausa y la sincronización espera, para
   // que nada cambie el saldo entre quemar y entregar.
   const burnBusyRef = useRef(false);
+  // Ronda 11 (doble entrega): gasto y recuperación de quema se
+  // serializan con el mismo mutex. Antes la recuperación (al
+  // entrar y cada minuto si había entregas pendientes) no
+  // miraba burnBusyRef: podía reclamar y entregar la intención
+  // que el gasto en curso estaba quemando, y el gasto entregaba
+  // otra vez al confirmar (su update no comprobaba el id
+  // aplicado). Con el mutex solo uno entrega; el otro espera o
+  // se salta y reintenta en el siguiente ciclo.
+  const burnLockRef = useRef<Promise<void>>(Promise.resolve());
+  const acquireBurnLock = useCallback(async (): Promise<() => void> => {
+    let release: () => void = () => undefined;
+    const next = new Promise<void>((r) => { release = r; });
+    const prev = burnLockRef.current;
+    burnLockRef.current = prev.then(() => next);
+    await prev;
+    return release;
+  }, []);
+  const recoverBusyRef = useRef(false);
   const [burnBusy, setBurnBusy] = useState(false);
   const [burnPhase, setBurnPhase] = useState<
     "preparing" | "signing" | "operator"
@@ -2095,6 +7081,337 @@ export function App() {
     setTxConfirm(null);
     resolve?.(ok);
   }, []);
+  // Ronda 13: fusiona el estado guardado por otra pestaña
+  // antes de enviar pendientes de oro, sin resucitar lo ya
+  // sincronizado ni borrar pendientes locales:
+  //  - Solo una copia guardada MÁS NUEVA (versión de
+  //    escritura > base local, no lastSeen) aporta sus
+  //    pendientes, y se fusionan por DELTAS locales desde
+  //    la base CAS, no adopción mayorista (que borraba lo
+  //    ganado aquí sin guardar).
+  //  - Se adoptan los goldSyncAppliedIds almacenados.
+  //  - Las reducciones de syncs definitivas se restan
+  //    aunque el id ya conste aplicado en ESTA copia si
+  //    los pendientes vienen de la almacenada y esa copia
+  //    no refleja la reducción (su appliedIds no trae el
+  //    id): antes se saltaba la resta y el pendiente ya
+  //    acreditado resucitaba y se reenviaba con syncId
+  //    nuevo = doble crédito.
+  const mergeStoredGoldState = useCallback((): void => {
+    const g = gameRef.current;
+    const wallet = boundUserRef.current;
+    if (!g || !wallet || g.ownerUserId !== wallet) return;
+    if (currentWalletAddress() !== wallet) return;
+    // Ronda 15: applied/subtracted son POR COPIA. Se
+    // captura lo de ESTA copia antes de fusionar
+    // tombstones (que ya no los unen): un subtractedId
+    // que conste aquí solo salta la resta si esta copia
+    // la restó de verdad (goldSyncSubtractedOwnIds, marca
+    // puesta solo al restar en esta copia o al adoptar
+    // pendientes que la reflejan). Antes el subtractedIds
+    // unido desde otra copia saltaba la resta en una
+    // copia con pendientes pre-reducción y el pendiente
+    // acreditado resucitaba.
+    const cas = g as unknown as {
+      saveBaseVersion?: number;
+      goldPendingBase?: Record<string, number>;
+      goldPendingBaseSubtractedIds?: string[];
+      goldPendingBaseAt?: number;
+        goldPendingBaseActionIds?: string[];
+      goldSyncAppliedIds?: string[];
+      goldSyncSubtractedIds?: string[];
+      goldSyncSubtractedOwnIds?: string[];
+      goldStoredAdoptedWrite?: number;
+    };
+    const localAppliedIds = [...(cas.goldSyncAppliedIds ?? [])];
+    const localSubtractedIds = [...(cas.goldSyncSubtractedIds ?? [])];
+    const localOwnSubtractedIds = [
+      ...(cas.goldSyncSubtractedOwnIds ?? []),
+    ];
+    const baseSubtractedIds = new Set(
+      cas.goldPendingBaseSubtractedIds ?? []);
+    // Ronda 16: snapshot del journal local ANTES de unir
+    // tombstones/entradas de la guardada; si no, las
+    // entradas ajenas ya reflejadas en sus pendientes
+    // entraban en el journal local y su importe se
+    // restaba del residuo o se sumaba otra vez.
+    const localJournalState = {
+      ...(g as unknown as Record<string, unknown>),
+    };
+    mergeStoredTombstones();
+    let changed = false;
+    let adoptedStoredPendings = false;
+    let storedAppliedIds: string[] = [];
+    let storedSubtractedIds: string[] = [];
+    let storedOwnSubtractedIds: string[] = [];
+    try {
+      const storedRaw = storedSaveForWallet(wallet);
+      const stored = storedRaw
+        ? JSON.parse(storedRaw) as GameState & {
+            goldSyncAppliedIds?: unknown;
+            goldSyncSubtractedIds?: unknown;
+            goldSyncSubtractedOwnIds?: unknown;
+          }
+        : null;
+      if (stored && typeof stored === "object" && storedRaw) {
+        const stringIds = (raw: unknown): string[] =>
+          Array.isArray(raw)
+            ? raw.filter((x): x is string => typeof x === "string")
+            : [];
+        storedAppliedIds = stringIds(stored.goldSyncAppliedIds);
+        storedSubtractedIds = stringIds(stored.goldSyncSubtractedIds);
+        storedOwnSubtractedIds =
+          stringIds(stored.goldSyncSubtractedOwnIds);
+        const storedMeta = saveProgressOf(storedRaw);
+        const localBase = saveVersionOf(cas.saveBaseVersion);
+        // Ronda 14: adoptar los pendientes almacenados una
+        // sola vez por escritura guardada. Re-adoptar la
+        // misma copia en la siguiente llamada resucitaba
+        // los pendientes pre-reducción y la resta se
+        // repetía (doble resta / pérdida del delta local).
+        if (storedMeta && storedMeta.writeVersion > localBase &&
+            storedMeta.writeVersion >
+              saveVersionOf(cas.goldStoredAdoptedWrite) &&
+            !storedMeta.fresh) {
+          const base = cas.goldPendingBase ?? goldPendingBaseOf(g);
+          const storedBase = goldPendingBaseOf(stored);
+          // Ronda 15: delta FIRMADO. Antes solo sumaba el
+          // positivo: si el pendiente local bajó desde la
+          // base (sync ya lo acreditó aquí), adoptar los
+          // almacenados resucitaba lo acreditado. Ahora el
+          // negativo suma entero; el positivo temporal
+          // (ganado/fundición/consumo del tick compartido)
+          // escala por el exceso no simulado por la
+          // almacenada, y el journal explícito suma entero.
+          const baseAt = cas.goldPendingBaseAt ?? 0;
+          const excess = !baseAt || g.lastSeen <= baseAt ||
+              stored.lastSeen <= baseAt
+            ? 1
+            : g.lastSeen <= stored.lastSeen
+              ? 0
+              : Math.min(1, (g.lastSeen - stored.lastSeen) /
+                  (g.lastSeen - baseAt));
+          // Ronda 16 (MEDIA): chequeo de tombstone/id
+          // antes de aplicar el journal de oro. Antes el
+          // journal explícito sumaba entero sobre los
+          // pendientes almacenados aunque la guardada ya
+          // reflejara esa acción (misma recompensa/sync en
+          // ambas ramas, o journal no rebasado tras una
+          // adopción anterior): pendiente duplicado. Ahora
+          // se filtra por id de acción aplicado en la
+          // guardada/base de pendientes y el positivo de
+          // cada entrada escala por sus recompensas únicas.
+          const journalInfo = filteredJournalOf(
+            { saveAppliedActionIds:
+                cas.goldPendingBaseActionIds ?? [] },
+            localJournalState,
+            stored as unknown as Record<string, unknown>,
+            true,
+          );
+          const mergeDelta = (
+            localValue: number, baseValue: number,
+            storedValue: number,
+            journalKey: string, temporal: boolean,
+          ): number => {
+            const total = localValue - baseValue;
+            const journalPart = journalInfo
+              ? (journalInfo.applied.gold[journalKey] ?? 0)
+              : (total < 0 || !temporal ? total : 0);
+            const rawPart = journalInfo
+              ? (journalInfo.raw.gold[journalKey] ?? 0)
+              : journalPart;
+            const residual = total - rawPart;
+            // Ronda 17 (BAJA): journal truncado tras la base
+            // bloquea también el residuo de oro.
+            const applied = journalPart +
+              (journalInfo?.truncatedBlocked
+                ? 0
+                : temporal ? residual * excess : residual);
+            return Math.max(0, storedValue + applied);
+          };
+          g.goldPendingEarned = mergeDelta(
+            g.goldPendingEarned ?? 0, base.earned ?? 0,
+            stored.goldPendingEarned ?? 0,
+            "goldPendingEarned", true);
+          g.goldPendingSpent = mergeDelta(
+            g.goldPendingSpent ?? 0, base.spent ?? 0,
+            stored.goldPendingSpent ?? 0,
+            "goldPendingSpent", false);
+          g.goldPendingBurnItem = mergeDelta(
+            g.goldPendingBurnItem ?? 0, base.burnItem ?? 0,
+            stored.goldPendingBurnItem ?? 0,
+            "goldPendingBurnItem", false);
+          g.goldPendingBurnUpgrade = mergeDelta(
+            g.goldPendingBurnUpgrade ?? 0, base.burnUpgrade ?? 0,
+            stored.goldPendingBurnUpgrade ?? 0,
+            "goldPendingBurnUpgrade", false);
+          g.goldPendingConsumptionUpkeep = mergeDelta(
+            g.goldPendingConsumptionUpkeep ?? 0,
+            base.consumptionUpkeep ?? 0,
+            stored.goldPendingConsumptionUpkeep ?? 0,
+            "goldPendingConsumptionUpkeep", true);
+          g.goldPendingConsumptionSteal = mergeDelta(
+            g.goldPendingConsumptionSteal ?? 0,
+            base.consumptionSteal ?? 0,
+            stored.goldPendingConsumptionSteal ?? 0,
+            "goldPendingConsumptionSteal", true);
+          g.goldPendingRestitution = mergeDelta(
+            g.goldPendingRestitution ?? 0, base.restitution ?? 0,
+            stored.goldPendingRestitution ?? 0,
+            "goldPendingRestitution", false);
+          g.goldPendingSmelteryMint = mergeDelta(
+            g.goldPendingSmelteryMint ?? 0, base.smeltery ?? 0,
+            stored.goldPendingSmelteryMint ?? 0,
+            "goldPendingSmelteryMint", true);
+          // Nueva base de deltas = snapshot almacenado: si
+          // el guardado se descarta, re-fusionar es
+          // idempotente y no duplica el delta local. Su
+          // marca de restadas propias pasa a ser la base.
+          cas.goldPendingBase = storedBase;
+          cas.goldPendingBaseSubtractedIds = [
+            ...storedOwnSubtractedIds,
+          ];
+          cas.goldPendingBaseAt = stored.lastSeen;
+          cas.goldPendingBaseActionIds = appliedActionIdsOf(
+            stored as unknown as Record<string, unknown>);
+          cas.goldStoredAdoptedWrite = storedMeta.writeVersion;
+          // Ronda 17 (ALTA): los pendientes adoptados ya
+          // reflejan el delta de oro de las entradas ajenas
+          // unionadas: se promueven a propias SOLO para oro
+          // (el resto de valores no se adoptó y su residuo
+          // sigue calculándose solo con el journal propio).
+          // Ronda 18 (MEDIA): promover solo los ids cuyo
+          // delta de oro está de verdad en los pendientes
+          // adoptados (journal oro propio de la guardada),
+          // no su multiconjunto aplicado entero: un
+          // tombstone ajeno en la guardada no está en sus
+          // pendientes y promovido transfería como journal.
+          {
+            const gRec = g as unknown as Record<string, unknown>;
+            const storedRec =
+              stored as unknown as Record<string, unknown>;
+            ensureOwnActionIds(gRec);
+            ensureOwnActionIds(storedRec);
+            const storedOwnGold =
+              ownActionIdsOf(storedRec, "saveActionOwnGoldIds") ??
+              [];
+            gRec.saveActionOwnGoldIds = mergeAppliedActionIds(
+              ownActionIdsOf(gRec, "saveActionOwnGoldIds") ?? [],
+              storedOwnGold);
+            const promoteCounts = countActionIds(storedOwnGold);
+            const seenPromote = new Map<string, number>();
+            for (const e of actionEntriesOf(gRec) ?? []) {
+              const n = (seenPromote.get(e.id) ?? 0) + 1;
+              seenPromote.set(e.id, n);
+              if (n <= (promoteCounts.get(e.id) ?? 0))
+                e.og = 1;
+            }
+          }
+          adoptedStoredPendings = true;
+          changed = true;
+        }
+      }
+    } catch { /* copia guardada ilegible: solo tombstones */ }
+    // Ronda 15: resta POR COPIA. Solo salta la resta un
+    // syncId restado de verdad en la copia que aporta los
+    // pendientes (marca own), o restado aquí tras la base
+    // y ya reflejado en el delta firmado adoptado. Un
+    // subtractedId heredado por unión antigua sin marca
+    // own no salta nada: se resta ahora y se marca.
+    const appliedIds = new Set(localAppliedIds);
+    if (adoptedStoredPendings)
+      for (const id of storedAppliedIds) appliedIds.add(id);
+    const subtractedIds = new Set([
+      ...localSubtractedIds,
+      ...(adoptedStoredPendings ? storedSubtractedIds : []),
+    ]);
+    const ownSubtractedIds = new Set<string>(
+      adoptedStoredPendings
+        ? [
+            ...storedOwnSubtractedIds,
+            ...localOwnSubtractedIds.filter(
+              (id) => !baseSubtractedIds.has(id)),
+          ]
+        : localOwnSubtractedIds);
+    // Journal de las restas directas de abajo: liquidación
+    // explícita que el delta firmado suma entera.
+    const beforeSubtract = numericDeltaSnapshot(
+      g as unknown as Record<string, unknown>);
+    const subtractedNow: string[] = [];
+    for (const record of readGoldSyncRecords(wallet)) {
+      if (record.status !== "done" || !record.reductions) continue;
+      const reflectedInStored = adoptedStoredPendings &&
+        storedOwnSubtractedIds.includes(record.syncId);
+      const reflectedLocally = !adoptedStoredPendings &&
+        localOwnSubtractedIds.includes(record.syncId);
+      if (ownSubtractedIds.has(record.syncId)) {
+        // Ya restado: ni una vez más.
+      } else if (reflectedInStored || reflectedLocally) {
+        // La copia que aporta los pendientes ya refleja la
+        // reducción: consta como restada propia para el
+        // futuro (sin podar nunca la lista).
+        subtractedIds.add(record.syncId);
+        ownSubtractedIds.add(record.syncId);
+        changed = true;
+      } else {
+        // Restar aunque el id conste aplicado localmente
+        // si los pendientes vienen de la almacenada sin
+        // reflejar esta reducción (resurrección/doble
+        // crédito), y también si ninguna copia la refleja.
+        const r = record.reductions;
+        g.goldPendingEarned = Math.max(
+          0, (g.goldPendingEarned ?? 0) - r.earned);
+        g.goldPendingSpent = Math.max(
+          0, (g.goldPendingSpent ?? 0) - r.spent);
+        g.goldPendingBurnItem = Math.max(
+          0, (g.goldPendingBurnItem ?? 0) - r.burnItem);
+        g.goldPendingBurnUpgrade = Math.max(
+          0, (g.goldPendingBurnUpgrade ?? 0) - r.burnUpgrade);
+        g.goldPendingConsumptionUpkeep = Math.max(
+          0, (g.goldPendingConsumptionUpkeep ?? 0) -
+            r.consumptionUpkeep);
+        g.goldPendingConsumptionSteal = Math.max(
+          0, (g.goldPendingConsumptionSteal ?? 0) -
+            r.consumptionSteal);
+        g.goldPendingRestitution = Math.max(
+          0, (g.goldPendingRestitution ?? 0) - r.restitution);
+        g.goldPendingSmelteryMint = Math.max(
+          0, (g.goldPendingSmelteryMint ?? 0) - r.smeltery);
+        subtractedIds.add(record.syncId);
+        ownSubtractedIds.add(record.syncId);
+        subtractedNow.push(record.syncId);
+        changed = true;
+      }
+      if (!appliedIds.has(record.syncId)) {
+        appliedIds.add(record.syncId);
+        changed = true;
+      }
+    }
+    addActionDelta(
+      g as unknown as Record<string, unknown>,
+      beforeSubtract,
+      numericDeltaSnapshot(g as unknown as Record<string, unknown>),
+      {
+        extra: "goldSyncSubtract:" + subtractedNow.sort().join(","),
+        // Ronda 20: liquidación sin campos de orco/genérico;
+        // registro vacío fiable, no bloqueo amplio legacy.
+        fields: [],
+      },
+    );
+    // Sin poda (ronda 15): expulsar ids viejos hacía que
+    // una pestaña vieja re-acreditara pendientes antiguos.
+    if (changed ||
+        appliedIds.size !== localAppliedIds.length ||
+        subtractedIds.size !== localSubtractedIds.length ||
+        ownSubtractedIds.size !== localOwnSubtractedIds.length) {
+      cas.goldSyncAppliedIds = [...appliedIds];
+      cas.goldSyncSubtractedIds = [...subtractedIds];
+      cas.goldSyncSubtractedOwnIds = [...ownSubtractedIds];
+      dirtyRef.current = true;
+      setRenderTick((v) => v + 1);
+    }
+  }, [mergeStoredTombstones]);
+
   // Devuelve el resultado del claim de Fundición de esta sync
   // (v0.210): oro nuevo aceptado, mint confirmado en cadena
   // con su hash si lo hubo, y error si el mint falló (sin
@@ -2102,6 +7419,11 @@ export function App() {
   // no se pudo sincronizar; definitive=false = resultado
   // desconocido, el claimId se conserva para reintentar sin
   // mintear dos veces.
+  // Ronda 12: syncId persistido con los importes exactos
+  // antes de enviar y reutilizado hasta respuesta
+  // definitiva (dedupe en servidor); Web Lock entre
+  // pestañas para que dos sync no intercalen pendientes; y
+  // fusión del estado guardado antes de enviar.
   const syncGoldLedger = useCallback(async (
     force = false, claimSmeltery = false, smelteryClaimId?: string,
   ): Promise<{
@@ -2109,317 +7431,1074 @@ export function App() {
     mint: { amount: number; txHash: string; explorerUrl: string; queuedRemaining: number } | null;
     mintError: string | null;
     definitive: boolean;
+    /** Ronda 13: claimId de Fundición resuelto por esta
+     *  sync (también si la resolvió una sync periódica
+     *  ajena al reclamo), para limpiar su clave si
+     *  coincide tras respuesta definitiva. */
+    resolvedClaimId?: string;
   }> => {
-    const g = gameRef.current;
     const fail = (mintError: string) => ({
       accepted: -1, mint: null, mintError, definitive: false,
     });
-    if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current)
+    const g0 = gameRef.current;
+    // Ronda 13: la partida A no sincroniza con token de B.
+    if (!g0 || !g0.ownerUserId ||
+        g0.ownerUserId !== boundUserRef.current ||
+        currentWalletAddress() !== boundUserRef.current)
       return fail("no_game");
     if (goldSyncBusyRef.current) return fail("busy");
     if (burnBusyRef.current && !force) return fail("busy");
     goldSyncBusyRef.current = true;
-    lastGoldSyncAtRef.current = Date.now();
-    const sentEarned = g.goldPendingEarned ?? 0;
-    const sentSpent = g.goldPendingSpent ?? 0;
-    const sentBurnItem = g.goldPendingBurnItem ?? 0;
-    const sentBurnUpgrade = g.goldPendingBurnUpgrade ?? 0;
-    const sentConsumptionUpkeep = g.goldPendingConsumptionUpkeep ?? 0;
-    const sentConsumptionSteal = g.goldPendingConsumptionSteal ?? 0;
-    const sentSmeltery = g.goldPendingSmelteryMint ?? 0;
-    const sentRestitution = g.goldPendingRestitution ?? 0;
     try {
-      const result = await syncGoldBalance({
-        clientBalance: displayGold(g),
-        pendingEarned: sentEarned,
-        pendingSpent: sentSpent,
-        pendingBurnItem: sentBurnItem,
-        pendingBurnUpgrade: sentBurnUpgrade,
-        // Consumo automático (v0.232): el servidor lo netea o
-        // lo debita del saldo del Banco vía operator.
-        pendingConsumptionUpkeep: sentConsumptionUpkeep,
-        pendingConsumptionSteal: sentConsumptionSteal,
-        pendingRestitution: sentRestitution,
-        // Sin reclamo no se reporta producción (v0.209): se
-        // acumula en la partida hasta reclamar desde 1 oro.
-        pendingSmelteryMint: claimSmeltery ? sentSmeltery : 0,
-        smelteryClaim: claimSmeltery,
-        smelteryClaimId: claimSmeltery ? smelteryClaimId : undefined,
-        snapshot: {
-          ...g.resources,
-          activity: {
-            goldEarnedLifetime: g.counters.goldEarned ?? 0,
-            level: playerLevel(g),
-            orcs: g.orcs.length,
-            rooms: g.cells.filter(Boolean).length,
-          },
-          // Validación de Fundición en servidor (A4): sala,
-          // nivel de jugador y orcos cualificados/trabajando.
-          fundicion: (() => {
-            const idx = g.cells.findIndex((r) => r?.type === "fundicion");
-            const room = idx >= 0 ? g.cells[idx] : null;
-            const workers = idx >= 0 ? roomOrcs(g, idx) : [];
-            return {
-              level: room?.level ?? 0,
-              playerLevel: playerLevel(g),
-              qualifiedOrcs: workers.filter(
-                (o) => fundicionOrcCheck(o).ok && !o.down,
-              ).length,
-              workers: workers.length,
-              // Estado verificable (v0.206): el servidor acota
-              // la fundición por tiempo entre snapshots y
-              // plausibilidad de población/salas.
-              population: g.orcs.length,
-              roomsBuilt: g.cells.filter(Boolean).length,
-              roomLevelSum: g.cells.reduce(
-                (a, r) => a + (r?.level ?? 0), 0,
-              ),
-            };
-          })(),
-        },
-      });
-      if (result.economy) setGoldEconomy(result.economy);
-      setGoldMovements(result.movements);
-      setGoldServerOffsetMs(result.serverNow - Date.now());
-      update((state) => {
-        // Cambios durante la petición se conservan encima del
-        // saldo autoritativo.
-        const earnedDuring =
-          (state.goldPendingEarned ?? 0) - sentEarned;
-        const spentDuring =
-          (state.goldPendingSpent ?? 0) - sentSpent;
-        state.resources.oro = Math.max(
-          0,
-          result.balance + earnedDuring - spentDuring,
-        );
-        // Lo ganado no acreditado por el allowance queda
-        // pendiente para la siguiente sync; lo neteado contra
-        // gasto (v0.350) ya se consumió y sale del pendiente.
-        state.goldPendingEarned = Math.max(
-          0,
-          (state.goldPendingEarned ?? 0) - result.creditedEarned -
-            result.nettedPendingEarned,
-        );
-        // Gasto que el servidor no aplicó (tope/saldo) no se
-        // descarta: queda pendiente para la siguiente sync.
-        state.goldPendingSpent = Math.max(
-          0,
-          sentSpent - result.appliedSpent + spentDuring,
-        );
-        state.goldPendingRestitution = Math.max(
-          0,
-          (state.goldPendingRestitution ?? 0) -
-            result.restitutionCredited,
-        );
-        // Quema pendiente autoritativa del servidor (tras
-        // netear contra derecho sin mintear) + lo acumulado
-        // durante la petición. Del mint de Fundición solo sale
-        // lo aceptado con el tope diario validado.
-        const burnItemDuring = Math.max(
-          0, (state.goldPendingBurnItem ?? 0) - sentBurnItem,
-        );
-        const burnUpgradeDuring = Math.max(
-          0, (state.goldPendingBurnUpgrade ?? 0) - sentBurnUpgrade,
-        );
-        state.goldPendingBurnItem =
-          (result.economy?.pendingBurnItem ?? 0) + burnItemDuring;
-        state.goldPendingBurnUpgrade =
-          (result.economy?.pendingBurnUpgrade ?? 0) + burnUpgradeDuring;
-        // Saldo único del Banco (v0.232) en el campo espejo.
-        // v0.278: un solo número visible en todo el juego — el
-        // del Banco en cadena más lo ganado/gastado durante la
-        // petición; el saldo jugable se iguala a ese mismo
-        // número para que HUD, tienda y Banco nunca difieran.
-        const bankBal = result.bankBalance ??
-          result.economy?.bankBalance ?? result.ggoldBalance ??
-          result.economy?.ggoldBalance;
-        // Componentes conocidos del servidor (v0.313).
-        state.goldStartCreditKnown = result.startCreditAvailable;
-        state.goldEarnedUncreditedKnown = result.earnedUncredited;
-        if (typeof bankBal === "number") {
-          // Saldo único completo (v0.313): Banco en cadena +
-          // oro inicial disponible + ganado acreditado aún
-          // sin entrar al Banco + ganado pendiente de
-          // acreditar - gastado pendiente - quema/consumo
-          // pendiente de liquidar. Antes solo era cadena +
-          // pendiente neto: lo acreditado en fracciones por
-          // allowance (1,25/h) salía del pendiente y no
-          // entraba al Banco hasta juntar 1 entero, así que
-          // la cifra bajaba sola en cada sync (cuenta nueva:
-          // +3 de objetivo -> 2,63 -> 2,57 sin gastar) y el
-          // oro inicial no se veía nunca.
-          const pendingBurn =
-            (state.goldPendingBurnItem ?? 0) +
-            (state.goldPendingBurnUpgrade ?? 0);
-          const unified = Math.max(0, bankBal +
-            result.startCreditAvailable +
-            result.earnedUncredited +
-            (state.goldPendingEarned ?? 0) -
-            (state.goldPendingSpent ?? 0) -
-            pendingBurn);
-          state.ggoldBalance = unified;
-          state.resources.oro = unified;
-        }
-        // Consumo liquidado en esta sync: sale de la cola
-        // local (upkeep primero) y nunca supera la quema
-        // pendiente que queda tras el neteo.
-        let settled = result.consumptionSettled;
-        const upkeepLeft = Math.max(
-          0, (state.goldPendingConsumptionUpkeep ?? 0) -
-            Math.min(settled, sentConsumptionUpkeep),
-        );
-        settled = Math.max(0, settled - sentConsumptionUpkeep);
-        const stealLeft = Math.max(
-          0, (state.goldPendingConsumptionSteal ?? 0) -
-            Math.min(settled, sentConsumptionSteal),
-        );
-        const burnLeft = state.goldPendingBurnItem +
-          state.goldPendingBurnUpgrade;
-        const consumptionLeft = upkeepLeft + stealLeft;
-        if (consumptionLeft > burnLeft && consumptionLeft > 0) {
-          const scale = burnLeft / consumptionLeft;
-          state.goldPendingConsumptionUpkeep = upkeepLeft * scale;
-          state.goldPendingConsumptionSteal = stealLeft * scale;
-        } else {
-          state.goldPendingConsumptionUpkeep = upkeepLeft;
-          state.goldPendingConsumptionSteal = stealLeft;
-        }
-        state.goldPendingSmelteryMint = Math.max(
-          0,
-          (state.goldPendingSmelteryMint ?? 0) -
-            result.acceptedSmelteryMint,
-        );
-        if (result.economy?.migrationEntitlement != null)
-          state.goldMigrationEntitlement =
-            result.economy.migrationEntitlement;
-        state.goldLedgerSynced = true;
-        for (const [resource, cap] of Object.entries(result.clamp)) {
-          const key = resource as Resource;
-          if (state.resources[key] > cap) {
-            if (key === "hierro") {
-              addIron(state, cap - state.resources[key],
-                "Ajuste de saldo (tope del servidor)");
-            } else {
-              state.resources[key] = cap;
-            }
+      return await withCrossTabLock(async () => {
+        // Otra pestaña pudo sincronizar mientras esperábamos
+        // el lock: fusionar su estado guardado antes de
+        // calcular qué pendientes enviar.
+        const wallet = boundUserRef.current;
+        if (!wallet || currentWalletAddress() !== wallet)
+          return fail("no_game");
+        mergeStoredGoldState();
+        let summary: {
+          accepted: number;
+          mint: { amount: number; txHash: string;
+            explorerUrl: string; queuedRemaining: number } | null;
+          mintError: string | null;
+          definitive: boolean;
+          resolvedClaimId?: string;
+        } = fail("busy");
+        // Máx. 2 vueltas: resolver primero un registro
+        // pendiente de respuesta perdida (importes exactos
+        // con su syncId) y después, si era un claim, enviar
+        // el reclamo actual con syncId nuevo.
+        for (let iteration = 0; iteration < 2; iteration++) {
+          const g = gameRef.current;
+          if (!g || !g.ownerUserId || g.ownerUserId !== wallet ||
+              currentWalletAddress() !== wallet)
+            return fail("no_game");
+          lastGoldSyncAtRef.current = Date.now();
+          const desired = goldSyncAmountsOf(
+            g, claimSmeltery, smelteryClaimId);
+          const records = readGoldSyncRecords(wallet);
+          const pendingRecord = records.find(
+            (r) => r.status === "pending");
+          let syncId: string;
+          let amounts: GoldSyncAmounts;
+          let isDesired: boolean;
+          if (pendingRecord) {
+            syncId = pendingRecord.syncId;
+            amounts = pendingRecord.amounts;
+            isDesired = sameGoldSyncAmounts(amounts, desired);
+          } else {
+            syncId = newGoldSyncId();
+            amounts = desired;
+            isDesired = true;
+            // Persistido ANTES de enviar: si la app muere o
+            // la respuesta se pierde, el reintento reutiliza
+            // este syncId con estos importes exactos.
+            writeGoldSyncRecords(wallet, [...records, {
+              syncId, amounts, status: "pending", at: Date.now(),
+            }]);
           }
+          const sentEarned = amounts.earned;
+          const sentSpent = amounts.spent;
+          const sentBurnItem = amounts.burnItem;
+          const sentBurnUpgrade = amounts.burnUpgrade;
+          const sentConsumptionUpkeep = amounts.consumptionUpkeep;
+          const sentConsumptionSteal = amounts.consumptionSteal;
+          const sentRestitution = amounts.restitution;
+          let result: Awaited<ReturnType<typeof syncGoldBalance>>;
+          try {
+            result = await syncGoldBalance({
+              expectedWallet: wallet,
+              syncId,
+              clientBalance: displayGold(g),
+              pendingEarned: sentEarned,
+              pendingSpent: sentSpent,
+              pendingBurnItem: sentBurnItem,
+              pendingBurnUpgrade: sentBurnUpgrade,
+              // Consumo automático (v0.232): el servidor lo
+              // netea o lo debita del Banco vía operator.
+              pendingConsumptionUpkeep: sentConsumptionUpkeep,
+              pendingConsumptionSteal: sentConsumptionSteal,
+              pendingRestitution: sentRestitution,
+              // Sin reclamo no se reporta producción (v0.209):
+              // se acumula hasta reclamar desde 1 oro.
+              pendingSmelteryMint: amounts.claim ? amounts.smeltery : 0,
+              smelteryClaim: amounts.claim,
+              smelteryClaimId: amounts.claim ? amounts.claimId : undefined,
+              snapshot: {
+                ...g.resources,
+                activity: {
+                  goldEarnedLifetime: g.counters.goldEarned ?? 0,
+                  level: playerLevel(g),
+                  orcs: g.orcs.length,
+                  rooms: g.cells.filter(Boolean).length,
+                },
+                // Validación de Fundición en servidor (A4):
+                // sala, nivel y orcos cualificados/trabajando.
+                fundicion: (() => {
+                  const idx = g.cells.findIndex(
+                    (r) => r?.type === "fundicion");
+                  const room = idx >= 0 ? g.cells[idx] : null;
+                  const workers = idx >= 0 ? roomOrcs(g, idx) : [];
+                  return {
+                    level: room?.level ?? 0,
+                    playerLevel: playerLevel(g),
+                    qualifiedOrcs: workers.filter(
+                      (o) => fundicionOrcCheck(o).ok && !o.down,
+                    ).length,
+                    workers: workers.length,
+                    // Estado verificable (v0.206): el servidor
+                    // acota la fundición por tiempo entre
+                    // snapshots y plausibilidad de población.
+                    population: g.orcs.length,
+                    roomsBuilt: g.cells.filter(Boolean).length,
+                    roomLevelSum: g.cells.reduce(
+                      (a, r) => a + (r?.level ?? 0), 0,
+                    ),
+                  };
+                })(),
+              },
+            });
+          } catch (error) {
+            // Sin respuesta definitiva el registro pendiente
+            // se conserva tal cual: el próximo intento
+            // reenvía los mismos importes con el mismo
+            // syncId y el servidor deduplica. Sin servidor
+            // no se toca el saldo local.
+            return fail(clearErrorText(lang, error));
+          }
+          // Respuesta definitiva: marcar «done» con las
+          // reducciones ANTES de aplicar/guardar. Si la app
+          // muere aquí, al volver los pendientes viejos se
+          // restan por este registro en vez de reenviarse.
+          const settledTotal = result.consumptionSettled;
+          const reductions: GoldSyncAmounts = {
+            earned: result.creditedEarned +
+              result.nettedPendingEarned,
+            spent: result.appliedSpent,
+            burnItem: Math.max(0, sentBurnItem -
+              (result.economy?.pendingBurnItem ?? 0)),
+            burnUpgrade: Math.max(0, sentBurnUpgrade -
+              (result.economy?.pendingBurnUpgrade ?? 0)),
+            consumptionUpkeep: Math.min(
+              settledTotal, sentConsumptionUpkeep),
+            consumptionSteal: Math.min(
+              Math.max(0, settledTotal - sentConsumptionUpkeep),
+              sentConsumptionSteal),
+            restitution: result.restitutionCredited,
+            smeltery: result.acceptedSmelteryMint,
+            claim: false,
+          };
+          writeGoldSyncRecords(wallet, [
+            ...readGoldSyncRecords(wallet)
+              .filter((r) => r.syncId !== syncId),
+            { syncId, amounts, reductions, status: "done",
+              at: Date.now() },
+          ]);
+          if (result.economy) setGoldEconomy(result.economy);
+          setGoldMovements(result.movements);
+          setGoldServerOffsetMs(result.serverNow - Date.now());
+          update((state) => {
+            const stateIds = state as unknown as {
+              goldSyncAppliedIds?: string[];
+              goldSyncSubtractedIds?: string[];
+              goldSyncSubtractedOwnIds?: string[];
+            };
+            // Ronda 15: sin poda de ids (una pestaña vieja
+            // re-acreditaba al expulsarse el suyo).
+            stateIds.goldSyncAppliedIds = [...new Set([
+              ...(stateIds.goldSyncAppliedIds ?? []), syncId,
+            ])];
+            // Ronda 14/15: esta sync ya resta sus
+            // reducciones aquí abajo en ESTA copia; consta
+            // restada propia para que mergeStoredGoldState
+            // no las reste otra vez en esta copia, sin
+            // saltar la resta en copias que no la reflejan.
+            stateIds.goldSyncSubtractedIds = [...new Set([
+              ...(stateIds.goldSyncSubtractedIds ?? []), syncId,
+            ])];
+            stateIds.goldSyncSubtractedOwnIds = [...new Set([
+              ...(stateIds.goldSyncSubtractedOwnIds ?? []), syncId,
+            ])];
+            // Cambios durante la petición se conservan encima
+            // del saldo autoritativo.
+            const earnedDuring =
+              (state.goldPendingEarned ?? 0) - sentEarned;
+            const spentDuring =
+              (state.goldPendingSpent ?? 0) - sentSpent;
+            state.resources.oro = Math.max(
+              0,
+              result.balance + earnedDuring - spentDuring,
+            );
+            // Lo ganado no acreditado por el allowance queda
+            // pendiente; lo neteado contra gasto (v0.350) ya
+            // se consumió y sale del pendiente.
+            state.goldPendingEarned = Math.max(
+              0,
+              (state.goldPendingEarned ?? 0) - result.creditedEarned -
+                result.nettedPendingEarned,
+            );
+            // Gasto que el servidor no aplicó (tope/saldo) no
+            // se descarta: queda pendiente para la siguiente.
+            state.goldPendingSpent = Math.max(
+              0,
+              sentSpent - result.appliedSpent + spentDuring,
+            );
+            state.goldPendingRestitution = Math.max(
+              0,
+              (state.goldPendingRestitution ?? 0) -
+                result.restitutionCredited,
+            );
+            // Quema pendiente autoritativa del servidor (tras
+            // netear contra derecho sin mintear) + lo
+            // acumulado durante la petición.
+            const burnItemDuring = Math.max(
+              0, (state.goldPendingBurnItem ?? 0) - sentBurnItem,
+            );
+            const burnUpgradeDuring = Math.max(
+              0, (state.goldPendingBurnUpgrade ?? 0) - sentBurnUpgrade,
+            );
+            state.goldPendingBurnItem =
+              (result.economy?.pendingBurnItem ?? 0) + burnItemDuring;
+            state.goldPendingBurnUpgrade =
+              (result.economy?.pendingBurnUpgrade ?? 0) +
+              burnUpgradeDuring;
+            const bankBal = result.bankBalance ??
+              result.economy?.bankBalance ?? result.ggoldBalance ??
+              result.economy?.ggoldBalance;
+            // Componentes conocidos del servidor (v0.313).
+            state.goldStartCreditKnown = result.startCreditAvailable;
+            state.goldEarnedUncreditedKnown = result.earnedUncredited;
+            if (typeof bankBal === "number") {
+              // Saldo único completo (v0.313): Banco en cadena
+              // + oro inicial + ganado acreditado sin entrar
+              // al Banco + pendiente de acreditar - gastado
+              // pendiente - quema/consumo sin liquidar.
+              const pendingBurn =
+                (state.goldPendingBurnItem ?? 0) +
+                (state.goldPendingBurnUpgrade ?? 0);
+              const unified = Math.max(0, bankBal +
+                result.startCreditAvailable +
+                result.earnedUncredited +
+                (state.goldPendingEarned ?? 0) -
+                (state.goldPendingSpent ?? 0) -
+                pendingBurn);
+              state.ggoldBalance = unified;
+              state.resources.oro = unified;
+            }
+            // Consumo liquidado: sale de la cola local
+            // (upkeep primero), acotado a la quema que queda.
+            let settled = result.consumptionSettled;
+            const upkeepLeft = Math.max(
+              0, (state.goldPendingConsumptionUpkeep ?? 0) -
+                Math.min(settled, sentConsumptionUpkeep),
+            );
+            settled = Math.max(0, settled - sentConsumptionUpkeep);
+            const stealLeft = Math.max(
+              0, (state.goldPendingConsumptionSteal ?? 0) -
+                Math.min(settled, sentConsumptionSteal),
+            );
+            const burnLeft = state.goldPendingBurnItem +
+              state.goldPendingBurnUpgrade;
+            const consumptionLeft = upkeepLeft + stealLeft;
+            if (consumptionLeft > burnLeft && consumptionLeft > 0) {
+              const scale = burnLeft / consumptionLeft;
+              state.goldPendingConsumptionUpkeep = upkeepLeft * scale;
+              state.goldPendingConsumptionSteal = stealLeft * scale;
+            } else {
+              state.goldPendingConsumptionUpkeep = upkeepLeft;
+              state.goldPendingConsumptionSteal = stealLeft;
+            }
+            state.goldPendingSmelteryMint = Math.max(
+              0,
+              (state.goldPendingSmelteryMint ?? 0) -
+                result.acceptedSmelteryMint,
+            );
+            // Ronda 13: el mint se registra en el diario
+            // aquí, también si lo resolvió una sync
+            // periódica; antes solo lo registraba el flujo
+            // de reclamo y el mint periódico quedaba fuera
+            // del historial.
+            if (result.smelteryMint)
+              recordGoldJournal(
+                state, result.smelteryMint.amount, "smeltery");
+            if (result.economy?.migrationEntitlement != null)
+              state.goldMigrationEntitlement =
+                result.economy.migrationEntitlement;
+            state.goldLedgerSynced = true;
+            for (const [resource, cap] of Object.entries(result.clamp)) {
+              const key = resource as Resource;
+              if (state.resources[key] > cap) {
+                if (key === "hierro") {
+                  addIron(state, cap - state.resources[key],
+                    "Ajuste de saldo (tope del servidor)");
+                } else {
+                  state.resources[key] = cap;
+                }
+              }
+            }
+          });
+          // Persistir los pendientes ya reducidos antes de
+          // soltar el lock: la otra pestaña fusiona esta
+          // copia guardada y no reenvía lo ya acreditado.
+          const flushed = flushSaveRef.current();
+          // Ronda 13: claim resuelto por esta sync (manual
+          // o periódica): limpiar su clave solo si coincide
+          // y tras definitiva + persistencia buena. Si el
+          // flush se descartó, la clave queda para que el
+          // reintento deduplique el mint.
+          const resolvedClaimId = amounts.claim && amounts.claimId
+            ? amounts.claimId : undefined;
+          // Ronda 15: borrar el claimId solo tras persistir
+          // en BD el pendiente ya reducido; tras el flush
+          // local, otro dispositivo con la copia BD vieja
+          // (pendiente sin reducir, claimId nuevo) minteaba
+          // otra vez. Si la BD no confirma, la clave queda
+          // y el reintento deduplica el mint.
+          const claimPersisted = resolvedClaimId && flushed
+            ? await waitForServerSavePersisted(wallet, (storedRaw) => {
+                try {
+                  const stored = JSON.parse(storedRaw) as {
+                    goldSyncSubtractedOwnIds?: unknown;
+                  };
+                  return Array.isArray(
+                      stored.goldSyncSubtractedOwnIds) &&
+                    stored.goldSyncSubtractedOwnIds.includes(syncId);
+                } catch {
+                  return false;
+                }
+              })
+            : false;
+          if (resolvedClaimId && claimPersisted) {
+            try {
+              const claimKey =
+                `ghorzun-smeltery-claim-id:${wallet}`;
+              if (window.localStorage.getItem(claimKey) ===
+                  resolvedClaimId)
+                window.localStorage.removeItem(claimKey);
+            } catch { /* la clave queda: dedupe al reintentar */ }
+          }
+          summary = {
+            accepted: result.acceptedSmelteryMint,
+            mint: result.smelteryMint,
+            mintError: result.smelteryMintError,
+            definitive: true,
+            resolvedClaimId,
+          };
+          if (isDesired || !claimSmeltery) return summary;
+          // Era un registro pendiente ajeno al reclamo
+          // actual: segunda vuelta con el reclamo deseado.
+          mergeStoredGoldState();
         }
-      });
-      return {
-        accepted: result.acceptedSmelteryMint,
-        mint: result.smelteryMint,
-        mintError: result.smelteryMintError,
-        definitive: true,
-      };
-    } catch (error) {
-      // Sin servidor no se toca el saldo local: se reintenta en
-      // la siguiente sincronización y lo pendiente se conserva.
-      // En un claim el error se muestra tal cual (p. ej.
-      // mint_not_configured si falta la clave del operator).
-      return fail(clearErrorText(lang, error));
+        return summary;
+      }, "ghorzun-gold-sync-lock");
     } finally {
       goldSyncBusyRef.current = false;
     }
-  }, [update]);
+  }, [mergeStoredGoldState, update]);
 
   // Reclamar el oro de la Fundición (v0.209 mínimo 1 oro;
   // v0.210 mint real): al reclamar el servidor valida con sus
   // topes, firma mintSmeltery con la clave del operator,
   // espera confirmación y devuelve el hash; solo entonces se
   // acredita. Si el mint falla, el acumulado no se descuenta.
+  // Ronda 12: todo el reclamo va en Web Lock entre pestañas
+  // y el claimId solo se borra tras persistir el pendiente
+  // ya reducido y confirmar esa persistencia leyendo la
+  // copia guardada. Antes se borraba al mintear, antes de
+  // guardar: si la app moría, al volver el pendiente viejo
+  // con claimId nuevo minteaba otra vez.
   const [claimSmelteryBusy, setClaimSmelteryBusy] = useState(false);
   const claimSmeltery = useCallback(async () => {
     const lang = settingsRef.current.lang;
-    const g = gameRef.current;
-    if (!g || claimSmelteryBusy) return;
-    // Reclamar también mintea la cola ya aceptada sin mintear
-    // de reclamos anteriores (v0.210): con cola pendiente se
-    // puede reclamar aunque lo acumulado nuevo sea < 1.
-    const queued = goldEconomyRef.current?.pendingSmelteryMint ?? 0;
-    if (!fundicionClaimable(g) && !(queued > 0)) {
-      showToast(t(lang, "fundicionClaimHint", { min: FUNDICION_CLAIM_MIN }));
-      gameAudio.play("error");
-      return;
-    }
-    // Id idempotente persistente: si la respuesta se pierde o
-    // el mint queda sin confirmar, reintentar con el mismo id
-    // finaliza ese mint, nunca mintea dos veces.
-    const CLAIM_ID_KEY =
-      `ghorzun-smeltery-claim-id:${currentWalletAddress() ?? "local"}`;
-    let claimId = "";
-    try {
-      claimId = window.localStorage.getItem(CLAIM_ID_KEY) ?? "";
-      if (!/^[a-zA-Z0-9-]{8,64}$/.test(claimId)) {
-        claimId = typeof crypto !== "undefined" && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `claim-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
-        window.localStorage.setItem(CLAIM_ID_KEY, claimId);
-      }
-    } catch {
-      claimId = `claim-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
-    }
-    const clearClaimId = () => {
-      try {
-        window.localStorage.removeItem(CLAIM_ID_KEY);
-      } catch {
-        // Sin almacenamiento: el servidor deduplica por id.
-      }
-    };
+    if (!gameRef.current || claimSmelteryBusy) return;
     setClaimSmelteryBusy(true);
     try {
-      for (let i = 0; i < 150 && goldSyncBusyRef.current; i++)
-        await new Promise((r) => window.setTimeout(r, 200));
-      // v0.473: si el mint deja resto en cola (tope de una
-      // vía), se sigue reclamando solo con id nuevo hasta
-      // vaciarlo (máx. 3 mints por toque).
-      let result = await syncGoldLedger(true, true, claimId);
-      let mintedTotal = 0;
-      for (let attempt = 0; attempt < 3 && result.mint; attempt++) {
-        clearClaimId();
-        mintedTotal += result.mint.amount;
-        const mintAmount = result.mint.amount;
-        update((s) => {
-          recordGoldJournal(s, mintAmount, "smeltery");
-        });
-        if (!(result.mint.queuedRemaining > 0) || attempt === 2) break;
-        claimId = typeof crypto !== "undefined" && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `claim-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+      await withCrossTabLock(async () => {
+        // Ronda 13: reclamar la partida A con token de B
+        // acreditaría el mint a B; abortar dentro del lock.
+        const boundWallet = boundUserRef.current;
+        if (!boundWallet ||
+            currentWalletAddress() !== boundWallet ||
+            gameRef.current?.ownerUserId !== boundWallet)
+          return;
+        // Fusionar lo guardado por otra pestaña (pendientes
+        // y reducciones ya aplicadas) antes de decidir si
+        // hay algo reclamable y con qué claimId.
+        mergeStoredGoldState();
+        const g = gameRef.current;
+        if (!g || g.ownerUserId !== boundWallet ||
+            currentWalletAddress() !== boundWallet) return;
+        // Reclamar también mintea la cola ya aceptada sin
+        // mintear de reclamos anteriores (v0.210).
+        const queued = goldEconomyRef.current?.pendingSmelteryMint ?? 0;
+        if (!fundicionClaimable(g) && !(queued > 0)) {
+          showToast(t(lang, "fundicionClaimHint",
+            { min: FUNDICION_CLAIM_MIN }));
+          gameAudio.play("error");
+          return;
+        }
+        // Id idempotente persistente: si la respuesta se
+        // pierde o el mint queda sin confirmar, reintentar
+        // con el mismo id finaliza ese mint, nunca mintea
+        // dos veces. Se lee dentro del lock: otra pestaña
+        // pudo borrarlo/crearlo mientras esperábamos.
+        const CLAIM_ID_KEY =
+          `ghorzun-smeltery-claim-id:${boundWallet}`;
+        const newClaimId = () =>
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `claim-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+        let claimId = "";
         try {
-          window.localStorage.setItem(CLAIM_ID_KEY, claimId);
-        } catch { /* el servidor deduplica por id */ }
-        result = await syncGoldLedger(true, true, claimId);
-      }
-      if (mintedTotal > 0) {
-        showToast(t(lang, "fundicionClaimDone", {
-          n: mintedTotal.toFixed(2),
-        }));
-        gameAudio.play("objective");
-      } else if (result.mintError) {
-        // Error definitivo del servidor (reserva devuelta): el
-        // oro sigue acumulado y el próximo claim usa id nuevo.
-        // Sin respuesta definitiva se conserva el id.
-        if (result.definitive) clearClaimId();
-        showToast(t(lang, "fundicionClaimFailed", {
-          error: clearErrorText(lang, new Error(result.mintError)),
-        }));
-        gameAudio.play("error");
-      } else if (result.accepted === 0) {
-        clearClaimId();
-        showToast(t(lang, "fundicionClaimWait"));
-        gameAudio.play("error");
-      } else {
-        showToast(t(lang, "fundicionClaimFailed", {
-          error: lang === "es"
-            ? "No se pudo sincronizar con el servidor. Inténtalo de nuevo."
-            : "Could not sync with the server. Try again.",
-        }));
-        gameAudio.play("error");
-      }
+          claimId = window.localStorage.getItem(CLAIM_ID_KEY) ?? "";
+          if (!/^[a-zA-Z0-9-]{8,64}$/.test(claimId)) {
+            claimId = newClaimId();
+            window.localStorage.setItem(CLAIM_ID_KEY, claimId);
+          }
+        } catch {
+          claimId = newClaimId();
+        }
+        // Borra el claimId solo tras guardar el pendiente ya
+        // reducido y CONFIRMARLO en la copia guardada. Si no
+        // se puede confirmar (cuota/modo privado/protección
+        // de guardado), el id se conserva: el próximo reclamo
+        // lo reutiliza y el servidor deduplica el mint.
+        const clearClaimIdAfterPersist = (
+          expectedId = claimId,
+        ): boolean => {
+          // Ronda 13: si el flush se descartó (CAS) no se
+          // borra la clave; y solo se borra si sigue
+          // siendo el id resuelto, no uno nuevo de otra
+          // pestaña/reclamo.
+          if (!flushSaveRef.current()) return false;
+          try {
+            const storedId =
+              window.localStorage.getItem(CLAIM_ID_KEY);
+            // Ausente = syncGoldLedger ya la limpió tras
+            // definitiva; presente y distinto = id nuevo
+            // ajeno, no tocar.
+            if (storedId && storedId !== expectedId) return false;
+            const wallet = boundUserRef.current;
+            const storedRaw = wallet
+              ? storedSaveForWallet(wallet) : null;
+            if (!storedRaw) return false;
+            const stored = JSON.parse(storedRaw) as {
+              goldPendingSmelteryMint?: unknown;
+            };
+            const storedPending =
+              typeof stored.goldPendingSmelteryMint === "number"
+                ? stored.goldPendingSmelteryMint : 0;
+            const currentPending =
+              gameRef.current?.goldPendingSmelteryMint ?? 0;
+            if (storedPending > currentPending + 1e-9) return false;
+            // Ronda 15: también persistido en BD (sync ya
+            // esperó; si no, la clave queda y deduplica).
+            if (!wallet ||
+                !serverSaveAlreadyPersisted(wallet))
+              return false;
+            window.localStorage.removeItem(CLAIM_ID_KEY);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        for (let i = 0; i < 150 && goldSyncBusyRef.current; i++)
+          await new Promise((r) => window.setTimeout(r, 200));
+        // v0.473: si el mint deja resto en cola (tope de una
+        // vía), se sigue reclamando solo con id nuevo hasta
+        // vaciarlo (máx. 3 mints por toque), y solo si el id
+        // anterior quedó borrado tras persistir.
+        let result = await syncGoldLedger(true, true, claimId);
+        let mintedTotal = 0;
+        for (let attempt = 0; attempt < 3 && result.mint; attempt++) {
+          mintedTotal += result.mint.amount;
+          // El diario ya lo registra syncGoldLedger (ronda
+          // 13, también en sync periódica); no duplicar.
+          const cleared = clearClaimIdAfterPersist(
+            result.resolvedClaimId ?? claimId);
+          if (!cleared || !(result.mint.queuedRemaining > 0) ||
+              attempt === 2) break;
+          claimId = newClaimId();
+          try {
+            window.localStorage.setItem(CLAIM_ID_KEY, claimId);
+          } catch { /* el servidor deduplica por id */ }
+          result = await syncGoldLedger(true, true, claimId);
+        }
+        if (mintedTotal > 0) {
+          showToast(t(lang, "fundicionClaimDone", {
+            n: mintedTotal.toFixed(2),
+          }));
+          gameAudio.play("objective");
+        } else if (result.mintError) {
+          // Error definitivo del servidor (reserva devuelta):
+          // el oro sigue acumulado y el próximo claim usa id
+          // nuevo, tras persistir. Sin respuesta definitiva
+          // se conserva el id.
+          if (result.definitive) clearClaimIdAfterPersist(
+            result.resolvedClaimId ?? claimId);
+          showToast(t(lang, "fundicionClaimFailed", {
+            error: clearErrorText(lang, new Error(result.mintError)),
+          }));
+          gameAudio.play("error");
+        } else if (result.accepted === 0) {
+          if (result.definitive) clearClaimIdAfterPersist(
+            result.resolvedClaimId ?? claimId);
+          showToast(t(lang, "fundicionClaimWait"));
+          gameAudio.play("error");
+        } else {
+          showToast(t(lang, "fundicionClaimFailed", {
+            error: lang === "es"
+              ? "No se pudo sincronizar con el servidor. Inténtalo de nuevo."
+              : "Could not sync with the server. Try again.",
+          }));
+          gameAudio.play("error");
+        }
+      }, "ghorzun-smeltery-claim-lock");
     } finally {
       setClaimSmelteryBusy(false);
     }
-  }, [claimSmelteryBusy, showToast, syncGoldLedger, update]);
+  }, [claimSmelteryBusy, mergeStoredGoldState, showToast,
+    syncGoldLedger, update]);
+
+  // Ronda 13: equipar/usar un ítem comerciable en serie
+  // entre pestañas (Web Lock de inventario): assert de
+  // wallet vinculada, fusionar lo guardado, prevalidar en
+  // local, debitar en servidor, aplicar, guardar al
+  // instante (flushSave) y solo entonces liberar el
+  // equipo anterior con su consumeId. El contador de
+  // entregas gastadas solo se anota si hay una entrega
+  // pendiente SIN APLICAR de ese ítem, ligado a su id:
+  // antes sumaba en todo equipar/usar y se tragaba la
+  // siguiente entrega futura del mismo ítem.
+  const applyTradeItemUse = useCallback(async (
+    itemId: string,
+    equip: boolean,
+    apply: (s: GameState, consumeId?: string) =>
+      { ok: boolean; msg: string },
+    appliedCheck: (g: GameState) => boolean,
+    precheck?: (g: GameState) => boolean,
+    onApplied?: (flushed: boolean) => Promise<void>,
+    intention = "",
+  ): Promise<boolean> => {
+    const lang = settingsRef.current.lang;
+    return withCrossTabLock(async () => {
+      const boundWallet = boundUserRef.current;
+      if (!boundWallet ||
+          currentWalletAddress() !== boundWallet ||
+          gameRef.current?.ownerUserId !== boundWallet) {
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      mergeStoredTombstones();
+      rebaseOntoStored();
+      let g = gameRef.current;
+      // Ronda 18 (ALTA): reintento tras fallo ambiguo con
+      // el efecto local ya aplicado para este
+      // clientConsumeId pendiente: NO re-aplicar (dos
+      // efectos, un débito). Solo se reintenta el servidor
+      // con el mismo id; inventario/precheck ya reflejan
+      // el efecto y no deben bloquear el reintento.
+      if (g && consumeRetryDecision(
+          peekPendingConsumeId(g, itemId, equip, intention),
+          readConsumeAppliedIds(g)) === "retry-server-only") {
+        const consumed = await consumeTradeItem(
+          g, itemId, equip, intention, true,
+          (id) => markConsumeApplied(g!, id));
+        if (!consumed.ok) {
+          // Ambiguo o definitivo tras aplicado: conservar
+          // aplicación/decremento/tombstone, sin rollback
+          // ni re-aplicación. El definitivo prueba que el
+          // servidor no debitó; el efecto local ya dado se
+          // conserva fail-closed (residual documentado) y
+          // el próximo uso legítimo estrena id.
+          showToast(CONSUME_FAILED_MSG[lang]);
+          gameAudio.play("error");
+          return false;
+        }
+        if (equip && consumed.consumeId) {
+          const slotMatch = /^equip:(\d+):(.+)$/.exec(intention);
+          if (slotMatch) {
+            const slotKey = `${slotMatch[1]}:${slotMatch[2]}`;
+            update((state) => {
+              const record = state as unknown as {
+                equipConsumeIds?: Record<string, string>;
+              };
+              record.equipConsumeIds ??= {};
+              record.equipConsumeIds[slotKey] =
+                consumed.consumeId!;
+              return { ok: true, msg: "" };
+            });
+          }
+        }
+        const flushedRetry = flushSaveRef.current();
+        if (onApplied) {
+          if (currentWalletAddress() !== boundWallet ||
+              gameRef.current?.ownerUserId !== boundWallet)
+            return false;
+          await onApplied(flushedRetry);
+        }
+        return flushedRetry;
+      }
+      if (!g || (g.inventory[itemId] ?? 0) <= 0 ||
+          (precheck && !precheck(g))) {
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      // Entregas pendientes sin aplicar conocidas: las ya
+      // registradas en la partida y las que el servidor
+      // tenga ahora sin aplicar. Si la lectura falla, no
+      // se anota nada: una entrega futura no se traga por
+      // una sospecha sin id.
+      const pendingDeliveryIds = new Set<string>();
+      {
+        const record = g as unknown as {
+          socialDeliveryPendingIds?: Record<string, string>;
+          socialDeliveryConsumedIds?: Record<string, string[]>;
+        };
+        const applied = new Set(g.socialAppliedIds ?? []);
+        const alreadyConsumed = new Set(
+          record.socialDeliveryConsumedIds?.[itemId] ?? []);
+        for (const [id, pendingItem] of Object.entries(
+          record.socialDeliveryPendingIds ?? {})) {
+          if (pendingItem === itemId && !applied.has(id) &&
+              !alreadyConsumed.has(id))
+            pendingDeliveryIds.add(id);
+        }
+        const social = await fetchSocialState().catch(() => null);
+        if (currentWalletAddress() !== boundWallet ||
+            gameRef.current?.ownerUserId !== boundWallet)
+          return false;
+        if (social) {
+          const freshPending: Record<string, string> = {};
+          for (const d of social.deliveries ?? []) {
+            if (d.kind === "item" && d.itemId &&
+                !applied.has(d.id)) {
+              freshPending[d.id] = d.itemId;
+              if (d.itemId === itemId &&
+                  !alreadyConsumed.has(d.id))
+                pendingDeliveryIds.add(d.id);
+            }
+          }
+          if (Object.keys(freshPending).length) {
+            update((state) => {
+              const stateRecord = state as unknown as {
+                socialDeliveryPendingIds?: Record<string, string>;
+              };
+              stateRecord.socialDeliveryPendingIds = {
+                ...(stateRecord.socialDeliveryPendingIds ?? {}),
+                ...freshPending,
+              };
+              return { ok: true, msg: "" };
+            });
+            g = gameRef.current ?? g;
+          }
+        }
+      }
+      if ((g.inventory[itemId] ?? 0) <= 0 ||
+          (precheck && !precheck(g))) {
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      // Ronda 14: prevalidar la aplicación en un clon
+      // ANTES de consumir en servidor. Antes se consumía
+      // primero y si la aplicación local fallaba, el
+      // consumo quedaba sin liberar y además se
+      // decrementaba la mochila: la copia se perdía en
+      // ambos lados.
+      {
+        const clone = structuredClone(g);
+        const dry = apply(clone, undefined);
+        if (!dry.ok || !appliedCheck(clone)) {
+          showToast(CONSUME_FAILED_MSG[lang]);
+          gameAudio.play("error");
+          return false;
+        }
+      }
+      // Ronda 17 (MEDIA): decremento + marcador persistidos
+      // en BD ANTES de consumir en servidor. Antes el
+      // tombstone era solo localStorage de este dispositivo
+      // y la espera BD era posterior al consumo: otro
+      // dispositivo sincronizaba el conteo absoluto viejo en
+      // esa ventana y resucitaba la copia consumida/equipada.
+      // Ahora: aplicar en local (decremento), anotar
+      // tombstone local + marcador en partida, flush y
+      // esperar BD con decremento+marcador; solo entonces
+      // consumir en servidor. Rechazo definitivo = rollback
+      // completo y limpieza del tombstone; fallo ambiguo =
+      // se conserva aplicación y tombstone (pudo consumirse).
+      // Re-vincular primero: el techo/snapshot deben salir
+      // de la copia fresca, no de la anterior al await social.
+      rebaseOntoStored();
+      if (gameRef.current?.ownerUserId === boundWallet)
+        g = gameRef.current;
+      if ((g.inventory[itemId] ?? 0) <= 0 ||
+          (precheck && !precheck(g))) {
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      // Ronda 18: clientConsumeId asignado ANTES de
+      // aplicar y anotado como aplicado con el efecto.
+      const hadPendingConsume =
+        peekPendingConsumeId(g, itemId, equip, intention) !== null;
+      const clientConsumeId = allocatePendingConsumeId(
+        g, itemId, equip, intention);
+      const consumeIdsUsed = [clientConsumeId];
+      const countsBefore = tradeInventoryCounts(g);
+      const bagBefore = g.inventory[itemId] ?? 0;
+      const totalBefore = bagBefore +
+        (countsBefore.equipped[itemId] ?? 0);
+      const bagCeiling = bagBefore - 1;
+      const totalCeiling = totalBefore - (equip ? 0 : 1);
+      recordTradeDecrement(g, itemId, bagCeiling, totalCeiling);
+      const snapshotBefore = structuredClone(g);
+      // Solo UNA entrega pendiente concreta queda marcada
+      // como gastada en servidor antes de aplicarse.
+      const consumedDeliveryId =
+        [...pendingDeliveryIds][0];
+      let applyResult: { ok: boolean; msg: string } | null = null;
+      update((s) => {
+        const inventoryAtStart = s.inventory[itemId] ?? 0;
+        const result = apply(s, undefined);
+        applyResult = result;
+        if (!result.ok) {
+          s.inventory[itemId] = inventoryAtStart;
+          return result;
+        }
+        applyTradeDecrementMarker(
+          s as unknown as Record<string, unknown>,
+          itemId, bagCeiling, totalCeiling);
+        const consumeRecord = s as unknown as {
+          saveConsumeAppliedIds?: string[];
+        };
+        consumeRecord.saveConsumeAppliedIds = [
+          ...new Set([
+            ...(consumeRecord.saveConsumeAppliedIds ?? []),
+            clientConsumeId,
+          ]),
+        ];
+        if (consumedDeliveryId) {
+          const record = s as unknown as {
+            socialDeliveryConsumedIds?: Record<string, string[]>;
+          };
+          record.socialDeliveryConsumedIds ??= {};
+          const ids =
+            record.socialDeliveryConsumedIds[itemId] ?? [];
+          if (!ids.includes(consumedDeliveryId))
+            record.socialDeliveryConsumedIds[itemId] =
+              [...ids, consumedDeliveryId];
+        }
+        return result;
+      }, { sfx: equip ? "equip" : "potion" });
+      const afterApply = gameRef.current;
+      const appliedLocally = !!afterApply &&
+        (applyResult as { ok: boolean } | null)?.ok === true &&
+        appliedCheck(afterApply);
+      const rollbackLocal = (): void => {
+        // Restaurar la foto previa (decremento, marcador y
+        // entrega gastada incluidos) como una acción más del
+        // journal: si la copia BD ya trae el decremento, la
+        // fusión aplica esta reversión sobre ella.
+        update((s) => {
+          Object.assign(s, structuredClone(snapshotBefore));
+          clearTradeDecrementMarker(
+            s as unknown as Record<string, unknown>, itemId);
+          return { ok: true, msg: "" };
+        });
+        clearTradeDecrement(g, itemId);
+        // Rollback definitivo (nada consumido en servidor):
+        // el registro aplicado se limpia para que un uso
+        // legítimo posterior aplique de verdad. El pending
+        // solo se limpia si nació en este intento; uno
+        // preexistente pudo enviarse en un intento anterior.
+        for (const id of consumeIdsUsed) {
+          clearConsumeApplied(g, id);
+          if (!hadPendingConsume)
+            clearPendingConsumeId(
+              g, itemId, equip, intention, id);
+        }
+        flushSaveRef.current();
+      };
+      if (!appliedLocally) {
+        rollbackLocal();
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      // Aplicado en local: registro persistido antes del
+      // flush BD y del consumo en servidor.
+      markConsumeApplied(g, clientConsumeId);
+      const flushedBefore = flushSaveRef.current();
+      const bagAfter = afterApply.inventory[itemId] ?? 0;
+      const persistedBefore = flushedBefore &&
+        await waitForServerSavePersisted(
+          boundWallet,
+          (storedRaw) => {
+            try {
+              const stored = JSON.parse(storedRaw) as GameState;
+              const { ceilings } = parseTradeDecrementMarkers(
+                stored as unknown as Record<string, unknown>);
+              return (stored.inventory?.[itemId] ?? 0) <= bagAfter &&
+                !!ceilings[itemId] &&
+                ceilings[itemId]!.bag <= bagCeiling;
+            } catch {
+              return false;
+            }
+          },
+        );
+      if (!persistedBefore) {
+        // Sin BD no se consume en servidor: rollback
+        // definitivo (nada se envió) y tombstone limpio.
+        rollbackLocal();
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      if (currentWalletAddress() !== boundWallet ||
+          gameRef.current?.ownerUserId !== boundWallet)
+        return false;
+      const consumed = await consumeTradeItem(
+        gameRef.current ?? afterApply, itemId, equip,
+        intention, true, (id) => {
+          if (!consumeIdsUsed.includes(id))
+            consumeIdsUsed.push(id);
+          markConsumeApplied(g, id);
+        });
+      if (!consumed.ok) {
+        if (consumed.definitive) {
+          // Rechazo definitivo: el servidor no consumió;
+          // rollback y limpieza del tombstone.
+          rollbackLocal();
+        }
+        // Ambiguo: conservar aplicación, marcador y
+        // tombstone; el reintento reutiliza el mismo
+        // clientConsumeId y la sync respeta el techo BD.
+        showToast(CONSUME_FAILED_MSG[lang]);
+        gameAudio.play("error");
+        return false;
+      }
+      // Consumo confirmado: anotar el consumeId exacto en el
+      // slot equipado (la aplicación previa no lo conocía).
+      if (equip && consumed.consumeId) {
+        const slotMatch = /^equip:(\d+):(.+)$/.exec(intention);
+        if (slotMatch) {
+          const slotKey = `${slotMatch[1]}:${slotMatch[2]}`;
+          update((s) => {
+            const record = s as unknown as {
+              equipConsumeIds?: Record<string, string>;
+            };
+            record.equipConsumeIds ??= {};
+            record.equipConsumeIds[slotKey] = consumed.consumeId!;
+            return { ok: true, msg: "" };
+          });
+        }
+      }
+      const flushed = flushSaveRef.current();
+      if (onApplied) {
+        if (currentWalletAddress() !== boundWallet ||
+            gameRef.current?.ownerUserId !== boundWallet)
+          return false;
+        // El decremento ya constaba en BD antes del consumo;
+        // sin flush local del consumeId no se confirma nada
+        // más al servidor (liberar el equipo anterior).
+        await onApplied(flushed && persistedBefore);
+      }
+      return flushed && persistedBefore;
+    }, "ghorzun-inventory-lock");
+  }, [mergeStoredTombstones, rebaseOntoStored, showToast, update]);
+
+  // Ronda 12: claim con diferido prepagado. El servidor ya
+  // no entrega si queda resto diferido sin debitar:
+  // claimBurnIntent responde deferred_one_click_required /
+  // deferred_one_click_allowance / deferred_insufficient_
+  // balance / deferred_daily_cap y la intención queda sin
+  // reclamar (no caduca ni se poda si pagó diferido). Aquí
+  // se pide autorizar 1 solo clic por el importe exacto
+  // deferredUnpaid — si la parte on-chain también fue
+  // 1 solo clic, la autorización total es onChain+diferido
+  // redondeada al siguiente tope elegible (p. ej. total
+  // 1.677 -> autorizar 2.000) — y se reintenta el claim de
+  // LA MISMA intención, sin crear otra. Nada se entrega en
+  // local hasta que el claim confirme. Devuelve true si el
+  // claim confirmó; false si quedó pendiente diferido (con
+  // mensaje claro ya mostrado); otros errores se lanzan.
+  const deferredPromptAtRef = useRef(new Map<string, number>());
+  const deferredNoticeAtRef = useRef(new Map<string, number>());
+  const claimBurnIntentWithDeferred = useCallback(async (
+    intent: BurnIntent,
+    opts?: { manual?: boolean },
+  ): Promise<boolean> => {
+    const lang = settingsRef.current.lang;
+    const es = lang === "es";
+    const boundWallet = boundUserRef.current;
+    if (!boundWallet || currentWalletAddress() !== boundWallet ||
+        gameRef.current?.ownerUserId !== boundWallet)
+      return false;
+    let current = intent;
+    let authorizedCap = 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (currentWalletAddress() !== boundWallet) return false;
+        await claimBurnIntent(current.id, boundWallet);
+        deferredPromptAtRef.current.delete(current.id);
+        deferredNoticeAtRef.current.delete(current.id);
+        return true;
+      } catch (error) {
+        const code = error instanceof Error
+          ? error.message : String(error);
+        if (!/^deferred_(one_click_required|one_click_allowance|insufficient_balance|daily_cap)/.test(code))
+          throw error;
+        // Importes frescos de la intención en servidor: el
+        // deferredUnpaid exacto manda sobre cualquier
+        // estimación local.
+        const fresh = (await fetchBurnIntents(boundWallet)
+          .catch(() => []))
+          .find((i) => i.id === current.id);
+        if (fresh) current = fresh;
+        if (currentWalletAddress() !== boundWallet) return false;
+        // Ronda 13: reclamada/cancelada ya no pide nada.
+        // Reclamada = claim confirmado (entregar);
+        // cancelada = no entregar ni pedir autorización.
+        if (current.status === "claimed") {
+          deferredPromptAtRef.current.delete(current.id);
+          return true;
+        }
+        if (current.status === "cancelled") {
+          deferredPromptAtRef.current.delete(current.id);
+          return false;
+        }
+        // Importe exacto: con campos diferido presentes
+        // deferredUnpaid manda y 0 significa ya pagado
+        // (p. ej. pagó otra pestaña); el fallback a
+        // deferredRemaining/Burn pedía otra vez un resto
+        // ya pagado. Solo sin campos se estima.
+        const unpaid = current.deferredFieldsPresent
+          ? Math.max(0, current.deferredUnpaid)
+          : Math.max(0, current.deferredUnpaid ||
+              current.deferredRemaining ||
+              current.deferredBurn || 0);
+        if (current.deferredFieldsPresent && unpaid <= 0) {
+          // Nada que autorizar: reintentar el claim sin
+          // modal ni throttle en la siguiente vuelta.
+          continue;
+        }
+        const unpaidText = `${fmtGoldAmount(unpaid, lang)} ${t(lang, "txGoldUnit")}`;
+        // Ronda 13: throttle SOLO para la recuperación
+        // automática y con aviso; el claim manual del
+        // jugador nunca se silencia por un prompt anterior.
+        if (!opts?.manual) {
+          const lastPrompt =
+            deferredPromptAtRef.current.get(current.id) ?? 0;
+          if (Date.now() - lastPrompt < 10 * 60_000) {
+            const lastNotice =
+              deferredNoticeAtRef.current.get(current.id) ?? 0;
+            if (Date.now() - lastNotice >= 10 * 60_000) {
+              deferredNoticeAtRef.current.set(
+                current.id, Date.now());
+              showToast(es
+                ? `Compra pendiente: falta pagar el resto diferido de ${unpaidText} con 1 solo clic. No se entregó nada todavía.`
+                : `Purchase pending: the deferred remainder of ${unpaidText} still needs 1-click payment. Nothing was delivered yet.`);
+              gameAudio.play("error");
+            }
+            return false;
+          }
+        }
+        deferredPromptAtRef.current.set(current.id, Date.now());
+        if (/deferred_insufficient_balance/.test(code)) {
+          showToast(es
+            ? `Falta pagar el resto diferido de ${unpaidText} y tu saldo del Banco no lo cubre. No se entregó nada; tu compra queda pendiente hasta que tengas saldo.`
+            : `The deferred remainder of ${unpaidText} still needs paying and your Bank balance does not cover it. Nothing was delivered; your purchase stays pending until you have balance.`);
+          gameAudio.play("error");
+          return false;
+        }
+        if (/deferred_daily_cap/.test(code)) {
+          showToast(es
+            ? `Falta pagar el resto diferido de ${unpaidText}, pero alcanzaste el tope diario de gasto. Se podrá pagar cuando se renueve el tope; no se entregó nada y tu compra queda pendiente.`
+            : `The deferred remainder of ${unpaidText} still needs paying, but you reached the daily spend cap. It can be paid when the cap renews; nothing was delivered and your purchase stays pending.`);
+          gameAudio.play("error");
+          return false;
+        }
+        // deferred_one_click_required / _allowance: autorizar
+        // 1 solo clic. Si la parte on-chain también fue
+        // 1 solo clic ya consumió autorización, así que el
+        // total a autorizar es onChain + diferido exacto,
+        // redondeado al siguiente tope elegible (1.000 /
+        // 2.000 / 5.000 / 10.000). Ronda 13: firmar SOLO
+        // ese tope necesario; antes max(chosenCap) pedía
+        // una autorización mayor que el resto pendiente.
+        const requiredTotal = unpaid +
+          (current.oneClick ? Math.max(0, current.onChainAmount) : 0);
+        const capForRequired = ONE_CLICK_CAP_OPTIONS.find(
+          (cap) => cap + 0.001 >= requiredTotal) ?? 10_000;
+        const cap = capForRequired;
+        if (authorizedCap >= cap) {
+          // Ya se autorizó ese tope y el claim sigue sin
+          // pasar: no repetir el modal en bucle; queda
+          // pendiente para el próximo ciclo.
+          showToast(es
+            ? `Compra pendiente: falta pagar el resto diferido de ${unpaidText} con 1 solo clic. No se entregó nada todavía.`
+            : `Purchase pending: the deferred remainder of ${unpaidText} still needs 1-click payment. Nothing was delivered yet.`);
+          gameAudio.play("error");
+          return false;
+        }
+        const ok = await requestTxConfirm({
+          title: es
+            ? "Pagar el resto diferido"
+            : "Pay the deferred remainder",
+          confirmLabel: t(lang, "oneClickTopUpBtn"),
+          confirmColor: "#38b764",
+          lines: [
+            {
+              label: t(lang, "txWhatSign"),
+              value: es
+                ? `Falta pagar el resto diferido de ${unpaidText} con 1 solo clic para entregar tu compra. Firma una vez para autorizar 1 solo clic por ${fmtGoldAmount(cap, lang)} de oro${current.oneClick ? ` (parte ya pagada con 1 solo clic + resto diferido: ${fmtGoldAmount(requiredTotal, lang)} de oro)` : ""} y la entrega se reintentará sola, sin crear otra compra.`
+                : `The deferred remainder of ${unpaidText} must be paid with 1-click to deliver your purchase. Sign once to authorize 1-click for ${fmtGoldAmount(cap, lang)} gold${current.oneClick ? ` (part already paid with 1-click + deferred remainder: ${fmtGoldAmount(requiredTotal, lang)} gold)` : ""} and delivery will be retried automatically, without creating a new purchase.`,
+            },
+            {
+              label: es ? "Entrega" : "Delivery",
+              value: es
+                ? "Nada se entrega hasta completar este pago; tu compra queda pendiente y no caduca."
+                : "Nothing is delivered until this payment completes; your purchase stays pending and does not expire.",
+              color: "#ffcd75",
+            },
+          ],
+        });
+        if (!ok) {
+          showToast(es
+            ? `Compra pendiente: falta pagar el resto diferido de ${unpaidText} con 1 solo clic. No se entregó nada todavía.`
+            : `Purchase pending: the deferred remainder of ${unpaidText} still needs 1-click payment. Nothing was delivered yet.`);
+          gameAudio.play("error");
+          return false;
+        }
+        try {
+          showToast(t(lang, "oneClickSignAuth"));
+          if (currentWalletAddress() !== boundWallet)
+            return false;
+          const hash = await setSpendAllowanceOnChain(cap, boundWallet);
+          authorizedCap = cap;
+          await waitForReceipt(hash);
+          await setOneClickEnabled(true, boundWallet);
+          showToast(t(lang, "oneClickTopUpDone", {
+            cap: fmtGoldAmount(cap, lang),
+          }));
+        } catch {
+          showToast(t(lang, "oneClickFailed"));
+          gameAudio.play("error");
+          return false;
+        }
+        // Reintentar el claim de la MISMA intención en la
+        // siguiente vuelta del bucle: ni intención nueva ni
+        // entrega local antes de que el claim confirme.
+        deferredPromptAtRef.current.delete(current.id);
+      }
+    }
+    return false;
+  }, [requestTxConfirm, showToast]);
 
   // Comprar gasta el oro DE UNA VEZ (v0.232 Banco activo):
   // al confirmar se firma spendGold por la parte del precio
@@ -2467,7 +8546,8 @@ export function App() {
         return false;
       }
       const wallet = boundUserRef.current;
-      if (!wallet) {
+      if (!wallet || currentWalletAddress() !== wallet ||
+          gameRef.current?.ownerUserId !== wallet) {
         showToast(t(lang, "burnNoWallet"));
         gameAudio.play("error");
         return false;
@@ -2475,7 +8555,11 @@ export function App() {
       burnBusyRef.current = true;
       setBurnBusy(true);
       setBurnPhase("preparing");
+      let releaseBurnLock: (() => void) | null = null;
       try {
+        // Ronda 11: esperar a que termine una recuperación en
+        // curso antes de emitir/quemar/entregar (ver mutex).
+        releaseBurnLock = await acquireBurnLock();
         // Saldo coherente antes de quemar: espera la sync en
         // curso y sincroniza (el tick ya está pausado).
         // v0.509: esperar la sync en curso como mucho ~8 s y
@@ -2536,7 +8620,7 @@ export function App() {
             amount: price,
             onChainAmount: hintOnChain,
             descriptor,
-          });
+          }, wallet);
         } catch (error) {
           showToast(burnErrorText(lang, error));
           gameAudio.play("error");
@@ -2569,10 +8653,13 @@ export function App() {
             }],
           });
           if (!ok) return false;
+          // Ronda 14: assert tras el modal 1-clic: la cuenta
+          // no pudo cambiar mientras se confirmaba.
+          if (currentWalletAddress() !== wallet) return false;
           showToast(t(lang, "oneClickSignAuth"));
-          const hash = await setSpendAllowanceOnChain(cap);
+          const hash = await setSpendAllowanceOnChain(cap, wallet);
           await waitForReceipt(hash);
-          await setOneClickEnabled(true);
+          await setOneClickEnabled(true, wallet);
           showToast(t(lang, "oneClickTopUpDone", {
             cap: fmtGoldAmount(cap, lang),
           }));
@@ -2592,14 +8679,14 @@ export function App() {
           if (raised) {
             // Intención nueva ya con el tope subido: nace de
             // 1 solo clic y el operador firma el gasto.
-            await cancelBurnIntent(intent.id);
+            await cancelBurnIntent(intent.id, wallet);
             try {
               intent = await createBurnIntent({
                 kind: kind === "item" ? "burnItem" : "burnUpgrade",
                 amount: price,
                 onChainAmount: hintOnChain,
                 descriptor,
-              });
+              }, wallet);
             } catch (error) {
               showToast(burnErrorText(lang, error));
               gameAudio.play("error");
@@ -2654,7 +8741,10 @@ export function App() {
               ...(intent.deferredBurn > 0.000001
                 ? [{
                     label: t(lang, "txDeferredLine"),
-                    value: `${fmtGoldAmount(intent.deferredBurn, lang)} ${t(lang, "txGoldUnit")}`,
+                    // Ronda 12: importe diferido exacto sin
+                    // debitar; la entrega exige pagarlo con
+                    // 1 solo clic antes del claim.
+                    value: `${fmtGoldAmount(intent.deferredUnpaid || intent.deferredBurn, lang)} ${t(lang, "txGoldUnit")}`,
                     color: "#ffcd75",
                   }]
                 : []),
@@ -2665,9 +8755,19 @@ export function App() {
             ],
           });
           if (!ok) {
-            await cancelBurnIntent(intent.id);
+            await cancelBurnIntent(intent.id, wallet);
             return false;
           }
+        }
+        // Ronda 14: assert tras el modal de gasto: si la
+        // cuenta cambió mientras se confirmaba, no se firma
+        // el gasto de la partida A con la wallet B.
+        if (currentWalletAddress() !== wallet) {
+          await cancelBurnIntent(intent.id, wallet).catch(
+            () => undefined);
+          showToast(lang === "es" ? "La cuenta cambió; no se firmó nada." : "The account changed; nothing was signed.");
+          gameAudio.play("error");
+          return false;
         }
         savePendingBurnDelivery({
           intentId: intent.id,
@@ -2705,7 +8805,7 @@ export function App() {
             hash = "";
             if (intent.oneClick) {
               try {
-                hash = await operatorBurnIntent(intent.id);
+                hash = await operatorBurnIntent(intent.id, wallet);
               } catch (operatorError) {
                 // v0.509: si la respuesta se pierde o tarda
                 // (timeout/mint_pending), la tx puede estar ya
@@ -2715,7 +8815,7 @@ export function App() {
                 // abandonar la compra sin confirmar.
                 let server;
                 for (let attempt = 0; attempt < 15; attempt++) {
-                  server = (await fetchBurnIntents().catch(() => []))
+                  server = (await fetchBurnIntents(wallet).catch(() => []))
                     .find((i) => i.id === intent.id);
                   if (server?.txHash) break;
                   if (!/timeout|mint_pending|network_error/i.test(
@@ -2741,7 +8841,7 @@ export function App() {
                     ? intent.oneClickAllowance : 0;
                   if (!await raiseOneClickCap(left))
                     throw operatorError;
-                  hash = await operatorBurnIntent(intent.id);
+                  hash = await operatorBurnIntent(intent.id, wallet);
                 } else {
                   throw operatorError;
                 }
@@ -2777,8 +8877,20 @@ export function App() {
               gameAudio.play("error");
               return false;
             }
-            await cancelBurnIntent(intent.id);
-            clearPendingBurnDelivery(intent.id);
+            // Ronda 18 (MEDIA): solo cancelar/borrar el
+            // pendiente con rechazo definitivo probado sin
+            // tx. Un fallo ambiguo (operador con tx emitida,
+            // timeout, red, http_*) conserva intención y
+            // pending recuperables: cancelar ahí quemaba el
+            // oro sin entrega ni registro.
+            const serverIntent = (await fetchBurnIntents(wallet)
+              .catch(() => []))
+              .find((i) => i.id === intent.id);
+            if (isDefinitiveBurnCancel(error, serverIntent)) {
+              await cancelBurnIntent(intent.id, wallet)
+                .catch(() => undefined);
+              clearPendingBurnDelivery(intent.id);
+            }
             showToast(burnErrorText(lang, error));
             gameAudio.play("error");
             return false;
@@ -2789,7 +8901,7 @@ export function App() {
           try {
             const economy = await verifyEconomyTx(hash, {
               intentId: intent.id,
-            });
+            }, wallet);
             if (economy) setGoldEconomy(economy);
           } catch {
             savePendingBurnVerify(hash);
@@ -2801,37 +8913,80 @@ export function App() {
         // limpia la entrega pendiente: la recuperación lo
         // reintenta y nunca hay doble entrega por expulsar el
         // id aplicado de la lista local.
-        const dryAgain = action(structuredClone(gameRef.current ?? g), onChain);
+        // Ronda 11: otra pestaña pudo entregar esta intención
+        // mientras se quemaba; fusionar su tombstone antes de
+        // decidir. Si ya está aplicada, no se entrega otra vez
+        // (antes el update ejecutaba la acción sin comprobar).
+        mergeStoredTombstones();
+        const alreadyApplied =
+          (gameRef.current?.appliedBurnIntentIds ?? [])
+            .includes(intent.id);
+        const dryAgain = alreadyApplied
+          ? { ok: true, msg: "" }
+          : action(structuredClone(gameRef.current ?? g), onChain);
         if (!dryAgain.ok) {
           showToast(engineText(lang, dryAgain.msg));
           gameAudio.play("error");
           return false;
         }
         try {
-          await claimBurnIntent(intent.id);
+          // Ronda 12: si queda diferido sin debitar, se pide
+          // autorizar 1 solo clic por el importe exacto y se
+          // reintenta este mismo claim; sin claim ok no se
+          // entrega nada en local y la intención queda
+          // pendiente (recuperable, no caduca).
+          if (!await claimBurnIntentWithDeferred(intent, { manual: true }))
+            return false;
         } catch (error) {
           showToast(burnErrorText(lang, error));
           gameAudio.play("error");
           return false;
         }
+        let deliveryOk = alreadyApplied;
         update((s) => {
+          if ((s.appliedBurnIntentIds ?? []).includes(intent.id)) {
+            deliveryOk = true;
+            return { ok: true, msg: "" };
+          }
           const result = action(s, onChain);
+          deliveryOk = result.ok;
           if (result.ok) {
+            // Tombstone sin recorte: expulsar ids viejos
+            // reabría la re-entrega de intenciones claimed.
             s.appliedBurnIntentIds = [
               ...new Set([...(s.appliedBurnIntentIds ?? []), intent.id]),
-            ].slice(-500);
+            ];
           }
           return result;
         }, opts);
+        // Guardado inmediato: el id aplicado llega ya a la
+        // otra pestaña (evento storage) en vez de esperar al
+        // autoguardado de 30 s. Ronda 14: el registro de
+        // entrega pendiente solo se borra si el flush
+        // persistió; si no, la recuperación lo re-entrega
+        // (el tombstone aplicado evita duplicar si sí
+        // quedó en la copia guardada).
+        const flushed = flushSaveRef.current();
+        // Ronda 18: el pending solo se borra tras entrega
+        // confirmada (resultado comprobado + tombstone) y
+        // flush bueno; si la entrega falló, queda
+        // recuperable aunque el flush persistiera.
+        if (!flushed || !deliveryOk ||
+            !(gameRef.current?.appliedBurnIntentIds ?? [])
+              .includes(intent.id))
+          return false;
         clearPendingBurnDelivery(intent.id);
         void syncGoldLedger(true);
         return true;
       } finally {
+        releaseBurnLock?.();
         burnBusyRef.current = false;
         setBurnBusy(false);
       }
     },
-    [requestTxConfirm, showToast, syncGoldLedger, update],
+    [acquireBurnLock, claimBurnIntentWithDeferred,
+      mergeStoredTombstones, requestTxConfirm,
+      showToast, syncGoldLedger, update],
   );
 
   // Recuperación de quema (v0.206): intenciones emitidas por
@@ -2839,12 +8994,22 @@ export function App() {
   // firmar/confirmar) se entregan una sola vez al volver. La
   // partida marca el id aplicado en la misma actualización.
   const recoverBurnIntents = useCallback(async () => {
+    // Ronda 11: una sola recuperación en vuelo y nunca en
+    // paralelo con un gasto (mutex compartido); si ya hay una
+    // corriendo/esperando, el ciclo de 1 min reintenta.
+    if (recoverBusyRef.current) return;
+    recoverBusyRef.current = true;
+    const releaseBurnLock = await acquireBurnLock();
+    try {
     const g = gameRef.current;
     const wallet = boundUserRef.current;
-    if (!g || !wallet || g.ownerUserId !== wallet) return;
+    if (!g || !wallet || g.ownerUserId !== wallet ||
+        currentWalletAddress() !== wallet) return;
+    // Tombstones de la otra pestaña antes de entregar nada.
+    mergeStoredTombstones();
     let serverIntents: Awaited<ReturnType<typeof fetchBurnIntents>> = [];
     try {
-      serverIntents = await fetchBurnIntents();
+      serverIntents = await fetchBurnIntents(wallet);
     } catch {
       return;
     }
@@ -2950,7 +9115,7 @@ export function App() {
         if (result.ok) {
           state.appliedBurnIntentIds = [
             ...new Set([...(state.appliedBurnIntentIds ?? []), intentId]),
-          ].slice(-500);
+          ];
           ok = true;
         }
         return result;
@@ -2961,8 +9126,41 @@ export function App() {
       const applied =
         (gameRef.current?.appliedBurnIntentIds ?? []).includes(intent.id);
       if (applied) {
-        await claimBurnIntent(intent.id).catch(() => undefined);
-        clearPendingBurnDelivery(intent.id);
+        // Ronda 15: confirmar el claim al servidor solo
+        // tras persistir en BD la copia con el tombstone
+        // aplicado; si no, otro dispositivo con la copia
+        // BD vieja podría re-entregar. Si la BD no
+        // confirma, se reintenta en el próximo ciclo y el
+        // registro pendiente se conserva.
+        flushSaveRef.current();
+        const persisted = await waitForServerSavePersisted(
+          wallet,
+          (storedRaw) => {
+            try {
+              const stored = JSON.parse(storedRaw) as {
+                appliedBurnIntentIds?: unknown;
+              };
+              return Array.isArray(stored.appliedBurnIntentIds) &&
+                stored.appliedBurnIntentIds.includes(intent.id);
+            } catch {
+              return false;
+            }
+          },
+        );
+        if (!persisted) continue;
+        // Ronda 18: comprobar el resultado del claim antes
+        // de borrar el pending; si falla, se conserva y el
+        // próximo ciclo reintenta (entrega ya aplicada y
+        // persistida en BD, sin re-entregar).
+        const claimedOk = await claimBurnIntent(intent.id, wallet)
+          .then(() => true)
+          .catch(async () => {
+            const fresh = (await fetchBurnIntents(wallet)
+              .catch(() => []))
+              .find((i) => i.id === intent.id);
+            return fresh?.status === "claimed";
+          });
+        if (claimedOk) clearPendingBurnDelivery(intent.id);
         continue;
       }
       let status = intent.status;
@@ -3004,11 +9202,11 @@ export function App() {
           try {
             const economy = await verifyEconomyTx(hash, {
               intentId: intent.id,
-            });
+            }, wallet);
             if (economy) setGoldEconomy(economy);
             // No asumir burned (v0.220): el estado manda el
             // servidor tras verificar contra ESTA intención.
-            const fresh = await fetchBurnIntents().catch(() => []);
+            const fresh = await fetchBurnIntents(wallet).catch(() => []);
             status = fresh.find((i) => i.id === intent.id)?.status ??
               status;
             if (status === "burned" || status === "claimed") break;
@@ -3018,30 +9216,70 @@ export function App() {
           }
         }
       }
+      if (status === "claimed" && !local.has(intent.id)) {
+        // «claimed» sin registro local de entrega pendiente
+        // = ya entregada (el flujo normal reclama y entrega
+        // en el acto y solo entonces borra el registro). Sin
+        // esa prueba de no-entrega NO se re-entrega: si el id
+        // salió del tombstone de una partida vieja (recorte
+        // de 500) o se entregó en otro dispositivo, entregar
+        // aquí duplicaría la compra ya pagada una vez.
+        continue;
+      }
       if (status === "burned" || status === "no_burn_required" ||
           // Reclamado sin entregar (v0.399, romper piso): el
-          // claim ya confirmó y la entrega local falló; se
-          // entrega ahora sin cobrar otra vez (el claim es
+          // claim ya confirmó y la entrega local falló; el
+          // registro local pendiente lo prueba y se entrega
+          // ahora sin cobrar otra vez (el claim es
           // idempotente y el id aplicado evita duplicar).
           status === "claimed") {
         // Claim antes de entregar (v0.220): si el servidor no
         // confirma el reclamo, no se entrega nada esta vez.
+        // Ronda 12: con diferido sin debitar se pide
+        // autorizar 1 solo clic por el importe exacto y se
+        // reintenta el claim de esta misma intención; si
+        // queda pendiente, no se entrega y se reintentará en
+        // el próximo ciclo (la intención no caduca).
         try {
-          await claimBurnIntent(intent.id);
+          if (!await claimBurnIntentWithDeferred(intent))
+            continue;
         } catch {
+          continue;
+        }
+        // Otra pestaña pudo entregarla durante los awaits de
+        // arriba: re-fusionar tombstones justo antes de
+        // entregar (deliver ya comprueba el id aplicado).
+        mergeStoredTombstones();
+        if ((gameRef.current?.appliedBurnIntentIds ?? [])
+            .includes(intent.id)) {
+          // Entregada en otra pestaña: borrar el pending
+          // solo tras flush bueno (ronda 18).
+          if (flushSaveRef.current())
+            clearPendingBurnDelivery(intent.id);
           continue;
         }
         if (deliver(intent.descriptor, intent.onChainAmount, intent.id, intent.amount)) {
           showToast(t(settingsRef.current.lang, "burnRecovered"));
-          clearPendingBurnDelivery(intent.id);
-          void syncGoldLedger(true);
+          // Ronda 14: borrar el pendiente solo tras flush
+          // bueno; si no persistió, el próximo ciclo
+          // re-entrega sin duplicar (tombstone).
+          if (flushSaveRef.current()) {
+            clearPendingBurnDelivery(intent.id);
+            void syncGoldLedger(true);
+          }
         }
       }
     }
-  }, [showToast, syncGoldLedger, update]);
+    } finally {
+      releaseBurnLock();
+      recoverBusyRef.current = false;
+    }
+  }, [acquireBurnLock, claimBurnIntentWithDeferred,
+    mergeStoredTombstones, showToast, syncGoldLedger, update]);
 
   const applyGoldPurchases = useCallback(
     (purchases: GoldPurchase[]): GoldPurchase[] => {
+      mergeStoredTombstones();
       const g = gameRef.current;
       if (!g || !g.ownerUserId || g.ownerUserId !== boundUserRef.current)
         return purchases;
@@ -3077,19 +9315,58 @@ export function App() {
           ? { ...purchase, applied: true }
           : purchase,
       );
-      for (const purchase of purchases) {
-        if (purchase.applied) continue;
-        if (!appliedHashes.has(purchase.txHash.toLowerCase())) continue;
-        clearPendingGoldPurchase(purchase.txHash);
-        void confirmGoldApplied(purchase.txHash).catch(() => undefined);
+      // Ronda 14/15: confirmar al servidor solo tras
+      // persistir el hash aplicado en local Y en BD; si
+      // no, el pendiente se conserva y la siguiente
+      // lectura re-confirma (otro dispositivo con la
+      // copia BD vieja no re-aplica la compra).
+      const flushed = flushSaveRef.current();
+      const wallet = boundUserRef.current;
+      const toConfirm = purchases.filter((purchase) =>
+        !purchase.applied &&
+        appliedHashes.has(purchase.txHash.toLowerCase()));
+      if (flushed && wallet && toConfirm.length) {
+        const hashCheck = (storedRaw: string): boolean => {
+          try {
+            const stored = JSON.parse(storedRaw) as {
+              goldPurchaseTxHashes?: unknown;
+            };
+            const hashes = new Set(
+              (Array.isArray(stored.goldPurchaseTxHashes)
+                ? stored.goldPurchaseTxHashes : [])
+                .filter((x): x is string => typeof x === "string")
+                .map((h) => h.toLowerCase()));
+            return toConfirm.every((purchase) =>
+              hashes.has(purchase.txHash.toLowerCase()));
+          } catch {
+            return false;
+          }
+        };
+        void (async () => {
+          if (!await waitForServerSavePersisted(wallet, hashCheck))
+            return;
+          if (boundUserRef.current !== wallet ||
+              currentWalletAddress() !== wallet) return;
+          for (const purchase of toConfirm) {
+            clearPendingGoldPurchase(purchase.txHash);
+            void confirmGoldApplied(purchase.txHash, wallet)
+              .catch(() => undefined);
+          }
+        })();
       }
       setGoldPurchases(next);
       return next;
     },
-    [showToast, syncGoldLedger, update],
+    [mergeStoredTombstones, showToast, syncGoldLedger, update],
   );
 
   const refreshGoldHistory = useCallback(async () => {
+    // Ronda 15: wallet esperada en verify/history; si la
+    // cuenta cambió, no se verifica ni se aplica nada de
+    // la partida A con el token de B.
+    const wallet = boundUserRef.current;
+    if (!wallet || currentWalletAddress() !== wallet ||
+        gameRef.current?.ownerUserId !== wallet) return;
     setGoldHistoryBusy(true);
     try {
       // Pago firmado sin acreditar (cerró el juego tras firmar):
@@ -3100,14 +9377,18 @@ export function App() {
           const purchase = await verifyGoldPurchase(
             pending.txHash,
             pending.packageId,
+            wallet,
           );
-          applyGoldPurchases([purchase]);
+          if (boundUserRef.current === wallet)
+            applyGoldPurchases([purchase]);
         } catch {
           // Sigue pendiente: el historial y el panel lo muestran
           // con su hash para reintentar; no se acredita nada.
         }
       }
-      const history = await fetchGoldHistory();
+      const history = await fetchGoldHistory(wallet);
+      if (boundUserRef.current !== wallet ||
+          currentWalletAddress() !== wallet) return;
       if (history.economy) setGoldEconomy(history.economy);
       setGoldMovements(history.movements);
       setGoldLedger(history.ledger);
@@ -3145,7 +9426,8 @@ export function App() {
       const pendingIntent = loadPendingBurnDeliveries()
         .find((p) => p.txHash === hash && p.wallet === userId);
       void verifyEconomyTx(hash,
-        pendingIntent ? { intentId: pendingIntent.intentId } : undefined)
+        pendingIntent ? { intentId: pendingIntent.intentId } : undefined,
+        userId)
         .then((economy) => {
           clearPendingBurnVerify(hash);
           if (economy) setGoldEconomy(economy);
@@ -3220,6 +9502,65 @@ export function App() {
     [showToast],
   );
 
+  // Ronda 15 (CRÍTICA): elección de líder de tick por
+  // wallet con Web Lock retenido. Solo la líder simula;
+  // las seguidoras adoptan su copia guardada. Sin Web
+  // Locks manda el lease de localStorage en el propio
+  // tick. Al cerrar/cambiar de wallet el lock se libera
+  // y otra pestaña toma el relevo en su siguiente intento.
+  useEffect(() => {
+    const wallet = currentUserId.toLowerCase();
+    tickLeaderRef.current = false;
+    tickLeaderWalletRef.current = "";
+    wasTickLeaderRef.current = false;
+    if (!authenticated || !wallet) return undefined;
+    const locks = (navigator as unknown as {
+      locks?: {
+        request: (
+          name: string,
+          opts: { ifAvailable: boolean },
+          cb: (lock: unknown) => Promise<void>,
+        ) => Promise<void>;
+      };
+    }).locks;
+    if (!locks) return undefined;
+    let cancelled = false;
+    let releaseHold: (() => void) | null = null;
+    const attempt = () => {
+      if (cancelled || tickLeaderRef.current) return;
+      void locks.request(
+        `ghorzun-tick-leader:${wallet}`,
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock || cancelled) return;
+          tickLeaderRef.current = true;
+          tickLeaderWalletRef.current = wallet;
+          await new Promise<void>((resolve) => {
+            releaseHold = resolve;
+          });
+          if (tickLeaderWalletRef.current === wallet) {
+            tickLeaderRef.current = false;
+            tickLeaderWalletRef.current = "";
+          }
+        },
+      ).catch(() => undefined);
+    };
+    attempt();
+    const id = window.setInterval(attempt, 1_500);
+    const onPageHide = () => releaseTickLeaderLease(wallet);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      window.removeEventListener("pagehide", onPageHide);
+      releaseHold?.();
+      if (tickLeaderWalletRef.current === wallet) {
+        tickLeaderRef.current = false;
+        tickLeaderWalletRef.current = "";
+      }
+    };
+  }, [authenticated, currentUserId]);
+
   // Tick de simulación (1s, con dt real acotado). La animación del
   // refugio va en el lienzo; aquí solo se animan los paneles abiertos.
   // v0.312 (rendimiento): la simulación muta la partida EN SITIO.
@@ -3234,8 +9575,48 @@ export function App() {
       const now = Date.now();
       const dt = Math.min(10, Math.max(0, (now - last) / 1000));
       last = now;
-      const s = gameRef.current;
+      let s = gameRef.current;
       if (!s || pausedRef.current || burnBusyRef.current || dt <= 0) return;
+      // Ronda 15: solo la pestaña líder tickea. La
+      // seguidora adopta la copia guardada de la líder
+      // (delta seguro de sus acciones explícitas) y no
+      // simula el mismo periodo: su producción ya no se
+      // suma otra vez al fusionar.
+      const wallet = boundUserRef.current;
+      if (wallet && s.ownerUserId === wallet) {
+        const locks = (navigator as unknown as {
+          locks?: unknown;
+        }).locks;
+        const isLeader = locks
+          ? tickLeaderRef.current &&
+            tickLeaderWalletRef.current === wallet.toLowerCase()
+          : tickLeaderLeaseCheck(wallet, now);
+        if (!isLeader) {
+          wasTickLeaderRef.current = false;
+          if (rebaseOntoStored())
+            startTransition(() => setRenderTick((v) => v + 1));
+          return;
+        }
+        if (!wasTickLeaderRef.current) {
+          // Toma de relevo: adoptar lo último guardado por
+          // la líder anterior y, si el hueco fue largo,
+          // producción offline como al reabrir (la
+          // seguidora no tickeó ese periodo, no duplica).
+          wasTickLeaderRef.current = true;
+          rebaseOntoStored();
+          s = gameRef.current;
+          if (!s) return;
+          if (now - (s.lastSeen || now) >= 120_000) {
+            const summary = applyOffline(s, now);
+            if (summary &&
+                (summary.minutes >= 5 || summary.attacks.total > 0))
+              setOffline(summary);
+            dirtyRef.current = true;
+            startTransition(() => setRenderTick((v) => v + 1));
+          }
+          return;
+        }
+      }
       tick(s, dt, now);
       dirtyRef.current = true;
       // Scroll sin re-renders: mientras se desliza la cueva o
@@ -3254,7 +9635,7 @@ export function App() {
       }
     }, 1000);
     return () => window.clearInterval(t);
-  }, []);
+  }, [rebaseOntoStored]);
 
   useEffect(() => {
     if (!sheet || paused) return;
@@ -3490,27 +9871,34 @@ export function App() {
   // (v0.314, antes 15 s; en la web el servidor recibe como
   // mucho 1/min), y al instante al ocultar/cerrar (v0.312).
   useEffect(() => {
-    const doSave = () => {
+    const doSave = (): boolean => {
       const s = gameRef.current;
-      if (!s || !dirtyRef.current) return;
+      if (!s) return false;
+      // Sin cambios: lo último ya persistió (dirty solo se
+      // limpia tras persistir), el flush es bueno.
+      if (!dirtyRef.current) return true;
       // Solo se guarda la partida vinculada a su cuenta, en su
       // clave del libro; las demás cuentas quedan intactas.
-      if (!boundUserRef.current || s.ownerUserId !== boundUserRef.current) return;
-      // Protección v0.243: un autoguardado vacío/nuevo jamás
-      // pisa la partida guardada con progreso de esta wallet.
-      const existing = saveBookRef.current[boundUserRef.current];
-      if (existing && wouldOverwriteProgress(existing, s)) {
-        dirtyRef.current = false;
-        showToastRef.current(
-          t(settingsRef.current.lang, "saveProtectedToast"));
-        return;
-      }
-      dirtyRef.current = false;
-      saveBookRef.current[boundUserRef.current] = JSON.stringify(s);
-      const book = JSON.stringify({ v: 2, saves: saveBookRef.current });
-      if (!persistGame(book)) {
-        // v0.311: fallo local visible y reintentable; el
-        // servidor además avisa por eventos si su flush falla.
+      const wallet = boundUserRef.current;
+      if (!wallet || s.ownerUserId !== wallet) return false;
+      const cas = s as unknown as {
+        saveWriteVersion?: number; saveBaseVersion?: number;
+        saveBaseHash?: string;
+        goldPendingBase?: Record<string, number>;
+        goldPendingBaseSubtractedIds?: string[];
+        goldPendingBaseAt?: number;
+        goldPendingBaseActionIds?: string[];
+        goldSyncSubtractedOwnIds?: string[];
+      };
+      const baseVersion = saveVersionOf(cas.saveBaseVersion);
+      const existing = saveBookRef.current[wallet];
+      const storedRaw = storedSaveForWallet(wallet);
+      const storedWrite = Math.max(
+        existing ? (saveProgressOf(existing)?.writeVersion ?? 0) : 0,
+        storedRaw ? (saveProgressOf(storedRaw)?.writeVersion ?? 0) : 0,
+      );
+      const failSave = (recovered: boolean): boolean => {
+        // Ronda 13: dirty NO se limpia si no persistió.
         dirtyRef.current = true;
         setSaveError(true);
         const delay = Math.min(
@@ -3519,9 +9907,214 @@ export function App() {
         window.clearTimeout(saveRetryTimerRef.current);
         saveRetryTimerRef.current = window.setTimeout(
           () => flushSaveRef.current(), delay);
-      } else {
+        if (recovered)
+          window.dispatchEvent(
+            new CustomEvent("ghorzun-save-recovered"));
+        return false;
+      };
+      // Ronda 15: si la fusión del libro al persistir
+      // difiere de la copia en memoria (delta de otra
+      // pestaña fusionado sobre la nuestra o tombstones
+      // unidos), adoptar la persistida como nueva base.
+      // Antes se seguía con la copia sin fusionar y el
+      // delta ajeno ya persistido nunca se adoptaba
+      // (su escritura no superaba nuestra base).
+      const adoptPersistedEntry = (
+        bookJson: string, current: GameState,
+      ): GameState => {
+        try {
+          const parsed = JSON.parse(bookJson) as {
+            saves?: Record<string, string>;
+          };
+          if (parsed.saves) saveBookRef.current = parsed.saves;
+          const entry = parsed.saves?.[wallet];
+          if (!entry || entry === JSON.stringify(current))
+            return current;
+          const adopted = ensureState(
+            JSON.parse(entry) as GameState);
+          if (adopted.version !== 1 ||
+              !Array.isArray(adopted.cells) ||
+              !isValidCellCount(adopted.cells.length) ||
+              (adopted.ownerUserId &&
+                adopted.ownerUserId.toLowerCase() !== wallet))
+            return current;
+          adopted.ownerUserId = wallet;
+          adopted.walletAddress = wallet;
+          adopted.settings = settingsRef.current;
+          const adoptedCas = adopted as unknown as {
+            saveWriteVersion?: number; saveBaseVersion?: number;
+            goldPendingBase?: Record<string, number>;
+            goldPendingBaseSubtractedIds?: string[];
+            goldPendingBaseAt?: number;
+        goldPendingBaseActionIds?: string[];
+            goldSyncSubtractedOwnIds?: string[];
+          };
+          const write = saveVersionOf(adoptedCas.saveWriteVersion);
+          adoptedCas.saveBaseVersion = write;
+          adoptedCas.goldPendingBase = goldPendingBaseOf(adopted);
+          adoptedCas.goldPendingBaseSubtractedIds = [
+            ...(adoptedCas.goldSyncSubtractedOwnIds ?? []),
+          ];
+          adoptedCas.goldPendingBaseAt = adopted.lastSeen;
+      adoptedCas.goldPendingBaseActionIds = appliedActionIdsOf(
+        adopted as unknown as Record<string, unknown>);
+          resetActionDelta(
+            adopted as unknown as Record<string, unknown>);
+          setSaveBaseHash(
+            adopted as unknown as Record<string, unknown>);
+          return adopted;
+        } catch {
+          return current;
+        }
+      };
+      // CAS: la copia guardada avanzó más allá de nuestra
+      // base (otra pestaña/dispositivo). Ronda 14: ya no
+      // se descarta el delta local ni se re-vincula
+      // perdiendo la acción confirmada por servidor/cadena
+      // que lo causó: el delta base->local se fusiona
+      // sobre la guardada nueva y ESA fusión se persiste
+      // como descendiente CAS (base=guardada, escritura
+      // +1) y se adopta en memoria. Solo si no hay
+      // snapshot base o la fusión es ilegible se cae a la
+      // recuperación anterior (tombstones + re-vincular).
+      if (storedWrite > baseVersion) {
+        const storedCandidate =
+          storedRaw &&
+          (saveProgressOf(storedRaw)?.writeVersion ?? 0) ===
+            storedWrite
+            ? storedRaw
+            : existing &&
+                (saveProgressOf(existing)?.writeVersion ?? 0) ===
+                  storedWrite
+              ? existing
+              : storedRaw ?? existing ?? null;
+        const baseRaw =
+          baseSnapshotRef.current?.wallet === wallet
+            ? baseSnapshotRef.current.raw : null;
+        const mergedRaw = baseRaw && storedCandidate
+          ? mergeLocalDeltaOntoStored(
+              baseRaw, JSON.stringify(s), storedCandidate)
+          : null;
+        if (!mergedRaw) {
+          mergeTombstonesInto(
+            s as unknown as Record<string, unknown>, storedRaw);
+          return failSave(true);
+        }
+        let mergedState: GameState;
+        try {
+          mergedState = ensureState(
+            JSON.parse(mergedRaw) as GameState);
+        } catch {
+          return failSave(true);
+        }
+        mergedState.ownerUserId = wallet;
+        mergedState.walletAddress = wallet;
+        mergedState.settings = settingsRef.current;
+        const mergedCas = mergedState as unknown as {
+          saveWriteVersion?: number; saveBaseVersion?: number;
+          goldPendingBase?: Record<string, number>;
+          goldPendingBaseSubtractedIds?: string[];
+          goldPendingBaseAt?: number;
+        goldPendingBaseActionIds?: string[];
+          goldSyncSubtractedOwnIds?: string[];
+          goldStoredAdoptedWrite?: number;
+        };
+        mergedCas.saveBaseVersion = storedWrite;
+        mergedCas.saveWriteVersion = storedWrite + 1;
+        mergedCas.goldStoredAdoptedWrite = storedWrite;
+        const mergedBookJson = JSON.stringify({
+          v: 2,
+          saves: {
+            ...saveBookRef.current,
+            [wallet]: JSON.stringify(mergedState),
+          },
+        });
+        const persistedMerged = persistGame(mergedBookJson, wallet);
+        if (!persistedMerged) return failSave(true);
+        mergedCas.saveBaseVersion = mergedCas.saveWriteVersion;
+        mergedCas.goldPendingBase = goldPendingBaseOf(mergedState);
+        mergedCas.goldPendingBaseSubtractedIds = [
+          ...(mergedCas.goldSyncSubtractedOwnIds ?? []),
+        ];
+        mergedCas.goldPendingBaseAt = mergedState.lastSeen;
+      mergedCas.goldPendingBaseActionIds = appliedActionIdsOf(
+        mergedState as unknown as Record<string, unknown>);
+        resetActionDelta(
+          mergedState as unknown as Record<string, unknown>);
+        setSaveBaseHash(
+          mergedState as unknown as Record<string, unknown>);
+        const adoptedMerged =
+          adoptPersistedEntry(persistedMerged, mergedState);
+        baseSnapshotRef.current = {
+          wallet, raw: JSON.stringify(adoptedMerged),
+        };
+        registerLocalSaveBase(wallet, baseSnapshotRef.current.raw);
+        gameRef.current = adoptedMerged;
+        setGame(adoptedMerged);
+        dirtyRef.current = false;
         saveFailuresRef.current = 0;
+        return true;
       }
+      // Protección v0.243: un autoguardado vacío/nuevo jamás
+      // pisa la partida guardada con progreso de esta wallet
+      // (salvo que descienda de ella, ya comprobado por CAS).
+      const guardRaw = storedRaw ?? existing;
+      if (guardRaw && wouldOverwriteProgress(guardRaw, s) &&
+          saveProgress(s)?.fresh) {
+        showToastRef.current(
+          t(settingsRef.current.lang, "saveProtectedToast"));
+        return failSave(true);
+      }
+      // Escritura CAS: base = versión de la que partimos,
+      // escritura = base+1. Si un intento anterior ya
+      // selló base+1 y no persistió, se reintenta con la
+      // misma versión, no se infla en cada reintento.
+      cas.saveBaseVersion = baseVersion;
+      cas.saveWriteVersion = baseVersion + 1;
+      // Ronda 15: hash exacto de la base de la que desciende
+      // esta escritura, para no re-fusionar su delta.
+      if (baseSnapshotRef.current?.wallet === wallet)
+        cas.saveBaseHash = saveHash(baseSnapshotRef.current.raw);
+      const book = JSON.stringify({
+        v: 2,
+        saves: { ...saveBookRef.current, [wallet]: JSON.stringify(s) },
+      });
+      const mergedBook = persistGame(book, wallet);
+      if (!mergedBook) {
+        // Fusión descartó la entrante o falló el
+        // almacenamiento: dirty sigue, aviso y reintento.
+        return failSave(true);
+      }
+      // Solo tras persistir: libro en memoria = fusionado,
+      // base CAS y base de pendientes avanzan a lo escrito
+      // y dirty se limpia.
+      cas.saveBaseVersion = cas.saveWriteVersion;
+      cas.goldPendingBase = goldPendingBaseOf(s);
+      cas.goldPendingBaseSubtractedIds = [
+        ...(cas.goldSyncSubtractedOwnIds ?? []),
+      ];
+      cas.goldPendingBaseAt = s.lastSeen;
+      cas.goldPendingBaseActionIds = appliedActionIdsOf(
+        s as unknown as Record<string, unknown>);
+      // Ronda 15: la base avanzó a lo persistido; el
+      // journal de acciones desde la base anterior ya está
+      // en la copia guardada y se reinicia en memoria.
+      resetActionDelta(s as unknown as Record<string, unknown>);
+      setSaveBaseHash(s as unknown as Record<string, unknown>);
+      const adopted = adoptPersistedEntry(mergedBook, s);
+      if (adopted !== s) {
+        gameRef.current = adopted;
+        setGame(adopted);
+      }
+      // Ronda 14: la copia persistida es la nueva base CAS
+      // para fusionar deltas futuros.
+      baseSnapshotRef.current = {
+        wallet, raw: JSON.stringify(adopted),
+      };
+      registerLocalSaveBase(wallet, baseSnapshotRef.current.raw);
+      dirtyRef.current = false;
+      saveFailuresRef.current = 0;
+      return true;
     };
     // v0.312: autoguardado en tiempo idle y nunca en pleno
     // gesto de scroll (serializar + localStorage es síncrono
@@ -4085,10 +10678,18 @@ export function App() {
             <button
               type="button"
               aria-label={t(lang, "emergencySalvageAria")}
-              onClick={() => update(
-                (state) => claimEmergencySalvage(state, Date.now()),
-                { sfx: "objective" },
-              )}
+              onClick={() => void withCrossTabLock(async () => {
+                // Ronda 17 (ALTA): salvamento en serie entre
+                // pestañas y flush inmediato; la segunda
+                // pestaña re-vincula a la copia ya salvada y
+                // el cooldown la frena (id semántico además).
+                mergeStoredTombstones();
+                update(
+                  (state) => claimEmergencySalvage(state, Date.now()),
+                  { sfx: "objective" },
+                );
+                flushSaveRef.current();
+              }, "ghorzun-claim-lock")}
               className="px-btn font-pixel mt-2 bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]"
             >
               {pxText(t(lang, "emergencySalvageBtn"))}
@@ -4746,6 +11347,10 @@ export function App() {
                   // chocar con el duplicado («ya está pagado
                   // o en curso») sin que nadie pique. Se avisa
                   // y la recuperación lo entrega sin cobrar.
+                  const pendingLocalIds = new Set(
+                    loadPendingBurnDeliveries()
+                      .filter((x) => x.wallet === currentWalletAddress())
+                      .map((x) => x.intentId));
                   const pendingLocal = loadPendingBurnDeliveries()
                     .some((x) => x.wallet === currentWalletAddress() &&
                       x.descriptor.type === "floorBreak" &&
@@ -4759,7 +11364,11 @@ export function App() {
                         x.descriptor.floor === floor &&
                         !(g?.appliedBurnIntentIds ?? []).includes(x.id) &&
                         (x.status === "burned" ||
-                          x.status === "claimed" ||
+                          // claimed solo bloquea con prueba
+                          // local de no-entrega; sin ella ya se
+                          // entregó y no debe bloquear para siempre.
+                          (x.status === "claimed" &&
+                            pendingLocalIds.has(x.id)) ||
                           x.status === "no_burn_required"));
                     } catch {
                       // Sin lectura se sigue con el gasto normal;
@@ -4835,7 +11444,24 @@ export function App() {
               smelteryMintQueued={goldEconomy?.pendingSmelteryMint ?? 0}
               smelteryLastMint={goldEconomy?.lastSmelteryMint ?? null}
               onClaimSmeltery={() => void claimSmeltery()}
-              onRoomAction={(fn) => update(fn)}
+              onRoomAction={(fn, opts) => {
+                // Ronda 17 (ALTA): tesorería/prisión/mercado
+                // en serie entre pestañas (lock) con flush
+                // inmediato: la gemela re-vincula a la copia
+                // ya aplicada antes de actuar. El id semántico
+                // cubre la fusión entre dispositivos.
+                if (opts?.lockFlush) {
+                  void withCrossTabLock(async () => {
+                    mergeStoredTombstones();
+                    update(fn);
+                    flushSaveRef.current();
+                  }, "ghorzun-claim-lock");
+                } else {
+                  update(fn);
+                }
+              }}
+              onSocialGame={socialOnGame}
+              onRequestTxConfirm={requestTxConfirm}
               onTempleBlessing={() => {
                 void spendWithBurn("item", 5, (s, paid) => templeBlessing(s, paid), {
                   sfx: "upgrade",
@@ -4892,48 +11518,91 @@ export function App() {
                 setSheet(null);
               }}
               onUnassign={() => update((s) => assignOrc(s, sheet.id, null), { sfx: "unassign" })}
-              onEquip={(itemId) => void (async () => {
-                const orc = game.orcs.find((o) => o.id === sheet.id);
+              onEquip={(itemId) => {
                 const item = SHOP.find((i) => i.id === itemId);
-                const previous = orc && item?.stat ? orc.equip[item.stat] : null;
-                if (!await consumeTradeItem(game, itemId, true)) {
-                  showToast(CONSUME_FAILED_MSG[lang]);
-                  return;
-                }
-                update((s) => {
-                  s.socialDeliveryConsumed ??= {};
-                  s.socialDeliveryConsumed[itemId] =
-                    (s.socialDeliveryConsumed[itemId] ?? 0) + 1;
-                  return equipItem(s, sheet.id, itemId);
-                }, { sfx: "equip" });
-                if (previous) void inventoryRelease(previous).catch(() => undefined);
-              })()}
-              onPotion={() => void (async () => {
-                if (!await consumeTradeItem(game, "pocion_salud", false)) {
-                  showToast(CONSUME_FAILED_MSG[lang]);
-                  return;
-                }
-                update((s) => {
-                  s.socialDeliveryConsumed ??= {};
-                  s.socialDeliveryConsumed.pocion_salud =
-                    (s.socialDeliveryConsumed.pocion_salud ?? 0) + 1;
-                  return usePotion(s, sheet.id);
-                }, { sfx: "potion" });
-              })()}
+                let previous: string | null = null;
+                let previousConsumeId: string | undefined;
+                void applyTradeItemUse(
+                  itemId, true,
+                  (s, consumeId) => {
+                    const orc = s.orcs.find((o) => o.id === sheet.id);
+                    const previousRaw = orc && item?.stat
+                      ? orc.equip[item.stat] : null;
+                    // Solo se libera en servidor el equipo
+                    // válido en su slot; un id desconocido o de
+                    // otro slot no debe materializarse.
+                    previous = item?.stat && previousRaw &&
+                        validEquippedItem(item.stat, previousRaw)
+                      ? previousRaw : null;
+                    const slotKey = item?.stat
+                      ? `${sheet.id}:${item.stat}` : "";
+                    const equipIds = (s as unknown as {
+                      equipConsumeIds?: Record<string, string>;
+                    }).equipConsumeIds ?? {};
+                    previousConsumeId = slotKey
+                      ? equipIds[slotKey] : undefined;
+                    const result = equipItem(s, sheet.id, itemId);
+                    if (result.ok && slotKey) {
+                      // Ronda 12: guardar el consumeId de lo
+                      // puesto para liberar SOLO ese consumo
+                      // al desequipar/desterrar.
+                      if (consumeId) equipIds[slotKey] = consumeId;
+                      else delete equipIds[slotKey];
+                      (s as unknown as {
+                        equipConsumeIds?: Record<string, string>;
+                      }).equipConsumeIds = equipIds;
+                    }
+                    return result;
+                  },
+                  (g) => !!item?.stat &&
+                    g.orcs.find((o) => o.id === sheet.id)
+                      ?.equip[item.stat] === itemId,
+                  (g) => {
+                    const orc = g.orcs.find((o) => o.id === sheet.id);
+                    return !!orc && !orc.down && !!item?.stat;
+                  },
+                  async (flushed) => {
+                    const g = gameRef.current;
+                    if (previous && g) {
+                      if (flushed)
+                        await releaseTradeItem(
+                          g, previous, previousConsumeId);
+                      else
+                        queuePendingRelease(
+                          g, previous, previousConsumeId);
+                    }
+                  },
+                  `equip:${sheet.id}:${item?.stat ?? ""}`,
+                );
+              }}
+              onPotion={() => {
+                const before = game.inventory.pocion_salud ?? 0;
+                void applyTradeItemUse(
+                  "pocion_salud", false,
+                  (s) => usePotion(s, sheet.id),
+                  (g) => (g.inventory.pocion_salud ?? 0) < before,
+                  (g) => {
+                    const orc = g.orcs.find((o) => o.id === sheet.id);
+                    return !!orc &&
+                      (orc.down || orc.health < orc.maxHealth);
+                  },
+                  undefined,
+                  `potion:${sheet.id}`,
+                );
+              }}
               onReviveGold={() => void spendWithBurn("item", REVIVE_GOLD_COST, (s, paid) => reviveWithGold(s, sheet.id, Date.now(), paid), { sfx: "revive", confirmTitle: t(lang, "txReviveTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "reviveGold", orcId: sheet.id } })}
               onFinishTrain={() => void spendWithBurn("item", FINISH_TRAIN_GOLD_COST, (s, paid) => finishTrainingWithGold(s, sheet.id, Date.now(), paid), { sfx: "train", confirmTitle: t(lang, "txFinishTrainTitle", { name: game.orcs.find((o) => o.id === sheet.id)?.name ?? "" }), descriptor: { type: "finishTrain", orcId: sheet.id } })}
-              onUseItem={(itemId) => void (async () => {
-                if (!await consumeTradeItem(game, itemId, false)) {
-                  showToast(CONSUME_FAILED_MSG[lang]);
-                  return;
-                }
-                update((s) => {
-                  s.socialDeliveryConsumed ??= {};
-                  s.socialDeliveryConsumed[itemId] =
-                    (s.socialDeliveryConsumed[itemId] ?? 0) + 1;
-                  return useItem(s, itemId, sheet.id, Date.now());
-                }, { sfx: "potion" });
-              })()}
+              onUseItem={(itemId) => {
+                const before = game.inventory[itemId] ?? 0;
+                void applyTradeItemUse(
+                  itemId, false,
+                  (s) => useItem(s, itemId, sheet.id, Date.now()),
+                  (g) => (g.inventory[itemId] ?? 0) < before,
+                  (g) => !!g.orcs.find((o) => o.id === sheet.id),
+                  undefined,
+                  `use:${sheet.id}`,
+                );
+              }}
               onBreak={() => update((s) => {
                 const target = s.orcs.find((o) => o.id === sheet.id);
                 return target
@@ -4941,15 +11610,57 @@ export function App() {
                   : { ok: false, msg: "Orco no encontrado." };
               }, { sfx: "assign" })}
               onWake={() => update((s) => wakeOrc(s, sheet.id, Date.now()), { sfx: "assign" })}
-              onBanish={() => {
-                const orc = game.orcs.find((o) => o.id === sheet.id);
-                for (const itemId of Object.values(orc?.equip ?? {})) {
-                  if (itemId) void inventoryRelease(itemId).catch(() => undefined);
-                }
-                update((s) => banishOrc(s, sheet.id, Date.now()), { sfx: "demolish" });
+              onBanish={() => void withCrossTabLock(async () => {
+                // Ronda 12: desterrar en serie entre pestañas,
+                // fusionando lo guardado antes; el equipo se
+                // libera con su consumeId SOLO si el destierro
+                // se aplicó en local, y tras guardar.
+                mergeStoredTombstones();
+                const g = gameRef.current;
+                const orc = g?.orcs.find((o) => o.id === sheet.id);
+                if (!g || !orc) return;
+                const equipIds = (g as unknown as {
+                  equipConsumeIds?: Record<string, string>;
+                }).equipConsumeIds ?? {};
+                const worn = Object.entries(orc.equip ?? {})
+                  .filter(([stat, itemId]) =>
+                    validEquippedItem(stat, itemId))
+                  .map(([stat, itemId]) => ({
+                    stat,
+                    itemId: itemId!,
+                    consumeId: equipIds[`${sheet.id}:${stat}`],
+                  }));
+                update((s) => {
+                  const result = banishOrc(s, sheet.id, Date.now());
+                  if (result.ok) {
+                    const ids = (s as unknown as {
+                      equipConsumeIds?: Record<string, string>;
+                    }).equipConsumeIds;
+                    if (ids)
+                      for (const w of worn)
+                        delete ids[`${sheet.id}:${w.stat}`];
+                  }
+                  return result;
+                }, { sfx: "demolish" });
+                const applied = !gameRef.current?.orcs
+                  .some((o) => o.id === sheet.id);
+                const flushed = flushSaveRef.current();
+                if (!applied) return;
                 if (assigning === sheet.id) setAssigning(null);
                 setSheet(null);
-              }}
+                const after = gameRef.current;
+                if (after)
+                  for (const w of worn) {
+                    // Ronda 14: sin persistir el destierro no
+                    // se libera en servidor; queda encolado.
+                    if (flushed)
+                      await releaseTradeItem(
+                        after, w.itemId, w.consumeId);
+                    else
+                      queuePendingRelease(
+                        after, w.itemId, w.consumeId);
+                  }
+              }, "ghorzun-inventory-lock")}
             />
           )}
           {sheet.kind === "orcos" && (
@@ -4977,18 +11688,17 @@ export function App() {
                     descriptor: { type: "buyItem", itemId: id, qty, orcs: game.orcs.length } },
                 );
               }}
-              onUse={(id) => void (async () => {
-                if (!await consumeTradeItem(game, id, false)) {
-                  showToast(CONSUME_FAILED_MSG[lang]);
-                  return;
-                }
-                update((s) => {
-                  s.socialDeliveryConsumed ??= {};
-                  s.socialDeliveryConsumed[id] =
-                    (s.socialDeliveryConsumed[id] ?? 0) + 1;
-                  return useItem(s, id, undefined, Date.now());
-                }, { sfx: "potion" });
-              })()}
+              onUse={(id) => {
+                const before = game.inventory[id] ?? 0;
+                void applyTradeItemUse(
+                  id, false,
+                  (s) => useItem(s, id, undefined, Date.now()),
+                  (g) => (g.inventory[id] ?? 0) < before,
+                  undefined,
+                  undefined,
+                  "use:bag",
+                );
+              }}
             />
           )}
           {sheet.kind === "oro" && (
@@ -5057,10 +11767,28 @@ export function App() {
             <ObjetivosSheet
               game={game}
               lang={lang}
-              onClaim={(id) => update((s) => claimObjective(s, id), { sfx: "objective" })}
-              onClaimMission={(period, id) =>
-                update((s) => claimMission(s, period, id, Date.now()), { sfx: "objective" })
-              }
+              onClaim={(id) => void withCrossTabLock(() => {
+                // Ronda 11: fusionar lo reclamado en otra
+                // pestaña y guardar al instante tras reclamar,
+                // en serie entre pestañas (Web Locks).
+                // Ronda 14: update re-vincula si la guardada
+                // avanzó y aplica fresco; si el flush no
+                // persiste, el reintento de guardado fusiona
+                // el delta (tombstone+recompensa) en vez de
+                // perderlo, y el aviso de guardado ya salió.
+                mergeStoredTombstones();
+                update((s) => claimObjective(s, id), { sfx: "objective" });
+                if (!flushSaveRef.current())
+                  window.setTimeout(
+                    () => flushSaveRef.current(), 2_000);
+              })}
+              onClaimMission={(period, id) => void withCrossTabLock(() => {
+                mergeStoredTombstones();
+                update((s) => claimMission(s, period, id, Date.now()), { sfx: "objective" });
+                if (!flushSaveRef.current())
+                  window.setTimeout(
+                    () => flushSaveRef.current(), 2_000);
+              })}
               onRerollMissions={(period) =>
                 void spendWithBurn(
                   "item", REROLL_MISSIONS_GOLD_COST[period],
@@ -5071,7 +11799,7 @@ export function App() {
             />
           )}
           {sheet.kind === "social" && (
-            <SocialSheet game={game} lang={lang} onRequestTxConfirm={requestTxConfirm} onGame={(fn) => update(fn, { sfx: "objective" })} />
+            <SocialSheet game={game} lang={lang} onRequestTxConfirm={requestTxConfirm} onGame={socialOnGame} />
           )}
           {sheet.kind === "anuncios" && <AnunciosSheet lang={lang} />}
           {sheet.kind === "hierro" && (
@@ -5549,7 +12277,11 @@ function SocialSheet({
 }: {
   game: GameState;
   lang: Lang;
-  onGame: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
+  /** Ronda 14: aplica fusionando tombstones y devuelve si
+   *  el flush persistió. Sin flush bueno no se confirma
+   *  nada al servidor (entregas/clan). Mismo onGame en
+   *  comercio, clan y expedición. */
+  onGame: (fn: (s: GameState) => { ok: boolean; msg: string }) => boolean;
   /** Confirmación centrada (v0.508): pedir firma para
    *  aumentar el tope 1 clic al llegar a él en comercio. */
   onRequestTxConfirm?: RequestTxConfirm;
@@ -5572,24 +12304,129 @@ function SocialSheet({
   const [tradeFilter, setTradeFilter] = useState<"all" | "mine" | "equipo" | "pocion" | "other">("all");
   const [tradeSort, setTradeSort] = useState<"cheap" | "pricey" | "name">("cheap");
   const [clanQuery, setClanQuery] = useState("");
+  // Ronda 13: wallet vinculada a ESTA partida/panel. Si la
+  // cuenta cambió, ninguna acción de comercio/clan de la
+  // partida A se envía con el token de B ni se aplica
+  // sobre la partida de B.
+  const boundWallet = (game.ownerUserId ?? "").toLowerCase();
+  const assertSocialWallet = (): string => {
+    if (!boundWallet ||
+        currentWalletAddress().toLowerCase() !== boundWallet)
+      throw new Error("stale_session");
+    return boundWallet;
+  };
 
-  const applyState = useCallback((next: SocialState) => {
+  // Ronda 11: confirmación de entregas esperada y con
+  // reintentos, con los ids pendientes persistidos por wallet.
+  // Antes era fire-and-forget: si se perdía, el servidor
+  // re-entregaba y el tombstone local recortado a 500 ya no
+  // recordaba el id viejo -> doble entrega.
+  const confirmDeliveriesWithRetry = useCallback(
+    async (ids: string[]): Promise<boolean> => {
+      if (!ids.length) return true;
+      assertSocialWallet();
+      const key = "ghorzun-social-confirm-pending-v1:" +
+        boundWallet;
+      const readPending = (): string[] => {
+        try {
+          const parsed = JSON.parse(
+            window.localStorage.getItem(key) ?? "[]") as unknown;
+          return Array.isArray(parsed)
+            ? parsed.filter((x) => typeof x === "string") : [];
+        } catch { return []; }
+      };
+      const writePending = (list: string[]) => {
+        try {
+          if (list.length)
+            window.localStorage.setItem(key, JSON.stringify(list));
+          else window.localStorage.removeItem(key);
+        } catch { /* sin almacenamiento: manda el reintento */ }
+      };
+      writePending([...new Set([...readPending(), ...ids])]);
+      // Ronda 15: confirmar solo tras persistir en BD la
+      // copia con los tombstones socialAppliedIds. Tras el
+      // flush local pero antes de la BD, otro dispositivo
+      // con la copia vieja re-aplicaba la entrega. Si la
+      // BD no confirma, los ids quedan pendientes y se
+      // re-confirma al reabrir/reintentar.
+      const persisted = await waitForServerSavePersisted(
+        boundWallet,
+        (storedRaw) => {
+          try {
+            const stored = JSON.parse(storedRaw) as {
+              socialAppliedIds?: unknown;
+            };
+            const applied = new Set(
+              Array.isArray(stored.socialAppliedIds)
+                ? stored.socialAppliedIds.filter(
+                    (x): x is string => typeof x === "string")
+                : []);
+            return ids.every((id) => applied.has(id));
+          } catch {
+            return false;
+          }
+        },
+      );
+      if (!persisted) return false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          assertSocialWallet();
+          await confirmSocialDeliveries(ids);
+          writePending(readPending().filter((id) => !ids.includes(id)));
+          return true;
+        } catch {
+          if (attempt < 2)
+            await new Promise((r) =>
+              window.setTimeout(r, 1_000 * (attempt + 1)));
+        }
+      }
+      return false;
+    }, [boundWallet]);
+  const applyStateRef = useRef<
+    ((next: SocialState, attempt?: number) => Promise<void>) | null
+  >(null);
+  const applyState = useCallback(async (
+    next: SocialState, attempt = 0,
+  ) => {
+    assertSocialWallet();
     setState(next);
     const deliveries = next.deliveries ?? [];
-    onGame((s) => {
+    // Ronda 17 (MEDIA): una entrega por update/entrada de
+    // journal, con su importe exacto atribuido a su
+    // tombstone. Agruparlas en una entrada escalaba el
+    // positivo por conteo al fusionar (dup grande + única
+    // pequeña duplicaba la dup).
+    let flushed = onGame((s) => {
       s.clanId = next.clan?.id ?? "";
       s.clanName = next.clan?.name ?? "";
       s.clanDefensePct = next.clan?.defensePct ?? 0;
+      return { ok: true, msg: "" };
+    });
+    for (const d of deliveries) {
+      const deliveryFlushed = onGame((s) => {
       const applied = new Set(s.socialAppliedIds ?? []);
-      for (const d of deliveries) {
-        if (applied.has(d.id)) continue;
+      const record = s as unknown as {
+        socialDeliveryPendingIds?: Record<string, string>;
+        socialDeliveryConsumedIds?: Record<string, string[]>;
+      };
+      record.socialDeliveryPendingIds ??= {};
+      record.socialDeliveryConsumedIds ??= {};
+      // Contador legacy sin ids: ya no se traga entregas;
+      // solo un id concreto marcado gastado la omite.
+      s.socialDeliveryConsumed = {};
+        delete record.socialDeliveryPendingIds[d.id];
+        if (!applied.has(d.id)) {
         applied.add(d.id);
         if (d.kind === "item" && d.itemId) {
-          // Ya gastada en servidor antes de aplicar la
-          // entrega (v0.326, medio 53): no duplica en mochila.
-          const consumed = s.socialDeliveryConsumed?.[d.itemId] ?? 0;
-          if (consumed > 0) {
-            s.socialDeliveryConsumed![d.itemId] = consumed - 1;
+          // Gastada en servidor antes de aplicar ESTA
+          // entrega concreta (id ligado): no duplica en
+          // mochila y el id se limpia. Una entrega futura
+          // del mismo ítem, con otro id, sí se suma.
+          const consumedIds =
+            record.socialDeliveryConsumedIds[d.itemId] ?? [];
+          if (consumedIds.includes(d.id)) {
+            record.socialDeliveryConsumedIds[d.itemId] =
+              consumedIds.filter((id) => id !== d.id);
           } else {
             s.inventory[d.itemId] = (s.inventory[d.itemId] ?? 0) + 1;
           }
@@ -5602,33 +12439,93 @@ function SocialSheet({
         } else if (d.kind === "iron" && d.iron > 0) {
           addIron(s, d.iron, "Comercio entre jugadores");
         }
-      }
-      s.socialAppliedIds = [...applied].slice(-500);
+        }
+      // Sin recorte (como appliedBurnIntentIds): expulsar ids
+      // viejos reabría la re-entrega si la confirmación al
+      // servidor se había perdido.
+      s.socialAppliedIds = [...applied];
       return { ok: true, msg: "" };
-    });
-    if (deliveries.length > 0) {
-      void confirmSocialDeliveries(deliveries.map((d) => d.id)).catch(() => undefined);
+      });
+      flushed = flushed && deliveryFlushed;
     }
-  }, [onGame]);
+    if (deliveries.length > 0) {
+      if (!flushed) {
+        // Ronda 14: no confirmar al servidor una entrega
+        // que no persistió en local (si se re-vincula a
+        // otra copia, el servidor ya la daría por aplicada
+        // y se perdería). Los ids quedan persistidos como
+        // confirmación pendiente y se reintenta aplicar/
+        // guardar/confirmar; el tombstone evita duplicar.
+        try {
+          const key = "ghorzun-social-confirm-pending-v1:" +
+            boundWallet;
+          const parsed = JSON.parse(
+            window.localStorage.getItem(key) ?? "[]") as unknown;
+          const pending = Array.isArray(parsed)
+            ? parsed.filter((x) => typeof x === "string") : [];
+          window.localStorage.setItem(key, JSON.stringify(
+            [...new Set([...pending,
+              ...deliveries.map((d) => d.id)])]));
+        } catch { /* el reintento en sesión sigue */ }
+        setError(es
+          ? "Entrega aplicada; guardando antes de confirmar al servidor…"
+          : "Delivery applied; saving before confirming to the server…");
+        if (attempt < 12)
+          window.setTimeout(() => {
+            void applyStateRef.current?.(next, attempt + 1)
+              .catch(() => undefined);
+          }, 5_000);
+        return;
+      }
+      const confirmed = await confirmDeliveriesWithRetry(
+        deliveries.map((d) => d.id));
+      if (!confirmed)
+        setError(es
+          ? "Entrega aplicada; la confirmación al servidor se reintentará al abrir el panel."
+          : "Delivery applied; server confirmation will retry when you reopen this panel.");
+    }
+  }, [boundWallet, confirmDeliveriesWithRetry, es, onGame]);
+  applyStateRef.current = applyState;
 
   const run = useCallback(async (fn: () => Promise<SocialState>) => {
     setBusy(true);
     setError("");
     try {
-      applyState(await fn());
+      assertSocialWallet();
+      const next = await fn();
+      assertSocialWallet();
+      await applyState(next);
     } catch (e) {
       // Lenguaje claro (v0.289): nunca códigos técnicos.
       setError(socialErrorText(lang, e));
     } finally {
       setBusy(false);
     }
-  }, [applyState, lang]);
+  }, [applyState, boundWallet, lang]);
 
   useEffect(() => {
     void run(async () => {
+      assertSocialWallet();
+      // Ronda 11: re-confirmar primero las entregas cuya
+      // confirmación se perdió en una sesión anterior.
+      try {
+        const key = "ghorzun-social-confirm-pending-v1:" +
+          boundWallet;
+        const parsed = JSON.parse(
+          window.localStorage.getItem(key) ?? "[]") as unknown;
+        const pending = Array.isArray(parsed)
+          ? parsed.filter((x) => typeof x === "string") : [];
+        if (pending.length)
+          await confirmDeliveriesWithRetry(pending);
+      } catch { /* se reintenta en la próxima apertura */ }
+      assertSocialWallet();
       const next = await reportClanKills(
         game.counters.incidentsWon, game.playerName ?? "",
-      ).catch(() => fetchSocialState());
+      ).catch(() => {
+        assertSocialWallet();
+        return fetchSocialState();
+      });
+      assertSocialWallet();
       return next;
     });
     // Solo al abrir el panel.
@@ -5747,19 +12644,141 @@ function SocialSheet({
                 </span>
                 <button type="button" disabled={busy || !sellItem}
                   aria-label={es ? "Poner ítem a la venta" : "List item for sale"}
-                  onClick={() => void run(async () => {
-                    // Sincronizar primero (v0.289): ítems legacy
-                    // o recién ganados quedan reconocidos por el
-                    // servidor antes de escrow la venta.
-                    await syncTradeInventoryFor(game);
-                    const next = await listTradeItem(sellItem, sellPrice);
-                    onGame((s) => {
-                      if ((s.inventory[sellItem] ?? 0) > 0) s.inventory[sellItem]!--;
-                      return { ok: true, msg: es ? "Ítem a la venta." : "Item listed." };
-                    });
-                    setSellItem("");
-                    return next;
-                  })}
+                  onClick={() => void run(() =>
+                    withCrossTabLock(async () => {
+                      // Ronda 13: vender la partida A con
+                      // token de B acreditaría la venta a B.
+                      assertSocialWallet();
+                      // Vender en serie entre pestañas y
+                      // fusionando lo guardado antes: si otra
+                      // pestaña ya consumió/vendió la copia, el
+                      // conteo efectivo es 0 y no se lista ni se
+                      // sincronizan conteos absolutos viejos.
+                      mergeStoredTradeState(game);
+                      if (effectiveInventoryCount(game, sellItem) <= 0)
+                        throw new Error(
+                          "item_not_in_server_inventory");
+                      await retryPendingReleases(game);
+                      // Ronda 17 (ALTA): flush antes de
+                      // sincronizar para que la ganancia fresca
+                      // conste en la copia guardada/BD que la
+                      // sync respeta siempre (mínimo de totales).
+                      onGame(() => ({ ok: true, msg: "" }));
+                      // Sincronizar primero (v0.289): ítems
+                      // legacy o recién ganados quedan
+                      // reconocidos por el servidor antes de
+                      // escrow la venta (conteos efectivos
+                      // fusionados, ronda 12).
+                      await syncTradeInventoryFor(game);
+                      assertSocialWallet();
+                      if (effectiveInventoryCount(game, sellItem) <= 0)
+                        throw new Error(
+                          "item_not_in_server_inventory");
+                      // Ronda 17 (MEDIA): decremento + marcador
+                      // persistidos en BD ANTES del escrow.
+                      // Antes el tombstone era solo de este
+                      // dispositivo y la espera BD posterior al
+                      // escrow: otro dispositivo re-declaraba la
+                      // copia en escrow en esa ventana.
+                      const bagBeforeList =
+                        effectiveInventoryCount(game, sellItem);
+                      const countsBeforeList =
+                        effectiveTradeCounts(game);
+                      const bagCeilingList = bagBeforeList - 1;
+                      const totalCeilingList = bagBeforeList +
+                        (countsBeforeList.equipped[sellItem] ?? 0) - 1;
+                      recordTradeDecrement(
+                        game, sellItem,
+                        bagCeilingList, totalCeilingList);
+                      const restoreListDecrement = (): void => {
+                        onGame((s) => {
+                          s.inventory[sellItem] =
+                            (s.inventory[sellItem] ?? 0) + 1;
+                          clearTradeDecrementMarker(
+                            s as unknown as Record<string, unknown>,
+                            sellItem);
+                          return { ok: true, msg: "" };
+                        });
+                        clearTradeDecrement(game, sellItem);
+                      };
+                      let listDecremented = false;
+                      const flushedDecrement = onGame((s) => {
+                        if ((s.inventory[sellItem] ?? 0) > 0) {
+                          s.inventory[sellItem]!--;
+                          listDecremented = true;
+                        }
+                        applyTradeDecrementMarker(
+                          s as unknown as Record<string, unknown>,
+                          sellItem,
+                          bagCeilingList, totalCeilingList);
+                        return { ok: true, msg: "" };
+                      });
+                      if (!listDecremented) {
+                        // La copia fresca ya no traía la copia:
+                        // no hay decremento que revertir ni
+                        // escrow que intentar.
+                        onGame((s) => {
+                          clearTradeDecrementMarker(
+                            s as unknown as Record<string, unknown>,
+                            sellItem);
+                          return { ok: true, msg: "" };
+                        });
+                        clearTradeDecrement(game, sellItem);
+                        throw new Error(
+                          "item_not_in_server_inventory");
+                      }
+                      const listWallet = (game.ownerUserId ??
+                        currentWalletAddress()).toLowerCase();
+                      const persistedDecrement =
+                        flushedDecrement &&
+                        await waitForServerSavePersisted(
+                          listWallet,
+                          (storedRaw) => {
+                            try {
+                              const stored = JSON.parse(
+                                storedRaw) as GameState;
+                              const { ceilings } =
+                                parseTradeDecrementMarkers(
+                                  stored as unknown as
+                                    Record<string, unknown>);
+                              return (stored.inventory?.[sellItem] ??
+                                  0) <= bagCeilingList &&
+                                !!ceilings[sellItem] &&
+                                ceilings[sellItem]!.bag <=
+                                  bagCeilingList;
+                            } catch {
+                              return false;
+                            }
+                          },
+                        );
+                      if (!persistedDecrement) {
+                        // Sin BD no hay escrow: reversión
+                        // definitiva y tombstone limpio.
+                        restoreListDecrement();
+                        throw new Error(es
+                          ? "No se pudo guardar tu partida; no se puso nada a la venta. Inténtalo de nuevo."
+                          : "Your game could not be saved; nothing was listed. Try again.");
+                      }
+                      assertSocialWallet();
+                      let next;
+                      try {
+                        next = await listTradeItem(
+                          sellItem, sellPrice);
+                      } catch (error) {
+                        // Ronda 17 (MEDIA): solo el rechazo
+                        // definitivo revierte el decremento y
+                        // limpia el tombstone. El fallo ambiguo
+                        // lo conserva: la copia puede estar ya
+                        // en escrow y revertirla la duplicaría.
+                        if (isDefinitiveTradeRejection(error))
+                          restoreListDecrement();
+                        throw error;
+                      }
+                      assertSocialWallet();
+                      markTradeKnownItems(game, [sellItem]);
+                      setSellItem("");
+                      return next;
+                    }, "ghorzun-inventory-lock"))}
                   className="px-btn font-pixel ml-auto bg-[#38b764] px-3 py-2.5 text-[9px] text-[#100c26]">
                   {es ? "VENDER" : "LIST"}
                 </button>
@@ -5844,16 +12863,76 @@ function SocialSheet({
                   <button type="button" disabled={busy || displayGold(game) < l.priceGold}
                     aria-label={es ? `Comprar por ${l.priceGold} de oro` : `Buy for ${l.priceGold} gold`}
                     onClick={() => void run(async () => {
+                      // Confirmación SIEMPRE antes de reservar
+                      // y quemar (defensa en profundidad anti
+                      // clickjacking): con 1 solo clic el
+                      // operador firma sin abrir la wallet, así
+                      // que este modal es la única pausa entre
+                      // un clic (propio o inducido) y la quema.
+                      // Sin modal disponible no se compra.
+                      if (!onRequestTxConfirm)
+                        throw new Error(es
+                          ? "No se pudo abrir la confirmación de compra; no se te cobró nada."
+                          : "The purchase confirmation could not be opened; you were not charged.");
+                      const confirmed = await onRequestTxConfirm({
+                        title: es ? "Confirmar compra" : "Confirm purchase",
+                        confirmLabel: es
+                          ? `Comprar por ${l.priceGold} de oro`
+                          : `Buy for ${l.priceGold} gold`,
+                        confirmColor: "#e04a5a",
+                        lines: [
+                          {
+                            label: es ? "Ítem" : "Item",
+                            value: shopName(lang, l.itemId),
+                          },
+                          {
+                            label: es ? "Vendedor" : "Seller",
+                            value: l.seller,
+                          },
+                          {
+                            label: t(lang, "txWhatSign"),
+                            value: t(lang, "txOneClickLine", {
+                              n: fmtGoldAmount(l.priceGold, lang),
+                            }),
+                          },
+                          {
+                            label: t(lang, "txCost"),
+                            value: `${fmtGoldAmount(l.priceGold, lang)} ${t(lang, "txGoldUnit")}`,
+                            color: "#ffcd75",
+                          },
+                          {
+                            label: t(lang, "txBalanceAfter"),
+                            value: `${fmtGoldAmount(displayGold(game) - l.priceGold, lang)} ${t(lang, "txGoldUnit")}`,
+                          },
+                        ],
+                      });
+                      assertSocialWallet();
+                      if (!confirmed) {
+                        if (state) return state;
+                        assertSocialWallet();
+                        return fetchSocialState();
+                      }
                       // Comercio seguro (v0.255): reserva ->
                       // intención ligada a listing/vendedor/
                       // precio -> spendGold completo en el
                       // Banco -> verificación -> buyListing
                       // liquida contra esa quema una sola vez.
-                      const wallet = game.ownerUserId ?? "";
-                      if (!wallet) throw new Error("no_session");
+                      const wallet = assertSocialWallet();
                       const reserved = await reserveTradeListing(l.id);
+                      assertSocialWallet();
                       const listing = reserved.listing;
                       if (!listing) throw new Error("listing_gone");
+                      // Lo reservado debe ser EXACTAMENTE lo
+                      // confirmado en el modal; si el listing
+                      // cambió (ítem, vendedor o precio), no se
+                      // quema nada.
+                      if (listing.id !== l.id ||
+                          listing.itemId !== l.itemId ||
+                          listing.seller !== l.seller ||
+                          listing.priceGold !== l.priceGold)
+                        throw new Error(es
+                          ? "La oferta cambió antes de pagar; no se te cobró nada. Revisa el comercio y vuelve a intentarlo."
+                          : "The listing changed before payment; you were not charged. Check trade and try again.");
                       const bank = Math.max(
                         displayGold(game),
                         (await fetchBankBalance(wallet).catch(() => null)) ?? 0,
@@ -5862,6 +12941,7 @@ function SocialSheet({
                         throw new Error(es
                           ? "Saldo del Banco insuficiente para pagar el precio entero."
                           : "Bank balance is not enough to pay the full price.");
+                      assertSocialWallet();
                       let intent = await createBurnIntent({
                         kind: "burnItem",
                         amount: listing.priceGold,
@@ -5869,7 +12949,7 @@ function SocialSheet({
                         descriptor: { type: "trade", listingId: listing.id,
                           seller: listing.seller, itemId: listing.itemId,
                           priceGold: listing.priceGold },
-                      });
+                      }, wallet);
                       // Tope 1 solo clic (v0.508, orden del
                       // usuario): al llegar al tope se pide una
                       // firma para aumentarlo y la compra sigue
@@ -5895,11 +12975,13 @@ function SocialSheet({
                           }],
                         });
                         if (ok) {
+                          assertSocialWallet();
                           const authHash = await setSpendAllowanceOnChain(
-                            chosenOneClickCap());
+                            chosenOneClickCap(), wallet);
                           await waitForReceipt(authHash);
-                          await setOneClickEnabled(true);
-                          await cancelBurnIntent(intent.id);
+                          await setOneClickEnabled(true, wallet);
+                          await cancelBurnIntent(intent.id, wallet);
+                          assertSocialWallet();
                           intent = await createBurnIntent({
                             kind: "burnItem",
                             amount: listing.priceGold,
@@ -5909,29 +12991,82 @@ function SocialSheet({
                               seller: listing.seller,
                               itemId: listing.itemId,
                               priceGold: listing.priceGold },
-                          });
+                          }, wallet);
                         }
                       }
+                      // Ronda 18 (MEDIA): registro de entrega
+                      // pendiente ANTES de quemar, como en
+                      // spendWithBurn; sin él, un fallo ambiguo
+                      // tras quemar no dejaba registro
+                      // recuperable de la compra pagada.
+                      savePendingBurnDelivery({
+                        intentId: intent.id,
+                        descriptor: { type: "trade",
+                          listingId: listing.id,
+                          seller: listing.seller,
+                          itemId: listing.itemId,
+                          priceGold: listing.priceGold },
+                        kind: intent.kind,
+                        amount: listing.priceGold,
+                        onChainAmount: listing.priceGold,
+                        wallet,
+                        createdAt: Date.now(),
+                      });
                       try {
                         // 1 solo clic (v0.506): en comercio el
                         // operador también firma spendGoldFor;
                         // antes esta ruta ignoraba la intención
                         // oneClick y siempre abría la wallet.
+                        assertSocialWallet();
                         const hash = intent.oneClick
-                          ? await operatorBurnIntent(intent.id)
+                          ? await operatorBurnIntent(intent.id, wallet)
                           : await burnGoldOnChain(
                               "item", listing.priceGold, wallet, {
                                 category: BANK_SPEND_CATEGORY.premium,
                                 itemCount: 1, refId: intent.id,
                               });
+                        savePendingBurnDelivery({
+                          intentId: intent.id,
+                          descriptor: { type: "trade",
+                            listingId: listing.id,
+                            seller: listing.seller,
+                            itemId: listing.itemId,
+                            priceGold: listing.priceGold },
+                          kind: intent.kind,
+                          amount: listing.priceGold,
+                          onChainAmount: listing.priceGold,
+                          wallet,
+                          createdAt: Date.now(),
+                          txHash: hash,
+                        });
                         await waitForReceipt(hash);
-                        await verifyEconomyTx(hash, { intentId: intent.id });
+                        await verifyEconomyTx(
+                          hash, { intentId: intent.id }, wallet);
                       } catch (e) {
-                        await cancelBurnIntent(intent.id);
+                        // Ronda 18: solo cancelar/borrar con
+                        // rechazo definitivo probado sin tx;
+                        // ambiguo conserva intención y pending.
+                        const serverIntent =
+                          (await fetchBurnIntents(wallet)
+                            .catch(() => []))
+                            .find((i) => i.id === intent.id);
+                        if (isDefinitiveBurnCancel(e, serverIntent)) {
+                          await cancelBurnIntent(intent.id, wallet)
+                            .catch(() => undefined);
+                          clearPendingBurnDelivery(intent.id);
+                        }
                         throw e;
                       }
+                      assertSocialWallet();
+                      // Si la liquidación falla (ambiguo o no),
+                      // el pending se conserva: la quema ya
+                      // está pagada y la entrega es recuperable.
                       const next = await buyTradeListing(l.id, intent.id);
-                      onGame((s) => {
+                      // Liquidación confirmada por el servidor:
+                      // recién ahora se borra el pending.
+                      clearPendingBurnDelivery(intent.id);
+                      assertSocialWallet();
+                      const buyFlushed = onGame((s) => {
                         burnGold(s, listing.priceGold, "item", listing.priceGold, undefined, "tradeItem", listing.itemId);
                         s.log = [
                           `Compra en el mercado: ${listing.itemId} (-${listing.priceGold} de oro).`,
@@ -5939,6 +13074,10 @@ function SocialSheet({
                         ].slice(0, 30);
                         return { ok: true, msg: es ? "Compra hecha: oro quemado en el Banco." : "Bought: gold burned in the Bank." };
                       });
+                      if (!buyFlushed)
+                        setError(es
+                          ? "Compra hecha; guardando el cambio en tu partida…"
+                          : "Bought; saving the change to your game…");
                       return next;
                     })}
                     className="px-btn font-pixel shrink-0 bg-[#ffc21f] px-2 py-2 text-[8px] text-[#100c26]">
@@ -6058,32 +13197,95 @@ function SocialSheet({
               <div className="mt-3 flex gap-2">
                 <button type="button" disabled={busy || state.clan.mission.claimed || state.clan.mission.kills < state.clan.mission.target}
                   aria-label={es ? "Reclamar misión de clan" : "Claim clan mission"}
-                  onClick={() => void (async () => {
-                    // Heraldo presente (v0.571): hierro extra al
-                    // reclamar, solo si el reclamo del servidor
-                    // salió bien y no estaba ya reclamada.
-                    const missionIron = state.clan?.mission.iron ?? 0;
-                    const wasClaimed = state.clan?.mission.claimed ?? true;
-                    const bonus = heraldMissionBonusIron(game, missionIron);
+                  onClick={() => void withCrossTabLock(async () => {
+                    // Ronda 13: TODO dentro del lock y con
+                    // datos frescos. Antes bono/wasClaimed/
+                    // missionIron salían de la closure anterior
+                    // al lock: otra pestaña podía reclamar y
+                    // esta sumaba el bono otra vez, o el bono
+                    // se calculaba con un Heraldo ya movido.
                     setBusy(true);
                     setError("");
                     try {
+                      assertSocialWallet();
+                      // Fusionar lo guardado por otra pestaña
+                      // (tombstone del bono incluido) antes
+                      // de decidir; onGame vuelve a fusionar
+                      // sobre la partida real al aplicar.
+                      mergeStoredTradeState(game);
+                      // Releer social fresco dentro del lock:
+                      // deliveryApplied vacío invalida la
+                      // caché de 20 s de fetchSocialState; si
+                      // el servidor lo rechaza, lectura normal.
+                      const fresh = await confirmSocialDeliveries([])
+                        .catch(() => {
+                          assertSocialWallet();
+                          return fetchSocialState();
+                        });
+                      assertSocialWallet();
+                      const wasClaimed =
+                        fresh.clan?.mission.claimed ?? true;
+                      const missionIron =
+                        fresh.clan?.mission.iron ?? 0;
+                      if (wasClaimed || !fresh.clan) {
+                        await applyState(fresh);
+                        return;
+                      }
+                      assertSocialWallet();
+                      // Ronda 14: persistir antes de confirmar
+                      // el reclamo en servidor; si el flush
+                      // falla no se reclama (la misión sigue
+                      // reclamable) en vez de perder la entrega.
+                      if (!onGame(() => ({ ok: true, msg: "" })))
+                        throw new Error(es
+                          ? "No se pudo guardar tu partida; no se reclamó la misión. Inténtalo de nuevo."
+                          : "Your game could not be saved; the quest was not claimed. Try again.");
+                      assertSocialWallet();
                       const next = await claimClanMission();
-                      applyState(next);
-                      if (!wasClaimed && bonus > 0 && next.clan?.mission.claimed) {
-                        onGame((s) => {
-                          addIron(s, bonus, "Bono del Heraldo: misión de clan");
+                      assertSocialWallet();
+                      await applyState(next);
+                      const bonusKey = next.clan
+                        ? `${next.clan.id}:${next.clan.mission.week}`
+                        : `${fresh.clan.id}:${fresh.clan.mission.week}`;
+                      const claimedIron =
+                        next.clan?.mission.iron ?? missionIron;
+                      if (bonusKey && next.clan?.mission.claimed) {
+                        assertSocialWallet();
+                        const bonusFlushed = onGame((s) => {
+                          // Bono calculado sobre la partida
+                          // real fusionada, no la closure.
+                          const bonus = heraldMissionBonusIron(
+                            s, claimedIron);
+                          const record = s as unknown as {
+                            clanHeraldBonusKeys?: string[];
+                          };
+                          const keys = record.clanHeraldBonusKeys ?? [];
+                          if (bonus <= 0 || keys.includes(bonusKey)) {
+                            return { ok: true, msg: es
+                              ? "Misión de clan reclamada."
+                              : "Clan quest claimed." };
+                          }
+                          // Sin poda: expulsar la clave vieja
+                          // re-sumaba el bono de esa semana.
+                          record.clanHeraldBonusKeys =
+                            [...keys, bonusKey];
+                          addIron(s, bonus,
+                            "Bono del Heraldo: misión de clan");
                           return { ok: true, msg: es
                             ? `El Heraldo suma +${bonus} de hierro de la misión de clan.`
                             : `The Herald adds +${bonus} iron from the clan quest.` };
                         });
+                        if (!bonusFlushed)
+                          setError(es
+                            ? "Misión reclamada; guardando el bono en tu partida…"
+                            : "Quest claimed; saving the bonus to your game…");
                       }
                     } catch (e) {
                       setError(socialErrorText(lang, e));
                     } finally {
                       setBusy(false);
                     }
-                  })()}
+                  }, "ghorzun-clan-claim-lock")}
                   className="px-btn font-pixel flex-1 bg-[#38b764] py-2.5 text-[9px] text-[#100c26]">
                   {state.clan.mission.claimed
                     ? (es ? "RECLAMADA" : "CLAIMED")
@@ -7409,7 +14611,7 @@ function RoomSheet({
   smelteryLastMint,
   onClaimSmeltery, onUpgrade, onRebuild, onRepair, onDemolish, onOrc, onAssign, onUnassign,
   onAcceptCandidate, onRejectCandidate, onRerollCandidates, onRoomAction, onTempleBlessing,
-  onRoomLogs,
+  onRoomLogs, onSocialGame, onRequestTxConfirm,
 }: {
   game: GameState;
   lang: Lang;
@@ -7430,7 +14632,14 @@ function RoomSheet({
   onAcceptCandidate?: (id: number) => void;
   onRejectCandidate?: (id: number) => void;
   onRerollCandidates?: () => void;
-  onRoomAction?: (fn: (s: GameState) => { ok: boolean; msg: string }) => void;
+  onRoomAction?: (
+    fn: (s: GameState) => { ok: boolean; msg: string },
+    opts?: { lockFlush?: boolean },
+  ) => void;
+  /** Ronda 14: mismo onGame social que comercio
+   *  (merge+flush) para clan/expedición en su sala. */
+  onSocialGame?: (fn: (s: GameState) => { ok: boolean; msg: string }) => boolean;
+  onRequestTxConfirm?: RequestTxConfirm;
   onTempleBlessing?: () => void;
   onRoomLogs?: () => void;
 }) {
@@ -7959,7 +15168,7 @@ function RoomSheet({
                 })}
               </p>
               <button type="button" className="px-btn px-btn-gold" disabled={(game.prisoners ?? 0) < 1}
-                onClick={() => onRoomAction((st) => prisonerConvert(st))}>
+                onClick={() => onRoomAction((st) => prisonerConvert(st), { lockFlush: true })}>
                 {lang === "en" ? "Convert prisoner into an orc" : "Convertir prisionero en orco"}
               </button>
               <p className={`text-lg leading-5 ${police > 0 ? "text-[#7bf0a0]" : "text-[#8fa3c9]"}`} role="status">
@@ -7968,7 +15177,7 @@ function RoomSheet({
                   : `Policías presentes: ${Math.min(2, police)} · captura ${capturePct}% · fugas ${escapePct}%/h por prisionero.`}
               </p>
               <button type="button" className="px-btn" disabled={(game.prisoners ?? 0) < 1}
-                onClick={() => onRoomAction((st) => prisonerSell(st))}>
+                onClick={() => onRoomAction((st) => prisonerSell(st), { lockFlush: true })}>
                 {lang === "en" ? `Sell prisoner (+${sellPrice} iron)` : `Vender prisionero (+${sellPrice} hierro)`}
               </button>
             </div>
@@ -8106,13 +15315,13 @@ function RoomSheet({
                   <button type="button" className="px-btn font-pixel shrink-0 bg-[#38b764] px-2.5 py-2 text-[8px] text-[#100c26]"
                     disabled={amount <= 0 || amount > loose}
                     aria-label={lang === "en" ? "Deposit iron" : "Depositar hierro"}
-                    onClick={() => onRoomAction((st) => depositIron(st, amount))}>
+                    onClick={() => onRoomAction((st) => depositIron(st, amount), { lockFlush: true })}>
                     {lang === "en" ? "DEPOSIT" : "DEPOSITAR"}
                   </button>
                   <button type="button" className="px-btn font-pixel shrink-0 bg-[#f2b83b] px-2.5 py-2 text-[8px] text-[#100c26]"
                     disabled={amount <= 0 || amount > stored}
                     aria-label={lang === "en" ? "Withdraw iron" : "Retirar hierro"}
-                    onClick={() => onRoomAction((st) => withdrawIron(st, amount))}>
+                    onClick={() => onRoomAction((st) => withdrawIron(st, amount), { lockFlush: true })}>
                     {lang === "en" ? "WITHDRAW" : "RETIRAR"}
                   </button>
                 </div>
@@ -8125,13 +15334,13 @@ function RoomSheet({
                   <button type="button" className="px-btn font-pixel bg-[#3b2d7a] px-2 py-1.5 text-[8px] text-white"
                     disabled={loose <= 0}
                     aria-label={lang === "en" ? "Deposit all loose iron" : "Depositar todo el hierro suelto"}
-                    onClick={() => onRoomAction((st) => depositIron(st, Math.floor(st.resources.hierro)))}>
+                    onClick={() => onRoomAction((st) => depositIron(st, Math.floor(st.resources.hierro)), { lockFlush: true })}>
                     {lang === "en" ? "DEPOSIT ALL" : "DEPOSITAR TODO"}
                   </button>
                   <button type="button" className="px-btn font-pixel bg-[#3b2d7a] px-2 py-1.5 text-[8px] text-white"
                     disabled={stored <= 0}
                     aria-label={lang === "en" ? "Withdraw all stored iron" : "Retirar todo el hierro guardado"}
-                    onClick={() => onRoomAction((st) => withdrawIron(st, Math.floor(st.treasuryIron ?? 0)))}>
+                    onClick={() => onRoomAction((st) => withdrawIron(st, Math.floor(st.treasuryIron ?? 0)), { lockFlush: true })}>
                     {lang === "en" ? "WITHDRAW ALL" : "RETIRAR TODO"}
                   </button>
                 </div>
@@ -8363,19 +15572,21 @@ function RoomSheet({
       {!room.ruined && room.type === "clanes" && onRoomAction && (
         <div className="mt-3">
           <SocialSheet game={game} lang={lang} mode="clan"
-            onGame={(fn) => onRoomAction(fn)} />
+            onRequestTxConfirm={onRequestTxConfirm}
+            onGame={onSocialGame ?? ((fn) => { onRoomAction(fn); return false; })} />
         </div>
       )}
       {!room.ruined && room.type === "expedicion" && onRoomAction && (
         <div className="mt-3">
           <SocialSheet game={game} lang={lang} mode="expedition"
-            onGame={(fn) => onRoomAction(fn)} />
+            onRequestTxConfirm={onRequestTxConfirm}
+            onGame={onSocialGame ?? ((fn) => { onRoomAction(fn); return false; })} />
         </div>
       )}
       {!room.ruined && room.type === "mercado" && onRoomAction && (
         <div className="mt-3">
           <MercadoSheet game={game} lang={lang} now={Date.now()}
-            onSell={(r, qty) => onRoomAction((st) => sellResource(st, r, qty, Date.now()))} />
+            onSell={(r, qty) => onRoomAction((st) => sellResource(st, r, qty, Date.now()), { lockFlush: true })} />
         </div>
       )}
       {room.ruined && (room.type === "clanes" || room.type === "expedicion" || room.type === "mercado") && (
@@ -9926,6 +17137,14 @@ function BankActionsPanel({
       setBurnBusy(null);
       return;
     }
+    // Ronda 14: assert tras el modal del Banco.
+    if (currentWalletAddress() !== walletAddress.toLowerCase()) {
+      setBurnBusy(null);
+      setBurnMsg(lang === "es"
+        ? "La cuenta cambió; no se firmó nada."
+        : "The account changed; nothing was signed.");
+      return;
+    }
     let settled = 0;
     try {
       for (const chunk of chunks) {
@@ -9936,7 +17155,7 @@ function BankActionsPanel({
           refId,
         });
         await waitForReceipt(hash);
-        const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+        const serverEconomy = await verifyEconomyTx(hash, undefined, walletAddress).catch(() => null);
         settled = Math.round((settled + chunk) * 100) / 100;
         // La cola local incluye la del servidor (v0.183): lo
         // quemado sale entero de la cola local, trozo a trozo.
@@ -10125,18 +17344,24 @@ function BankActionsPanel({
       ],
     });
     if (!ok) return;
+    if (currentWalletAddress() !== walletAddress.toLowerCase()) {
+      setBurnMsg(lang === "es"
+        ? "La cuenta cambió; no se firmó nada."
+        : "The account changed; nothing was signed.");
+      return;
+    }
     setSellBusy(true);
     setBurnMsg(null);
     try {
       const sold = sellCurrency === "usdc"
-        ? await sellGoldUsdcOnChain(amount, quote.net).then((r) => ({
+        ? await sellGoldUsdcOnChain(amount, quote.net, walletAddress).then((r) => ({
             hash: r.hash, out: r.usdcOut,
           }))
         : await sellGoldOnChain(amount, walletAddress, quote.net).then((r) => ({
             hash: r.hash, out: r.ethOut,
           }));
       await waitForReceipt(sold.hash);
-      const serverEconomy = await verifyEconomyTx(sold.hash)
+      const serverEconomy = await verifyEconomyTx(sold.hash, undefined, walletAddress)
         .catch(() => null);
       onSold(amount, serverEconomy);
       setBurnMsg(sellCurrency === "usdc"
@@ -10187,6 +17412,12 @@ function BankActionsPanel({
       ],
     });
     if (!ok) return;
+    if (currentWalletAddress() !== walletAddress.toLowerCase()) {
+      setBurnMsg(lang === "es"
+        ? "La cuenta cambió; no se firmó nada."
+        : "The account changed; nothing was signed.");
+      return;
+    }
     setClaimBusy(true);
     setBurnMsg(null);
     try {
@@ -10194,7 +17425,7 @@ function BankActionsPanel({
       // (p. ej. 16) al saldo único, una sola vez (v0.232).
       const hash = await claimMigrationOnChain(migrationClaimable, walletAddress);
       await waitForReceipt(hash);
-      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      const serverEconomy = await verifyEconomyTx(hash, undefined, walletAddress).catch(() => null);
       if (serverEconomy) onSold(0, serverEconomy);
       setBurnMsg(t(lang, "econClaimMigrationDone", {
         n: fmtGold(migrationClaimable),
@@ -10234,12 +17465,18 @@ function BankActionsPanel({
       ],
     });
     if (!ok) return;
+    if (currentWalletAddress() !== walletAddress.toLowerCase()) {
+      setBurnMsg(lang === "es"
+        ? "La cuenta cambió; no se firmó nada."
+        : "The account changed; nothing was signed.");
+      return;
+    }
     setClaimBusy(true);
     setBurnMsg(null);
     try {
       const hash = await migrateWalletGoldOnChain(amount, walletAddress);
       await waitForReceipt(hash);
-      const serverEconomy = await verifyEconomyTx(hash).catch(() => null);
+      const serverEconomy = await verifyEconomyTx(hash, undefined, walletAddress).catch(() => null);
       if (serverEconomy) onSold(0, serverEconomy);
       setBurnMsg(t(lang, "bankMigrateWalletDone", {
         n: fmtGold(amount),
@@ -11186,7 +18423,8 @@ function GoldShopSheet({
 
   const verifyAndCredit = async (txHash: string, pkg: GoldPackage) => {
     setPhase("verifying");
-    const purchase = await verifyGoldPurchase(txHash, pkg.id);
+    const purchase = await verifyGoldPurchase(
+      txHash, pkg.id, walletAddress);
     onPurchases([purchase, ...(purchases ?? []).filter(
       (p) => p.txHash.toLowerCase() !== purchase.txHash.toLowerCase(),
     )]);
@@ -11235,7 +18473,7 @@ function GoldShopSheet({
     const packageId = payCurrency === "usdc"
       ? `bank-usdc:${pkg.contractIndex ?? 0}` : pkg.id;
     try {
-      await registerGoldIntent(packageId);
+      await registerGoldIntent(packageId, walletAddress);
     } catch (e) {
       fail(clearErrorText(lang, e));
       return;
@@ -11274,6 +18512,15 @@ function GoldShopSheet({
         }));
         return;
       }
+    }
+    // Ronda 14: la wallet que confirmó el paquete es la
+    // que firma; si cambió durante la preparación, abortar
+    // antes de estimar/firmar.
+    if (currentWalletAddress() !== walletAddress.toLowerCase()) {
+      fail(lang === "es"
+        ? "La cuenta cambió; no se firmó nada."
+        : "The account changed; nothing was signed.");
+      return;
     }
     let txHash = "";
     try {
@@ -14143,21 +21390,27 @@ function OneClickPanel({ lang }: { lang: Lang }) {
   const enabled = active && state?.enabled === true;
   const toggle = async () => {
     if (busy || !active) return;
+    // Ronda 14: wallet esperada capturada al iniciar la
+    // acción; firmar/activar con otra cuenta aborta.
+    const expectedWallet = currentWalletAddress();
+    if (!expectedWallet) return;
     setBusy(true);
     setMsg(null);
     try {
       if (!enabled) {
         setMsg(t(lang, "oneClickSignAuth"));
         saveOneClickCap(cap);
-        const hash = await setSpendAllowanceOnChain(cap);
+        const hash = await setSpendAllowanceOnChain(
+          cap, expectedWallet);
         await waitForReceipt(hash);
-        setState(await setOneClickEnabled(true));
+        setState(await setOneClickEnabled(true, expectedWallet));
         setMsg(t(lang, "oneClickDone"));
       } else {
         setMsg(t(lang, "oneClickSignAuth"));
-        const hash = await setSpendAllowanceOnChain(0);
+        const hash = await setSpendAllowanceOnChain(
+          0, expectedWallet);
         await waitForReceipt(hash);
-        setState(await setOneClickEnabled(false));
+        setState(await setOneClickEnabled(false, expectedWallet));
         setMsg(t(lang, "oneClickRevoked"));
       }
     } catch {
@@ -14232,13 +21485,17 @@ function OneClickPanel({ lang }: { lang: Lang }) {
             disabled={busy}
             aria-label={t(lang, "oneClickTopUpBtn")}
             onClick={() => void (async () => {
+              const expectedWallet = currentWalletAddress();
+              if (!expectedWallet) return;
               setBusy(true);
               setMsg(t(lang, "oneClickSignAuth"));
               try {
                 saveOneClickCap(cap);
-                const hash = await setSpendAllowanceOnChain(cap);
+                const hash = await setSpendAllowanceOnChain(
+                  cap, expectedWallet);
                 await waitForReceipt(hash);
-                setState(await setOneClickEnabled(true));
+                setState(await setOneClickEnabled(
+                  true, expectedWallet));
                 setMsg(t(lang, "oneClickTopUpDone", {
                   cap: fmtGoldAmount(cap, lang),
                 }));
