@@ -39,7 +39,7 @@ const { GOLD_CONFIG, packageById, ethWei, verifyTransferTx, verifyContractTx,
   keccak256, BANK_EVENT_TOPICS, BANK_SPEND_CATEGORY, bankStatus,
   parseBankLogs, bankCreditSmelteryCalldata,
   bankCreditEarnedCalldata, bankDebitConsumptionCalldata,
-  bankPackageIndex, BANK_DEPLOY_BLOCK } =
+  bankPackageIndex, BANK_DEPLOY_BLOCK, activeBankAddress } =
   gold._test;
 
 const TREASURY = "0x86b015FC8c706eb937Aa10Dc54ed2AcB79AfEE77";
@@ -371,12 +371,18 @@ let mockBlockSec = null; // null = ahora
 let mockGgoldWei = 0n;
 let mockBankWei = 0n;
 let dbVersion = 1;
+// Partida servidor mock mutable: por defecto sin celdas
+// (solo digs para acelerar); el bloque de claim de
+// Fundición la sustituye por una con sala válida, porque
+// desde ronda 11 la fundición se deriva de esta partida
+// y sin sala el tope es el Sybil de 1/día.
+let mockSaveState = { orcs: [], inventory: {}, upgrades: {},
+  digs: [{ cell: 5, progress: 10, total: 100 },
+    { cell: 9, progress: 10, total: 100 }] };
 function supabaseDocsResponse(u, opts) {
   if (u.includes("/rest/v1/ghorzun_saves"))
     return new Response(JSON.stringify([{
-      state: JSON.stringify({ orcs: [], inventory: {}, upgrades: {},
-        digs: [{ cell: 5, progress: 10, total: 100 },
-          { cell: 9, progress: 10, total: 100 }] }),
+      state: JSON.stringify(mockSaveState),
       version: 1, updated_at: new Date().toISOString(),
     }]), { status: 200 });
   if (!u.includes("/rest/v1/ghorzun_docs")) return null;
@@ -410,7 +416,12 @@ global.fetch = async (url, opts = {}) => {
     const result =
       method === "eth_call"
         ? (String(JSON.parse(opts.body).params[0].to || "").toLowerCase() ===
-            GOLD_CONFIG.bankV5Address.toLowerCase()
+            // Saldo en el Banco ACTIVO (BankV7): el mock lo
+            // servía solo en bankV5Address y fetchBankState
+            // lee activeBankAddress(), así que el handler
+            // veía saldo 0 y la intención salía
+            // burn_intent_uncovered pese a mockBankWei=100.
+            activeBankAddress().toLowerCase()
             ? "0x" + (JSON.parse(opts.body).params[0].data.startsWith(
                 selectorOf("goldBalanceOf(address)"))
                 ? mockBankWei : 0n).toString(16).padStart(64, "0")
@@ -917,11 +928,14 @@ global.fetch = async (url, opts = {}) => {
     });
     assert.equal(intentRes.intent.status, "issued");
     const HASH_BURN_INTENT = "0x" + "68".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankV5Address, value: "0x0", input: "0x90bcfb57" };
+    // Gasto en el Banco ACTIVO: con bankV5Address el log es
+    // legacy cerrado (legacy_log_closed) y la intención
+    // emitida nunca se verificaba.
+    mockTx = { from: PLAYER, to: activeBankAddress(), value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.bankV5Address, blockNumber: "0x10",
+      status: "0x1", to: activeBankAddress(), blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.bankV5Address,
+        address: activeBankAddress(),
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
         data: "0x" + word(20n * 10n ** 18n) + word(0n) + word(5n) + intentRes.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
@@ -966,11 +980,11 @@ global.fetch = async (url, opts = {}) => {
       /burn_intent_duplicate/,
     );
     const HASH_ACCEL = "0x" + "6b".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankV5Address, value: "0x0", input: "0x90bcfb57" };
+    mockTx = { from: PLAYER, to: activeBankAddress(), value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.bankV5Address, blockNumber: "0x10",
+      status: "0x1", to: activeBankAddress(), blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.bankV5Address,
+        address: activeBankAddress(),
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
         data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n) + accelIntent.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
@@ -1010,11 +1024,11 @@ global.fetch = async (url, opts = {}) => {
       /burn_intent_duplicate/,
     );
     const HASH_ACCEL_257 = "0x" + "6c".repeat(32);
-    mockTx = { from: PLAYER, to: GOLD_CONFIG.bankV5Address, value: "0x0", input: "0x90bcfb57" };
+    mockTx = { from: PLAYER, to: activeBankAddress(), value: "0x0", input: "0x90bcfb57" };
     mockReceipt = {
-      status: "0x1", to: GOLD_CONFIG.bankV5Address, blockNumber: "0x10",
+      status: "0x1", to: activeBankAddress(), blockNumber: "0x10",
       logs: [{
-        address: GOLD_CONFIG.bankV5Address,
+        address: activeBankAddress(),
         topics: [BANK_EVENT_TOPICS.gasto, topicAddr(PLAYER)],
         data: "0x" + word(9n * 10n ** 18n) + word(2n) + word(1n) + accel257.intent.id.replaceAll("-", "").padStart(64, "0"),
       }],
@@ -1454,7 +1468,7 @@ global.fetch = async (url, opts = {}) => {
           status: "0x1", blockNumber: "0x100",
           transactionHash: MINT_HASH,
           logs: [{
-            address: GOLD_CONFIG.bankV5Address,
+            address: activeBankAddress(),
             topics: [
               BANK_EVENT_TOPICS.smelteryCredited,
               topicAddr(lastMintPlayer),
@@ -1467,6 +1481,22 @@ global.fetch = async (url, opts = {}) => {
       throw new Error("RPC no simulado: " + method);
     };
     global.fetch = blobConflictFetch;
+    // Ronda 11: la fundición se deriva de la partida del
+    // servidor, no del snapshot del body. La partida mock
+    // por defecto no tiene celdas y el claim caía al tope
+    // Sybil de 1/día; con sala de fundición nv5 y 4 orcos
+    // cualificados asignados (nivel 12, 8+ en 3 stats) el
+    // tope verificado vuelve a cubrir los 5 reclamados.
+    const prevMockSaveState = mockSaveState;
+    mockSaveState = {
+      levelFloor: 26,
+      cells: [{ type: "fundicion", level: 5, invested: 2200, hp: 460 }],
+      orcs: Array.from({ length: 4 }, (_, i) => ({
+        id: i + 1, level: 12, room: 0,
+        stats: { FUE: 8, AGI: 8, INT: 8, CAR: 5, SUE: 5, EFI: 5 },
+      })),
+      inventory: {}, upgrades: {}, digs: [],
+    };
     let lastMintPlayer = CLAIM_USER;
     const fundSnap2 = { fundicion: { level: 5, playerLevel: 26, qualifiedOrcs: 4, workers: 4, population: 40, roomsBuilt: 19 } };
     const deps = {
@@ -1539,6 +1569,7 @@ global.fetch = async (url, opts = {}) => {
       /mint_not_configured/,
     );
     assert.equal(db.balances[FAIL_USER].balance, 14);
+    mockSaveState = prevMockSaveState;
     global.fetch = realFetch2;
   }
 

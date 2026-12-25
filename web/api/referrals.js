@@ -497,9 +497,17 @@ async function verifyLegacyProof(legacyUserId, proof) {
         if (!force && legacyJwksCache.keys &&
             Date.now() - legacyJwksCache.at <= 60_000)
           return legacyJwksCache.keys;
-        if (Date.now() - legacyJwksLastFetchAt < 60_000 &&
-            legacyJwksCache.keys)
-          return legacyJwksCache.keys;
+        // loop-9 fail-closed: la caché solo se sirve con
+        // menos de 60 s. Antes, tras un refresco fallido,
+        // la ventana anti-amplificación devolvía claves de
+        // más de 60 s (una clave rotada/revocada seguía
+        // verificando); ahora sin claves frescas se falla
+        // cerrado hasta el siguiente intento permitido.
+        if (Date.now() - legacyJwksLastFetchAt < 60_000) {
+          return legacyJwksCache.keys &&
+              Date.now() - legacyJwksCache.at <= 60_000
+            ? legacyJwksCache.keys : null;
+        }
         legacyJwksLastFetchAt = Date.now();
         const res = await fetch(
           `https://auth.privy.io/api/v1/apps/${LEGACY_APP_ID}/jwks.json`,
@@ -602,9 +610,51 @@ async function supabaseDocRead(cfg, key = DOC_KEY) {
     throw new Error(`supabase_doc_read_${res.status}`);
   }
   if (!res.ok) throw new Error(`supabase_doc_read_${res.status}`);
-  const rows = await res.json().catch(() => []);
-  if (!Array.isArray(rows) || !rows.length) return { row: null };
-  return { row: rows[0] };
+  // loop-10: un error de lectura/parseo NO es ausencia del
+  // documento legacy; tratarlo como vacío creaba la welcome
+  // limpia y duplicaba caja/referido.
+  let rows;
+  try {
+    rows = await res.json();
+  } catch {
+    throw new Error("referral_backend_unavailable: no se pudo leer tu registro anterior; inténtalo de nuevo en unos segundos");
+  }
+  if (!Array.isArray(rows))
+    throw new Error("referral_backend_unavailable: no se pudo leer tu registro anterior; inténtalo de nuevo en unos segundos");
+  if (!rows.length) return { row: null };
+  const row = rows[0];
+  // loop-11: documento legacy malformado = fail-closed,
+  // nunca ausencia. Antes solo se validaba `users` y un
+  // codes/migrated/prunedUsers corrupto se normalizaba a
+  // {} (ausencia), reabriendo welcome/referido/migración
+  // y pisando el documento al escribir. Campo ausente
+  // (documento viejo) sigue siendo válido; presente y
+  // malformado, no.
+  const doc = row && row.doc;
+  const plain = (v) => v && typeof v === "object" &&
+    !Array.isArray(v);
+  if (!plain(doc))
+    throw new Error("referral_backend_unavailable: no se pudo leer tu registro anterior; inténtalo de nuevo en unos segundos");
+  const knownMaps = key === DOC_KEY
+    ? ["users", "codes", "migrated", "prunedUsers",
+        "sessionRevocations", "sessionEpochs", "rateLimits",
+        "sessionFirstSeen"]
+    : ["balances", "burnIntents", "sessionRevocations",
+        "sessionEpochs", "sessionChallenges", "sessionSeen"];
+  for (const field of knownMaps)
+    if (doc[field] !== undefined && !plain(doc[field]))
+      throw new Error("referral_backend_unavailable: no se pudo leer tu registro anterior; inténtalo de nuevo en unos segundos");
+  if (key === DOC_KEY) {
+    if (plain(doc.users) &&
+        Object.values(doc.users).some((u) => !plain(u)))
+      throw new Error("referral_backend_unavailable: no se pudo leer tu registro anterior; inténtalo de nuevo en unos segundos");
+    for (const field of ["codes", "migrated"])
+      if (plain(doc[field]) &&
+          Object.values(doc[field])
+            .some((v) => typeof v !== "string"))
+        throw new Error("referral_backend_unavailable: no se pudo leer tu registro anterior; inténtalo de nuevo en unos segundos");
+  }
+  return { row };
 }
 async function supabaseDocInsert(cfg, db) {
   const res = await fetch(`${cfg.url}/rest/v1/ghorzun_docs`, {
@@ -893,7 +943,11 @@ async function migrateLegacySupabase(userId, legacyUserId) {
     if (!legacyRecord && db.migrated && db.migrated[legacyUserId])
       return db.migrated[legacyUserId] === userId;
   } catch {
-    legacyRecord = null;
+    // loop-10: error de lectura legacy != ausencia; se
+    // bloquea hasta resolver en vez de seguir y crear una
+    // welcome limpia encima.
+    throw new Error(
+      "referral_backend_unavailable: no se pudo comprobar tu registro anterior; inténtalo de nuevo en unos segundos");
   }
   if (!legacyRecord) return false; // no confirmar sin migrar nada
   const { email: _email, ...clean } = legacyRecord;
@@ -902,6 +956,44 @@ async function migrateLegacySupabase(userId, legacyUserId) {
     { p_user_id: userId, p_legacy_id: legacyUserId, p_record: clean },
   );
   return Boolean(imported && imported.migrated === true);
+}
+
+/** ¿Existe registro legacy previo en alguna fuente?
+ *  (loop-9, como gold v0.593): sin registro no se reclama
+ *  el binding Privy, porque la marca quedaba como
+ *  tombstone y bloqueaba la migración real posterior.
+ *  Fuentes: ledger/compras/intenciones gold, documento de
+ *  referidos y fila relacional de referidos. Falla cerrado
+ *  ante errores de lectura. */
+async function legacyRecordExists(legacyUserId, goldDb) {
+  try {
+    if (goldDb && (goldDb.balances?.[legacyUserId] ||
+        Object.values(goldDb.purchases || {}).some(
+          (pp) => pp && pp.userId === legacyUserId) ||
+        Object.values(goldDb.burnIntents || {}).some(
+          (i) => i && i.userId === legacyUserId) ||
+        Object.values(goldDb.economyTxs || {}).some(
+          (x) => x && x.userId === legacyUserId) ||
+        Object.keys(goldDb.intents || {}).some(
+          (k) => k.startsWith(legacyUserId + ":"))))
+      return true;
+    const { db } = await docRead();
+    if (db && (db.users?.[legacyUserId] ||
+        db.migrated?.[legacyUserId]))
+      return true;
+    const cfg = supabaseConfig();
+    if (cfg) {
+      const rows = await supabaseGet(cfg,
+        `ghorzun_users?user_id=eq.${encodeURIComponent(legacyUserId)}&select=user_id`);
+      if (rows.length) return true;
+    }
+    return false;
+  } catch {
+    // loop-10: si no se puede leer, no se afirma ausencia;
+    // el llamador bloquea (welcome/binding) hasta resolver.
+    throw new Error(
+      "referral_backend_unavailable: no se pudo comprobar tu registro anterior; inténtalo de nuevo en unos segundos");
+  }
 }
 
 /** Migración de la cuenta anterior reclamada (v0.146): solo
@@ -915,6 +1007,11 @@ async function migrateLegacy(userId, body) {
   const preBound = goldDb?.legacyBinding?.[legacyUserId] ||
     goldDb?.migrated?.[legacyUserId];
   if (preBound && preBound !== userId) return false;
+  // loop-9: sin registro legacy previo no se reclama el
+  // binding (ni se verifica la prueba): nada que migrar.
+  if (!preBound &&
+      !(await legacyRecordExists(legacyUserId, goldDb)))
+    return false;
   if (!preBound) {
     if (rateLimited(`legacy-proof:${userId}`, 30)) return false;
     if (!(await verifyLegacyProof(legacyUserId,
@@ -1006,7 +1103,7 @@ async function supabaseAction(userId, action, body) {
     cleanBody.appliedClaimIds = cleanBody.appliedClaimIds
       .filter((x) => typeof x === "string" && x.length <= 64).slice(0, 50);
   if (typeof cleanBody.name === "string")
-    cleanBody.name = cleanBody.name.slice(0, 64);
+    cleanBody.name = cleanName(cleanBody.name);
   if (typeof cleanBody.refCode === "string")
     cleanBody.refCode = cleanBody.refCode.slice(0, 16);
   body = cleanBody;
@@ -1040,8 +1137,14 @@ async function supabaseAction(userId, action, body) {
     if (action === "report" && row) {
       // Anti-alt también contra la función SQL antigua: se
       // recorta el total reportado a lo acreditable por tiempo
-      // prorrateado SIN suelo por llamada (7000/h + 25 de
-      // holgura, v0.206) antes del RPC.
+      // prorrateado SIN suelo por llamada (7000/h; loop-14:
+      // fuera el +25 por reporte, que se renovaba en cada
+      // llamada) antes del RPC. La base es high-water: un
+      // total menor que gold_reported se eleva a la base, así
+      // bajar el contador y volver a subirlo no re-acredita
+      // lo ya acreditado (la función SQL debe aplicar la
+      // misma semántica: gold_reported = GREATEST(previo,
+      // reportado) y acreditar solo sobre el máximo).
       try {
         const rows = await supabaseGet(
           cfg,
@@ -1054,9 +1157,12 @@ async function supabaseAction(userId, action, body) {
             0,
             (Date.now() - Date.parse(r.gold_reported_at || new Date().toISOString())) / 3_600_000,
           );
-          const cap = 25 + GENERATED_RATE_PER_HOUR * hours;
-          if (total - Number(r.gold_reported) > cap)
-            body = { ...body, goldGeneratedTotal: Number(r.gold_reported) + cap };
+          const cap = GENERATED_RATE_PER_HOUR * hours;
+          const base = Number(r.gold_reported);
+          const clipped = Math.min(Math.max(total, base),
+            base + cap);
+          if (clipped !== total)
+            body = { ...body, goldGeneratedTotal: clipped };
         }
       } catch {
         // Sin lectura: el RPC aplica su propio tope.
@@ -1073,6 +1179,23 @@ async function supabaseAction(userId, action, body) {
       // Wallet vieja sin referido: además, la caja es solo
       // para recién registradas (ref_existing_account).
       // Código inexistente o propio: lo resuelve el RPC.
+      // loop-10: crear la welcome exige haber podido leer el
+      // registro legacy; un error de lectura bloquea hasta
+      // resolver y un registro legacy sin importar también.
+      try {
+        const { db } = await docRead();
+        const legacyUser = db.users[userId];
+        if (legacyUser && (legacyUser.welcome ||
+            legacyUser.referredBy))
+          throw new Error(
+            "referral_backend_unavailable: tu registro anterior aún no se importó; inténtalo de nuevo en unos segundos");
+      } catch (error) {
+        if (String(error?.message || "")
+            .startsWith("referral_backend_unavailable"))
+          throw error;
+        throw new Error(
+          "referral_backend_unavailable: no se pudo comprobar tu registro anterior; inténtalo de nuevo en unos segundos");
+      }
       const code = body.refCode.trim().toUpperCase();
       const owners = await supabaseGet(
         cfg,
@@ -1249,7 +1372,7 @@ function normalizeDb(db) {
  *  wallet ya tenía registro, fusiona saldos y reclamos sin
  *  duplicar y conserva su código. Una sola vez (db.migrated).
  *  Devuelve true si quedó confirmado para ESTA wallet. */
-function migrateLegacyDb(db, userId, legacyUserId) {
+function migrateLegacyDb(db, userId, legacyUserId, now = Date.now()) {
   if (!legacyUserId || legacyUserId === userId) return false;
   db.migrated =
     db.migrated && typeof db.migrated === "object" ? db.migrated : {};
@@ -1265,13 +1388,12 @@ function migrateLegacyDb(db, userId, legacyUserId) {
       db.users[userId] = legacy;
       if (legacy.code) db.codes[legacy.code] = userId;
     } else {
-      user.pending = round2((user.pending || 0) + (legacy.pending || 0));
-      user.totalEarned = round2(
-        (user.totalEarned || 0) + (legacy.totalEarned || 0),
-      );
-      user.totalClaimed = round2(
-        (user.totalClaimed || 0) + (legacy.totalClaimed || 0),
-      );
+      // loop-12: saldos exactos al fusionar, sin round2.
+      user.pending = (user.pending || 0) + (legacy.pending || 0);
+      user.totalEarned =
+        (user.totalEarned || 0) + (legacy.totalEarned || 0);
+      user.totalClaimed =
+        (user.totalClaimed || 0) + (legacy.totalClaimed || 0);
       if (!user.welcome && legacy.welcome) user.welcome = legacy.welcome;
       // v0.336 (bajos 105/106/109): fusionar progreso sin
       // crear auto-referido.
@@ -1287,10 +1409,24 @@ function migrateLegacyDb(db, userId, legacyUserId) {
         user.goldReported = legacy.goldReported;
         user.goldReportedAt = legacy.goldReportedAt;
       }
-      user.creditedToday = Math.max(
-        user.creditedToday || 0, legacy.creditedToday || 0);
-      user.creditedGlobalToday = Math.max(
-        user.creditedGlobalToday || 0, legacy.creditedGlobalToday || 0);
+      // loop-12: los contadores diarios se SUMAN (son la
+      // misma persona en dos registros) con tope al cap
+      // diario, contando solo lo acreditado hoy; Math.max
+      // dejaba hueco para acreditar el cap dos veces.
+      const mergeDay = utcDayKey(now);
+      const sumToday = (a, aDay, b, bDay, cap) => Math.min(cap,
+        (aDay === mergeDay ? a || 0 : 0) +
+        (bDay === mergeDay ? b || 0 : 0));
+      user.creditedToday = sumToday(
+        user.creditedToday, user.creditedDayKey,
+        legacy.creditedToday, legacy.creditedDayKey,
+        MAX_CREDITED_PER_REFERRAL_DAY);
+      user.creditedDayKey = mergeDay;
+      user.creditedGlobalToday = sumToday(
+        user.creditedGlobalToday, user.creditedGlobalDayKey,
+        legacy.creditedGlobalToday, legacy.creditedGlobalDayKey,
+        MAX_CREDITED_PER_REFERRER_DAY);
+      user.creditedGlobalDayKey = mergeDay;
       if (!user.referredBy && legacy.referredBy &&
           legacy.referredBy !== userId &&
           legacy.referredBy !== legacyUserId)
@@ -1353,10 +1489,16 @@ function pruneZeroProgressUsers(db, now, force = false) {
       !(u.pending > 0) && !(u.totalEarned > 0) &&
       !(u.totalClaimed > 0) && !(u.generatedCredited > 0) &&
       !(Array.isArray(u.claims) && u.claims.length))
-    .sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+    .sort((a, b) =>
+      Math.max(a[1].lastSeenAt || 0, a[1].createdAt || 0) -
+      Math.max(b[1].lastSeenAt || 0, b[1].createdAt || 0));
   for (const [userId, u] of candidates) {
-    const atCap = Object.keys(db.users).length >= 20000;
-    if (now - (u.createdAt || 0) > 7 * DAY || (force && atCap)) {
+    // loop-12: solo inactividad >7 días (lastSeenAt se
+    // actualiza en cada acción vía ensureUser); ni la
+    // antigüedad de la cuenta ni el cap fuerzan la poda
+    // de quien sigue activo.
+    const lastActive = Math.max(u.lastSeenAt || 0, u.createdAt || 0);
+    if (now - lastActive > 7 * DAY) {
       if (u.code && db.codes && db.codes[u.code] === userId)
         delete db.codes[u.code];
       // v0.460 (run-7 #38): tombstone con la edad original;
@@ -1401,10 +1543,12 @@ function ensureUser(db, userId, profile, now) {
       goldReportedAt: null,
       generatedCredited: 0, // hierro generado acreditado a su referidor
       earnedForReferrer: 0,
+      lastSeenAt: now, // loop-12: actividad para la poda
     };
     db.users[userId] = user;
     db.codes[code] = userId;
   } else {
+    user.lastSeenAt = now;
     if (profile.name) user.name = profile.name;
     // Scrub: registros viejos guardaban el email del body; se
     // borra en la primera escritura que toque el registro.
@@ -1500,7 +1644,7 @@ function publicState(db, userId, now = Date.now(), delivered = null) {
   const allReferrals = Object.entries(db.users)
     .filter(([, u]) => u.referredBy === userId)
     .map(([id, u]) => ({
-      name: u.name || maskedId(id),
+      name: cleanName(u.name) || maskedId(id),
       registeredAt: u.createdAt,
       generated: round2(u.generatedCredited || 0),
       earned: round2(u.earnedForReferrer || 0),
@@ -1553,13 +1697,32 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
+/** Nombre visible sin controles ni bidi (loop-9): fuera
+ *  C0/C1, zero-width, marcas direccionales y overrides
+ *  bidi (U+202A-202E, U+2066-2069, U+061C) que permitían
+ *  suplantar visualmente a otro jugador en listas. */
+function cleanName(value) {
+  if (typeof value !== "string") return "";
+  // loop-11: bidi/zero-width completo (U+034F, U+180E,
+  // U+2028/2029, U+2065, U+206A-206F, especiales,
+  // no-caracteres y etiquetas invisibles astrales) y
+  // truncado sin partir pares subrogados.
+  const cleaned = value
+    .replace(/[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\uFEFF\uFFF0-\uFFF8\uFFFE\uFFFF]/g, "")
+    .replace(/[\u{E0001}\u{E0020}-\u{E007F}]/gu, "")
+    .replace(/[<>&"']/g, "")
+    .replace(/\s+/g, " ").trim();
+  let out = cleaned.slice(0, 24);
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+  return out.replace(
+    /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
+    "");
+}
 function cleanProfile(body) {
   // Solo el nombre de usuario visible de la propia wallet. El
   // email no se acepta del body: la identidad es la firma.
-  const name =
-    typeof body.name === "string"
-      ? body.name.replace(/[<>&"']/g, "").trim().slice(0, 24) : "";
-  return { name };
+  return { name: cleanName(body && body.name) };
 }
 
 // ------------------------------------------------------------------
@@ -1675,9 +1838,14 @@ const actions = {
       user.generatedAllowance = GENERATED_ALLOWANCE_INITIAL;
       return publicState(db, userId, now, deliverPending(user, now));
     }
-    const delta = total - user.goldReported;
+    // loop-14: base high-water. Bajar el contador no baja
+    // la base: solo acredita lo que supere el máximo
+    // histórico ya reportado (antes bajar a 0 y volver a
+    // subir re-acreditaba el mismo generado cada día al
+    // resetearse los topes diarios).
+    const delta = Math.max(0, total - user.goldReported);
     const hours = Math.max(0, (now - (user.goldReportedAt || now)) / 3_600_000);
-    user.goldReported = total;
+    user.goldReported = Math.max(user.goldReported, total);
     user.goldReportedAt = now;
     user.generatedAllowance = Math.min(
       GENERATED_ALLOWANCE_MAX,
@@ -1719,24 +1887,26 @@ const actions = {
         Math.max(0, MAX_CREDITED_GLOBAL_DAY - (db.globalCreditedToday || 0)),
       );
       const credited = Math.min(delta, cap);
-      user.generatedAllowance = round2(
-        Math.max(0, (user.generatedAllowance || 0) - credited),
-      );
-      user.creditedToday = round2((user.creditedToday || 0) + credited);
+      // loop-12: saldos exactos, sin round2 por reporte.
+      // Redondear pending a céntimos en cada reporte
+      // duplicaba el 5% de importes pequeños (0,0049 ->
+      // 0,01 cada vez); el redondeo va solo al reclamar,
+      // a la baja y conservando el resto.
+      user.generatedAllowance =
+        Math.max(0, (user.generatedAllowance || 0) - credited);
+      user.creditedToday = (user.creditedToday || 0) + credited;
       const earn = credited * REFERRAL_RATE;
       if (referrer && credited > 0) {
-        db.globalCreditedToday = round2((db.globalCreditedToday || 0) + credited);
-        referrer.creditedGlobalToday = round2(
-          (referrer.creditedGlobalToday || 0) + credited,
-        );
-        referrer.pending = round2((referrer.pending || 0) + earn);
-        referrer.totalEarned = round2((referrer.totalEarned || 0) + earn);
-        user.generatedCredited = round2(
-          (user.generatedCredited || 0) + credited,
-        );
-        user.earnedForReferrer = round2(
-          (user.earnedForReferrer || 0) + earn,
-        );
+        db.globalCreditedToday =
+          (db.globalCreditedToday || 0) + credited;
+        referrer.creditedGlobalToday =
+          (referrer.creditedGlobalToday || 0) + credited;
+        referrer.pending = (referrer.pending || 0) + earn;
+        referrer.totalEarned = (referrer.totalEarned || 0) + earn;
+        user.generatedCredited =
+          (user.generatedCredited || 0) + credited;
+        user.earnedForReferrer =
+          (user.earnedForReferrer || 0) + earn;
       }
     }
     return publicState(db, userId, now, deliverPending(user, now));
@@ -1751,14 +1921,25 @@ const actions = {
     const user = ensureUser(db, userId, cleanProfile(body), now);
     markClaimsApplied(user, body.appliedClaimIds);
     pruneClaims(user);
-    const amount = round2(user.pending || 0);
+    // loop-12: reclamo suelo a céntimos; el resto exacto
+    // queda en pending (antes round2 + pending=0 creaba o
+    // destruía el fracción en cada reclamo).
+    const amount = Math.floor(((user.pending || 0) + 1e-9) * 100) / 100;
     // v0.336 (bajo 72): mínimo/cooldown anti-spam de claims.
+    // loop-15: con 50 reclamos sin aplicar no se crea otro
+    // ni se fusionan los viejos en un id nuevo (duplicable
+    // si el cliente ya aplicó alguno sin confirmar); el
+    // saldo queda en pending, reclamable al confirmar
+    // alguno. Espejo del SQL (claim_deferred).
     const unapplied = (user.claims || []).length;
-    if (amount > 0 && (amount >= 1 || unapplied === 0) &&
+    let claimDeferred = false;
+    if (amount > 0 && unapplied >= 50) claimDeferred = true;
+    if (amount > 0 && unapplied < 50 &&
+        (amount >= 1 || unapplied === 0) &&
         now - (user.lastClaimAt || 0) >= 60_000) {
       user.lastClaimAt = now;
-      user.pending = 0;
-      user.totalClaimed = round2((user.totalClaimed || 0) + amount);
+      user.pending = (user.pending || 0) - amount;
+      user.totalClaimed = (user.totalClaimed || 0) + amount;
       const claim = { id: crypto.randomUUID(), amount, applied: false };
       const list = Array.isArray(user.claims) ? [...user.claims] : [];
       // El reclamo legado sin confirmar entra en la lista antes
@@ -1770,7 +1951,10 @@ const actions = {
     }
     // El reclamo creado se entrega en esta respuesta y se
     // reentrega con el mismo id hasta claimApplied (v0.206).
-    return publicState(db, userId, now, deliverPending(user, now));
+    return {
+      ...publicState(db, userId, now, deliverPending(user, now)),
+      claimDeferred,
+    };
   },
 
   /** El cliente aplicó el reclamo a su hierro. */
@@ -1784,7 +1968,7 @@ const actions = {
 function markClaimsApplied(user, ids) {
   if (!Array.isArray(ids)) return;
   const wanted = new Set(
-    ids.filter((x) => typeof x === "string").slice(0, 50));
+    ids.filter((x) => typeof x === "string").slice(0, 500));
   if (!wanted.size) return;
   for (const claim of Array.isArray(user.claims) ? user.claims : [])
     if (wanted.has(claim.id)) claim.applied = true;
@@ -1792,21 +1976,26 @@ function markClaimsApplied(user, ids) {
     user.lastClaim.applied = true;
   pruneClaims(user);
 }
-/** v0.336 (bajo 72): claims aplicados se podan; sin aplicar
- *  tope 50 (los más viejos se fusionan en el primero). */
+/** loop-15: claims aplicados se podan; los sin aplicar
+ *  conservan SIEMPRE su id e importe originales. Antes el
+ *  exceso sobre 50 se fusionaba en un claim con id nuevo:
+ *  si el cliente ya había aplicado alguno de los fusionados
+ *  sin confirmarlo, aplicaba el fusionado entero otra vez
+ *  (duplicado), y re-fusionar el fusionado repetía el
+ *  ciclo. El tope de 50 lo impone la creación (claim
+ *  diferido, pending intacto) y la entrega
+ *  (unappliedClaims, viejo primero); un exceso legado
+ *  drena al confirmarse, sin perder ni duplicar importe.
+ *  Espejo del SQL, que tampoco fusiona. */
 function pruneClaims(user) {
   const list = Array.isArray(user.claims) ? user.claims : [];
-  let kept = list.filter((c) => c && c.id && !c.applied);
-  if (kept.length > 50) {
-    const extra = kept.slice(0, kept.length - 49);
-    const merged = {
-      // v0.593 (run-8): id nuevo; reutilizar uno ya aplicado
-      // en local perdía el importe fusionado.
-      id: crypto.randomUUID(),
-      amount: round2(extra.reduce((a, c) => a + (c.amount || 0), 0)),
-      applied: false,
-    };
-    kept = [merged, ...kept.slice(kept.length - 49)];
+  const seen = new Set();
+  const kept = [];
+  for (const claim of list) {
+    if (!claim || !claim.id || claim.applied ||
+        seen.has(claim.id)) continue;
+    seen.add(claim.id);
+    kept.push(claim);
   }
   user.claims = kept;
   if (user.lastClaim && user.lastClaim.applied) user.lastClaim = null;
@@ -2018,8 +2207,8 @@ async function verifySessionChallenge(db, session) {
   if (statelessChallengeOk(session)) {
     const hash = sessionNonceHash(session.nonce, session.userId);
     if ((goldDb.sessionSeen || {})[hash]) return "ok";
-    if (session.issuedAt <= Date.parse("2026-12-25T02:00:00Z"))
-      return "ok";
+    // loop-18: sin grandfather por fecha de emisión;
+    // token viejo sin seen = firmar en 10 min o re-login.
     return Date.now() - session.issuedAt <= 10 * 60_000 ? "ok" : null;
   }
   const hash = sessionNonceHash(session.nonce, session.userId);
@@ -2194,6 +2383,8 @@ module.exports = async (req, res) => {
 module.exports._test = {
   actions, emptyDb, verifyWalletToken, publicState, mutateDb, normalizeState,
   migrateLegacyDb, migrateLegacy, verifyLegacyProof,
+  cleanName, cleanProfile, legacyRecordExists, supabaseDocRead,
+  normalizeDb,
   supabaseAction, maskedId, WELCOME_GRACE_MS,
   MAX_WELCOMES_PER_REFERRER_DAY, MAX_CREDITED_PER_REFERRAL_DAY,
   MAX_CREDITED_PER_REFERRER_DAY, MAX_WELCOMES_GLOBAL_DAY, MAX_CREDITED_GLOBAL_DAY,
@@ -2203,4 +2394,11 @@ module.exports._test = {
   GENERATED_ALLOWANCE_MAX, verifySessionChallenge,
   migrateLegacySupabase, supabaseRpcFn, pruneZeroProgressUsers,
   GENERATED_ALLOWANCE_INITIAL, pruneClaims,
+  _resetLegacyCaches: () => {
+    legacyJwksCache = { keys: null, at: 0 };
+    legacyJwksLastFetchAt = 0;
+    legacyUnknownKids.clear();
+    docCache = { db: null, etag: null, backend: null, at: 0 };
+    goldDocCache = { db: null, at: 0 };
+  },
 };
