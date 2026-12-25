@@ -482,7 +482,7 @@ export const SHOP: ShopItem[] = [
   // «XP solo trabajando». Los que queden en inventarios se
   // convierten en 180 de oro en ensureState, sin perder valor.
   { id: "festin_tribu", name: "Festín de la tribu", price: 8, desc: "Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos", kind: "consumible", category: "consumibles", icon: "comida" },
-  { id: "kit_reparacion", name: "Kit de reparación", price: 10, desc: "+80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "martillo" },
+  { id: "kit_reparacion", name: "Kit de reparación", price: 10, desc: "Reparte 80 de vida en total entre las salas dañadas, sin reconstruir las arruinadas (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "martillo" },
   { id: "antena_imant", name: "Antena imán", price: 15, desc: "Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda)", kind: "consumible", category: "consumibles", icon: "antena" },
   // Recursos instantáneos
   { id: "caja_comida", name: "Caja de comida", price: 3, desc: "+50 de comida al instante", kind: "recurso", category: "recursos", icon: "comida", resource: "comida", amount: 50 },
@@ -900,9 +900,12 @@ export function fundicionToday(s: GameState, now: number = Date.now()): Fundicio
   const room = s.cells.find((r) => r?.type === "fundicion");
   const level = room?.level ?? 1;
   const cap = fundicionDailyCap(level);
+  // Ronda 11: un día futuro no pone el producido a cero.
   const produced = s.fundicionDay?.day === day
     ? Math.max(0, s.fundicionDay.produced)
-    : 0;
+    : isDayKey(s.fundicionDay?.day) && s.fundicionDay!.day > day
+      ? cap
+      : 0;
   return { day, produced, cap, remaining: Math.max(0, cap - produced), level };
 }
 /** Anota oro producido por la Fundición en el contador diario. */
@@ -1253,6 +1256,12 @@ export const ROOM_HP: Record<number, number> = {
 export function roomMaxHp(level: number): number {
   return ROOM_HP[Math.max(1, Math.min(5, level))] ?? 100;
 }
+/** RONDA14: vida TOTAL que repara un kit de reparación,
+ *  repartida entre todas las salas dañadas (no por sala).
+ *  Alineado con la cota agregada de api/save.js: 80 HP por
+ *  kit usado; si el motor diera +80 a cada sala, un uso
+ *  legítimo multisala se cobraría/rechazaría en el guardado. */
+export const REPAIR_KIT_TOTAL_HP = 80;
 /** Hierro para reconstruir una sala arruinada según su nivel. */
 export const REBUILD_COST: Record<number, number> = {
   1: 50, 2: 100, 3: 175, 4: 275, 5: 400,
@@ -1924,10 +1933,19 @@ export interface GameState {
   appliedBurnIntentIds?: string[];
   incident: Incident | null;
   nextIncidentAt: number;
+  /** Último incidente aparecido/resuelto (ronda 11): el
+   *  siguiente no puede adelantarse a lastIncidentAt+3 min
+   *  editando nextIncidentAt en la partida guardada. */
+  lastIncidentAt?: number;
   radioProgress: number;
   radioReadyWarned: boolean;
   candidates?: Candidate[];
   missions?: MissionsState;
+  /** Libro de misiones ya reclamadas por periodo+tipo
+   *  («daily:2026-12-24:comida»): aunque una entrada guardada
+   *  vuelva con claimed=false o duplicada, no se paga dos
+   *  veces en el mismo periodo. Se poda a periodos vigentes. */
+  missionsClaimedKeys?: string[];
   combatFx?: CombatFx[];
   enemyFx?: EnemyFx[];
   roomFx?: RoomFx[];
@@ -2928,8 +2946,66 @@ export function newGame(now: number): GameState {
       builtTypes: ["cocina", "destileria", "generador", "dormitorio"],
       soldUnits: 0, incidentsWon: 0, equipped: 0, recruited: 0, built: 0, upgraded: 0,
       goldEarned: 0, trained: 0, healed: 0, elitesWon: 0, bossesWon: 0,
+      banished: 0, digsDone: 0, expeditionsDone: 0, floorBossesWon: 0,
     },
     objectivesClaimed: [],
+    // Ronda 11 (omisión desde el primer save): la partida nueva
+    // emite TODOS los campos de reclamo, cupo diario y libro
+    // mayor desde el primer guardado. Omitirlos ya no es un
+    // estado que el cliente honesto produzca: el servidor puede
+    // rechazar la omisión o tratarla como cupo agotado sin
+    // castigar a ningún jugador real.
+    peakOrcs: 6,
+    peakRooms: 4,
+    peakRoomLevelSum: 4,
+    equippedItemIds: [],
+    emergencySalvageAt: 0,
+    appliedBurnIntentIds: [],
+    missionsClaimedKeys: [],
+    referralClaimIds: [],
+    goldPurchaseTxHashes: [],
+    socialAppliedIds: [],
+    socialDeliveryConsumed: {},
+    goldPendingEarned: 0,
+    goldPendingSpent: 0,
+    goldPendingBurnItem: 0,
+    goldPendingBurnUpgrade: 0,
+    goldPendingConsumptionUpkeep: 0,
+    goldPendingConsumptionSteal: 0,
+    goldPendingRestitution: 0,
+    goldPendingSmelteryMint: 0,
+    goldBurnedTotal: 0,
+    goldSmelteryMintedTotal: 0,
+    treasuryIron: 0,
+    treasuryIronAcc: 0,
+    prisoners: 0,
+    armoryJob: null,
+    nurseryBaby: null,
+    romance: null,
+    pendingFloorRooms: [],
+    labProgressByCell: {},
+    labNextAtByCell: {},
+    armoryDay: utcDayKey(now),
+    armoryCraftsToday: 0,
+    labDay: utcDayKey(now),
+    labPotionsToday: 0,
+    patrolDay: utcDayKey(now),
+    patrolLootToday: 0,
+    expeditionDay: utcDayKey(now),
+    expeditionsToday: 0,
+    prisonerDay: utcDayKey(now),
+    prisonersCapturedToday: 0,
+    prisonersSoldToday: 0,
+    treasuryDay: utcDayKey(now),
+    treasuryPaidToday: 0,
+    treasuryIronDay: utcDayKey(now),
+    treasuryIronPaidToday: 0,
+    fundicionDay: { day: utcDayKey(now), produced: 0 },
+    ironLedger: [],
+    ironProdAcc: 0,
+    ironUseAcc: 0,
+    ironLedgerTotal: 0,
+    lastIncidentAt: 0,
     incident: null,
     nextIncidentAt: now + 4 * 60_000,
     radioProgress: 0,
@@ -3032,8 +3108,12 @@ export function ironLedgerSnap(s: GameState) {
  *  que el servidor de referidos mantenga la base ya reportada
  *  y el 5% siga acreditándose sin saltos. */
 export function addGeneratedIron(s: GameState, amount: number) {
-  if (amount > 0) {
-    s.goldGeneratedTotal = (s.goldGeneratedTotal ?? 0) + amount;
+  // Ronda 11: monotónico y acotado por llamada; un importe no
+  // finito o absurdo no infla el contador de referidos.
+  if (Number.isFinite(amount) && amount > 0) {
+    const base = Number.isFinite(s.goldGeneratedTotal)
+      ? Math.max(0, s.goldGeneratedTotal ?? 0) : 0;
+    s.goldGeneratedTotal = base + Math.min(amount, 250_000);
   }
 }
 /** Alias histórico. */
@@ -3076,7 +3156,696 @@ export function healOrc(s: GameState, orc: Orc, amount: number): number {
 // (structuredClone) es un objeto nuevo: se normaliza entero.
 const ensuredStates = new WeakSet<object>();
 
+// ---------------------------------------------------------------
+// Ronda 11 (engine/save, lado cliente): saneado de campos que
+// una partida editada u omitida podía usar para cobrar sin
+// jugar. ensureState corre al cargar y al final de cada tick,
+// ANTES del recorte de cupo por sala, así ningún flag forjado
+// sobrevive hasta producir. La defensa autoritativa sigue
+// siendo el servidor (delta contra el save anterior); esto
+// garantiza que el cliente honesto nunca emite ni acepta
+// esos estados y que un save manipulado se normaliza al
+// cargar en vez de pagar recompensas.
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isDayKey(v: unknown): v is string {
+  return typeof v === "string" && DAY_KEY_RE.test(v);
+}
+function finiteNonNeg(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/** Ronda 19 (MEDIA) + ronda 20 (MEDIA/BAJA): ventana de
+ *  reloj aceptada para TODA acción directa cuyo efecto
+ *  depende de la hora (precio/clave del mercado, boosts
+ *  con *Until, expiraciones, cooldowns, cupos diarios,
+ *  periodos de misiones, llegadas/viajes). Un `now` editado
+ *  no puede elegir una hora premium histórica, fabricar un
+ *  boost de un año, saltarse un cooldown de 24 h/1 h/7 días,
+ *  renovar un cupo diario o de misiones con un día futuro,
+ *  ni acortar una sesión/expedición/candidato con un `now`
+ *  pasado: se acota a ±5 min del reloj real (margen de
+ *  desfase entre dispositivos). La simulación interna
+ *  (tick/applyOffline/resolve/advance y los helpers *Sim)
+ *  NO pasa por aquí: conserva las horas simuladas de la
+ *  ausencia; cada acción directa con llamadores internos
+ *  de simulación es un wrapper acotado sobre su *Sim. */
+export const CLOCK_WINDOW_MS = 5 * 60_000;
+function clampClockNow(now: number): number {
+  const real = Date.now();
+  return Number.isFinite(now)
+    ? Math.min(real + CLOCK_WINDOW_MS, Math.max(real - CLOCK_WINDOW_MS, now))
+    : real;
+}
+
+/** Duración legítima de los boosts de poción/elixir. */
+export const BOOST_DURATION_MS = 30 * 60_000;
+
+/** Ronda 19: sanea los campos de reloj que un save editado
+ *  podía dejar permanentes. Un boost legítimo dura 30 min
+ *  (con el margen de reloj, como mucho 35 desde ahora): lo
+ *  que pase de ahí se recorta a ese techo, sin borrar el
+ *  boost vigente. Las claves horarias de venta automática
+ *  futuras más allá de la ventana se descartan (una clave
+ *  pasada es inofensiva: la venta usa la hora acotada). */
+function sanitizeClockFields(s: GameState, nowMs: number) {
+  const boostCap = nowMs + BOOST_DURATION_MS + CLOCK_WINDOW_MS;
+  for (const field of ["labBoostUntil", "guardBoostUntil"] as const) {
+    const v = s[field];
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) {
+      s[field] = undefined;
+    } else if (v > boostCap) {
+      s[field] = boostCap;
+    }
+  }
+  if (s.marketAutoHour && typeof s.marketAutoHour === "object") {
+    const maxHour = Math.floor((nowMs + CLOCK_WINDOW_MS) / 3_600_000);
+    for (const resource of
+      ["comida", "agua", "energia", "minerales"] as const) {
+      const v = s.marketAutoHour[resource];
+      if (v === undefined) continue;
+      if (typeof v !== "number" || !Number.isInteger(v) ||
+          v < 0 || v > maxHour) {
+        delete s.marketAutoHour[resource];
+      }
+    }
+  } else if (s.marketAutoHour !== undefined) {
+    s.marketAutoHour = undefined;
+  }
+  if (s.marketAutoLast &&
+      (!Number.isFinite(s.marketAutoLast.at) ||
+        s.marketAutoLast.at > nowMs + CLOCK_WINDOW_MS)) {
+    s.marketAutoLast = undefined;
+  }
+}
+
+/** Cupo diario omitido/futuro: se materializa hoy. Si hay
+ *  evidencia de uso previo de la función, el cupo de hoy se
+ *  da por agotado (omitir el campo no lo resetea); sin
+ *  evidencia (sala recién construida) arranca en 0 para no
+ *  castigar el primer día legítimo. Un día pasado válido no
+ *  se toca: el rollover normal lo resetea al usarlo. */
+function materializeDailyCap(
+  s: GameState,
+  dayField: "armoryDay" | "labDay" | "patrolDay" | "expeditionDay" |
+    "prisonerDay" | "treasuryDay" | "treasuryIronDay",
+  countField: "armoryCraftsToday" | "labPotionsToday" |
+    "patrolLootToday" | "expeditionsToday" |
+    "prisonersCapturedToday" | "treasuryPaidToday" |
+    "treasuryIronPaidToday",
+  cap: number,
+  evidenceOfUse: boolean,
+  today: string,
+) {
+  const day = s[dayField];
+  const count = s[countField];
+  if (isDayKey(day) && day < today) return; // rollover legítimo
+  if (isDayKey(day) && day === today &&
+      typeof count === "number" && Number.isFinite(count)) {
+    s[countField] = Math.max(0, count);
+    return;
+  }
+  // Día ausente/corrupto/futuro o contador ausente: omisión.
+  s[dayField] = today;
+  s[countField] = evidenceOfUse ? cap : finiteNonNeg(count);
+}
+
+/** Pendientes de jefe de piso e incidente: un floor boss
+ *  forjado (sin sala pendiente pagada, nivel/tipo falsos,
+ *  botín/vida/ataque inflados o plazo eterno) no paga ni
+ *  construye gratis; un incidente normal tampoco supera las
+ *  fórmulas de aparición para el progreso actual. */
+function sanitizeIncidentAndPending(s: GameState, nowMs: number) {
+  const roomsBuilt = s.cells.filter(Boolean).length;
+  // Pisos rotos/liberados forjados: sin nivel que los abra ni
+  // salas dentro, no cuentan.
+  const level = (() => {
+    try { return playerLevel(s); } catch { return 1; }
+  })();
+  const floorHasRoom = (floor: number) =>
+    s.cells.some((r, i) => r && floorOfCell(i) === floor) ||
+    (s.digs ?? []).some((d) => d && floorOfCell(d.cell) === floor);
+  if (Array.isArray(s.floorsCleared)) {
+    s.floorsCleared = [...new Set(s.floorsCleared.filter((f) =>
+      Number.isInteger(f) && f >= 0 && f < FLOOR_COUNT &&
+      (floorHasRoom(f) || level >= floorRequiredLevel(f))))];
+  } else s.floorsCleared = [];
+  // Ronda 21 (hermana): borrar floorsCleared no reabre el
+  // jefe de un piso ya abierto: una sala construida en un
+  // piso profundo prueba que su jefe cayó o se retiró.
+  s.cells.forEach((r, i) => {
+    if (r && floorOfCell(i) > 0 &&
+        !s.floorsCleared!.includes(floorOfCell(i)))
+      s.floorsCleared!.push(floorOfCell(i));
+  });
+  if (Array.isArray(s.brokenFloors)) {
+    s.brokenFloors = [...new Set(s.brokenFloors.filter((f) =>
+      Number.isInteger(f) && f >= 0 && f < FLOOR_COUNT &&
+      (f === 0 || floorHasRoom(f) ||
+        (s.pendingFloorRooms ?? []).some(
+          (q) => q && floorOfCell(q.cell) === f) ||
+        level >= floorRequiredLevel(f))))];
+    if (!s.brokenFloors.includes(0)) s.brokenFloors.unshift(0);
+  }
+  // Cola pendiente: solo salas pagadas de verdad (coste de
+  // hierro al menos el base y oro exacto de la sala) en un
+  // piso aún sin liberar y sin salas construidas.
+  const rawQueue = Array.isArray(s.pendingFloorRooms)
+    ? s.pendingFloorRooms
+    : s.pendingFloorRoom ? [s.pendingFloorRoom] : [];
+  const seenCells = new Set<number>();
+  s.pendingFloorRooms = rawQueue.filter((q) => {
+    if (!q || !Number.isInteger(q.cell) || q.cell < 0 ||
+        q.cell >= TOTAL_CELLS || s.cells[q.cell] || !ROOMS[q.type] ||
+        (q.type as string) === "ascensor" || seenCells.has(q.cell))
+      return false;
+    const floor = floorOfCell(q.cell);
+    const minIron = q.type === "mayordomo"
+      ? MAYORDOMO_IRON_COST
+      : Math.ceil(ROOMS[q.type].cost * PRICE_MULT);
+    const ok = floor > 0 && !(s.floorsCleared ?? []).includes(floor) &&
+      !s.cells.some((r, i) => r && floorOfCell(i) === floor) &&
+      Number.isFinite(q.ironCost) && q.ironCost >= minIron &&
+      q.goldCost === buildGoldCost(q.type);
+    if (ok) seenCells.add(q.cell);
+    return ok;
+  });
+  s.pendingFloorRoom = s.pendingFloorRooms[0] ?? null;
+
+  const inc = s.incident;
+  if (!inc) return;
+  const dropIncident = () => {
+    s.incident = null;
+    // Sin botín y sin reaparición inmediata tras el forjado.
+    s.lastIncidentAt = nowMs;
+    s.nextIncidentAt = Math.max(
+      Number.isFinite(s.nextIncidentAt) ? s.nextIncidentAt : 0,
+      nowMs + 3 * 60_000);
+  };
+  if (inc.type === "invasion") inc.type = "goblin";
+  const def = ENEMIES[inc.type as EnemyType];
+  if (!def || !Number.isInteger(inc.cell) || inc.cell < 0 ||
+      inc.cell >= TOTAL_CELLS || !Number.isFinite(inc.hp) ||
+      inc.hp <= 0) {
+    dropIncident();
+    return;
+  }
+  const isFloorBoss = inc.floorBoss != null;
+  if (isFloorBoss) {
+    const floor = inc.floorBoss!;
+    const pending = s.pendingFloorRooms.find(
+      (q) => q.cell === inc.cell);
+    if (!Number.isInteger(floor) || floor <= 0 ||
+        floor >= FLOOR_COUNT || inc.type !== "troll" ||
+        enemyLevelOf(inc) !== 3 || !pending ||
+        floorOfCell(inc.cell) !== floor ||
+        s.floorsCleared.includes(floor) || s.cells[inc.cell]) {
+      dropIncident();
+      return;
+    }
+  } else {
+    if (!s.cells[inc.cell] || s.cells[inc.cell]?.ruined ||
+        s.cells[inc.cell]?.type === "almacen" ||
+        roomsBuilt < def.minRooms || s.orcs.length < def.minPop) {
+      dropIncident();
+      return;
+    }
+    // Nivel élite/jefe solo si ya puede salir en esta partida.
+    const chances = enemyLevelChances(roomsBuilt, s.orcs.length, level);
+    const maxLevel = chances.p3 > 0 ? 3 : chances.p2 > 0 ? 2 : 1;
+    if (enemyLevelOf(inc) > maxLevel) inc.level = maxLevel as EnemyLevel;
+  }
+  const lvl = ENEMY_LEVELS[enemyLevelOf(inc)];
+  const maxOrcLevel = Math.max(1, ...s.orcs.map((o) => o.level || 1));
+  const scale = 1 + roomsBuilt * 0.1 + s.orcs.length * 0.06 +
+    maxOrcLevel * 0.05 +
+    (isFloorBoss ? inc.floorBoss! * 0.28 : deepestFloor(s) * 0.18);
+  const hpCap = Math.round(def.hp * scale * lvl.hpMult);
+  inc.maxHp = Math.min(
+    Number.isFinite(inc.maxHp) && inc.maxHp > 0 ? inc.maxHp : hpCap,
+    hpCap);
+  inc.hp = Math.min(inc.hp, inc.maxHp);
+  const rewardCap = Math.round(
+    def.reward * enemyLootFactor(scale) * lvl.rewardMult) +
+    (isFloorBoss ? inc.floorBoss! * 70 : 0);
+  inc.reward = Math.min(finiteNonNeg(inc.reward ?? rewardCap), rewardCap);
+  const attackFormula = def.attack * (1.0 + scale * 0.3) * lvl.attackMult;
+  inc.attack = Math.min(
+    Math.max(finiteNonNeg(inc.attack ?? attackFormula),
+      attackFormula * 0.9),
+    attackFormula * 1.1);
+  // Oro robado: solo goblin/saqueador NV2 y máximo 3 en total.
+  inc.stolenGold = (inc.type === "goblin" || inc.type === "saqueador") &&
+      enemyLevelOf(inc) === 2
+    ? Math.min(3, finiteNonNeg(inc.stolenGold))
+    : 0;
+  const combatMs = isFloorBoss
+    ? 5 * 60_000
+    : def.deadlineSec * lvl.deadlineMult * 1000;
+  inc.combatMs = combatMs;
+  if (inc.phase === "arriving" && !isFloorBoss) {
+    // Ronda 18 (BAJA): el aviso de la torre solo cuenta
+    // con vigía presente y energía real (puerta estricta
+    // con personal); una torre vacía/apagada no alarga la
+    // llegada ni en el spawn ni en este saneado.
+    const arriveCap = enemyArriveMs(
+      inc.type as EnemyType, Math.floor(inc.cell / GRID_COLS),
+      inc.cell % GRID_COLS,
+      operativeStaffInfoStrict(s, "torre", nowMs).level);
+    if (!Number.isFinite(inc.arriveEnd) ||
+        (inc.arriveEnd ?? 0) > nowMs + arriveCap + 5_000)
+      inc.arriveEnd = nowMs + arriveCap;
+    inc.deadline = (inc.arriveEnd ?? nowMs) + combatMs;
+  } else {
+    inc.phase = "fighting";
+    if (!Number.isFinite(inc.deadline) ||
+        inc.deadline > nowMs + combatMs + 5_000)
+      inc.deadline = nowMs + combatMs;
+  }
+  if (Array.isArray(inc.cells)) {
+    const allowed = new Set([inc.cell, ...neighborCells(inc.cell)]);
+    inc.cells = [...new Set(inc.cells.filter((c) => allowed.has(c)))];
+    if (!inc.cells.includes(inc.cell)) inc.cells.unshift(inc.cell);
+  }
+}
+
+/** Armería: fabricación legacy (sin progressMin/baseMin) o
+ *  forjada. Sin armería, sin pago registrado hoy, con nivel
+ *  superior a la sala o con avance imposible para el tiempo
+ *  transcurrido, no entrega ítem instantáneo ni gratis. */
+function sanitizeArmoryJob(s: GameState, nowMs: number) {
+  const job = s.armoryJob;
+  if (!job) { s.armoryJob = null; return; }
+  const armoryLevels = s.cells
+    .filter((r) => r?.type === "armeria")
+    .map((r) => r!.level);
+  // Reloj adelantado al empezar: se acota a ahora (el avance
+  // queda igualmente limitado por el tiempo transcurrido y
+  // cuenta como empezada hoy a efectos de pago/cupo).
+  if (Number.isFinite(job.startedAt) && job.startedAt > nowMs)
+    job.startedAt = nowMs;
+  const today = utcDayKey(nowMs);
+  const startedToday = Number.isFinite(job.startedAt) &&
+    utcDayKey(job.startedAt) === today;
+  const countedToday = s.armoryDay === today
+    ? finiteNonNeg(s.armoryCraftsToday) : 0;
+  if (!armoryLevels.length || !Number.isFinite(job.startedAt) ||
+      job.startedAt <= 0 ||
+      !Number.isInteger(job.level) || job.level < 1 ||
+      job.level > Math.max(...armoryLevels) ||
+      // Empezada hoy sin contar en el cupo de hoy = no se pagó
+      // ni se registró al empezar (startArmoryCraft cuenta).
+      (startedToday && countedToday < 1)) {
+    s.armoryJob = null;
+    return;
+  }
+  const baseMin = ARMORY_CRAFT_MIN[job.level] ?? 1440;
+  // Velocidad máxima plausible: 4 trabajadores muy buenos.
+  const MAX_CRAFT_SPEED = 16;
+  if (job.progressMin == null || job.baseMin == null) {
+    // Legacy: se convierte a avance, nunca a entrega inmediata.
+    const durationMs = Number.isFinite(job.endsAt)
+      ? job.endsAt - job.startedAt : 0;
+    const minDurationMs = (baseMin / MAX_CRAFT_SPEED) * 60_000;
+    const frac = durationMs >= minDurationMs
+      ? Math.min(0.95, Math.max(0,
+          (nowMs - job.startedAt) / durationMs))
+      : 0;
+    job.baseMin = baseMin;
+    job.progressMin = baseMin * frac;
+  } else {
+    job.baseMin = baseMin;
+    const elapsedMin = Math.max(0, (nowMs - job.startedAt) / 60_000);
+    job.progressMin = Math.min(
+      baseMin,
+      finiteNonNeg(job.progressMin),
+      elapsedMin * MAX_CRAFT_SPEED + 5);
+  }
+  if (!Number.isFinite(job.endsAt) || job.endsAt <= nowMs)
+    job.endsAt = nowMs +
+      Math.max(1, baseMin - (job.progressMin ?? 0)) * 60_000;
+}
+
+/** Laboratorio: avance solo en celdas con laboratorio y
+ *  acotado a su tiempo base; sin laboratorio no queda avance
+ *  que entregar al construirlo. */
+function sanitizeLabProgress(s: GameState) {
+  const clean = (
+    raw: Record<string, number> | undefined,
+    capByBase: boolean,
+  ): Record<string, number> => {
+    const out: Record<string, number> = {};
+    if (!raw || typeof raw !== "object") return out;
+    for (const [key, value] of Object.entries(raw)) {
+      const cell = Number(key);
+      const room = Number.isInteger(cell) ? s.cells[cell] : null;
+      if (!room || room.type !== "laboratorio" ||
+          !Number.isFinite(value)) continue;
+      const baseMin = LAB_POTION_MIN[room.level] ?? 1440;
+      out[key] = capByBase
+        ? Math.min(baseMin, Math.max(0, value))
+        : value;
+    }
+    return out;
+  };
+  const hadProgress = s.labProgressByCell != null &&
+    typeof s.labProgressByCell === "object";
+  s.labProgressByCell = clean(s.labProgressByCell, true);
+  s.labNextAtByCell = clean(s.labNextAtByCell, false);
+  if (!s.cells.some((r) => r?.type === "laboratorio")) {
+    s.labProgressByCell = {};
+    s.labNextAtByCell = {};
+    s.labNextAt = undefined;
+  } else if (hadProgress &&
+      Object.keys(s.labProgressByCell).length > 0) {
+    // Con avance moderno guardado, el reloj legacy ya no manda:
+    // omitir el avance no resucita una poción lista.
+    s.labNextAt = undefined;
+  }
+}
+
+/** Flags de sobrepoblación: visita al templo solo en el
+ *  templo, defensa solo en sala atacada y cuerpo a cuerpo
+ *  solo contra un JEFE en su área. Sin incidente, defensores
+ *  y cuerpo a cuerpo vuelven a su puesto ANTES del recorte
+ *  de cupo (antes el recorte los excluía vía roomStaff y el
+ *  flag se limpiaba después, dejando la sala sobrepoblada
+ *  produciendo). */
+function sanitizeOrcFlags(s: GameState, nowMs: number) {
+  const inc = s.incident;
+  const attacked = inc ? incidentCells(s, inc) : [];
+  for (const orc of s.orcs) {
+    if (orc.templeVisitUntil != null) {
+      const room = orc.room !== null ? s.cells[orc.room] : null;
+      if (!room || room.type !== "templo" || room.ruined ||
+          !Number.isFinite(orc.templeVisitUntil) ||
+          orc.templeVisitUntil <= 0) {
+        orc.templeVisitUntil = null;
+        orc.templeVisitKind = null;
+      } else if (orc.templeVisitUntil > nowMs + 5 * 60_000) {
+        orc.templeVisitUntil = nowMs + 5 * 60_000;
+      }
+    }
+    if (orc.guardPost != null &&
+        s.cells[orc.guardPost]?.type !== "torre")
+      orc.guardPost = null;
+    if (orc.butlerPost != null && orc.butlerPost !== -1 &&
+        !s.cells[orc.butlerPost])
+      orc.butlerPost = null;
+    if (orc.patrolCell != null &&
+        (orc.room === null || s.cells[orc.room]?.type !== "torre")) {
+      orc.patrolCell = null; orc.patrolStartAt = null;
+      orc.patrolArriveAt = null; orc.patrolLeaveAt = null;
+      orc.patrolBackAt = null; orc.patrolSearched = false;
+    }
+    if (orc.meleePost != null) {
+      const validMelee = inc && enemyLevelOf(inc) === 3 &&
+        orc.room !== null && attacked.includes(orc.room) &&
+        Number.isInteger(orc.meleePost) && !!s.cells[orc.meleePost];
+      if (!validMelee) {
+        const post = orc.meleePost;
+        orc.meleePost = null;
+        if (!inc && !orc.down && !orc.medical &&
+            orc.expeditionId == null && orc.room !== post) {
+          const postRoom = s.cells[post];
+          if (postRoom && !postRoom.ruined &&
+              roomStaff(s, post).filter((o) => o.id !== orc.id).length <
+                roomWorkerCap(postRoom.type) &&
+              !roomRequirementMsg(postRoom.type, orc)) {
+            orc.room = post;
+            orc.arrivesAt = null;
+          }
+        } else if (!inc && (orc.down || orc.medical)) {
+          orc.returnRoom ??= post;
+        }
+      }
+    }
+    if (orc.defending) {
+      const validDefense = inc && orc.room !== null &&
+        attacked.includes(orc.room);
+      if (!validDefense && !orc.down && !orc.medical) {
+        const post = orc.guardPost ?? orc.returnRoom;
+        orc.defending = false;
+        orc.guardPost = null;
+        if (!inc && post !== null && post !== undefined) {
+          if (orc.returnRoom === post) orc.returnRoom = null;
+          const postRoom = s.cells[post];
+          if (postRoom && !postRoom.ruined &&
+              postRoom.type === "torre" && orc.room !== post &&
+              roomStaff(s, post).filter((o) => o.id !== orc.id).length <
+                roomWorkerCap("torre")) {
+            orc.room = post;
+            orc.arrivesAt = null;
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Ronda 21 (MEDIA): borrar objectivesClaimed re-cobraba los
+ *  18 objetivos (3.800 hierro + oro) en bucle. El diario de
+ *  oro asienta cada cobro (concept "objective", detail = id)
+ *  y el historial de hierro su motivo exacto: ambos son
+ *  evidencia y reconstruyen el tombstone al materializar.
+ *  Residual: si la entrada ya salió del diario (240) y del
+ *  historial (300), no queda evidencia que reconstruir. */
+function reconstructObjectivesClaimed(s: GameState): string[] {
+  const claimed = new Set(
+    (Array.isArray(s.objectivesClaimed) ? s.objectivesClaimed : [])
+      .filter((id) => OBJECTIVES.some((o) => o.id === id)));
+  for (const e of Array.isArray(s.goldJournal) ? s.goldJournal : []) {
+    if (e && e.concept === "objective" &&
+        OBJECTIVES.some((o) => o.id === e.detail))
+      claimed.add(e.detail as string);
+  }
+  for (const e of Array.isArray(s.ironLedger) ? s.ironLedger : []) {
+    if (!e || typeof e.reason !== "string") continue;
+    const obj = OBJECTIVES.find(
+      (o) => e.reason === `Objetivo cumplido: ${o.text}`);
+    if (obj) claimed.add(obj.id);
+  }
+  return [...claimed];
+}
+
+/** Ronda 21 (hermana): borrar missionsClaimedKeys (y las
+ *  entradas) regeneraba el set del periodo y re-cobraba tras
+ *  rehacer la misión. Las misiones con oro quedan en el
+ *  diario (concept "mission", detail "periodo:tipo", at =
+ *  cobro): de ahí se reconstruye la clave del periodo
+ *  vigente. Residual: misiones solo-hierro no dejan entrada
+ *  en el diario y no se pueden reconstruir. */
+function reconstructMissionClaimKeys(
+  s: GameState, nowMs: number,
+): string[] {
+  const keys = new Set(
+    (Array.isArray(s.missionsClaimedKeys) ? s.missionsClaimedKeys : [])
+      .filter((k) => typeof k === "string" && k.length <= 64));
+  const today = utcDayKey(nowMs);
+  const week = utcWeekKey(nowMs);
+  for (const e of Array.isArray(s.goldJournal) ? s.goldJournal : []) {
+    if (!e || e.concept !== "mission" ||
+        typeof e.detail !== "string" ||
+        !Number.isFinite(e.at) || e.at <= 0) continue;
+    const [period, type] = e.detail.split(":");
+    if ((period !== "daily" && period !== "weekly") ||
+        !MISSION_POOL.some((d) => d.type === type)) continue;
+    const periodKey = period === "daily"
+      ? utcDayKey(e.at) : utcWeekKey(e.at);
+    // Solo el periodo vigente: los pasados ya no tienen
+    // entradas que cobrar (pruneMissionClaimKeys igual).
+    if (periodKey < (period === "daily" ? today : week)) continue;
+    keys.add(`${period}:${periodKey}:${type}`);
+  }
+  return [...keys];
+}
+
+/** Ronda 21 (hermana): borrar playerNameChangedAt saltaba el
+ *  cooldown de 7 días del cambio de nombre. El cambio pagado
+ *  queda en el diario (concept "rename", at = cambio): se
+ *  reconstruye el último. Residual: el primer nombre gratis
+ *  no deja entrada, así que su cooldown no se reconstruye
+ *  (el siguiente cambio sigue costando oro). */
+function reconstructNameChangedAt(s: GameState): void {
+  if (typeof s.playerNameChangedAt === "number" &&
+      Number.isFinite(s.playerNameChangedAt) &&
+      s.playerNameChangedAt > 0) return;
+  let last = 0;
+  for (const e of Array.isArray(s.goldJournal) ? s.goldJournal : []) {
+    if (e && e.concept === "rename" &&
+        Number.isFinite(e.at) && e.at > last) last = e.at;
+  }
+  if (last > 0) s.playerNameChangedAt = last;
+}
+
+/** Materializa campos de reclamo/cupo/libro y valida
+ *  goldGeneratedTotal y el ritmo de incidentes. */
+function materializeSaveFields(s: GameState, nowMs: number) {
+  const today = utcDayKey(nowMs);
+  const hasRoom = (type: RoomType) =>
+    s.cells.some((r) => r?.type === type);
+  const ownsItem = (pred: (i: ShopItem) => boolean) =>
+    SHOP.some((i) => pred(i) && ((s.inventory?.[i.id] ?? 0) > 0 ||
+      s.orcs.some((o) => Object.values(o.equip ?? {}).includes(i.id))));
+  // Armería/laboratorio se sanean antes (evidencia de uso).
+  sanitizeArmoryJob(s, nowMs);
+  sanitizeLabProgress(s);
+  materializeDailyCap(s, "armoryDay", "armoryCraftsToday",
+    ARMORY_DAILY_CAP,
+    !!s.armoryJob || ownsItem((i) => !!i.armoryOnly), today);
+  materializeDailyCap(s, "labDay", "labPotionsToday",
+    LAB_DAILY_CAP,
+    Object.keys(s.labProgressByCell ?? {}).length > 0 ||
+      s.labNextAt != null ||
+      ownsItem((i) => i.id.startsWith("pocion_") ||
+        i.id === "elixir_guardia"),
+    today);
+  materializeDailyCap(s, "patrolDay", "patrolLootToday",
+    PATROL_DAILY_LOOT_CAP, hasRoom("torre"), today);
+  materializeDailyCap(s, "expeditionDay", "expeditionsToday",
+    EXPEDITION_DAILY_CAP,
+    (s.counters.expeditionsDone ?? 0) > 0, today);
+  const prisonerDayBad = !isDayKey(s.prisonerDay) ||
+    s.prisonerDay > today;
+  materializeDailyCap(s, "prisonerDay", "prisonersCapturedToday",
+    PRISON_CAPTURE_DAILY_CAP,
+    (s.prisoners ?? 0) > 0 || hasRoom("prision"), today);
+  if (!isDayKey(s.prisonerDay) || s.prisonerDay > today)
+    s.prisonerDay = today;
+  if (prisonerDayBad ||
+      typeof s.prisonersSoldToday !== "number" ||
+      !Number.isFinite(s.prisonersSoldToday))
+    s.prisonersSoldToday = (s.prisoners ?? 0) > 0
+      ? PRISON_SELL_DAILY_CAP
+      : finiteNonNeg(s.prisonersSoldToday);
+  materializeDailyCap(s, "treasuryDay", "treasuryPaidToday",
+    TREASURY_GOLD_DAILY_CAP,
+    finiteNonNeg(s.treasuryAcc) > 0 ||
+      (s.goldJournal ?? []).some((e) => e.concept === "treasury"),
+    today);
+  materializeDailyCap(s, "treasuryIronDay", "treasuryIronPaidToday",
+    treasuryIronDailyCap(roomLevelOf(s, "tesoreria")),
+    finiteNonNeg(s.treasuryIron) > 0 ||
+      finiteNonNeg(s.treasuryIronAcc) > 0,
+    today);
+  // Fundición: omitir el día no resetea el tope si ya produjo.
+  if (!s.fundicionDay || !isDayKey(s.fundicionDay.day) ||
+      s.fundicionDay.day > today ||
+      !Number.isFinite(s.fundicionDay.produced)) {
+    const producedEvidence =
+      finiteNonNeg(s.goldSmelteryMintedTotal) > 0 ||
+      finiteNonNeg(s.goldPendingSmelteryMint) > 0;
+    s.fundicionDay = {
+      day: today,
+      produced: producedEvidence
+        ? fundicionDailyCap(roomLevelOf(s, "fundicion")) : 0,
+    };
+  }
+  // Tombstones y libros: siempre presentes y saneados, sin
+  // recorte por cantidad (recortar reabre la doble entrega).
+  // Ronda 21: los tombstones omitidos se reconstruyen desde
+  // el diario/historial, no arrancan vacíos (ver helpers).
+  s.objectivesClaimed = reconstructObjectivesClaimed(s);
+  s.missionsClaimedKeys = reconstructMissionClaimKeys(s, nowMs);
+  reconstructNameChangedAt(s);
+  // Ronda 21 (hermanas): builtTypes omitido rompía los
+  // objetivos de construir (includes sobre undefined) y
+  // nextOrcId omitido duplicaba ids de orco. Una sala en pie
+  // prueba que su tipo se construyó; el siguiente id va tras
+  // el mayor existente.
+  s.counters.builtTypes = [...new Set([
+    ...(Array.isArray(s.counters.builtTypes)
+      ? s.counters.builtTypes.filter((t) => !!ROOMS[t]) : []),
+    ...s.cells.flatMap((r) => r ? [r.type] : []),
+  ])];
+  const maxOrcId = s.orcs.reduce(
+    (a, o) => Math.max(a, Number.isFinite(o?.id) ? o.id : 0), 0);
+  if (!Number.isFinite(s.nextOrcId) || s.nextOrcId <= maxOrcId)
+    s.nextOrcId = maxOrcId + 1;
+  s.goldPurchaseTxHashes = [...new Set(
+    (Array.isArray(s.goldPurchaseTxHashes)
+      ? s.goldPurchaseTxHashes : [])
+      .filter((h) => typeof h === "string" && h.length <= 128))];
+  for (const field of [
+    "goldPendingEarned", "goldPendingSpent", "goldPendingBurnItem",
+    "goldPendingBurnUpgrade", "goldPendingConsumptionUpkeep",
+    "goldPendingConsumptionSteal", "goldPendingRestitution",
+    "goldPendingSmelteryMint", "goldBurnedTotal",
+    "goldSmelteryMintedTotal",
+  ] as const) {
+    s[field] = finiteNonNeg(s[field]);
+  }
+  for (const field of [
+    "banished", "digsDone", "expeditionsDone", "floorBossesWon",
+    "goldEarned", "trained", "healed", "elitesWon", "bossesWon",
+    "built", "upgraded",
+    // Ronda 21: omitir estos dejaba NaN al incrementar y en
+    // los suelos de picos/equipo que leen los contadores.
+    "recruited", "equipped", "soldUnits", "incidentsWon",
+  ] as const) {
+    s.counters[field] = finiteNonNeg(s.counters[field]);
+  }
+  // Salvamento: omitirlo en una partida con progreso no lo
+  // vuelve a habilitar al instante.
+  if (typeof s.emergencySalvageAt !== "number" ||
+      !Number.isFinite(s.emergencySalvageAt) ||
+      s.emergencySalvageAt < 0) {
+    const progressed = s.orcs.length > 6 ||
+      s.cells.filter(Boolean).length > 4 ||
+      (s.counters.built ?? 0) > 0;
+    s.emergencySalvageAt = progressed ? nowMs : 0;
+  }
+  // goldGeneratedTotal (referidos): monotónico en juego y
+  // acotado a lo que los contadores pueden explicar. Omitirlo
+  // no lo resetea a cero: arranca en lo ya generado según
+  // producción/ganado, y un valor inflado se recorta al tope.
+  const producedIron = finiteNonNeg(s.counters.produced?.hierro);
+  const goldEarned = finiteNonNeg(s.counters.goldEarned);
+  if (typeof s.goldGeneratedTotal !== "number" ||
+      !Number.isFinite(s.goldGeneratedTotal)) {
+    s.goldGeneratedTotal = Math.max(producedIron, goldEarned);
+  }
+  const ageDays = Number.isFinite(s.startedAt) && s.startedAt > 0
+    ? Math.max(0, (nowMs - s.startedAt) / 86_400_000) : 0;
+  const generatedCap = 5_000 + producedIron + goldEarned +
+    finiteNonNeg(s.counters.soldUnits) * 5 +
+    finiteNonNeg(s.counters.incidentsWon) * 400 +
+    s.objectivesClaimed.length * 500 + ageDays * 3_000;
+  s.goldGeneratedTotal = Math.min(
+    Math.max(0, s.goldGeneratedTotal), generatedCap);
+  // Ritmo de incidentes: adelantar nextIncidentAt editando el
+  // save no encadena incidentes; omitir lastIncidentAt en una
+  // partida que ya ganó incidentes tampoco.
+  if (typeof s.lastIncidentAt !== "number" ||
+      !Number.isFinite(s.lastIncidentAt) || s.lastIncidentAt < 0) {
+    s.lastIncidentAt = (s.counters.incidentsWon ?? 0) > 0 ? nowMs : 0;
+  }
+  if (!Number.isFinite(s.nextIncidentAt))
+    s.nextIncidentAt = nowMs + 4 * 60_000;
+  if (!s.incident && s.lastIncidentAt > 0)
+    s.nextIncidentAt = Math.max(
+      s.nextIncidentAt, s.lastIncidentAt + 3 * 60_000);
+}
+
 export function ensureState(s: GameState): GameState {
+  // Ronda 21 (MEDIA x2 + hermana): las migraciones de curva
+  // (nivel v0.337, XP de orco v0.338) se decidían solo por su
+  // flag: borrarlo en una partida actual re-migraba en bucle
+  // (XP parcial ×3 cada carga: 100→300→900; crédito de nivel
+  // repetible). La evidencia de formato nuevo manda sobre la
+  // omisión: goldJournal350/diario (v0.350, posterior a ambas
+  // curvas) prueba que las dos ya migraron, y orcXpCurve338
+  // prueba que la de nivel (anterior) también. Solo sin
+  // ninguna evidencia es una partida antigua de verdad.
+  // levelCurve337 a secas NO prueba la XP escalada: una
+  // partida v0.337 legítima aún debe escalarla una vez.
+  const post350Evidence = !!s.goldJournal350 ||
+    (Array.isArray(s.goldJournal) && s.goldJournal.length > 0);
+  if (post350Evidence) {
+    s.levelCurve337 = true;
+    s.orcXpCurve338 = true;
+  } else if (s.orcXpCurve338) {
+    s.levelCurve337 = true;
+  }
   // v0.460 (run-7 #100): una partida abusiva no congela la
   // carga; arrays acotados a lo que el juego puede tener.
   const capArr = (v: unknown, n: number) =>
@@ -3085,8 +3854,13 @@ export function ensureState(s: GameState): GameState {
   s.candidates = capArr(s.candidates, 32) as typeof s.candidates;
   s.digs = capArr(s.digs, 216) as typeof s.digs;
   s.log = capArr(s.log, 500) as typeof s.log;
-  s.objectivesClaimed = capArr(s.objectivesClaimed, 500) as typeof s.objectivesClaimed;
-  s.appliedBurnIntentIds = capArr(s.appliedBurnIntentIds, 500) as typeof s.appliedBurnIntentIds;
+  // objectivesClaimed, socialAppliedIds y appliedBurnIntentIds
+  // NO se recortan por cantidad: son tombstones que impiden
+  // re-cobrar/re-entregar; expulsar ids viejos (antes
+  // slice(-500)/cap 500) reabría la doble entrega al recargar
+  // con >500 aplicadas y una entrega sin confirmar. Se sanean
+  // por validez y duplicados en materializeSaveFields /
+  // más abajo, sin expulsar ninguno válido.
   sanitizeRoomUse(s);
   if (Array.isArray(s.orcs)) {
     s.orcs = s.orcs.slice(0, 512);
@@ -3196,11 +3970,17 @@ export function ensureState(s: GameState): GameState {
     }
     s.orcXpCurve338 = true;
   }
-  if (s.levelFloor === undefined) {
-    // Partida anterior a la curva nueva (2026-12-20): se conserva
-    // el nivel que ya tenía con la fórmula vieja (10 puntos por
-    // nivel); la curva nueva solo encarece los niveles siguientes.
-    s.levelFloor = legacyPlayerLevel(s);
+  if (typeof s.levelFloor !== "number" ||
+      !Number.isFinite(s.levelFloor)) {
+    // Ronda 21 (MEDIA): borrar levelFloor en una partida
+    // actual (levelCurve337/goldJournal350 presentes desde el
+    // primer save) no es antigüedad: la fórmula vieja inflaba
+    // el nivel (338 puntos: nivel 5→33). Con evidencia de
+    // formato nuevo el suelo arranca en 1 y refreshLevelFloor
+    // lo deja en el nivel que dan los puntos; la fórmula
+    // vieja (10 puntos por nivel) solo conserva el nivel de
+    // partidas anteriores a la curva, sin evidencia.
+    s.levelFloor = s.levelCurve337 ? 1 : legacyPlayerLevel(s);
   }
   // Migración de rejilla 8x3 (24 celdas) a 7x3 (21): se elimina la
   // columna lateral derecha (índices 7, 15 y 23 en la vista de 8).
@@ -3303,11 +4083,12 @@ export function ensureState(s: GameState): GameState {
   if (!s.socialDeliveryConsumed ||
       typeof s.socialDeliveryConsumed !== "object")
     s.socialDeliveryConsumed = {};
-  if (!Array.isArray(s.socialAppliedIds)) s.socialAppliedIds = [];
-  else if (s.socialAppliedIds.length > 500 ||
-      s.socialAppliedIds.some((id) => typeof id !== "string"))
-    s.socialAppliedIds = s.socialAppliedIds
-      .filter((id) => typeof id === "string").slice(-500);
+  // Sin recorte a 500 (ver arriba): solo ids string acotados
+  // y sin duplicados; ningún id válido se expulsa.
+  s.socialAppliedIds = [...new Set(
+    (Array.isArray(s.socialAppliedIds) ? s.socialAppliedIds : [])
+      .filter((id) => typeof id === "string" &&
+        id.length > 0 && id.length <= 128))];
   // Coherencia excavación/expedición: un orco solo excava si
   // su trabajo existe; si no, queda libre en su sala/celda.
   for (const orc of s.orcs) {
@@ -3465,7 +4246,12 @@ export function ensureState(s: GameState): GameState {
   // Oro generado (referidos): partidas anteriores arrancan en lo ya
   // producido por forja/taller; el servidor fija la base en el
   // primer reporte y no acredita el pasado.
-  s.goldGeneratedTotal ??= s.counters.produced.oro ?? 0;
+  // Ronda 11: omitirlo no lo resetea a lo producido en oro
+  // (moneda vieja); materializeSaveFields lo fija/acota.
+  if (typeof s.goldGeneratedTotal !== "number" ||
+      !Number.isFinite(s.goldGeneratedTotal))
+    s.goldGeneratedTotal = Math.max(
+      s.counters.produced.hierro ?? 0, s.counters.goldEarned ?? 0);
   s.referralClaimIds ??= s.referralClaimId ? [s.referralClaimId] : [];
   // Sesiones de entrenamiento legadas: el orco ya llevaba tiempo
   // acumulando sin pagar; termina esa hora bloqueado sin coste y
@@ -3572,6 +4358,14 @@ export function ensureState(s: GameState): GameState {
       orc.restlessMin = 0;
     }
   }
+  // Ronda 11: materializar cupos/reclamos omitidos, sanear
+  // incidente/floor boss y flags de sobrepoblación ANTES del
+  // recorte de cupo, para que ningún estado forjado produzca
+  // ni cobre en el tick siguiente a la carga.
+  materializeSaveFields(s, Date.now());
+  sanitizeClockFields(s, Date.now());
+  sanitizeIncidentAndPending(s, Date.now());
+  sanitizeOrcFlags(s, Date.now());
   // Límites y requisitos por sala (v0.384): en partidas
   // anteriores sobra personal en taberna/prisión/tesorería/
   // guardería/templo/clanes/expedición/mercado o no cumple
@@ -3613,7 +4407,16 @@ export function ensureState(s: GameState): GameState {
   }
   // Picos anti-granja (v0.206): se inicializan desde el estado
   // actual en partidas anteriores y solo suben.
-  s.peakOrcs = Math.max(s.peakOrcs ?? 0, s.orcs.length);
+  // Ronda 21 (BAJA): borrar un pico lo reiniciaba al estado
+  // actual y re-farmeaba la métrica de misión (y puntos).
+  // Solo al omitirlo/invalidarlo se aplica el suelo que los
+  // contadores prueban: población 6+reclutados, salas
+  // 4+construidas (acotado a la rejilla) y niveles de sala
+  // 4+construidas+mejoras (acotado a rejilla×nivel máximo).
+  // Con el pico presente no se toca: reclutar/construir en
+  // serie sin batir el pico sigue sin inflarlo en juego
+  // normal. Residual: el suelo puede sobreestimar el pico
+  // real si hubo ciclos en serie antes de borrar el campo.
   {
     let roomCount = 0;
     let levelSum = 0;
@@ -3622,25 +4425,59 @@ export function ensureState(s: GameState): GameState {
       roomCount++;
       levelSum += r.level;
     }
-    s.peakRooms = Math.max(s.peakRooms ?? 0, roomCount);
-    s.peakRoomLevelSum = Math.max(s.peakRoomLevelSum ?? 0, levelSum);
+    const validPeak = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0
+        ? Math.floor(v) : null;
+    const built = finiteNonNeg(s.counters.built);
+    s.peakOrcs = Math.max(
+      validPeak(s.peakOrcs) ??
+        6 + finiteNonNeg(s.counters.recruited),
+      s.orcs.length);
+    s.peakRooms = Math.min(TOTAL_CELLS, Math.max(
+      validPeak(s.peakRooms) ?? 4 + built, roomCount));
+    s.peakRoomLevelSum = Math.min(
+      TOTAL_CELLS * ROOM_MAX_LEVEL, Math.max(
+        validPeak(s.peakRoomLevelSum) ??
+          4 + built + finiteNonNeg(s.counters.upgraded),
+        levelSum));
   }
-  if (!s.equippedItemIds) {
+  if (!Array.isArray(s.equippedItemIds)) {
+    // Ronda 21 (BAJA): borrar equippedItemIds dejaba solo lo
+    // equipado ahora y re-equipar lo de antes re-farmeaba la
+    // misión. Suelo desde counters.equipped (únicos desde
+    // esta ronda) con placeholders hasta el contador,
+    // acotado al total de equipo único de la tienda.
+    // Residual: los placeholders no identifican qué ítems
+    // fueron, así que borrar+re-equipar puede subir la
+    // métrica hasta ese total único, nunca más.
     const ids = new Set<string>();
     for (const o of s.orcs) {
       for (const id of Object.values(o.equip ?? {})) {
         if (id) ids.add(id);
       }
     }
+    const uniqueEquip = SHOP.filter((i) => i.kind === "equipo").length;
+    const floor = Math.min(
+      Math.floor(finiteNonNeg(s.counters.equipped)), uniqueEquip);
+    for (let i = 0; ids.size < floor; i++)
+      ids.add(`__equipped_floor_${i}`);
     s.equippedItemIds = [...ids];
+  } else {
+    s.equippedItemIds = [...new Set(
+      s.equippedItemIds.filter(
+        (id) => typeof id === "string" && id.length > 0 &&
+          id.length <= 64))];
   }
-  // Intenciones de quema ya entregadas (v0.206): solo las
-  // recientes, para no entregar dos veces al recuperar.
+  // Intenciones de quema ya entregadas (v0.206): tombstone
+  // persistente SIN recorte por cantidad (solo ids string
+  // acotados y sin duplicados), para no entregar dos veces
+  // al recuperar aunque haya más de 500 quemas entregadas.
   if (!Array.isArray(s.appliedBurnIntentIds)) s.appliedBurnIntentIds = [];
-  else if (s.appliedBurnIntentIds.length > 500 ||
-      s.appliedBurnIntentIds.some((id) => typeof id !== "string"))
-    s.appliedBurnIntentIds = s.appliedBurnIntentIds
-      .filter((id) => typeof id === "string").slice(-500);
+  else
+    s.appliedBurnIntentIds = [...new Set(
+      s.appliedBurnIntentIds.filter(
+        (id) => typeof id === "string" && id.length > 0 && id.length <= 128),
+    )];
   // Diario de oro (v0.350): sanear entradas y registrar una
   // sola vez los pendientes anteriores (ganado sin acreditar
   // y gasto sin liquidar) para que dejen de verse como
@@ -3668,14 +4505,20 @@ export function ensureState(s: GameState): GameState {
       0,
     );
     if (!s.goldJournal350) {
-      const nowMs = Date.now();
-      const pendingEarned = Math.max(0, s.goldPendingEarned ?? 0);
-      const pendingSpend = Math.max(0,
-        (s.goldPendingBurnItem ?? 0) + (s.goldPendingBurnUpgrade ?? 0));
-      if (pendingEarned > 0.001)
-        recordGoldJournal(s, pendingEarned, "earnedBefore", undefined, nowMs);
-      if (pendingSpend > 0.001)
-        recordGoldJournal(s, -pendingSpend, "spendBefore", undefined, nowMs);
+      // Ronda 21 (hermana): con diario ya presente la
+      // migración ya corrió; borrar el flag no duplica las
+      // entradas earnedBefore/spendBefore en cada carga.
+      // Solo un diario vacío/ausente es pre-v0.350 de verdad.
+      if (raw.length === 0) {
+        const nowMs = Date.now();
+        const pendingEarned = Math.max(0, s.goldPendingEarned ?? 0);
+        const pendingSpend = Math.max(0,
+          (s.goldPendingBurnItem ?? 0) + (s.goldPendingBurnUpgrade ?? 0));
+        if (pendingEarned > 0.001)
+          recordGoldJournal(s, pendingEarned, "earnedBefore", undefined, nowMs);
+        if (pendingSpend > 0.001)
+          recordGoldJournal(s, -pendingSpend, "spendBefore", undefined, nowMs);
+      }
       s.goldJournal350 = true;
     }
   }
@@ -3701,11 +4544,18 @@ export function ensureState(s: GameState): GameState {
     if (s.pendingFloorRooms.length > 0 &&
         (s.floorBossCooldownUntil ?? 0) > 0 &&
         s.incident?.floorBoss == null) {
-      releaseFloorBossTimeout(s, floorOfCell(s.pendingFloorRooms[0]!.cell));
+      // Ronda 11: ya no se libera la celda solo por traer un
+      // cooldown >0 (forjable: construía la sala pendiente sin
+      // jefe). El jefe aparece en el tick y, si se le acaba el
+      // tiempo peleando, libera la celda como en v0.400.
+      s.floorBossCooldownUntil = 0;
     }
+    // Ronda 17 (BAJA): sin prisión (o arruinada) el tope es
+    // 0, no 2: demoler la prisión conservaba 2 prisioneros
+    // vendibles/convertibles sin sala. prisonerCapacity(0)=0.
     s.prisoners = Math.max(0, Math.min(
       Math.floor(s.prisoners ?? 0),
-      Math.max(2, 2 * roomLevelOf(s, "prision")),
+      prisonerCapacity(roomLevelOf(s, "prision")),
     ));
     if (!s.cells.some((r) => r?.type === "laboratorio" && !r.ruined)) {
       s.labNextAt = undefined;
@@ -3785,6 +4635,9 @@ function ensureStateCached(s: GameState): void {
   if (typeof s.ggoldBalance === "number" && Number.isFinite(s.ggoldBalance)) {
     s.resources.oro = Math.max(0, s.ggoldBalance);
   }
+  // Ronda 19: un boost/clave horaria forjado en memoria no
+  // espera al ensureState completo del fin del tick.
+  sanitizeClockFields(s, Date.now());
   refreshLevelFloor(s);
 }
 
@@ -3807,15 +4660,21 @@ export function playerPoints(s: GameState): number {
     roomCount++;
     levelSum += r.level;
   }
-  const peakRooms = Math.max(s.peakRooms ?? 0, roomCount);
-  const peakLevels = Math.max(s.peakRoomLevelSum ?? 0, levelSum);
-  const peakRecruits = Math.max(0, (s.peakOrcs ?? s.orcs.length) - 6);
+  // Ronda 21: omisiones/corrupción no dan NaN ni rompen la
+  // carga (objectivesClaimed/picos/contadores ausentes).
+  const peakRooms = Math.max(finiteNonNeg(s.peakRooms), roomCount);
+  const peakLevels = Math.max(
+    finiteNonNeg(s.peakRoomLevelSum), levelSum);
+  const peakOrcs = typeof s.peakOrcs === "number" &&
+    Number.isFinite(s.peakOrcs) ? s.peakOrcs : s.orcs.length;
+  const peakRecruits = Math.max(0, peakOrcs - 6);
   return (
     peakRooms * 2 +
     peakLevels +
     peakRecruits * 2 +
-    s.counters.incidentsWon +
-    s.objectivesClaimed.length * 3
+    finiteNonNeg(s.counters.incidentsWon) +
+    (Array.isArray(s.objectivesClaimed)
+      ? s.objectivesClaimed.length : 0) * 3
   );
 }
 
@@ -3877,6 +4736,13 @@ export function effectivePlayerPoints(s: GameState): number {
  *  alcanzado (levelFloor o el que daban los puntos con la curva
  *  anterior) y el progreso dentro de ese nivel escalado ×5. */
 function migrateLevelCurve337(s: GameState): void {
+  // Ronda 21 (hermana): borrar levelCurve337 con evidencia
+  // posterior (orcXpCurve338/goldJournal350/diario) no
+  // re-migra ni re-otorga el crédito: ensureState ya marca
+  // el flag, y esta guarda cubre playerLevel sin ensure.
+  if (!s.levelCurve337 && (s.orcXpCurve338 || s.goldJournal350 ||
+      (Array.isArray(s.goldJournal) && s.goldJournal.length > 0)))
+    s.levelCurve337 = true;
   if (s.levelCurve337) {
     if (typeof s.levelPointsCredit !== "number" ||
         !Number.isFinite(s.levelPointsCredit) ||
@@ -3888,9 +4754,11 @@ function migrateLevelCurve337(s: GameState): void {
   let level = 1;
   while (level < 1000 &&
       points >= levelPointsRequiredPre337(level + 1)) level++;
-  if (s.levelFloor === undefined)
+  const floorOk = typeof s.levelFloor === "number" &&
+    Number.isFinite(s.levelFloor);
+  if (!floorOk)
     level = Math.max(level, legacyPlayerLevel(s));
-  level = Math.max(level, Math.floor(s.levelFloor ?? 1), 1);
+  level = Math.max(level, floorOk ? Math.floor(s.levelFloor!) : 1, 1);
   const oldStep = 12 + (level + 1 - 2);
   const progressOld = Math.max(0, Math.min(oldStep,
     points - levelPointsRequiredPre337(level)));
@@ -3915,7 +4783,9 @@ function pointsLevel(s: GameState): number {
  *  antes levelFloor solo se fijaba al migrar la curva). */
 export function refreshLevelFloor(s: GameState): number {
   migrateLevelCurve337(s);
-  const level = Math.max(pointsLevel(s), s.levelFloor ?? 1);
+  const floor = typeof s.levelFloor === "number" &&
+    Number.isFinite(s.levelFloor) ? Math.max(1, s.levelFloor) : 1;
+  const level = Math.max(pointsLevel(s), floor);
   s.levelFloor = level;
   return level;
 }
@@ -3949,6 +4819,27 @@ export function playerLevelProgress(s: GameState): {
   };
 }
 
+/** Salas comprometidas (ronda 17, MEDIA): construidas +
+ *  excavándose (digs) + pendientes de jefe de piso
+ *  (pendingFloorRooms y su espejo pendingFloorRoom, una vez
+ *  por celda y sin contar celdas ya construidas/excavándose).
+ *  El coste creciente y el nivel de excavación cuentan esto:
+ *  antes solo contaban las construidas, así que excavar N
+ *  salas en paralelo pagaba N veces el coste de la siguiente
+ *  (y pedía el mismo nivel) en vez de escalar sala a sala. */
+export function committedRoomCount(s: GameState): number {
+  const cells = new Set<number>();
+  s.cells.forEach((r, i) => { if (r) cells.add(i); });
+  for (const d of s.digs ?? []) {
+    if (d && Number.isInteger(d.cell)) cells.add(d.cell);
+  }
+  for (const q of [...(s.pendingFloorRooms ?? []),
+    ...(s.pendingFloorRoom ? [s.pendingFloorRoom] : [])]) {
+    if (q && Number.isInteger(q.cell)) cells.add(q.cell);
+  }
+  return cells.size;
+}
+
 /** Nivel de usuario requerido para excavar la SIGUIENTE sala.
  *  Con la curva nueva el requisito crece cada 3 salas para no
  *  bloquear la excavación (antes subía en cada sala y la 21ª
@@ -3957,7 +4848,9 @@ export function playerLevelProgress(s: GameState): {
  *  19ª–21ª nivel 6. El coste en oro sigue siendo la puerta
  *  principal; el nivel solo marca el ritmo. */
 export function digRequiredLevel(s: GameState): number {
-  const next = s.cells.filter(Boolean).length + 1;
+  // Ronda 17: la siguiente es tras las comprometidas
+  // (construidas + digs + pendientes), no solo construidas.
+  const next = committedRoomCount(s) + 1;
   if (next <= 6) return 1;
   // v0.288: una sala cada 6 por nivel; la 210 pide nivel 35.
   return 1 + Math.ceil((next - 6) / 6);
@@ -4000,17 +4893,29 @@ export function orcLocked(orc: Orc, now: number): boolean {
   return orc.trainEndsAt != null && orc.trainEndsAt > now;
 }
 
-export function effectiveStat(orc: Orc, stat: Stat): number {
-  const itemId = orc.equip[stat];
-  if (!itemId) return orc.stats[stat];
+/** Ítem de equipo válido EN ESE slot: existe en la tienda,
+ *  es equipo y su stat es la del slot. Un id desconocido o
+ *  puesto en el slot incorrecto no da bono ni se materializa
+ *  al desequipar/desterrar (defensa ante partidas editadas). */
+export function validEquippedItem(
+  stat: string, itemId: string | null | undefined,
+): ShopItem | undefined {
+  if (!itemId) return undefined;
   const item = SHOP.find((i) => i.id === itemId);
-  return orc.stats[stat] + (item?.bonus ?? 2);
+  return item && item.kind === "equipo" && item.stat === stat
+    ? item : undefined;
+}
+
+export function effectiveStat(orc: Orc, stat: Stat): number {
+  const item = validEquippedItem(stat, orc.equip?.[stat]);
+  if (!item) return orc.stats[stat];
+  return orc.stats[stat] + (item.bonus ?? 2);
 }
 
 /** Felicidad objetivo extra por el equipo puesto (tambor de guerra). */
 export function equipHappinessBonus(orc: Orc): number {
-  return Object.values(orc.equip).reduce((acc, itemId) => {
-    const item = itemId ? SHOP.find((i) => i.id === itemId) : undefined;
+  return Object.entries(orc.equip ?? {}).reduce((acc, [stat, itemId]) => {
+    const item = validEquippedItem(stat, itemId);
     return acc + (item?.happinessBonus ?? 0);
   }, 0);
 }
@@ -4402,6 +5307,20 @@ export function healEtaSec(
  *  mientras caminan hacia la sala aportan 0 (orden del usuario
  *  2026-12-21). Y una sala bajo ataque no produce nada: sus
  *  orcos están luchando, no trabajando. */
+/** Trabajadores que producen de verdad (ronda 11): visita al
+ *  templo, defensa y cuerpo a cuerpo no producen en la sala
+ *  donde estén (la atacada ya produce 0) y nunca cuentan más
+ *  que el cupo de la sala, aunque un save forjado meta más
+ *  orcos con esos flags para saltarse roomStaff. */
+export function productionWorkers(
+  present: Orc[], type: RoomType,
+): Orc[] {
+  return present
+    .filter((o) => o.templeVisitUntil == null && !o.defending &&
+      o.meleePost == null)
+    .slice(0, roomWorkerCap(type));
+}
+
 export function roomProduction(
   s: GameState, cell: number, now: number = Date.now(),
   // v0.312: trabajadores presentes precalculados por derived()
@@ -4413,10 +5332,13 @@ export function roomProduction(
   const def = ROOMS[room.type];
   if (!def.prod || !def.stat) return 0;
   if (roomUnderAttack(s, cell)) return 0;
-  const present = presentWorkers ??
-    roomWorkers(s, cell).filter(
-      (o) => orcArrived(o, now) && !orcOnBreak(o),
-    );
+  const present = productionWorkers(
+    presentWorkers ??
+      roomWorkers(s, cell).filter(
+        (o) => orcArrived(o, now) && !orcOnBreak(o),
+      ),
+    room.type,
+  );
   const workers = room.type === "fundicion"
     ? present.filter((o) => fundicionOrcCheck(o).ok)
     : present;
@@ -4476,10 +5398,13 @@ export function roomStatus(
   // Solo los presentes consumen insumos: el que camina hacia la
   // sala aún no trabaja ni gasta agua/minerales.
   const workers = room
-    ? (calc?.presentWorkers ??
-        roomWorkers(s, cell).filter(
-          (o) => orcArrived(o, now) && !orcOnBreak(o),
-        )).length
+    ? productionWorkers(
+        calc?.presentWorkers ??
+          roomWorkers(s, cell).filter(
+            (o) => orcArrived(o, now) && !orcOnBreak(o),
+          ),
+        room.type,
+      ).length
     : 0;
   if (room?.ruined) {
     return { prod: 0, gross: 0, waterUse: 0, mineralUse: 0, ironUse: 0, block: "arruinada" };
@@ -4561,7 +5486,19 @@ export function roomEnergyUse(
 ): number {
   const room = s.cells[cell];
   if (!room || room.ruined) return 0;
-  if (!roomWorkers(s, cell).some((o) => orcArrived(o, now))) return 0;
+  // Ronda 18: ocupan (y consumen) también quien descansa
+  // en dormitorio/sala de estar y la enfermera atendiendo
+  // en la enfermería, igual que en derived().
+  const occupied = roomWorkers(s, cell).some((o) =>
+      orcArrived(o, now) && !orcOnBreak(o) &&
+      o.templeVisitUntil == null) ||
+    s.orcs.some((o) => o.room === cell && !o.down &&
+      orcArrived(o, now) &&
+      (((room.type === "dormitorio" || room.type === "estar") &&
+        (orcSleeping(o) || orcOnBreak(o))) ||
+       (room.type === "enfermeria" && o.nurseHomeCell != null &&
+        !o.medical)));
+  if (!occupied) return 0;
   return ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
 }
 
@@ -4591,9 +5528,29 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   // Presentes según roomWorkers + llegados + sin break: es la
   // lista que roomStatus/roomProduction filtraban por sala.
   const presentByCell = new Map<number, Orc[]>();
+  // Ronda 18 (BAJA): celdas que consumen energía aunque
+  // quien las usa no sea «trabajador» de derived: quien
+  // duerme o está de break en dormitorio/sala de estar y la
+  // enfermera del hospital atendiendo en la enfermería.
+  // Antes esas salas quedaban powered en standby con
+  // energía 0 y sin generación, y sus bonos por nivel
+  // (descanso, curación) rendían gratis. Ahora entran en
+  // el consumo y en el reparto por prioridad como
+  // cualquier sala ocupada: powered = energía real.
+  const energyOccupiedCells = new Set<number>();
   let happinessSum = 0;
   for (const o of s.orcs) {
     happinessSum += o.happiness;
+    if (o.room !== null && !o.down && orcArrived(o, now)) {
+      const roomType = s.cells[o.room]?.type;
+      if ((roomType === "dormitorio" || roomType === "estar") &&
+          (orcSleeping(o) || orcOnBreak(o))) {
+        energyOccupiedCells.add(o.room);
+      } else if (roomType === "enfermeria" &&
+          o.nurseHomeCell != null && !o.medical) {
+        energyOccupiedCells.add(o.room);
+      }
+    }
     if (o.room === null || o.down || o.medical || orcSleeping(o) || orcMothering(o)) continue;
     // Personal del hospital fuera rescatando o atendiendo en
     // la enfermería (v0.384): no está presente en su sala.
@@ -4609,21 +5566,16 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   }
 
   let minePresent = false;
-  let cerveceriaWater = 0;
   s.cells.forEach((room, i) => {
     if (!room) return;
     roomsBuilt++;
     if (room.ruined) return; // arruinada: ni consume ni da bonos
     if (room.type === "mina") minePresent = true;
-    if (room.type === "cerveceria") {
-      // Taberna (v0.384): consume el tabernero y cada cliente
-      // de break que está tomando (máx. 3).
-      const guests = s.orcs.filter((o) =>
-        o.room === i && orcOnBreak(o) && orcArrived(o, now)).length;
-      cerveceriaWater += 0.2 * (workersByCell.get(i)?.length ?? 0) + 0.15 * guests;
-    }
-    // Solo consumen energía las salas con al menos un orco trabajando.
-    if ((workersByCell.get(i)?.length ?? 0) > 0) {
+    // Solo consumen energía las salas ocupadas de verdad:
+    // trabajadores presentes o usuarios de descanso/
+    // enfermería (ronda 18, energyOccupiedCells).
+    if ((workersByCell.get(i)?.length ?? 0) > 0 ||
+        energyOccupiedCells.has(i)) {
       energyUse += ENERGY_PER_LEVEL * ROOMS[room.type].energy * room.level;
     }
     if (room.type === "dormitorio") cap += 4 * room.level;
@@ -4691,7 +5643,8 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     for (const { room, i } of order) {
       if (!room) continue;
       const def = ROOMS[room.type];
-      const occupied = (workersByCell.get(i)?.length ?? 0) > 0;
+      const occupied = (workersByCell.get(i)?.length ?? 0) > 0 ||
+        energyOccupiedCells.has(i);
       if (def.energy === 0 || !occupied) {
         poweredCells.add(i);
         continue;
@@ -4715,6 +5668,11 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   const roomBlocks = new Map<number, RoomBlock>();
   const roomProd = new Map<number, number>();
   let waterUse = 0;
+  // Taberna (ronda 14): el agua de los clientes de break
+  // (0,15/min, máx. 3) es AGUA y solo con la sala encendida
+  // y sin ataque. Antes iba a net.comida y el tabernero se
+  // descontaba dos veces (su 0,2 ya va en status.waterUse).
+  let cerveceriaWater = 0;
   let mineralUse = 0;
   let ironUse = 0;
   let goldUpkeep = 0;
@@ -4727,6 +5685,14 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     if (status.block) roomBlocks.set(i, status.block);
     roomProd.set(i, status.prod);
     const isPowered = poweredCells.has(i);
+    // Ronda 17: el agua de los clientes solo si la taberna
+    // sirve de verdad (operativa y con tabernero presente).
+    if (isPowered && room.type === "cerveceria" && !room.ruined &&
+        status.block !== "bajo_ataque" && tavernHasKeeper(s, i, now)) {
+      const guests = Math.min(TAVERN_GUESTS, s.orcs.filter((o) =>
+        o.room === i && orcOnBreak(o) && orcArrived(o, now)).length);
+      cerveceriaWater += 0.15 * guests;
+    }
     if (isPowered) {
       powered.add(i);
       if (def.prod) prod[def.prod] += status.prod;
@@ -4770,8 +5736,8 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
   const restlessUse = 0.1 * s.orcs.filter((o) => o.noRestSpot && !o.down).length;
   const pop = s.orcs.length;
   const net: Record<Resource, number> = {
-    comida: prod.comida - CONSUMPTION * pop - cerveceriaWater - hospitalFood - restlessUse,
-    agua: prod.agua - CONSUMPTION * pop - waterUse - restlessUse,
+    comida: prod.comida - CONSUMPTION * pop - hospitalFood - restlessUse,
+    agua: prod.agua - CONSUMPTION * pop - waterUse - cerveceriaWater - restlessUse,
     energia: prod.energia - energyUse,
     // Oro: la Fundición produce (con tope diario e insumos) y
     // las salas nivel 5 consumen mantenimiento si hay oro.
@@ -4780,41 +5746,597 @@ export function derived(s: GameState, now: number = Date.now()): Derived {
     minerales: prod.minerales - mineralUse,
   };
   const happinessAvg = pop ? happinessSum / pop : 0;
-  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse, mineralUse, ironUse, goldUpkeep, butlerGoldUpkeep, roomBlocks, roomProd, powered, happinessAvg, starved, attacked };
+  return { cap, storage, roomsBuilt, workersByCell, prod, net, energyUse, energyUseTotal, waterUse: waterUse + cerveceriaWater, mineralUse, ironUse, goldUpkeep, butlerGoldUpkeep, roomBlocks, roomProd, powered, happinessAvg, starved, attacked };
+}
+
+/** Contexto operativo (ronda 14): conjuntos de celdas con
+ *  energía y bajo ataque ya calculados por el llamante
+ *  (derived del tick) para no recalcularlos; si faltan se
+ *  calculan aquí. excludeOrcIds saca orcos concretos del
+ *  personal presente (el Guía que sale de expedición no se
+ *  da su propio bono). */
+export interface OperativeOpts {
+  powered?: Set<number>;
+  attacked?: Set<number>;
+  excludeOrcIds?: Iterable<number>;
+}
+/** Celdas con energía / bajo ataque ahora, reutilizando
+ *  los conjuntos pasados si vienen. */
+export function operativeCells(
+  s: GameState, now: number, opts?: OperativeOpts,
+): { powered: Set<number>; attacked: Set<number> } {
+  if (opts?.powered && opts?.attacked) {
+    return { powered: opts.powered, attacked: opts.attacked };
+  }
+  const d = derived(s, now);
+  return {
+    powered: opts?.powered ?? d.powered,
+    attacked: opts?.attacked ?? d.attacked,
+  };
+}
+/** ¿La celda puede rendir ahora? Construida, no arruinada,
+ *  con energía y sin ataque: la misma puerta que ya tenían
+ *  radio, mercado y tesorería (ronda 14: cargos por
+ *  presencia, armería/laboratorio y patrulla la comparten;
+ *  sin energía o peleando no rinden). */
+export function cellOperative(
+  s: GameState, cell: number, now: number, opts?: OperativeOpts,
+): boolean {
+  const room = s.cells[cell];
+  if (!room || room.ruined) return false;
+  const { powered, attacked } = operativeCells(s, now, opts);
+  return powered.has(cell) && !attacked.has(cell);
+}
+
+/** Puerta operativa ESTRICTA para iniciar un servicio
+ *  (ronda 16, BAJA): cellOperative deja en standby (powered)
+ *  las salas vacías porque no consumen, así que entrenar o
+ *  mandar una expedición desde una sala vacía pasaba sin
+ *  energía almacenada ni generación para ocuparla —al
+ *  ocuparla quedaba apagada, starved o ni eso—. Aquí la
+ *  sala tiene que tener energía REAL para estar ocupada:
+ *  almacenada (> 0, el mismo umbral que derived) o
+ *  generación que la cubra en el reparto por prioridad de
+ *  derived contándola como ocupada. excludeOrcIds son los
+ *  que dejan su puesto al iniciar el servicio (el que
+ *  entra a entrenar, la partida que sale): no cuentan como
+ *  ocupantes de su sala anterior ni como generación si
+ *  eran del generador, y el consumo que liberan tampoco.
+ *  No sustituye a cellOperative: los cargos por presencia
+ *  (roleStaffInfo) y el resto de salas en standby siguen
+ *  con la puerta de siempre. */
+export interface StrictOperativeOpts {
+  excludeOrcIds?: Iterable<number>;
+}
+export function cellOperativeStrict(
+  s: GameState, cell: number, now: number,
+  opts?: StrictOperativeOpts,
+): boolean {
+  const room = s.cells[cell];
+  if (!room || room.ruined) return false;
+  if (roomUnderAttack(s, cell)) return false;
+  if (ROOMS[room.type].energy === 0) return true;
+  if (s.resources.energia > 0.01) return true;
+  const excluded = new Set(opts?.excludeOrcIds ?? []);
+  const d = derived(s, now);
+  // Generación hipotética sin los excluidos: el único del
+  // generador que se va a entrenar/salir no alimenta la sala.
+  let budget = 0;
+  s.cells.forEach((r, i) => {
+    if (!r || r.type !== "generador" || r.ruined) return;
+    const present = roomWorkers(s, i).filter((o) =>
+      orcArrived(o, now) && !orcOnBreak(o) && !excluded.has(o.id));
+    budget += roomProduction(s, i, now, present);
+  });
+  const crystal =
+    1 - 0.1 * Math.min(2, s.upgrades?.["cristales_luz"] ?? 0);
+  // Reparto por prioridad de derived, con la candidata
+  // ocupada y sin los puestos que liberan los excluidos.
+  const loads = s.cells
+    .map((r, i) => ({ r, i }))
+    .filter(({ r, i }) =>
+      r && !r.ruined && ROOMS[r.type].energy > 0 &&
+      (i === cell ||
+        (d.workersByCell.get(i) ?? []).some((o) => !excluded.has(o.id))))
+    .sort((a, b) =>
+      ENERGY_PRIORITY[a.r!.type] - ENERGY_PRIORITY[b.r!.type] ||
+      a.i - b.i,
+    );
+  for (const { r, i } of loads) {
+    const use = ENERGY_PER_LEVEL * ROOMS[r!.type].energy * r!.level *
+      crystal;
+    if (use <= budget + 1e-9) {
+      if (i === cell) return true;
+      budget -= use;
+    } else if (i === cell) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Celdas con carga energética real ahora (ronda 18): las
+ *  de derived() —trabajadores presentes, quien descansa en
+ *  dormitorio/sala de estar y la enfermera atendiendo en
+ *  la enfermería— sin pasar por derived(). Hace falta una
+ *  vía sin derived porque el saneado de ensureState (aviso
+ *  de la torre) corre DENTRO de ensureState y derived()
+ *  volvería a entrar en ensureState en bucle. */
+function energyLoadCells(
+  s: GameState, now: number, excluded: Set<number>,
+): Set<number> {
+  const loads = new Set<number>();
+  for (const o of s.orcs) {
+    if (o.room === null || o.down || excluded.has(o.id) ||
+        !orcArrived(o, now)) continue;
+    const room = s.cells[o.room];
+    if (!room || room.ruined) continue;
+    if ((room.type === "dormitorio" || room.type === "estar") &&
+        (orcSleeping(o) || orcOnBreak(o))) {
+      loads.add(o.room);
+    } else if (room.type === "enfermeria" &&
+        o.nurseHomeCell != null && !o.medical) {
+      loads.add(o.room);
+    } else if (!o.medical && !orcSleeping(o) && !orcMothering(o) &&
+        o.rescueTargetId == null && o.nurseHomeCell == null &&
+        !orcOnBreak(o) && o.templeVisitUntil == null) {
+      loads.add(o.room);
+    }
+  }
+  return loads;
+}
+
+/** Celdas con energía REAL según la puerta estricta
+ *  (ronda 18): con energía almacenada, todas las no
+ *  arruinadas (el consumo las irá drenando); sin ella, el
+ *  reparto por prioridad de derived() sobre la generación
+ *  actual, contando las cargas reales más `extraLoads`
+ *  (las candidatas a prestar el servicio, como si ya
+ *  estuvieran ocupadas) y sin los puestos/generación de
+ *  los excluidos. No mira el ataque: eso lo pone cada
+ *  llamante con roomUnderAttack. */
+function strictPoweredCells(
+  s: GameState, now: number,
+  extraLoads: Iterable<number> = [],
+  excludeOrcIds: Iterable<number> = [],
+): Set<number> {
+  const powered = new Set<number>();
+  if (s.resources.energia > 0.01) {
+    s.cells.forEach((room, i) => {
+      if (room && !room.ruined) powered.add(i);
+    });
+    return powered;
+  }
+  const excluded = new Set(excludeOrcIds);
+  let budget = 0;
+  s.cells.forEach((room, i) => {
+    if (!room || room.type !== "generador" || room.ruined) return;
+    const present = roomWorkers(s, i).filter((o) =>
+      orcArrived(o, now) && !orcOnBreak(o) && !excluded.has(o.id));
+    budget += roomProduction(s, i, now, present);
+  });
+  const crystal =
+    1 - 0.1 * Math.min(2, s.upgrades?.["cristales_luz"] ?? 0);
+  const loads = energyLoadCells(s, now, excluded);
+  for (const cell of extraLoads) loads.add(cell);
+  const order = [...loads]
+    .map((i) => ({ room: s.cells[i], i }))
+    .filter(({ room }) => room && !room.ruined)
+    .sort((a, b) =>
+      ENERGY_PRIORITY[a.room!.type] - ENERGY_PRIORITY[b.room!.type] ||
+      a.i - b.i);
+  for (const { room, i } of order) {
+    if (!room) continue;
+    if (ROOMS[room.type].energy === 0) {
+      powered.add(i);
+      continue;
+    }
+    const use = ENERGY_PER_LEVEL * ROOMS[room.type].energy *
+      room.level * crystal;
+    if (use <= budget + 1e-9) {
+      budget -= use;
+      powered.add(i);
+    }
+  }
+  // Sin carga y sin consumo (almacén, generador): encendida.
+  s.cells.forEach((room, i) => {
+    if (room && !room.ruined && ROOMS[room.type].energy === 0) {
+      powered.add(i);
+    }
+  });
+  return powered;
+}
+
+/** Personal presente en salas de un tipo que rinden de
+ *  verdad (ronda 18): como roleStaffInfo pero con la
+ *  puerta ESTRICTA (energía real para la sala ocupada, no
+ *  standby) y sin derived(). Nivel = sala operativa con
+ *  personal más alta; workers = personal presente en esas
+ *  salas (tope por sala). Lo usan la captura de la prisión
+ *  (policías) y el aviso de la torre (vigías): sin
+ *  personal, sin energía real o bajo ataque, nivel 0. */
+export function operativeStaffInfoStrict(
+  s: GameState, type: RoomType, now: number = Date.now(),
+  opts?: StrictOperativeOpts,
+): RoleStaffInfo {
+  const excluded = new Set(opts?.excludeOrcIds ?? []);
+  const candidates: { cell: number; level: number; present: number }[] = [];
+  s.cells.forEach((room, cell) => {
+    if (!room || room.type !== type || room.ruined) return;
+    const present = roomStaff(s, cell).filter((o) =>
+      orcArrived(o, now) && !excluded.has(o.id)).length;
+    if (present > 0) candidates.push({ cell, level: room.level, present });
+  });
+  if (candidates.length === 0) return { level: 0, workers: 0, cell: -1 };
+  const powered = strictPoweredCells(
+    s, now, candidates.map((c) => c.cell), excluded);
+  let level = 0;
+  let workers = 0;
+  let cell = -1;
+  for (const c of candidates) {
+    if (!powered.has(c.cell) || roomUnderAttack(s, c.cell)) continue;
+    workers += Math.min(c.present, roomWorkerCap(type));
+    if (c.level > level) {
+      level = c.level;
+      cell = c.cell;
+    }
+  }
+  return { level, workers, cell };
+}
+
+/** Nivel (y celda) de la sala de ese tipo operativa
+ *  ESTRICTA más alta, sin exigir personal (ronda 18): la
+ *  guardería que fija probabilidad/tiempo de embarazo y
+ *  la que deja unirse al bebé. Vacía en standby sin
+ *  energía real, arruinada o bajo ataque: no cuenta. */
+export function strictOperativeRoomLevel(
+  s: GameState, type: RoomType, now: number = Date.now(),
+  opts?: StrictOperativeOpts,
+): { level: number; cell: number } {
+  const candidates: { cell: number; level: number }[] = [];
+  s.cells.forEach((room, cell) => {
+    if (room?.type === type && !room.ruined) {
+      candidates.push({ cell, level: room.level });
+    }
+  });
+  if (candidates.length === 0) return { level: 0, cell: -1 };
+  const powered = strictPoweredCells(
+    s, now, candidates.map((c) => c.cell), opts?.excludeOrcIds ?? []);
+  let best = { level: 0, cell: -1 };
+  for (const c of candidates) {
+    if (powered.has(c.cell) && !roomUnderAttack(s, c.cell) &&
+        c.level > best.level) {
+      best = c;
+    }
+  }
+  return best;
+}
+
+/** Suma de niveles de dormitorio que cuentan para la
+ *  felicidad (ronda 18): solo dormitorios operativos
+ *  estrictos y sin ataque; un dormitorio arruinado o
+ *  apagado sin energía real ya no alegra a la tribu. El
+ *  reparto es compartido: varios dormitorios vacíos no
+ *  se dan la misma generación unos a otros. */
+export function operativeDormLevels(
+  s: GameState, now: number = Date.now(),
+): number {
+  const dorms: { cell: number; level: number }[] = [];
+  s.cells.forEach((room, cell) => {
+    if (room?.type === "dormitorio" && !room.ruined) {
+      dorms.push({ cell, level: room.level });
+    }
+  });
+  if (dorms.length === 0) return 0;
+  const powered = strictPoweredCells(s, now, dorms.map((d) => d.cell));
+  return dorms.reduce((acc, d) =>
+    acc + (powered.has(d.cell) && !roomUnderAttack(s, d.cell)
+      ? d.level : 0), 0);
+}
+
+/** ¿Hay quien atienda en esta enfermería/hospital ahora
+ *  (ronda 18)? Personal de la sala llegado y en su puesto
+ *  o enfermera del hospital atendiendo en la enfermería,
+ *  sin contar al propio paciente que va a entrar. Sin
+ *  personal la sala no cura (patientHealPerMin = 0), así
+ *  que tampoco es destino válido de un herido. */
+export function medicalStaffPresent(
+  s: GameState, cell: number, now: number = Date.now(),
+  excludeOrcId?: number,
+): boolean {
+  if (roomStaff(s, cell).some((o) =>
+      o.id !== excludeOrcId && orcArrived(o, now))) return true;
+  const room = s.cells[cell];
+  return room?.type === "enfermeria" && s.orcs.some((o) =>
+    o.room === cell && o.id !== excludeOrcId &&
+    o.nurseHomeCell != null && !o.down && !o.medical &&
+    !orcOnBreak(o) && orcArrived(o, now));
+}
+
+/** Destino médico válido (ronda 18): enfermería u
+ *  hospital no arruinado, con personal presente, energía
+ *  REAL (puerta estricta contando que el paciente deja su
+ *  puesto) y sin ataque. Antes bastaba powered en
+ *  standby: un herido se refugiaba de paciente en una
+ *  sala apagada o peleando, donde nadie lo curaba pero
+ *  el enemigo tampoco podía pegarle. */
+export function medicalRoomOperative(
+  s: GameState, cell: number, now: number = Date.now(),
+  excludeOrcId?: number,
+): boolean {
+  const room = s.cells[cell];
+  if (!room || room.ruined ||
+      (room.type !== "enfermeria" && room.type !== "hospital")) {
+    return false;
+  }
+  if (roomUnderAttack(s, cell)) return false;
+  if (!medicalStaffPresent(s, cell, now, excludeOrcId)) return false;
+  const powered = strictPoweredCells(
+    s, now, [cell], excludeOrcId != null ? [excludeOrcId] : []);
+  return powered.has(cell);
 }
 
 /** Salvamento de emergencia (v0.206, recuperación mínima
  *  garantizada): si la partida está realmente atascada (sin
  *  hierro para construir, sin energía y casi sin comida ni
  *  agua), la tribu rebusca entre los escombros una vez cada
- *  24 h. Nunca da oro y las cantidades son pequeñas: no es
- *  farmeable (exige estar en la ruina) y garantiza que ninguna
- *  partida quede irrecuperable sin oro ni hierro. */
+ *  24 h. Nunca da oro y las cantidades son pequeñas: exige
+ *  ruina líquida genuina (ronda 12: también cuentan el
+ *  hierro de la Tesorería y el equipo puesto, no solo lo
+ *  suelto y la mochila) y garantiza que ninguna partida
+ *  quede irrecuperable sin oro ni hierro. */
 export const EMERGENCY_SALVAGE = {
   hierro: 150, comida: 60, agua: 60, energia: 60, minerales: 30,
   cooldownMs: 24 * 60 * 60 * 1000,
 } as const;
+/** Máximo recuperable real de una excavación en curso
+ *  (ronda 18, BAJA): cancelar devuelve el 50%, pero si la
+ *  excavación puede completarse —excavadores en pie, o ya
+ *  llegó al total— la sala se demuele por el 75%, y
+ *  acelerar con oro (si hay saldo para pagarlo) también
+ *  llega al 75% descontando el oro de acelerar. Valorar
+ *  siempre al 50% dejaba reclamar el salvamento con un
+ *  dig casi completo de coste 91 contado como 45 cuando
+ *  completar+demoler recuperaba 68. Sin excavadores en
+ *  pie ni oro para acelerar, solo queda cancelar: 50%.
+ *  Si la celda ya tiene sala o sala pendiente de jefe
+ *  (solape heredado), completeDig no sobrescribe y
+ *  devuelve el coste entero: se valora al 100%. */
+export function digRecoverable(
+  s: GameState, dig: DigJob,
+): { hierro: number; oro: number } {
+  const pos = (v: unknown): number =>
+    typeof v === "number" && v > 0 ? v : 0;
+  const ironCost = pos(dig.ironCost);
+  const goldCost = pos(dig.goldCost);
+  const overlapped = Boolean(s.cells[dig.cell]) ||
+    (s.pendingFloorRooms ?? []).some((q) => q?.cell === dig.cell) ||
+    s.pendingFloorRoom?.cell === dig.cell;
+  if (overlapped) {
+    return { hierro: Math.floor(ironCost), oro: Math.floor(goldCost) };
+  }
+  let hierro = Math.floor(ironCost / 2);
+  let oro = Math.floor(goldCost / 2);
+  const completable =
+    (Number.isFinite(dig.progress) && Number.isFinite(dig.total) &&
+      dig.total > 0 && dig.progress >= dig.total) ||
+    (dig.orcIds ?? []).some((id) =>
+      s.orcs.some((o) => o.id === id && !o.down));
+  if (completable) {
+    hierro = Math.max(hierro, Math.floor(ironCost * DEMOLISH_REFUND));
+    oro = Math.max(oro, Math.floor(goldCost * DEMOLISH_REFUND));
+  } else {
+    const accel = digAccelerateGoldCost(dig);
+    const gold = displayGold(s);
+    if (Number.isFinite(gold) && gold >= accel) {
+      hierro = Math.max(hierro, Math.floor(ironCost * DEMOLISH_REFUND));
+      oro = Math.max(oro,
+        Math.floor(goldCost * DEMOLISH_REFUND) - accel);
+    }
+  }
+  return { hierro, oro };
+}
 export function emergencySalvageAvailable(
   s: GameState, now: number = Date.now(),
 ): boolean {
   // v0.336 (bajo 111): ruina genuina, no vaciar comida/agua
   // y oro: todo bajo y sin inventario vendible apreciable.
-  const inventoryCount = Object.values(s.inventory ?? {})
-    .reduce((a, n) => a + (Number(n) || 0), 0);
+  // Ronda 12: la riqueza LÍQUIDA oculta también cuenta.
+  // Depositar el hierro en la Tesorería (retirable al 100%)
+  // o equipar el equipo (sale de la mochila sin dejar de
+  // ser del jugador) no es estar en la ruina: antes bastaba
+  // vender bajo los umbrales, depositar/equipar y reclamar
+  // el paquete cada 24 h sin estar arruinado.
+  // Positivo o nada: un valor negativo/NaN no compensa
+  // riqueza real y un Infinity sí bloquea (fail-closed).
+  const liquid = (v: unknown): number =>
+    typeof v === "number" && v > 0 ? v : 0;
+  // Ronda 14 (MEDIA): el inventario y el equipo se valoran
+  // por shopPrice, no por piezas: 2 míticos de 95 en la
+  // mochila ya no pasan como «<=2 piezas». El umbral de
+  // valor conserva el límite de la ronda 12 (2 piezas raras
+  // de 8 = 16 aún es ruina; +1 poción de 2 ya no). Un id
+  // desconocido en la mochila sigue contando por piezas
+  // (fail-closed), el equipo inválido en su slot no cuenta
+  // (no da bono ni se materializa, ronda 12).
+  let inventoryValue = 0;
+  let unknownCount = 0;
+  for (const [itemId, n] of Object.entries(s.inventory ?? {})) {
+    const qty = liquid(n);
+    if (qty <= 0) continue;
+    const item = SHOP.find((i) => i.id === itemId);
+    if (item) inventoryValue += qty * shopPrice(s, item);
+    else unknownCount += qty;
+  }
+  const equippedValue = (s.orcs ?? []).reduce((a, orc) =>
+    a + Object.entries(orc.equip ?? {}).reduce((b, [stat, itemId]) => {
+      const item = validEquippedItem(stat, itemId);
+      return b + (item ? shopPrice(s, item) : 0);
+    }, 0), 0);
+  // Ronda 14 (MEDIA): la riqueza pagada y PENDIENTE también
+  // cuenta, por lo recuperable de cada trabajo en curso.
+  // Esconder el hierro/oro ahí (excavar y cancelar al 50%,
+  // sala esperando jefe, romper piso, fabricar en armería,
+  // entrenar, expedición fuera con botín por volver) ya no
+  // deja reclamar el salvamento teniéndola.
+  let pendingIron = 0;
+  let pendingGold = 0;
+  let pendingMinerals = 0;
+  let pendingFood = 0;
+  // Excavaciones: por su máximo recuperable real
+  // (digRecoverable, ronda 18): completar+demoler rinde
+  // el 75% si es alcanzable, no solo el 50% de cancelar.
+  const digCells = new Set<number>();
+  for (const dig of s.digs ?? []) {
+    if (!dig || digCells.has(dig.cell)) continue;
+    digCells.add(dig.cell);
+    const rec = digRecoverable(s, dig);
+    pendingIron += rec.hierro;
+    pendingGold += rec.oro;
+  }
+  // Salas pagadas esperando jefe de piso: al construirse se
+  // pueden demoler por el 75% (DEMOLISH_REFUND). La cola y
+  // su espejo pendingFloorRoom cuentan una vez por celda.
+  const pendingCells = new Set<number>();
+  const pendingRooms = [
+    ...(s.pendingFloorRooms ?? []),
+    ...(s.pendingFloorRoom ? [s.pendingFloorRoom] : []),
+  ];
+  for (const q of pendingRooms) {
+    if (!q || pendingCells.has(q.cell)) continue;
+    pendingCells.add(q.cell);
+    pendingIron += Math.floor(liquid(q.ironCost) * DEMOLISH_REFUND);
+    pendingGold += Math.floor(liquid(q.goldCost) * DEMOLISH_REFUND);
+  }
+  // Romper el piso: cancelar devuelve la mitad.
+  if (s.floorBreak) {
+    pendingIron += Math.floor(liquid(s.floorBreak.ironCost) / 2);
+    pendingGold += Math.floor(liquid(s.floorBreak.goldCost) / 2);
+  }
+  // Armería fabricando: el coste pagado vuelve entero si se
+  // demuele la última armería (y si no, sale la pieza).
+  if (s.armoryJob) {
+    const cost = armoryCraftCost(s.armoryJob.level);
+    pendingIron += cost.hierro;
+    pendingMinerals += cost.minerales;
+  }
+  // Entrenamiento/estudio pagado por adelantado: la sesión
+  // en curso es hierro ya gastado en progreso (y reembolsa
+  // entero si cae o la habilidad está al tope).
+  for (const orc of s.orcs ?? []) {
+    if (orc.trainEndsAt != null) pendingIron += liquid(orc.trainPaid);
+  }
+  // Expediciones fuera: el botín nominal del tier vuelve
+  // con la partida (hierro, minerales y comida).
+  const expeditionIds = new Set<number>();
+  for (const exp of s.expeditions ?? []) {
+    if (!exp || expeditionIds.has(exp.id)) continue;
+    expeditionIds.add(exp.id);
+    const partyAlive = (exp.orcIds ?? []).some((id) =>
+      (s.orcs ?? []).some((o) => o.id === id));
+    if (!partyAlive) continue;
+    const def = EXPEDITION_TIERS.find((t) => t.tier === exp.tier);
+    if (!def) continue;
+    pendingIron += def.iron;
+    pendingMinerals += def.minerals;
+    pendingFood += def.food;
+  }
+  // Ronda 15 (MEDIA): el refund demolible del invested por
+  // ENCIMA de las salas iniciales sí es liquidez recuperable.
+  // Antes bastaba esconder el hierro en una sala barata
+  // (almacén invested ~136, refund ~102), bajar de 50,
+  // cobrar el salvamento y demoler tras cobrar. La franquicia
+  // es solo el refund inicial de UNA sala de cada tipo
+  // inicial (cocina/destilería/generador/dormitorio, ~398 en
+  // total) y no es fungible: demoler una inicial no crea
+  // margen para esconder hierro en otra sala, una segunda
+  // cocina cuenta entera y mejorar una inicial cuenta por el
+  // exceso. Así la ruina genuina con solo las iniciales
+  // (incluso arruinadas) sigue teniendo rescate, y quien
+  // tiene refund recuperable de sobra puede demoler antes de
+  // pedirlo: no está en la ruina ni queda irrecuperable.
+  // El refund en oro del investedGold (sin franquicia: las
+  // iniciales no pagaron oro) cuenta igual en pendingGold.
+  const initialTypes: RoomType[] = [
+    "cocina", "destileria", "generador", "dormitorio",
+  ];
+  const refundByType = new Map<RoomType, { total: number; max: number }>();
+  for (const room of s.cells ?? []) {
+    if (!room) continue;
+    const known = !!ROOMS[room.type];
+    const refund = known
+      ? demolishRefund(room)
+      : Math.floor(liquid(room.invested) * DEMOLISH_REFUND);
+    const entry = refundByType.get(room.type) ?? { total: 0, max: 0 };
+    entry.total += refund;
+    entry.max = Math.max(entry.max, refund);
+    refundByType.set(room.type, entry);
+    pendingGold += known
+      ? demolishRefundGold(room)
+      : Math.floor(liquid(room.investedGold) * DEMOLISH_REFUND);
+  }
+  refundByType.forEach((entry, type) => {
+    const allowance = initialTypes.includes(type)
+      ? Math.floor(
+          Math.round(ROOMS[type].cost * PRICE_MULT) * DEMOLISH_REFUND,
+        )
+      : 0;
+    pendingIron += entry.total - Math.min(allowance, entry.max);
+  });
+  // Foto de la riqueza líquida tal cual entró: contar lo
+  // reclamable pasa por ensureMissions/ensureState, que
+  // normaliza (Infinity -> 0, prisioneros al cupo) y
+  // borraría el fail-closed de la ronda 12/13 si los
+  // umbrales leyeran el estado ya normalizado.
+  const wealth = {
+    hierro: s.resources.hierro, energia: s.resources.energia,
+    comida: s.resources.comida, agua: s.resources.agua,
+    minerales: s.resources.minerales, oro: s.resources.oro,
+    treasuryIron: liquid(s.treasuryIron),
+    treasuryIronAcc: liquid(s.treasuryIronAcc),
+    treasuryAcc: liquid(s.treasuryAcc),
+    goldPending: liquid(s.goldPendingSmelteryMint),
+    prisoners: liquid(s.prisoners),
+  };
+  // Ronda 16 (MEDIA): las recompensas ya cumplidas y sin
+  // reclamar de misiones diarias/semanales y objetivos
+  // también son riqueza: antes se cobraba el paquete
+  // teniendo el hierro/oro reclamable a un clic y se
+  // cobraba después. Solo cuenta lo reclamable de verdad
+  // (claimableQuestRewards: cumplida, sin reclamar, periodo
+  // vigente y sala requerida en pie).
+  const claimable = claimableQuestRewards(s, now);
+  pendingIron += claimable.hierro;
+  pendingGold += claimable.oro;
+  // Ronda 13 (BAJA): los prisioneros son hierro vendible
+  // (precio según nivel de prisión y policías presentes, el
+  // mismo que paga prisonerSell) y el oro de la Fundición
+  // pendiente de reclamar es oro reclamable; ninguno de los
+  // dos contaba y se podía reclamar el salvamento teniéndolos.
+  const prisonerValue = Math.floor(wealth.prisoners) *
+    prisonerSellPrice(
+      roomLevelOf(s, "prision"),
+      roleStaffInfo(s, "prision", now).workers,
+    );
   const stuck =
-    s.resources.hierro < 50 &&
-    s.resources.energia < 10 &&
-    s.resources.comida < 20 &&
-    s.resources.agua < 20 &&
-    s.resources.minerales < 20 &&
-    s.resources.oro < 5 &&
-    inventoryCount <= 2;
+    wealth.hierro + wealth.treasuryIron +
+      wealth.treasuryIronAcc + prisonerValue + pendingIron < 50 &&
+    wealth.energia < 10 &&
+    wealth.comida + pendingFood < 20 &&
+    wealth.agua < 20 &&
+    wealth.minerales + pendingMinerals < 20 &&
+    wealth.oro + wealth.treasuryAcc +
+      wealth.goldPending + pendingGold < 5 &&
+    inventoryValue + equippedValue <= 16 && unknownCount <= 2;
   if (!stuck) return false;
   return now - (s.emergencySalvageAt ?? 0) >= EMERGENCY_SALVAGE.cooldownMs;
 }
 export function claimEmergencySalvage(
   s: GameState, now: number = Date.now(),
 ): ActionResult {
+  // Ronda 20: now+24 h saltaba el cooldown y el paquete
+  // (+150 hierro etc.) era repetible en el mismo instante.
+  now = clampClockNow(now);
   if (!emergencySalvageAvailable(s, now)) {
     return { ok: false, msg: "La tribu no está en la ruina: no hay salvamento que reclamar." };
   }
@@ -4902,11 +6424,15 @@ export function incomeSimulation(): IncomeSimulationRow[] {
   });
 }
 
-/** Coste de construir: base x1.12^(salas-1) x1.3 (precios +30%). */
+/** Coste de construir: base x1.12^(salas-1) x1.3 (precios +30%).
+ *  Ronda 17: «salas» son las comprometidas (construidas +
+ *  excavándose + pendientes de jefe): cada excavación en
+ *  paralelo encarece la siguiente igual que si ya estuviera
+ *  construida. */
 export function buildCost(s: GameState, type: RoomType): number {
   // Mayordomo (v0.470): 1.000 de hierro fijos, sin crecimiento.
   if (type === "mayordomo") return MAYORDOMO_IRON_COST;
-  const rooms = s.cells.filter(Boolean).length;
+  const rooms = committedRoomCount(s);
   return Math.round(
     ROOMS[type].cost * PRICE_MULT * Math.pow(BUILD_COST_GROWTH, Math.max(0, rooms - 1)),
   );
@@ -5005,6 +6531,17 @@ export function demolishWarnings(s: GameState, cell: number): string[] {
     warnings.push(
       `Es tu única radio: al demolerla, ${n === 1 ? "el candidato en espera se marchará" : `los ${n} candidatos en espera se marcharán`}.`,
     );
+  }
+  if (room.type === "prision" && (s.prisoners ?? 0) > 0) {
+    // Ronda 17: sin prisión que los guarde se liberan.
+    const restLevel = Math.max(0, ...s.cells.map((r, i) =>
+      i !== cell && r?.type === "prision" && !r.ruined ? r.level : 0));
+    const freed = (s.prisoners ?? 0) - prisonerCapacity(restLevel);
+    if (freed > 0) {
+      warnings.push(
+        `Se liberará${freed === 1 ? "" : "n"} ${freed} prisionero${freed === 1 ? "" : "s"}: sin prisión no hay dónde guardarlos.`,
+      );
+    }
   }
   if (room.type === "dormitorio" && !room.ruined) {
     const d = derived(s);
@@ -5142,12 +6679,28 @@ export function marketAutoSell(
   s: GameState, now: number, d: Derived,
   rate = 1, opts: { log?: boolean } = {},
 ): MarketAutoSale[] {
+  // Ronda 19 (MEDIA): la clave anti-repetición es la hora de
+  // `now`; sin suelo, llamar con horas pasadas distintas
+  // vendía una y otra vez en el mismo instante real (y a
+  // precio premium histórico). La acción directa se acota a
+  // la ventana de reloj; la simulación offline usa la
+  // función interna con sus horas simuladas, no exportada.
+  return marketAutoSellSim(s, clampClockNow(now), d, rate, opts);
+}
+
+function marketAutoSellSim(
+  s: GameState, now: number, d: Derived,
+  rate = 1, opts: { log?: boolean } = {},
+): MarketAutoSale[] {
   const info = marketAutoInfo(s, now, d);
   if (!info.active) return [];
   const hour = Math.floor(now / 3_600_000);
   const sales: MarketAutoSale[] = [];
   for (const resource of MARKET_RESOURCES) {
-    if (s.marketAutoHour?.[resource] === hour) continue;
+    // Monotónica: una clave ya registrada en esta hora o en
+    // una posterior (venta con el reloj adelantado dentro de
+    // la ventana) no se reutiliza volviendo atrás.
+    if ((s.marketAutoHour?.[resource] ?? -Infinity) >= hour) continue;
     const { price, premiumPct } = marketPrice(resource, now);
     if (premiumPct < info.minPremiumPct) continue;
     // Si se consume más de lo que se produce, no se vende:
@@ -5194,6 +6747,12 @@ export function marketAutoSell(
 // sin visita al templo, ni caído/paciente/dormido), igual que
 // los mercaderes; el nivel que cuenta es el de la sala con
 // personal más alta de ese tipo.
+// Ronda 14 (BAJA): y solo si la sala está OPERATIVA (con
+// energía y sin ataque, cellOperative), como radio, mercado
+// y tesorería. Sin energía o peleando, policías, Heraldo,
+// Guía, Padre y niñeras no rinden. El llamante puede pasar
+// powered/attacked ya calculados y excluir orcos concretos
+// (la partida de expedición no se da el bono del Guía).
 export interface RoleStaffInfo {
   /** Nivel de la sala con personal más alta (0 si nadie). */
   level: number;
@@ -5204,15 +6763,22 @@ export interface RoleStaffInfo {
 }
 export function roleStaffInfo(
   s: GameState, type: RoomType, now: number = Date.now(),
+  opts?: OperativeOpts,
 ): RoleStaffInfo {
   let level = 0;
   let workers = 0;
   let cell = -1;
+  const excluded = opts?.excludeOrcIds
+    ? new Set(opts.excludeOrcIds) : null;
+  let operative: { powered: Set<number>; attacked: Set<number> } | null = null;
   s.cells.forEach((room, i) => {
     if (!room || room.type !== type || room.ruined) return;
-    const present = roomStaff(s, i).filter((o) => orcArrived(o, now)).length;
+    const present = roomStaff(s, i).filter((o) =>
+      orcArrived(o, now) && !excluded?.has(o.id)).length;
     if (present === 0) return;
-    workers += present;
+    operative ??= operativeCells(s, now, opts);
+    if (!operative.powered.has(i) || operative.attacked.has(i)) return;
+    workers += Math.min(present, roomWorkerCap(type));
     if (room.level > level) {
       level = room.level;
       cell = i;
@@ -5634,12 +7200,32 @@ export function resolveTrainingHour(
 export function startTraining(
   s: GameState, orc: Orc, cell: number, now: number,
 ): ActionResult {
+  // Ronda 20: `now` pasado dejaba trainEndsAt ya vencido y
+  // la sesión se resolvía al instante en el tick siguiente.
+  return startTrainingSim(s, orc, cell, clampClockNow(now));
+}
+function startTrainingSim(
+  s: GameState, orc: Orc, cell: number, now: number,
+): ActionResult {
   const room = s.cells[cell];
   if (!room || !isTrainingRoom(room.type)) {
     return { ok: false, msg: "Esa sala no es de entrenamiento." };
   }
   if (room.ruined) {
     return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: reconstrúyela primero.` };
+  }
+  // Ronda 15 (BAJA): entrenar/estudiar exige la sala
+  // operativa (con energía y sin ataque), como
+  // armería/laboratorio desde la ronda 14. Sin eso se
+  // cobraba y bloqueaba al orco en una sala apagada o
+  // peleando. Ronda 16: puerta ESTRICTA — la sala vacía en
+  // standby no basta, tiene que haber energía real para
+  // ocuparla contando que el orco deja su puesto actual.
+  if (!cellOperativeStrict(s, cell, now, { excludeOrcIds: [orc.id] })) {
+    return {
+      ok: false,
+      msg: `${ROOMS[room.type].name} no está operativa (sin energía o bajo ataque): no se puede ${room.type === "biblioteca" ? "estudiar" : "entrenar"} ahora.`,
+    };
   }
   if (orc.down) {
     return { ok: false, msg: `${orc.name} está caído: usa una poción de salud en su ficha para revivirlo primero.` };
@@ -5654,6 +7240,21 @@ export function startTraining(
   }
   if (orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
+  }
+  // Ronda 19 (MEDIA): la llamada directa saltaba la puerta
+  // de ocupación de assignOrc: un orco de expedición (o
+  // excavando, rompiendo el piso, durmiendo, de break,
+  // defendiendo, en melee, rescatando, de enfermera fuera,
+  // borracho, en el templo, de patrulla o en romance)
+  // entrenaba en paralelo y cobraba la sesión y el botín.
+  // Sin exenciones: por assignOrc la patrulla ya viene
+  // cancelada limpiamente antes de llegar aquí.
+  const busy = orcBusyReason(s, orc, now);
+  if (busy) {
+    return {
+      ok: false,
+      msg: `${orc.name} ${busy}: no puede ${room.type === "biblioteca" ? "estudiar" : "entrenar"} ahora.`,
+    };
   }
   if (orc.room !== cell && roomStaff(s, cell).length >= roomWorkerCap(room.type)) {
     const cap = roomWorkerCap(room.type);
@@ -5780,19 +7381,24 @@ export function radioEtaSec(
 export const FLEE_SPEED_MULT = 1.6;
 
 /** Enfermería disponible para un herido: construida, no
- *  arruinada, con cupo (médicos + pacientes + caídos < 4) y con
- *  energía (no apagada por falta de energía). La más cercana;
- *  a igual distancia, la de mayor nivel. Null si no hay. */
+ *  arruinada, con cupo (médicos + pacientes + caídos < 4) y
+ *  operativa de verdad (ronda 18: médico presente, energía
+ *  real y sin ataque, medicalRoomOperative; antes bastaba
+ *  powered en standby y nadie curaba allí). La más cercana;
+ *  a igual distancia, la de mayor nivel. Null si no hay.
+ *  excludeOrcId: el herido que va a entrar no cuenta como
+ *  médico ni alimenta la sala desde su puesto anterior. */
 export function findInfirmary(
   s: GameState, fromCell: number | null, now: number,
+  excludeOrcId?: number,
 ): number | null {
-  const d = derived(s, now);
   let best: number | null = null;
   let bestScore = Infinity;
   s.cells.forEach((room, cell) => {
     if (!room || room.type !== "enfermeria" || room.ruined) return;
-    if (!d.powered.has(cell)) return;
-    if (roomOrcs(s, cell).length >= MAX_WORKERS + 2) return;
+    if (!medicalRoomOperative(s, cell, now, excludeOrcId)) return;
+    if (roomOrcs(s, cell).filter((o) => o.id !== excludeOrcId).length >=
+        MAX_WORKERS + 2) return;
     const score = travelMs(fromCell, cell) - room.level * 1000;
     if (score < bestScore) {
       bestScore = score;
@@ -5803,18 +7409,18 @@ export function findInfirmary(
 }
 
 /** Hospital disponible para un herido o un caído (v0.384):
- *  con energía, personal asignado y menos de 3 pacientes. */
+ *  operativo de verdad (ronda 18: personal presente,
+ *  energía real y sin ataque) y menos de 3 pacientes. */
 export function findHospital(
   s: GameState, fromCell: number | null, now: number,
+  excludeOrcId?: number,
 ): number | null {
-  const d = derived(s, now);
   let best: number | null = null;
   let bestScore = Infinity;
   s.cells.forEach((room, cell) => {
     if (!room || room.type !== "hospital" || room.ruined) return;
-    if (!d.powered.has(cell)) return;
+    if (!medicalRoomOperative(s, cell, now, excludeOrcId)) return;
     if (hospitalPatientCount(s, cell) >= HOSPITAL_MAX_PATIENTS) return;
-    if (roomStaff(s, cell).length === 0) return;
     const score = travelMs(fromCell, cell) - room.level * 1000;
     if (score < bestScore) {
       bestScore = score;
@@ -5832,7 +7438,33 @@ export function findHospital(
 export function sendToInfirmary(
   s: GameState, orc: Orc, fromCell: number | null, now: number,
 ): boolean {
+  return sendToInfirmarySim(s, orc, fromCell, clampClockNow(now));
+}
+function sendToInfirmarySim(
+  s: GameState, orc: Orc, fromCell: number | null, now: number,
+): boolean {
   if (orc.down || orc.medical) return false;
+  // Ronda 18 (BAJA): solo un herido de verdad se hace
+  // paciente. A vida completa, «curarse» era un refugio:
+  // el paciente sale de los defensores y el enemigo no le
+  // pega (hitOrc ignora a los medical).
+  if (orc.health >= orc.maxHealth) return false;
+  // Ronda 19 (MEDIA): puerta de ocupación. Un herido de
+  // expedición/excavación/rotura (o entrenando bloqueado,
+  // rescatando, de enfermera fuera, borracho, en el templo,
+  // de patrulla, en romance o en la guardería) no se cura
+  // en la enfermería en paralelo a esa actividad. Las
+  // exenciones son las del diseño: huir del combate
+  // (defensa/melee) y dejar el descanso (break/sueño) para
+  // curarse; al salir se limpian esos estados.
+  if (orcBusyReason(s, orc, now, {
+    except: new Set(["defending", "melee", "break", "sleep"]),
+  })) return false;
+  const fleeCommit = () => {
+    orc.defending = false;
+    orc.meleePost = null;
+    orc.sleeping = false;
+  };
   // Ya está en enfermería u hospital (personal herido): paciente.
   const current = fromCell !== null ? s.cells[fromCell] : null;
   // Personal herido en un hospital LLENO (v0.443): no se suma
@@ -5843,7 +7475,7 @@ export function sendToInfirmary(
       fromCell !== null &&
       hospitalPatientCount(s, fromCell) - (orc.down ? 1 : 0) >=
         HOSPITAL_MAX_PATIENTS) {
-    const inf = findInfirmary(s, fromCell, now);
+    const inf = findInfirmary(s, fromCell, now, orc.id);
     if (inf === null) return false;
     orc.returnRoom = fromCell;
     orc.room = inf;
@@ -5855,11 +7487,17 @@ export function sendToInfirmary(
     orc.train = 0;
     orc.onBreak = false;
     orc.breakUntil = null;
+    fleeCommit();
     logEvent(s, `${orc.name}, muy herido, corre a la enfermería a curarse: el hospital está lleno.`);
     return true;
   }
+  // Ronda 18: hacerse paciente en la propia sala exige la
+  // misma puerta que venir de fuera (otro personal que
+  // cure, energía real y sin ataque); si no, sigue en su
+  // puesto y defiende, no se refugia en la camilla.
   if ((current?.type === "enfermeria" || current?.type === "hospital") &&
-      !current.ruined) {
+      !current.ruined && fromCell !== null &&
+      medicalRoomOperative(s, fromCell, now, orc.id)) {
     orc.returnRoom = fromCell;
     orc.room = fromCell;
     orc.medical = "recovering";
@@ -5869,10 +7507,12 @@ export function sendToInfirmary(
     orc.stunUntil = 0;
     orc.onBreak = false;
     orc.breakUntil = null;
+    fleeCommit();
     logEvent(s, `${orc.name}, muy herido, se tumba en una camilla ${current.type === "hospital" ? "del hospital" : "de la enfermería"}.`);
     return true;
   }
-  const cell = findHospital(s, fromCell, now) ?? findInfirmary(s, fromCell, now);
+  const cell = findHospital(s, fromCell, now, orc.id) ??
+    findInfirmary(s, fromCell, now, orc.id);
   if (cell === null) return false;
   orc.returnRoom = fromCell;
   orc.room = cell;
@@ -5884,6 +7524,7 @@ export function sendToInfirmary(
   orc.train = 0;
   orc.onBreak = false;
   orc.breakUntil = null;
+  fleeCommit();
   const dest = s.cells[cell];
   logEvent(s, `${orc.name}, muy herido, corre ${dest?.type === "hospital" ? "al hospital" : "a la enfermería"} a curarse.`);
   return true;
@@ -6048,6 +7689,11 @@ export function hospitalTick(s: GameState, now: number, powered: Set<number>) {
         o.room === i && o.nurseHomeCell === cell);
       if (already) continue;
       const nurse = staff[0]!;
+      // Ronda 18: la enfermería de destino tiene que tener
+      // energía REAL al ocuparla la enfermera; powered en
+      // standby (solo pacientes, energía 0) no basta para
+      // curar y la enfermera abandonaba el hospital gratis.
+      if (!strictPoweredCells(s, now, [i], [nurse.id]).has(i)) continue;
       nurse.nurseHomeCell = cell;
       nurse.arrivesAt = now + travelMs(cell, i);
       nurse.room = i;
@@ -6109,7 +7755,7 @@ export function afterEnemyDamage(
     !orcLocked(orc, now) &&
     !orc.medical
   ) {
-    if (sendToInfirmary(s, orc, cell, now)) return "fled";
+    if (sendToInfirmarySim(s, orc, cell, now)) return "fled";
   }
   return "stays";
 }
@@ -6356,7 +8002,7 @@ function butlerDefense(
     if (frac >= settings.fleePct) continue;
     const from = orc.room;
     orc.defending = false;
-    if (sendToInfirmary(s, orc, from, now)) {
+    if (sendToInfirmarySim(s, orc, from, now)) {
       butlerLog(s, now, `${orc.name} huye a curarse (${Math.round(frac)}% de vida).`);
       logEvent(s, `El Mayordomo retira a ${orc.name} del combate con ${Math.round(frac)}% de vida.`);
     } else if (settings.fleePct > 20) {
@@ -6506,7 +8152,7 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
           orcLocked(orc, now) || orc.digCell != null ||
           orc.expeditionId != null || orc.defending) continue;
       if (orc.health > 0 && orc.health < orc.maxHealth * healthFrac) {
-        if (sendToInfirmary(s, orc, orc.room, now)) {
+        if (sendToInfirmarySim(s, orc, orc.room, now)) {
           butlerLog(s, now, `${orc.name} a curarse (${Math.round((orc.health / orc.maxHealth) * 100)}% de vida).`);
           cared++;
         }
@@ -6525,12 +8171,12 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
       if ((orc.sleepiness ?? 0) >= sleepAt &&
           !(soleEssential && (orc.sleepiness ?? 0) < 90) &&
           !(soleServicePost(s, orc) && (orc.sleepiness ?? 0) < 92)) {
-        goToSleep(s, orc, now);
+        goToSleepSim(s, orc, now);
         butlerLog(s, now, `${orc.name} a dormir (sueño ${Math.round(orc.sleepiness ?? 0)}).`);
         rested++;
       } else if ((orc.fatigue ?? 0) >= fatigueAt && !soleEssential &&
           !(soleServicePost(s, orc) && (orc.fatigue ?? 0) < 85)) {
-        if (startBreak(s, orc, now).ok) {
+        if (startBreakSim(s, orc, now).ok) {
           butlerLog(s, now, `${orc.name} de break (cansancio ${Math.round(orc.fatigue ?? 0)}).`);
           rested++;
         }
@@ -6570,7 +8216,7 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
           cost > 220 || s.resources.hierro < reserve ||
           s.resources.hierro < cost * mult) return false;
     }
-    const res = assignOrc(s, orc.id, cell, now);
+    const res = assignOrcSim(s, orc.id, cell, now);
     if (!res.ok) return false;
     if (isTrainingRoom(room.type))
       orc.autoTrainCooldownUntil = now + 6 * 3600_000;
@@ -6643,13 +8289,13 @@ export function butlerTick(s: GameState, now: number, d: Derived) {
 /** Avanza la simulación dt segundos (mutando el estado). */
 export function tick(s: GameState, dt: number, now: number) {
   const ironSnap = ironLedgerSnap(s);
-  ensureMissions(s, now);
+  ensureMissionsSim(s, now);
   advanceDigs(s, dt / 60, now);
   advanceFloorBreak(s, dt / 60, now);
   resolveExpeditions(s, now);
   // Salas con reloj propio (v0.268): armería, laboratorio y bebé.
   resolveArmoryCraft(s, now, Math.random, dt / 60);
-  armoryIdleTick(s, now);
+  armoryIdleTickSim(s, now);
   resolveLabProduction(s, now, Math.random, dt / 60);
   resolveNurseryBaby(s, now);
   resolveRomance(s, now);
@@ -6680,16 +8326,25 @@ export function tick(s: GameState, dt: number, now: number) {
   // hasta 0,25%/min). Máximo 1 oro/día UTC por nivel de sala;
   // el acumulador no pasa del resto del día ni se hereda entre
   // días por encima de 1.
-  const tesLevel = roomLevelOf(s, "tesoreria");
-  const treasuryStaffed = s.cells.some((room, cell) =>
-    room?.type === "tesoreria" && !room.ruined && d.powered.has(cell) &&
-    roomWorkers(s, cell).some((o) => orcArrived(o, now) && !orcOnBreak(o)));
+  // Ronda 17 (BAJA): el interés exige banquero presente en
+  // una tesorería OPERATIVA (con energía y SIN ataque:
+  // antes rendía bajo ataque y un defensor en la celda
+  // contaba de banquero) y el nivel es el de esa sala, no
+  // el máximo construido. roleStaffInfo ya pone esa puerta.
+  const treasuryStaff = roleStaffInfo(s, "tesoreria", now, {
+    powered: d.powered, attacked: d.attacked,
+  });
+  const tesLevel = treasuryStaff.level;
+  const treasuryStaffed = treasuryStaff.workers > 0;
   if (tesLevel > 0 && treasuryStaffed && displayGold(s) > 0) {
     const treasuryDay = new Date(now).toISOString().slice(0, 10);
-    if (s.treasuryDay !== treasuryDay) {
+    // Ronda 11: solo un día pasado válido resetea el cupo.
+    if (isDayKey(s.treasuryDay) && treasuryDay > s.treasuryDay) {
       s.treasuryDay = treasuryDay;
       s.treasuryPaidToday = 0;
       s.treasuryAcc = Math.min(s.treasuryAcc ?? 0, 0.999999);
+    } else if (s.treasuryDay !== treasuryDay) {
+      s.treasuryDay = treasuryDay;
     }
     const treasuryRemaining = Math.max(0, TREASURY_GOLD_DAILY_CAP - (s.treasuryPaidToday ?? 0));
     s.treasuryAcc = treasuryRemaining > 0
@@ -6706,10 +8361,13 @@ export function tick(s: GameState, dt: number, now: number) {
   }
   if (tesLevel > 0 && treasuryStaffed && (s.treasuryIron ?? 0) > 0) {
     const day = new Date(now).toISOString().slice(0, 10);
-    if (s.treasuryIronDay !== day) {
+    // Ronda 11: solo un día pasado válido resetea el cupo.
+    if (isDayKey(s.treasuryIronDay) && day > s.treasuryIronDay) {
       s.treasuryIronDay = day;
       s.treasuryIronPaidToday = 0;
       s.treasuryIronAcc = Math.min(s.treasuryIronAcc ?? 0, 0.999999);
+    } else if (s.treasuryIronDay !== day) {
+      s.treasuryIronDay = day;
     }
     const cap = treasuryIronDailyCap(tesLevel);
     const remaining = Math.max(0, cap - (s.treasuryIronPaidToday ?? 0));
@@ -6723,11 +8381,13 @@ export function tick(s: GameState, dt: number, now: number) {
       s.treasuryIron = (s.treasuryIron ?? 0) + whole;
     }
   }
-  const cervLevel = roomLevelOf(s, "cerveceria");
-  const tavernOpen = s.cells.some((room, cell) =>
-    room?.type === "cerveceria" && !room.ruined &&
-    tavernHasKeeper(s, cell, now));
-  if (cervLevel > 0 && tavernOpen) {
+  // Ronda 17 (BAJA): la felicidad de la taberna exige
+  // taberna OPERATIVA (energía y sin ataque) con tabernero
+  // presente continuo, y el nivel es el de esa taberna.
+  const cervLevel = tavernOperativeLevel(s, now, {
+    powered: d.powered, attacked: d.attacked,
+  });
+  if (cervLevel > 0) {
     for (const o of s.orcs) {
       if (!o.down) o.happiness = clamp(o.happiness + 0.15 * cervLevel * min, 0, 100);
     }
@@ -6740,66 +8400,131 @@ export function tick(s: GameState, dt: number, now: number) {
   // quedaba; si el tope corta, los insumos se devuelven en
   // proporción (no se consume hierro/minerales/agua por oro no
   // producido).
-  const goldBefore = s.resources.oro;
-  const fundicionGold = Math.min(
-    d.prod.oro * min,
-    fundicionToday(s, now).remaining,
-  );
-  const fundicionCut = Math.max(0, d.prod.oro * min - fundicionGold);
-  (Object.keys(d.prod) as Resource[]).forEach((r) => {
-    s.counters.produced[r] += r === "oro"
-      ? fundicionGold
-      : d.prod[r] * min;
-  });
+  // Ronda 13 (ALTA, bypass de insumos por clamp): roomStatus
+  // solo bloquea con insumo <=0,01, así que con 0,02 de
+  // hierro la Fundición producía el tick entero y el consumo
+  // se clampaba a cero; con productores débiles el ciclo
+  // on/off pagaba ~11% del hierro nominal. Como applyOffline,
+  // el tramo se subdivide: cada subpaso se acorta hasta
+  // agotar (a 0,01) el insumo que antes se acabe según su
+  // neto —stock más producción simultánea del subpaso— y se
+  // recalcula derived(), de modo que el resto del tick la
+  // sala consumidora ya está parada (fundición/forja sin
+  // insumo), a la mitad (cocina/invernadero sin agua, salas
+  // nv5 sin oro para el upkeep) o apagada por la degradación
+  // de energía. Sin escasez es un solo subpaso idéntico al
+  // tick de antes (reutiliza el derived ya calculado).
   let overflowGold = 0;
-  for (const r of ["comida", "agua", "energia", "minerales"] as const) {
-    const raw = s.resources[r] + d.net[r] * min;
-    if (raw > d.storage[r]) {
-      overflowGold += (raw - d.storage[r]) * MARKET_BASE[r] * OVERFLOW_GOLD_RATE;
+  let ironGain = 0;
+  let ironUse = 0;
+  let generatedIron = 0;
+  let remainingMin = min;
+  let stepDerived = d;
+  let stepGuard = 0;
+  while (remainingMin > 1e-12 && stepGuard++ < 64) {
+    if (stepGuard > 1) {
+      // Residuo de coma flotante sobre el umbral: se fija a
+      // 0,01 para que roomStatus bloquee de verdad y el
+      // subpaso no se acorte a ~0 en bucle.
+      for (const r of ["comida", "agua", "energia", "minerales",
+        "hierro", "oro"] as const) {
+        if (s.resources[r] > 0.01 && s.resources[r] <= 0.01 + 1e-9) {
+          s.resources[r] = 0.01;
+        }
+      }
+      stepDerived = derived(s, now);
     }
-    s.resources[r] = clamp(raw, 0, d.storage[r]);
-  }
-  const ironBeforeProd = s.resources.hierro;
-  s.resources.hierro = Math.max(
-    0,
-    s.resources.hierro + d.net.hierro * min + overflowGold +
-      fundicionCut * FUNDICION_IRON_PER_GOLD,
-  );
-  const ironProdDelta = s.resources.hierro - ironBeforeProd;
-  if (fundicionCut > 0) {
-    s.resources.minerales = Math.min(
-      d.storage.minerales,
-      s.resources.minerales + fundicionCut * FUNDICION_MINERALS_PER_GOLD,
+    const sd = stepDerived;
+    let step = remainingMin;
+    for (const r of ["comida", "agua", "energia", "minerales"] as const) {
+      if (sd.net[r] < -1e-9 && s.resources[r] > 0.01) {
+        step = Math.min(step, (s.resources[r] - 0.01) / -sd.net[r]);
+      }
+    }
+    if (sd.net.hierro < -1e-9 && s.resources.hierro > 0.01) {
+      step = Math.min(step, (s.resources.hierro - 0.01) / -sd.net.hierro);
+    }
+    // Upkeep en oro: el saldo solo baja por el upkeep (el oro
+    // de la Fundición va a pendiente, no al saldo), así que
+    // el agotamiento se mide contra goldUpkeep, no net.oro.
+    if (sd.goldUpkeep > 0 && s.resources.oro > 0.01) {
+      step = Math.min(step, (s.resources.oro - 0.01) / sd.goldUpkeep);
+    }
+    // Tope diario de la Fundición: al llegar, se para el
+    // resto del tick en vez de producir y devolver insumos.
+    if (sd.prod.oro > 0) {
+      const capRemaining = fundicionToday(s, now).remaining;
+      if (capRemaining > 0) {
+        step = Math.min(step, capRemaining / sd.prod.oro);
+      }
+    }
+    step = Math.min(step, remainingMin);
+    if (!(step > 0)) break; // fail-closed: no producir gratis
+    const goldBefore = s.resources.oro;
+    const fundicionGold = Math.min(
+      sd.prod.oro * step,
+      fundicionToday(s, now).remaining,
     );
-    s.resources.agua = Math.min(
-      d.storage.agua,
-      s.resources.agua + fundicionCut * FUNDICION_WATER_PER_GOLD,
+    const fundicionCut = Math.max(0, sd.prod.oro * step - fundicionGold);
+    (Object.keys(sd.prod) as Resource[]).forEach((r) => {
+      s.counters.produced[r] += r === "oro"
+        ? fundicionGold
+        : sd.prod[r] * step;
+    });
+    let stepOverflow = 0;
+    for (const r of ["comida", "agua", "energia", "minerales"] as const) {
+      const raw = s.resources[r] + sd.net[r] * step;
+      if (raw > sd.storage[r]) {
+        stepOverflow += (raw - sd.storage[r]) * MARKET_BASE[r] * OVERFLOW_GOLD_RATE;
+      }
+      s.resources[r] = clamp(raw, 0, sd.storage[r]);
+    }
+    const ironBeforeProd = s.resources.hierro;
+    s.resources.hierro = Math.max(
+      0,
+      s.resources.hierro + sd.net.hierro * step + stepOverflow +
+        fundicionCut * FUNDICION_IRON_PER_GOLD,
     );
+    const ironProdDelta = s.resources.hierro - ironBeforeProd;
+    if (fundicionCut > 0) {
+      s.resources.minerales = Math.min(
+        sd.storage.minerales,
+        s.resources.minerales + fundicionCut * FUNDICION_MINERALS_PER_GOLD,
+      );
+      s.resources.agua = Math.min(
+        sd.storage.agua,
+        s.resources.agua + fundicionCut * FUNDICION_WATER_PER_GOLD,
+      );
+    }
+    // Oro: lo de la Fundición (con tope) se ACUMULA sin reclamar
+    // (v0.209): no entra en el saldo hasta reclamarlo desde 1 oro,
+    // cuando el servidor lo valida y se mintea a la wallet.
+    if (fundicionGold > 0) {
+      recordFundicionGold(s, fundicionGold, now);
+    }
+    if (goldBefore > 0.01 && sd.goldUpkeep > 0) {
+      // Nunca se consume más oro del que hay (v0.313) y queda
+      // registrado en el log de la tribu y en el historial.
+      const upkeep = Math.min(goldBefore, sd.goldUpkeep * step);
+      burnGold(s, upkeep, "upgrade", 0, "upkeep", "upkeep", undefined, now); // upkeep: consumo del Banco (v0.232)
+      noteGoldUpkeep(s, upkeep);
+      noteButlerGoldPaid(s, sd, upkeep, now);
+    }
+    overflowGold += stepOverflow;
+    generatedIron += sd.prod.hierro * step + stepOverflow;
+    const stepIronGain = sd.prod.hierro * step + stepOverflow +
+      fundicionCut * FUNDICION_IRON_PER_GOLD;
+    ironGain += stepIronGain;
+    ironUse += Math.max(0, stepIronGain - ironProdDelta);
+    remainingMin -= step;
   }
-  // Oro: lo de la Fundición (con tope) se ACUMULA sin reclamar
-  // (v0.209): no entra en el saldo hasta reclamarlo desde 1 oro,
-  // cuando el servidor lo valida y se mintea a la wallet.
-  if (fundicionGold > 0) {
-    recordFundicionGold(s, fundicionGold, now);
-  }
-  if (goldBefore > 0.01 && d.goldUpkeep > 0) {
-    // Nunca se consume más oro del que hay (v0.313) y queda
-    // registrado en el log de la tribu y en el historial.
-    const upkeep = Math.min(goldBefore, d.goldUpkeep * min);
-    burnGold(s, upkeep, "upgrade", 0, "upkeep", "upkeep", undefined, now); // upkeep: consumo del Banco (v0.232)
-    noteGoldUpkeep(s, upkeep);
-    noteButlerGoldPaid(s, d, upkeep, now);
-  }
-  addGeneratedIron(s, d.prod.hierro * min + overflowGold);
-  addEarnedIron(s, d.prod.hierro * min + overflowGold);
+  addGeneratedIron(s, generatedIron);
+  addEarnedIron(s, generatedIron);
   // Historial de hierro (v0.471): producción y consumo
   // BRUTOS por separado (antes solo el neto en bloques de 10:
   // el consumo quedaba escondido y los bloques expulsaban los
   // gastos del historial). Se asientan en bloques de 25 o
   // cada 5 min; mientras tanto se ven «en curso».
-  const ironGain = d.prod.hierro * min + overflowGold +
-    fundicionCut * FUNDICION_IRON_PER_GOLD;
-  const ironUse = Math.max(0, ironGain - ironProdDelta);
   if (ironGain > 0 || ironUse > 0) {
     if (!s.ironAccSince) s.ironAccSince = now;
     s.ironProdAcc = (s.ironProdAcc ?? 0) + ironGain;
@@ -6849,9 +8574,10 @@ export function tick(s: GameState, dt: number, now: number) {
 
   const hungry = s.resources.comida <= 0.01;
   const thirsty = s.resources.agua <= 0.01;
-  const dormLevels = s.cells.reduce(
-    (a, r) => a + (r?.type === "dormitorio" ? r.level : 0), 0,
-  );
+  // Ronda 18 (BAJA): la felicidad por dormitorios solo
+  // cuenta los operativos estrictos; uno arruinado o sin
+  // energía real ya no suma igual que uno sano.
+  const dormLevels = operativeDormLevels(s, now);
 
   for (const orc of s.orcs) {
     const room = orc.room !== null ? s.cells[orc.room] : null;
@@ -6859,6 +8585,16 @@ export function tick(s: GameState, dt: number, now: number) {
     const powered = orc.room !== null && d.powered.has(orc.room);
     const arrived = orcArrived(orc, now);
     const underAttack = orc.room !== null && d.attacked.has(orc.room);
+    // Ronda 18: descanso con bono por nivel solo si la
+    // sala de descanso está operativa de verdad. Quien
+    // descansa consume energía en derived(), así que
+    // powered ya es energía real (almacenada que drena o
+    // generación que cubre el reparto), no standby. Sin
+    // eso queda el descanso básico: se duerme igual, sin
+    // el bono del nivel.
+    const restOperative = Boolean(room) && !room!.ruined &&
+      powered && !underAttack &&
+      (room!.type === "dormitorio" || room!.type === "estar");
 
     // El paciente que llega a la enfermería pasa a la camilla.
     if (orc.medical === "toInfirmary" && arrived) {
@@ -6887,6 +8623,23 @@ export function tick(s: GameState, dt: number, now: number) {
 
     // Entrenamiento / biblioteca: sesión pagada por adelantado con
     // el orco bloqueado; al cumplirse la hora, tirada y libre.
+    // Ronda 18 (BAJA): la sesión solo avanza con la sala
+    // operativa de verdad (energía real y sin ataque, como
+    // armería/laboratorio). Antes bastaba iniciar con
+    // energía y cortarla: al vencer el reloj la tirada se
+    // resolvía gratis a oscuras o peleando. Ahora el reloj
+    // se extiende lo que dure el tick sin rendir: pausa,
+    // no se pierde lo pagado ni se completa gratis.
+    if (orc.trainEndsAt != null) {
+      const sessionOperative = Boolean(room) && !room!.ruined &&
+        isTrainingRoom(room!.type) && !underAttack &&
+        !orc.down && !orc.medical && !orcOnBreak(orc) &&
+        !orcSleeping(orc) && orc.room !== null &&
+        strictPoweredCells(s, now, [orc.room]).has(orc.room);
+      if (!sessionOperative) {
+        orc.trainEndsAt += dt * 1000;
+      }
+    }
     if (orc.trainEndsAt != null && now >= orc.trainEndsAt) {
       const roomType = room && isTrainingRoom(room.type) ? room.type : "entrenamiento";
       resolveTrainingHour(
@@ -6939,9 +8692,11 @@ export function tick(s: GameState, dt: number, now: number) {
         healOrc(s, orc, min * medicSelfHealPerMin(orc));
       }
     }
-    // Descanso en el dormitorio: solo presente y sin ataque (bajo
-    // ataque nadie duerme: se levantan a luchar).
-    if (!orc.down && !orc.medical && !orcOnBreak(orc) && arrived && !underAttack && room?.type === "dormitorio") {
+    // Descanso en el dormitorio: solo presente, sin ataque
+    // (bajo ataque nadie duerme: se levantan a luchar) y
+    // con el dormitorio operativo (ronda 18); apagado o
+    // arruinado no cura, aunque dormir siga siendo básico.
+    if (!orc.down && !orc.medical && !orcOnBreak(orc) && arrived && !underAttack && room?.type === "dormitorio" && restOperative) {
       healOrc(s, orc, min * 0.8);
     }
 
@@ -6985,8 +8740,13 @@ export function tick(s: GameState, dt: number, now: number) {
       orc.drunkUntil = null;
       logEvent(s, `${orc.name} se levantó de su borrachera en la taberna.`);
     }
+    // Ronda 17: el cliente solo toma/divierte si la taberna
+    // sigue operativa y con tabernero (continuo, no solo al
+    // entrar); sin energía, arruinada o sin tabernero, no.
     if (orcOnBreak(orc) && room?.type === "cerveceria" && arrived &&
-        !underAttack && orc.drunkUntil == null) {
+        powered && !room.ruined && !underAttack &&
+        orc.room !== null && tavernHasKeeper(s, orc.room, now) &&
+        orc.drunkUntil == null) {
       orc.happiness = clamp(orc.happiness + 1.2 * min, 0, 100);
       if (Math.random() < min * 0.015) {
         orc.drunkUntil = now + (8 + Math.random() * 10) * 1000;
@@ -7034,7 +8794,7 @@ export function tick(s: GameState, dt: number, now: number) {
       orc.onBreak = false;
       orc.breakUntil = null;
       if (room?.type === "estar" && orc.room !== null && !d.attacked.has(orc.room)) {
-        returnFromBreak(s, orc, now, d.powered);
+        returnFromBreakSim(s, orc, now, d.powered);
       }
       orc.breakCooldownUntil = now + 10 * 60_000;
     }
@@ -7044,19 +8804,28 @@ export function tick(s: GameState, dt: number, now: number) {
       fatigueDelta = -FATIGUE_RECOVER.paciente * min;
     } else if (orc.medical) fatigueDelta = 0;
     else if (orcOnBreak(orc)) {
-      const loungeBoost = room?.type === "estar" && arrived
+      // Ronda 18: el bono de la sala de estar (cansancio y
+      // felicidad por nivel) solo con la sala operativa;
+      // sin energía real queda el break básico.
+      const loungeBoost = room?.type === "estar" && arrived && restOperative
         ? 1 + 0.35 * room.level
-        : room?.type === "cerveceria" && arrived ? 1.2 : 1;
+        : room?.type === "cerveceria" && arrived && powered &&
+            !room.ruined && !underAttack && orc.room !== null &&
+            tavernHasKeeper(s, orc.room, now) ? 1.2 : 1;
       fatigueDelta = orc.noRestSpot
         ? -0.8 * min
         : -FATIGUE_RECOVER.break * loungeBoost * min;
       orc.happiness = clamp(
-        orc.happiness + (0.6 + (room?.type === "estar" && arrived ? 0.5 * room.level : 0)) * min,
+        orc.happiness + (0.6 + (room?.type === "estar" && arrived && restOperative ? 0.5 * room.level : 0)) * min,
         0, 100,
       );
     } else if (!room) fatigueDelta = -FATIGUE_RECOVER.sinSala * min;
     else if (room.type === "dormitorio" && arrived && !underAttack) {
-      fatigueDelta = -FATIGUE_RECOVER.dormitorio * min;
+      // Operativo: recuperación de dormitorio; apagado o
+      // arruinado: la básica de sin sala (ronda 18).
+      fatigueDelta = -(restOperative
+        ? FATIGUE_RECOVER.dormitorio
+        : FATIGUE_RECOVER.sinSala) * min;
     } else if (arrived && powered && !underAttack) {
       fatigueDelta = min * (room.type === "entrenamiento"
         ? FATIGUE_TRAIN_PER_MIN
@@ -7076,7 +8845,7 @@ export function tick(s: GameState, dt: number, now: number) {
     ) {
       orc.onBreak = false;
       orc.breakUntil = null;
-      returnFromBreak(s, orc, now, d.powered);
+      returnFromBreakSim(s, orc, now, d.powered);
     }
     // Break automático al llegar al umbral de cansancio.
     if (
@@ -7088,7 +8857,7 @@ export function tick(s: GameState, dt: number, now: number) {
       !(soleServicePost(s, orc) && (orc.fatigue ?? 0) < 85) &&
       now >= (orc.breakCooldownUntil ?? 0)
     ) {
-      startBreak(s, orc, now);
+      startBreakSim(s, orc, now);
     }
 
     // Sueño (v0.242): sube trabajando (también excavando),
@@ -7096,10 +8865,13 @@ export function tick(s: GameState, dt: number, now: number) {
     // despierta y defiende su puesto.
     if (orcSleeping(orc) && (underAttack ||
       (orc.returnRoom != null && d.attacked.has(orc.returnRoom)))) {
-      wakeFromSleep(s, orc, now, d.powered, true);
+      wakeFromSleepSim(s, orc, now, d.powered, true);
     } else if (orcSleeping(orc)) {
       if (arrived) {
-        const inDorm = room?.type === "dormitorio";
+        // Ronda 18: la tasa de dormitorio por nivel solo
+        // con el dormitorio operativo; apagado/arruinado
+        // duerme a la tasa básica de cualquier sitio.
+        const inDorm = room?.type === "dormitorio" && restOperative;
         orc.sleepiness = clamp(
           (orc.sleepiness ?? 0) -
             (inDorm ? SLEEP_RECOVER_DORM + 0.3 * (room?.level ?? 1)
@@ -7108,7 +8880,7 @@ export function tick(s: GameState, dt: number, now: number) {
         );
         orc.happiness = clamp(orc.happiness + 0.5 * min, 0, 100);
         healOrc(s, orc, min * 0.5);
-        if ((orc.sleepiness ?? 0) <= 5) wakeFromSleep(s, orc, now, d.powered);
+        if ((orc.sleepiness ?? 0) <= 5) wakeFromSleepSim(s, orc, now, d.powered);
       }
     } else if (!orc.down && !orc.medical && orc.expeditionId == null) {
       const working = (room && arrived && powered && !underAttack &&
@@ -7116,7 +8888,10 @@ export function tick(s: GameState, dt: number, now: number) {
         orc.digCell != null;
       if (working) {
         orc.sleepiness = clamp((orc.sleepiness ?? 0) + SLEEP_GAIN_PER_MIN * min, 0, 100);
-      } else if (orcOnBreak(orc) || room?.type === "dormitorio") {
+      } else if (orcOnBreak(orc) ||
+          (room?.type === "dormitorio" && !room.ruined)) {
+        // Descanso básico despierto/de break (sin bono por
+        // nivel); en un dormitorio arruinado ni eso.
         orc.sleepiness = clamp((orc.sleepiness ?? 0) - 0.8 * min, 0, 100);
       }
       if (
@@ -7126,7 +8901,7 @@ export function tick(s: GameState, dt: number, now: number) {
         !(soleServicePost(s, orc) && (orc.sleepiness ?? 0) < 92) &&
         now >= (orc.sleepCooldownUntil ?? 0)
       ) {
-        goToSleep(s, orc, now);
+        goToSleepSim(s, orc, now);
       }
     }
 
@@ -7266,9 +9041,12 @@ export function tick(s: GameState, dt: number, now: number) {
       // corren, los pesados avanzan lento pero sin arrastrarse.
       // La torre sigue dando aviso anticipado. El daño y el
       // plazo de combate no cambian: solo llega antes.
+      // Ronda 18 (BAJA): solo con vigía presente, energía
+      // real y sin ataque (operativeStaffInfoStrict); una
+      // torre nv5 vacía o apagada ya no regala 15 s.
       const arriveMs = enemyArriveMs(
         type, Math.floor(cell / GRID_COLS), cell % GRID_COLS,
-        roomLevelOf(s, "torre"),
+        operativeStaffInfoStrict(s, "torre", now).level,
       );
       const combatMs = def.deadlineSec * lvl.deadlineMult * 1000;
       s.incident = {
@@ -7294,6 +9072,7 @@ export function tick(s: GameState, dt: number, now: number) {
             .filter((c) => s.cells[c] && !s.cells[c]?.ruined)],
         } : {}),
       };
+      s.lastIncidentAt = now;
       const roomName = s.cells[cell] ? ROOMS[s.cells[cell]!.type].name : "una sala";
       const lvlTag = level === 3 ? " NV3 JEFE" : level === 2 ? " NV2" : "";
       logEvent(s, `${def.name.replace(/!$/, "")}${lvlTag}! viene hacia ${roomName}. ¡Defiende la sala!${level === 3 ? " Su ataque de área también daña las salas vecinas." : ""}`);
@@ -7396,7 +9175,7 @@ export function tick(s: GameState, dt: number, now: number) {
           o.health <= o.maxHealth * LOW_HEALTH_FRAC &&
           !orcLocked(o, now)
         ) {
-          sendToInfirmary(s, o, cell, now);
+          sendToInfirmarySim(s, o, cell, now);
         }
       }
     }
@@ -7665,7 +9444,10 @@ export function tick(s: GameState, dt: number, now: number) {
             // oro. Se recupera entero al vencerlo.
             const stealRoom = Math.max(0, 3 - (inc.stolenGold ?? 0));
             const stolen = Math.min(
-              Math.max(0, 1 - 0.2 * roomLevelOf(s, "tesoreria")) *
+              // Ronda 17: la protección anti-robo solo con
+              // tesorería operativa estricta.
+              Math.max(0, 1 - 0.2 *
+                operativeRoomLevelStrict(s, "tesoreria", now)) *
               Math.floor(displayGold(s)),
               stealRoom,
               Math.max(1, Math.round(1 + (inc.attack ?? ENEMIES[enemy].attack) * 0.25)),
@@ -7799,7 +9581,8 @@ export function tick(s: GameState, dt: number, now: number) {
               inc.orcsFell = false;
             } else {
               s.incident = null;
-              s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+              s.lastIncidentAt = now;
+      s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
               returnGuardsToPost(s, now);
             }
             break;
@@ -7833,6 +9616,7 @@ export function tick(s: GameState, dt: number, now: number) {
         attacked.every((c) => !s.cells[c] || s.cells[c]?.ruined)) {
       // Destruyó todas las salas que atacaba: se va (v0.483).
       s.incident = null;
+      s.lastIncidentAt = now;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       returnGuardsToPost(s, now);
     }
@@ -7862,13 +9646,19 @@ export function tick(s: GameState, dt: number, now: number) {
       // Prisión (v0.256): solo captura saqueadores que entran
       // a robar (goblin u orco saqueador), no incendios,
       // arañas, ratas, murciélagos, trolls ni jefes de piso.
-      prisonerDayReset(s, now);
+      prisonerDayResetSim(s, now);
+      // Ronda 18 (BAJA): captura y capacidad por el nivel
+      // operativo ESTRICTO con policías presentes, como
+      // vender/convertir desde la ronda 17. Una prisión
+      // nv5 sin energía, sin policías o bajo ataque ya no
+      // captura al 25% ni da capacidad 10.
+      const prison = operativeStaffInfoStrict(s, "prision", now);
       if ((enemy === "goblin" || enemy === "saqueador") &&
           inc.floorBoss == null &&
-          roomLevelOf(s, "prision") > 0 &&
+          prison.level > 0 &&
           (s.prisonersCapturedToday ?? 0) < PRISON_CAPTURE_DAILY_CAP &&
-          (s.prisoners ?? 0) < prisonerCapacity(roomLevelOf(s, "prision")) &&
-          Math.random() < prisonCaptureChance(roomLevelOf(s, "prision"), roleStaffInfo(s, "prision", now).workers)) {
+          (s.prisoners ?? 0) < prisonerCapacity(prison.level) &&
+          Math.random() < prisonCaptureChance(prison.level, prison.workers)) {
         s.prisoners = (s.prisoners ?? 0) + 1;
         s.prisonersCapturedToday = (s.prisonersCapturedToday ?? 0) + 1;
         logEvent(s, "¡Saqueador capturado! Está en la prisión: conviértelo en orco o véndelo por hierro.");
@@ -7905,6 +9695,7 @@ export function tick(s: GameState, dt: number, now: number) {
         `Enemigo derrotado: ${ENEMIES[enemy].name.replace(/[¡!]/g, "")}${level === 3 ? " NV3 JEFE" : level === 2 ? " NV2" : ""}. Botín: +${reward} de hierro${goldDrop > 0 ? ` y +${goldDrop} de oro` : ""}.`,
       );
       s.incident = null;
+      s.lastIncidentAt = now;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       returnGuardsToPost(s, now);
     } else if (s.incident && now >= inc.deadline) {
@@ -7919,7 +9710,8 @@ export function tick(s: GameState, dt: number, now: number) {
         releaseFloorBossTimeout(s, inc.floorBoss);
         s.incident = null;
         returnGuardsToPost(s, now);
-        s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
+        s.lastIncidentAt = now;
+      s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       } else {
       const stolenFood = Math.round(s.resources.comida * 0.15);
       const stolenGold = Math.round(s.resources.hierro * 0.1);
@@ -7928,6 +9720,7 @@ export function tick(s: GameState, dt: number, now: number) {
       for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 8);
       logEvent(s, `El incidente causó daños: -${stolenFood} comida, -${stolenGold} hierro.`);
       s.incident = null;
+      s.lastIncidentAt = now;
       s.nextIncidentAt = now + (3 + Math.random() * 4) * 60_000;
       returnGuardsToPost(s, now);
       }
@@ -7935,7 +9728,7 @@ export function tick(s: GameState, dt: number, now: number) {
   }
 
   if (!s.incident && (s.pendingFloorRooms?.length ?? 0) > 0 &&
-      now >= (s.floorBossCooldownUntil ?? 0)) spawnFloorBoss(s, now);
+      now >= (s.floorBossCooldownUntil ?? 0)) spawnFloorBossSim(s, now);
   s.lastSeen = Math.max(s.lastSeen || 0, now); // v0.336 bajo 138: nunca retrocede
   // v0.312: coherencia completa una vez por tick (defensores,
   // prisioneros, excavaciones, caídos…); el render posterior
@@ -8203,7 +9996,8 @@ function resolveOfflineAttack(
         const stolen = Math.min(
           Math.max(0, 3 - stolenGoldThis),
           Math.max(0, OFFLINE_STEAL_GOLD_CAP - acc.stolenGold - stolenGoldThis),
-          Math.max(0, 1 - 0.2 * roomLevelOf(s, "tesoreria")) *
+          Math.max(0, 1 - 0.2 *
+            operativeRoomLevelStrict(s, "tesoreria", simNow)) *
             Math.floor(displayGold(s)),
           Math.max(1, Math.round(1 + spec.attack * 0.25)),
         );
@@ -8259,12 +10053,15 @@ function resolveOfflineAttack(
     s.counters.incidentsWon++;
     if (spec.level >= 2) s.counters.elitesWon = (s.counters.elitesWon ?? 0) + 1;
     if (spec.level === 3) s.counters.bossesWon = (s.counters.bossesWon ?? 0) + 1;
-    prisonerDayReset(s, simNow);
+    prisonerDayResetSim(s, simNow);
+    // Ronda 18 (BAJA): idem en línea — captura/capacidad
+    // por nivel operativo estricto con policías.
+    const prison = operativeStaffInfoStrict(s, "prision", simNow);
     if ((spec.type === "goblin" || spec.type === "saqueador") &&
-        roomLevelOf(s, "prision") > 0 &&
+        prison.level > 0 &&
         (s.prisonersCapturedToday ?? 0) < PRISON_CAPTURE_DAILY_CAP &&
-        (s.prisoners ?? 0) < prisonerCapacity(roomLevelOf(s, "prision")) &&
-        rand() < prisonCaptureChance(roomLevelOf(s, "prision"), roleStaffInfo(s, "prision", simNow).workers)) {
+        (s.prisoners ?? 0) < prisonerCapacity(prison.level) &&
+        rand() < prisonCaptureChance(prison.level, prison.workers)) {
       s.prisoners = (s.prisoners ?? 0) + 1;
       s.prisonersCapturedToday = (s.prisonersCapturedToday ?? 0) + 1;
       acc.prisoners++;
@@ -8483,7 +10280,7 @@ export function applyOffline(
     // buen precio, a la mitad de parte como la producción
     // offline; el resumen lo cuenta al volver (sin inundar el
     // registro de la tribu con una línea por venta).
-    for (const sale of marketAutoSell(s, simStart, d, OFFLINE_RATE, { log: false })) {
+    for (const sale of marketAutoSellSim(s, simStart, d, OFFLINE_RATE, { log: false })) {
       offlineAutoQty += sale.qty;
       offlineAutoIron += sale.iron;
     }
@@ -8492,15 +10289,21 @@ export function applyOffline(
     // al 50%, hambre/sed, curación y felicidad como en el tick.
     const hungry = s.resources.comida <= 0.01;
     const thirsty = s.resources.agua <= 0.01;
-    const dormLevels = s.cells.reduce(
-      (a, r) => a + (r?.type === "dormitorio" ? r.level : 0), 0,
-    );
     const simNow = s.lastSeen + elapsed * 60_000;
+    // Ronda 18: como en línea, solo dormitorios operativos
+    // estrictos suman a la felicidad offline.
+    const dormLevels = operativeDormLevels(s, simNow);
     for (const orc of s.orcs) {
       const room = orc.room !== null ? s.cells[orc.room] : null;
       const def = room ? ROOMS[room.type] : null;
       const powered = orc.room !== null && d.powered.has(orc.room);
       const arrived = orcArrived(orc, simNow);
+      // Ronda 18: bono de descanso por nivel solo con la
+      // sala operativa (powered ya es energía real para
+      // quien descansa, ver derived); si no, básico.
+      const restOperative = Boolean(room) && !room!.ruined &&
+        powered &&
+        (room!.type === "dormitorio" || room!.type === "estar");
       if (orc.medical === "toInfirmary" && arrived) {
         orc.medical = "recovering";
         orc.arrivesAt = null;
@@ -8516,6 +10319,19 @@ export function applyOffline(
           OFFLINE_RATE;
         xpGained += xp;
         gainXp(s, orc, xp);
+      }
+      // Ronda 18 (BAJA): la sesión de entrenamiento/estudio
+      // también se pausa offline mientras la sala no rinde
+      // (sin energía real o bajo ataque): el reloj se
+      // extiende por tramo y no se completa gratis al
+      // volver. Si ya venció rindiendo, no se toca.
+      if (orc.trainEndsAt != null && orc.trainEndsAt > simNow) {
+        const sessionOperative = Boolean(room) && !room!.ruined &&
+          isTrainingRoom(room!.type) && powered &&
+          orc.room !== null && !roomUnderAttack(s, orc.room) &&
+          !orc.down && !orc.medical && !orcOnBreak(orc) &&
+          !orcSleeping(orc);
+        if (!sessionOperative) orc.trainEndsAt += step * 60_000;
       }
       // Paciente en camilla: se cura offline a la tasa de la sala
       // y vuelve a su sala al llegar al umbral, igual que en línea.
@@ -8552,7 +10368,7 @@ export function applyOffline(
           healOrc(s, orc, step * medicSelfHealPerMin(orc));
         }
       }
-      if (!orc.down && !orc.medical && !orcOnBreak(orc) && arrived && room?.type === "dormitorio") {
+      if (!orc.down && !orc.medical && !orcOnBreak(orc) && arrived && room?.type === "dormitorio" && restOperative) {
         healOrc(s, orc, step * 0.8);
       }
       if (!orc.down && !orc.medical) {
@@ -8585,7 +10401,11 @@ export function applyOffline(
       // y aplica vida/cansancio a cada orco.
       if (!orc.down && !orc.medical && !orcMothering(orc)) {
         if (orcSleeping(orc) || room?.type === "dormitorio") {
-          orc.sleepiness = clamp((orc.sleepiness ?? 0) - SLEEP_RECOVER_DORM * step, 0, 100);
+          // Tasa de dormitorio solo operativo; si no, la
+          // básica de dormir en cualquier sitio (ronda 18).
+          const rate = room?.type === "dormitorio" && restOperative
+            ? SLEEP_RECOVER_DORM : SLEEP_RECOVER_OTHER;
+          orc.sleepiness = clamp((orc.sleepiness ?? 0) - rate * step, 0, 100);
         } else if (arrived && powered && room && room.type !== "estar") {
           orc.sleepiness = clamp((orc.sleepiness ?? 0) + SLEEP_GAIN_PER_MIN * step, 0, 100);
         }
@@ -8596,13 +10416,15 @@ export function applyOffline(
         fatigueDelta = -FATIGUE_RECOVER.paciente * step;
       } else if (orc.medical) fatigueDelta = 0;
       else if (orcOnBreak(orc)) {
-        const loungeBoost = room?.type === "estar" && arrived
+        const loungeBoost = room?.type === "estar" && arrived && restOperative
           ? 1 + 0.35 * room.level : 1;
         fatigueDelta = -FATIGUE_RECOVER.break * loungeBoost * step;
-        orc.happiness = clamp(orc.happiness + (0.6 + (room?.type === "estar" && arrived ? 0.5 * room.level : 0)) * step, 0, 100);
+        orc.happiness = clamp(orc.happiness + (0.6 + (room?.type === "estar" && arrived && restOperative ? 0.5 * room.level : 0)) * step, 0, 100);
       } else if (!room) fatigueDelta = -FATIGUE_RECOVER.sinSala * step;
       else if (room.type === "dormitorio" && arrived) {
-        fatigueDelta = -FATIGUE_RECOVER.dormitorio * step;
+        fatigueDelta = -(restOperative
+          ? FATIGUE_RECOVER.dormitorio
+          : FATIGUE_RECOVER.sinSala) * step;
       } else if (arrived && powered) {
         fatigueDelta = step * (room.type === "entrenamiento"
           ? FATIGUE_TRAIN_PER_MIN
@@ -8618,7 +10440,7 @@ export function applyOffline(
       ) {
         orc.onBreak = false;
         orc.breakUntil = null;
-        returnFromBreak(s, orc, simNow, d.powered);
+        returnFromBreakSim(s, orc, simNow, d.powered);
       }
       if (
         !orcOnBreak(orc) && room && arrived && powered &&
@@ -8628,7 +10450,7 @@ export function applyOffline(
         (orc.fatigue ?? 0) >= breakThreshold(orc) &&
         simNow >= (orc.breakCooldownUntil ?? 0)
       ) {
-        startBreak(s, orc, simNow);
+        startBreakSim(s, orc, simNow);
       }
       if (
         room && arrived && powered && !orc.down && !orc.medical &&
@@ -8741,6 +10563,16 @@ export function applyOffline(
       orc.room = null;
       orc.arrivesAt = null;
       orc.medical = null;
+      // Ronda 18: una sesión que seguía en pausa al volver
+      // de la ausencia larga (sala sin rendir) se cancela
+      // devolviendo lo pagado; antes el reloj y el pago se
+      // borraban sin más al dormir a la tribu.
+      if (orc.trainEndsAt != null && (orc.trainPaid ?? 0) > 0) {
+        addIron(s, orc.trainPaid ?? 0,
+          `Devolución: sesión de ${orc.name} cancelada tras la ausencia larga`, now);
+        note("entrenamiento_pausado",
+          `La sesión de ${orc.name} seguía en pausa sin sala operativa y se canceló devolviendo ${orc.trainPaid} de hierro.`);
+      }
       orc.train = 0;
       orc.trainEndsAt = null;
       orc.trainPaid = 0;
@@ -8777,7 +10609,7 @@ export function applyOffline(
   }
   refreshLevelFloor(s);
   s.lastSeen = Math.max(s.lastSeen || 0, now);
-  ensureMissions(s, now);
+  ensureMissionsSim(s, now);
   s.combatFx = [];
   s.enemyFx = [];
   s.roomFx = [];
@@ -8796,6 +10628,7 @@ export function applyOffline(
   }
   // Al volver hay respiro: el próximo ataque en 3-7 min, como
   // tras cualquier incidente en línea.
+  if (attacksAcc.total > 0) s.lastIncidentAt = now;
   if (attacksAcc.total > 0 || s.nextIncidentAt < now) {
     s.nextIncidentAt = now +
       (OFFLINE_ATTACK_MIN_MIN +
@@ -8849,11 +10682,51 @@ export function floorGateMsg(s: GameState, cell: number): string | null {
     : `El piso ${floor + 1} aún no está roto: manda orcos con picos a romper su losa (${cost}) antes de excavar salas en él.`;
 }
 
+/** Puertas de celda/piso compartidas por excavar
+ *  (startDig) y construir al instante (buildRoom).
+ *  Ronda 18 (MEDIA): buildRoom solo miraba celda libre,
+ *  losa rota, unicidad, nivel y coste: construía sobre
+ *  una excavación en curso (que al completar sobrescribía
+ *  la sala y contaba dos construidas), en la celda que
+ *  guardaba un jefe de piso y la primera sala de un piso
+ *  profundo sin jefe ni floorsCleared. Ahora exige las
+ *  mismas puertas que startDig/completeDig; con
+ *  `instant`, además, la primera sala de un piso profundo
+ *  sin liberar nunca se construye al instante: se excava
+ *  y despierta a su jefe guardián, como manda el diseño.
+ *  Null si se puede. */
+export function digCellGateMsg(
+  s: GameState, cell: number, opts: { instant?: boolean } = {},
+): string | null {
+  if (s.cells[cell]) return "Esa celda ya está excavada.";
+  const gate = floorGateMsg(s, cell);
+  if (gate) return gate;
+  if (digJobAt(s, cell)) return "Ya se está excavando esa celda.";
+  if ((s.pendingFloorRooms ?? []).some((q) => q.cell === cell) ||
+      s.pendingFloorRoom?.cell === cell) {
+    return "El jefe de este piso guarda esa celda: derróbalo primero.";
+  }
+  const floor = floorOfCell(cell);
+  if (floor > 0 && !(s.floorsCleared ?? []).includes(floor)) {
+    if ((s.pendingFloorRooms?.length ?? 0) > 0) {
+      return "Ya hay una sala esperando a su jefe de piso: derróbalo antes de abrir otro piso.";
+    }
+    const busy = (s.digs ?? []).some((d) => floorOfCell(d.cell) === floor);
+    if (busy) {
+      return `Primero abre el piso ${floor + 1} y derrota a su jefe guardián antes de construir más en ese piso.`;
+    }
+    if (opts.instant &&
+        !s.cells.some((r, i) => r && floorOfCell(i) === floor)) {
+      return `La primera sala del piso ${floor + 1} se excava y despierta a su jefe guardián: derróbalo para abrir el piso antes de construir en él.`;
+    }
+  }
+  return null;
+}
+
 export function buildRoom(
   s: GameState, cell: number, type: RoomType, paidOnChain = 0,
 ): ActionResult {
-  if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
-  const gate = floorGateMsg(s, cell);
+  const gate = digCellGateMsg(s, cell, { instant: true });
   if (gate) return { ok: false, msg: gate };
   if (type === "fundicion") {
     if (playerLevel(s) < FUNDICION_PLAYER_LEVEL) {
@@ -8862,12 +10735,19 @@ export function buildRoom(
         msg: `La Fundición requiere jugador nivel ${FUNDICION_PLAYER_LEVEL} (tienes ${playerLevel(s)}).`,
       };
     }
-    if (s.cells.some((r) => r?.type === "fundicion")) {
-      return { ok: false, msg: "Ya tienes una Fundición: solo puede haber una." };
-    }
   }
-  if (type !== "fundicion" && isUniqueRoom(type) && uniqueRoomExists(s, type)) {
-    return { ok: false, msg: `Ya tienes ${ROOMS[type].name}: solo puede haber 1.` };
+  // Ronda 15 (BAJA): la unicidad se mira completa
+  // (uniqueRoomExists: construida, excavándose o pendiente
+  // de jefe de piso) también para la Fundición, que antes
+  // solo miraba las celdas y admitía una segunda si la
+  // primera estaba en pendingFloorRooms.
+  if (isUniqueRoom(type) && uniqueRoomExists(s, type)) {
+    return {
+      ok: false,
+      msg: type === "fundicion"
+        ? "Ya tienes una Fundición: solo puede haber una."
+        : `Ya tienes ${ROOMS[type].name}: solo puede haber 1.`,
+    };
   }
   const required = digRequiredLevel(s);
   if (playerLevel(s) < required) {
@@ -8949,36 +10829,30 @@ export function startDig(
   s: GameState, cell: number, type: RoomType, orcIds: number[],
   now: number, paidOnChain = 0,
 ): ActionResult {
-  if (s.cells[cell]) return { ok: false, msg: "Esa celda ya está excavada." };
-  const gate = floorGateMsg(s, cell);
+  // Ronda 20: llegada de excavadores y puerta de ocupación
+  // en la ventana real, no en un `now` editado.
+  now = clampClockNow(now);
+  // Ronda 18: mismas puertas de celda/piso que buildRoom
+  // (digCellGateMsg), una sola fuente para las dos vías.
+  const gate = digCellGateMsg(s, cell);
   if (gate) return { ok: false, msg: gate };
-  if (digJobAt(s, cell)) return { ok: false, msg: "Ya se está excavando esa celda." };
-  if ((s.pendingFloorRooms ?? []).some((q) => q.cell === cell) || s.pendingFloorRoom?.cell === cell) {
-    return { ok: false, msg: "El jefe de este piso guarda esa celda: derróbalo primero." };
-  }
-  if (floorOfCell(cell) > 0 && !(s.floorsCleared ?? []).includes(floorOfCell(cell)) &&
-      (s.pendingFloorRooms?.length ?? 0) > 0) {
-    return { ok: false, msg: "Ya hay una sala esperando a su jefe de piso: derróbalo antes de abrir otro piso." };
-  }
   const floor = floorOfCell(cell);
-  if (floor > 0 && !(s.floorsCleared ?? []).includes(floor)) {
-    const busy = (s.pendingFloorRooms ?? []).some((q) => floorOfCell(q.cell) === floor) ||
-      (s.digs ?? []).some((d) => floorOfCell(d.cell) === floor);
-    if (busy) {
-      return { ok: false, msg: `Primero abre el piso ${floor + 1} y derrota a su jefe guardián antes de construir más en ese piso.` };
-    }
-  }
   if (type === "fundicion") {
     if (playerLevel(s) < FUNDICION_PLAYER_LEVEL) {
       return { ok: false, msg: `La Fundición requiere jugador nivel ${FUNDICION_PLAYER_LEVEL} (tienes ${playerLevel(s)}).` };
     }
-    if (s.cells.some((r) => r?.type === "fundicion") ||
-      (s.digs ?? []).some((d) => d.type === "fundicion")) {
-      return { ok: false, msg: "Ya tienes una Fundición: solo puede haber una." };
-    }
   }
-  if (type !== "fundicion" && isUniqueRoom(type) && uniqueRoomExists(s, type)) {
-    return { ok: false, msg: `Ya tienes ${ROOMS[type].name}: solo puede haber 1.` };
+  // Ronda 15 (BAJA): idem en startDig — la Fundición solo
+  // miraba celdas y excavaciones, no pendingFloorRooms, y
+  // se podía excavar una segunda mientras la primera
+  // esperaba a su jefe de piso.
+  if (isUniqueRoom(type) && uniqueRoomExists(s, type)) {
+    return {
+      ok: false,
+      msg: type === "fundicion"
+        ? "Ya tienes una Fundición: solo puede haber una."
+        : `Ya tienes ${ROOMS[type].name}: solo puede haber 1.`,
+    };
   }
   const required = digRequiredLevel(s);
   if (playerLevel(s) < required) {
@@ -9033,6 +10907,34 @@ function freeDiggers(s: GameState, job: DigJob) {
 function completeDig(s: GameState, job: DigJob, now: number) {
   s.digs = (s.digs ?? []).filter((d) => d.cell !== job.cell);
   freeDiggers(s, job);
+  // Ronda 18 (MEDIA): nunca sobrescribir una sala ya
+  // construida ni una pendiente de jefe en la misma celda
+  // (solape heredado de cuando buildRoom no miraba la
+  // excavación en curso, o estado forjado). La excavación
+  // no entrega sala: se devuelve su coste entero de
+  // hierro y oro, no cuenta como construida y los
+  // excavadores quedan sin sala, como al cancelar.
+  const overlapped = Boolean(s.cells[job.cell]) ||
+    (s.pendingFloorRooms ?? []).some((q) => q.cell === job.cell) ||
+    s.pendingFloorRoom?.cell === job.cell;
+  if (overlapped) {
+    for (const id of job.orcIds) {
+      const orc = s.orcs.find((o) => o.id === id);
+      if (orc && orc.room === job.cell) {
+        orc.room = null;
+        orc.arrivesAt = null;
+      }
+    }
+    if (job.ironCost > 0) {
+      addIron(s, job.ironCost,
+        `Devolución: la celda de ${ROOMS[job.type].name} ya estaba ocupada`, now);
+    }
+    if (job.goldCost > 0) {
+      refundGold(s, job.goldCost, "cancelDig", job.type, now);
+    }
+    logEvent(s, `La excavación de ${ROOMS[job.type].name} terminó en una celda ya ocupada: no se sobrescribe nada y se devuelve lo pagado (+${job.ironCost} de hierro${job.goldCost > 0 ? ` y +${job.goldCost} de oro` : ""}).`);
+    return;
+  }
   s.counters.digsDone = (s.counters.digsDone ?? 0) + 1;
   const floor = floorOfCell(job.cell);
   // Jefe de piso: la primera celda de un piso profundo abre
@@ -9048,7 +10950,7 @@ function completeDig(s: GameState, job: DigJob, now: number) {
     s.pendingFloorRooms = [...(s.pendingFloorRooms ?? []).filter((q) => q.cell !== job.cell), pending];
     s.pendingFloorRoom = s.pendingFloorRooms[0] ?? pending;
     logEvent(s, `¡La excavación abre el piso ${floor + 1} y despierta a su jefe guardián! Derróbalo para construir ${ROOMS[job.type].name} y abrir el piso.`);
-    spawnFloorBoss(s, now);
+    spawnFloorBossSim(s, now);
     return;
   }
   s.cells[job.cell] = {
@@ -9093,8 +10995,15 @@ function releaseFloorBossTimeout(s: GameState, floor: number) {
 }
 
 /** Aparece el jefe guardián del piso pendiente (si no hay
- *  otro incidente en curso; si lo hay, espera a que acabe). */
+ *  otro incidente en curso; si lo hay, espera a que acabe).
+ *  Ronda 21 (BAJA): sin clamp, un now pasado dejaba el
+ *  deadline ya vencido y el piso se liberaba sin pelear en
+ *  el siguiente tick. Wrapper acotado; tick/advanceDigs/
+ *  completeDig usan el *Sim con su reloj simulado. */
 export function spawnFloorBoss(s: GameState, now: number): boolean {
+  return spawnFloorBossSim(s, clampClockNow(now));
+}
+function spawnFloorBossSim(s: GameState, now: number): boolean {
   const pending = s.pendingFloorRooms?.[0] ?? s.pendingFloorRoom;
   if (!pending || s.incident || now < (s.floorBossCooldownUntil ?? 0)) return false;
   s.pendingFloorRoom = pending;
@@ -9118,6 +11027,7 @@ export function spawnFloorBoss(s: GameState, now: number): boolean {
     cells: [pending.cell, ...neighborCells(pending.cell)
       .filter((c) => s.cells[c] && !s.cells[c]?.ruined)],
   };
+  s.lastIncidentAt = now;
   logEvent(s, `¡El jefe guardián del piso ${floor + 1} aparece en la celda excavada! Tus orcos de esa celda y las vecinas pueden golpearlo.`);
   return true;
 }
@@ -9140,7 +11050,7 @@ export function advanceDigs(s: GameState, minutes: number, now: number) {
     }
     if (job.progress >= job.total) completeDig(s, job, now);
   }
-  spawnFloorBoss(s, now);
+  spawnFloorBossSim(s, now);
 }
 
 /** Cancelar devuelve la mitad del hierro (y del oro). */
@@ -9203,6 +11113,7 @@ export function startFloorBreak(
   paidOnChain = 0,
   opts: { alreadyPaid?: boolean; allowAssigned?: boolean } = {},
 ): ActionResult {
+  now = clampClockNow(now);
   if (floor <= 0 || floor >= FLOOR_COUNT) {
     return { ok: false, msg: "Ese piso no se puede romper." };
   }
@@ -9370,6 +11281,9 @@ export function accelerateDig(
   s: GameState, cell: number, now: number, paidOnChain = 0,
   paidTotal?: number,
 ): ActionResult {
+  // Ronda 20: completar con `now` pasado dejaba el plazo
+  // del jefe de piso ya vencido (liberación sin pelear).
+  now = clampClockNow(now);
   const job = digJobAt(s, cell);
   const alreadyPaid = typeof paidTotal === "number" && paidTotal > 0;
   if (!job) {
@@ -9418,8 +11332,49 @@ export const EXPEDITION_GATES: Record<number, {
   2: { playerLevel: 5, orcLevel: 3, room: "torre", xpCap: 60 },
   3: { playerLevel: 10, orcLevel: 6, room: "armeria", xpCap: 90 },
 };
+/** ¿Hay alguna sala de este tipo operativa ahora (con
+ *  energía y sin ataque, cellOperative)? Con duplicadas
+ *  heredadas basta una operativa. */
+export function operativeRoomExists(
+  s: GameState, type: RoomType, now: number = Date.now(),
+): boolean {
+  const opts = operativeCells(s, now);
+  return s.cells.some((r, i) =>
+    r?.type === type && cellOperative(s, i, now, opts));
+}
+/** Como operativeRoomExists pero con la puerta estricta
+ *  (ronda 16): la sala vacía en standby sin energía real
+ *  para ocuparla no cumple. Para iniciar servicios
+ *  (expedición y su gate); con duplicadas basta una. */
+export function operativeRoomExistsStrict(
+  s: GameState, type: RoomType, now: number = Date.now(),
+  opts?: StrictOperativeOpts,
+): boolean {
+  return s.cells.some((r, i) =>
+    r?.type === type && cellOperativeStrict(s, i, now, opts));
+}
+/** Nivel de la sala de ese tipo operativa ESTRICTA más alta
+ *  (ronda 17): 0 si ninguna rinde. Para servicios que se
+ *  inician desde el panel sin ocupar la sala (bendición,
+ *  vender/convertir prisioneros, depositar/retirar,
+ *  protección de la tesorería, aceptar/re-tirar candidatos
+ *  de radio): una sala vacía en standby sin energía real,
+ *  arruinada o bajo ataque no presta el servicio, y el nivel
+ *  que cuenta es el de la sala que sí rinde, no el máximo
+ *  construido. */
+export function operativeRoomLevelStrict(
+  s: GameState, type: RoomType, now: number = Date.now(),
+  opts?: StrictOperativeOpts,
+): number {
+  let best = 0;
+  s.cells.forEach((r, i) => {
+    if (r?.type === type && r.level > best &&
+        cellOperativeStrict(s, i, now, opts)) best = r.level;
+  });
+  return best;
+}
 export function expeditionGate(
-  s: GameState, tier: number, party: Orc[],
+  s: GameState, tier: number, party: Orc[], now: number = Date.now(),
 ): string | null {
   const gate = EXPEDITION_GATES[tier];
   if (!gate) return "Expedición no válida.";
@@ -9427,6 +11382,17 @@ export function expeditionGate(
     return `La expedición nivel ${tier} pide refugio nivel ${gate.playerLevel} (vas por el ${playerLevel(s)}).`;
   if (gate.room && !roomLevelOf(s, gate.room))
     return `La expedición nivel ${tier} pide una sala de ${ROOMS[gate.room].name} construida.`;
+  // Ronda 15 (BAJA): la sala del gate (torre nv2, armería
+  // nv3) tiene que estar operativa, no solo construida:
+  // arruinada ya la excluía roomLevelOf, pero sin energía o
+  // bajo ataque también dejaba salir. Ronda 16: puerta
+  // ESTRICTA — vacía en standby sin energía real tampoco
+  // cumple el gate, contando que la partida deja sus
+  // puestos al salir.
+  if (gate.room && !operativeRoomExistsStrict(s, gate.room, now, {
+    excludeOrcIds: party.map((o) => o.id),
+  }))
+    return `La expedición nivel ${tier} pide una sala de ${ROOMS[gate.room].name} operativa (con energía y sin ataque).`;
   const weak = party.find((o) => o.level < gate.orcLevel);
   if (weak)
     return `${weak.name} es nivel ${weak.level}: la expedición nivel ${tier} pide orcos nivel ${gate.orcLevel}+.`;
@@ -9436,26 +11402,43 @@ export function expeditionGate(
 export function startExpedition(
   s: GameState, orcIds: number[], tier: number, now: number,
 ): ActionResult {
+  // Ronda 20: días pasados/futuros renovaban el cupo de
+  // 6 salidas/día y endsAt pasado cobraba el botín ya.
+  now = clampClockNow(now);
   const def = EXPEDITION_TIERS.find((t) => t.tier === tier);
   if (!def) return { ok: false, msg: "Expedición no válida." };
   // v0.349: las expediciones salen de su sala.
   if (!roomLevelOf(s, "expedicion")) {
     return { ok: false, msg: "Necesitas una Sala de expedición construida para mandar expediciones." };
   }
+  // Ronda 15 (BAJA): y operativa (con energía y sin
+  // ataque): sin eso salían expediciones desde una sala
+  // apagada o peleando. Ronda 16: puerta ESTRICTA — vacía
+  // en standby sin energía real tampoco deja salir,
+  // contando que la partida deja sus puestos al salir (si
+  // era el único del generador, su generación no cuenta).
   const party = [...new Set(orcIds)]
     .map((id) => s.orcs.find((o) => o.id === id))
     .filter((o): o is Orc => !!o);
+  if (!operativeRoomExistsStrict(s, "expedicion", now, {
+    excludeOrcIds: party.map((o) => o.id),
+  })) {
+    return { ok: false, msg: "La Sala de expedición no está operativa (sin energía o bajo ataque): no salen expediciones ahora." };
+  }
   if (party.length === 0) return { ok: false, msg: "Elige al menos un orco para la expedición." };
   if (party.length > MAX_WORKERS) return { ok: false, msg: `Máximo ${MAX_WORKERS} orcos por expedición.` };
-  const gateMsg = expeditionGate(s, tier, party);
+  const gateMsg = expeditionGate(s, tier, party, now);
   if (gateMsg) return { ok: false, msg: gateMsg };
   if ((s.expeditions?.length ?? 0) >= EXPEDITION_MAX_SIMULTANEOUS) {
     return { ok: false, msg: `Máximo ${EXPEDITION_MAX_SIMULTANEOUS} expediciones a la vez.` };
   }
   const expDay = new Date(now).toISOString().slice(0, 10);
-  if (s.expeditionDay !== expDay) {
+  // Ronda 11: solo un día pasado válido resetea el cupo.
+  if (isDayKey(s.expeditionDay) && expDay > s.expeditionDay) {
     s.expeditionDay = expDay;
     s.expeditionsToday = 0;
+  } else if (s.expeditionDay !== expDay) {
+    s.expeditionDay = expDay;
   }
   if ((s.expeditionsToday ?? 0) >= EXPEDITION_DAILY_CAP) {
     return { ok: false, msg: `La tribu ya hizo ${EXPEDITION_DAILY_CAP} expediciones hoy. Mañana más.` };
@@ -9476,7 +11459,12 @@ export function startExpedition(
   const id = now + Math.floor(Math.random() * 100000);
   // Guía presente al salir (v0.571): su nivel queda fijado
   // en la expedición (+10% botín, -10% heridos por nivel).
-  const guide = roleStaffInfo(s, "expedicion", now);
+  // Ronda 14 (BAJA): si el Guía sale EN la partida no se da
+  // su propio bono: los miembros del grupo quedan excluidos
+  // del cálculo (puede salir, pero sin bono de Guía).
+  const guide = roleStaffInfo(s, "expedicion", now, {
+    excludeOrcIds: party.map((o) => o.id),
+  });
   const exp: Expedition = {
     id, orcIds: party.map((o) => o.id), tier,
     startedAt: now, endsAt: now + def.minutes * 60_000,
@@ -9513,9 +11501,12 @@ export function resolveExpeditions(s: GameState, now: number, lootFactor = 1) {
     }
     const luck = 0.8 + Math.random() * 0.5;
     // Guía (v0.571): nivel fijado al salir; expediciones de
-    // partidas anteriores usan el Guía presente al volver.
+    // partidas anteriores usan el Guía presente al volver
+    // (ronda 14: sin contar a los que vuelven en la partida).
     const guideLevel = exp.guideLevel ??
-      (() => { const g = roleStaffInfo(s, "expedicion", now);
+      (() => { const g = roleStaffInfo(s, "expedicion", now, {
+          excludeOrcIds: exp.orcIds,
+        });
         return g.workers > 0 ? g.level : 0; })();
     const guideMult = 1 + guideLootBonusPct(guideLevel) / 100;
     const mult = Math.min(EXPEDITION_POWER_MULT_CAP, 1 + power) * Math.max(0, Math.min(1, lootFactor)) * guideMult;
@@ -9625,6 +11616,9 @@ export function repairRoom(s: GameState, cell: number): ActionResult {
 /** Demuele la sala: devuelve el 75% de lo invertido, libera a sus
  *  orcos y la celda vuelve a roca excavable. */
 export function demolishRoom(s: GameState, cell: number, now: number): ActionResult {
+  // Ronda 20: futuro vencía el bloqueo de entrenamiento y
+  // movía plazos del incidente redirigido.
+  now = clampClockNow(now);
   const room = s.cells[cell];
   if (!room) return { ok: false, msg: "No hay sala ahí." };
   if (roomWorkers(s, cell).some((o) => orcLocked(o, now))) {
@@ -9664,6 +11658,8 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
     }
   }
   // Estados derivados de la sala demolida (v0.288): nada queda colgado.
+  // Ronda 11: un job forjado no cobra devolución al demoler.
+  sanitizeArmoryJob(s, now);
   if (room.type === "armeria" && s.armoryJob &&
       !s.cells.some((r, i) => i !== cell && r?.type === "armeria" && !r.ruined)) {
     const cost = armoryCraftCost(s.armoryJob.level);
@@ -9685,9 +11681,112 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
       !s.cells.some((r, i) => i !== cell && r?.type === "templo" && !r.ruined)) {
     s.nextTempleVisitAt = undefined;
   }
-  if (s.incident && s.incident.cell === cell) {
-    s.incident = null;
-    s.nextIncidentAt = now + 3 * 60_000;
+  // Ronda 17 (BAJA): demoler la prisión libera a los
+  // prisioneros que ya no caben (sin otra prisión, todos).
+  // Antes quedaban 2 guardados sin sala (ensureState) y se
+  // podían vender/convertir tras demolerla.
+  let prisonersFreed = 0;
+  if (room.type === "prision") {
+    const restLevel = Math.max(0, ...s.cells.map((r, i) =>
+      i !== cell && r?.type === "prision" && !r.ruined ? r.level : 0));
+    const cap = prisonerCapacity(restLevel);
+    if ((s.prisoners ?? 0) > cap) {
+      prisonersFreed = (s.prisoners ?? 0) - cap;
+      s.prisoners = cap;
+    }
+  }
+  // Ronda 14 (BAJA): demoler la sala objetivo ya no cancela
+  // el incidente ni al JEFE sin robo. El enemigo se redirige
+  // a otra sala como cuando destruye la suya (el JEFE, a la
+  // atacada con menos vida de su conjunto; si no queda
+  // ninguna, a la sala no almacén más cercana con conjunto
+  // nuevo), y si no queda sala alguna roba como al vencer
+  // el plazo. Demoler una vecina del JEFE solo la saca de
+  // su conjunto: el ataque sigue.
+  let retargetMsg = "";
+  if (s.incident && s.incident.floorBoss == null &&
+      (s.incident.cell === cell ||
+        (enemyLevelOf(s.incident) === 3 &&
+          incidentCells(s, s.incident).includes(cell)))) {
+    const inc = s.incident;
+    const isBoss = enemyLevelOf(inc) === 3;
+    const roomHpFrac = (c: number) => {
+      const r = s.cells[c];
+      return r ? (r.hp ?? roomMaxHp(r.level)) /
+        Math.max(1, roomMaxHp(r.level)) : 1;
+    };
+    if (isBoss && Array.isArray(inc.cells)) {
+      inc.cells = inc.cells.filter((c) => c !== cell);
+    }
+    if (inc.cell !== cell) {
+      // Vecina demolida: el JEFE sigue en su sala.
+      retargetMsg = " El JEFE sigue atacando las demás salas.";
+    } else {
+      const inSet = isBoss
+        ? (inc.cells ?? []).filter((c) =>
+            c !== cell && s.cells[c] && !s.cells[c]?.ruined)
+        : [];
+      const nextCell = inSet.length
+        ? inSet.sort((a, b) => roomHpFrac(a) - roomHpFrac(b))[0]
+        : s.cells
+            .map((r, i) => (r && !r.ruined && i !== cell &&
+              r.type !== "almacen" ? i : -1))
+            .filter((i) => i >= 0)
+            .sort((a, b) => Math.abs(a - cell) - Math.abs(b - cell))[0];
+      if (nextCell !== undefined) {
+        const nextRoom = s.cells[nextCell]!;
+        if (isBoss && inSet.length) {
+          inc.moveFromCell = cell;
+          inc.moveToCell = nextCell;
+          inc.moveStartAt = now;
+          inc.moveEndAt = now + Math.max(700, Math.min(2600,
+            travelMs(cell, nextCell) * 0.7));
+          inc.cell = nextCell;
+          inc.nextMoveAt = inc.moveEndAt + 6500;
+          inc.roomDamage = inc.areaDamage?.[String(nextCell)] ?? 0;
+        } else {
+          inc.cell = nextCell;
+          inc.phase = "arriving";
+          inc.arriveStart = now;
+          inc.arriveEnd = now + Math.max(900,
+            travelMs(null, nextCell) * 0.6);
+          // Si el combate aún no empezó, el plazo provisional
+          // se refija a la nueva llegada; si ya peleaba, el
+          // plazo sigue corriendo como al destruir su sala.
+          if (inc.combatStartedAt == null) {
+            inc.deadline = inc.arriveEnd + (inc.combatMs ??
+              ENEMIES[enemyOf(inc)].deadlineSec * 1000);
+          }
+          inc.roomDamage = 0;
+          if (isBoss) {
+            inc.cells = [nextCell, ...neighborCells(nextCell)
+              .filter((c) => s.cells[c] && !s.cells[c]?.ruined)];
+            inc.moveFromCell = undefined;
+            inc.moveToCell = undefined;
+            inc.moveStartAt = undefined;
+            inc.moveEndAt = undefined;
+          }
+          returnGuardsToPost(s, now);
+        }
+        inc.roomDamageWarned = false;
+        inc.orcsFell = false;
+        retargetMsg = ` El enemigo va a por ${ROOMS[nextRoom.type].name}: ¡defiéndela!`;
+        logEvent(s, `Demoliste la sala que atacaba el enemigo: va a por ${ROOMS[nextRoom.type].name}. ¡Defiéndela!`);
+      } else {
+        // Sin sala a la que ir: roba como al vencer el plazo.
+        const stolenFood = Math.round(s.resources.comida * 0.15);
+        const stolenIron = Math.round(s.resources.hierro * 0.1);
+        s.resources.comida -= stolenFood;
+        addIron(s, -stolenIron, "Robo: el enemigo saqueó al quedarse sin sala que atacar", now);
+        for (const o of s.orcs) o.happiness = Math.max(0, o.happiness - 8);
+        logEvent(s, `El enemigo se quedó sin sala que atacar y saqueó: -${stolenFood} comida, -${stolenIron} hierro.`);
+        retargetMsg = ` El enemigo saqueó: -${stolenFood} comida, -${stolenIron} hierro.`;
+        s.incident = null;
+        s.lastIncidentAt = now;
+        s.nextIncidentAt = now + 3 * 60_000;
+        returnGuardsToPost(s, now);
+      }
+    }
   }
   s.cells[cell] = null;
   addIron(s, refund, `Demoler ${name} (75% de lo invertido)`, now);
@@ -9713,14 +11812,23 @@ export function demolishRoom(s: GameState, cell: number, now: number): ActionRes
       `Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`,
     );
   }
+  if (prisonersFreed > 0) {
+    logEvent(
+      s,
+      `Sin prisión donde guardarlos, ${prisonersFreed === 1 ? "el prisionero se liberó" : `se liberaron ${prisonersFreed} prisioneros`}.`,
+    );
+  }
   const refundText = refundGoldAmount > 0
     ? `+${refund} de hierro y +${refundGoldAmount} de oro`
     : `+${refund} de hierro`;
   return {
     ok: true,
-    msg: candidatesLeft > 0
+    msg: (candidatesLeft > 0
       ? `${name} demolida. ${refundText}. Sin radio, ${candidatesLeft === 1 ? "el candidato en espera se marchó" : `los ${candidatesLeft} candidatos en espera se marcharon`}.`
-      : `${name} demolida. ${refundText}.`,
+      : `${name} demolida. ${refundText}.`) +
+      (prisonersFreed > 0
+        ? ` ${prisonersFreed === 1 ? "El prisionero se liberó" : `Se liberaron ${prisonersFreed} prisioneros`} sin prisión donde guardarlos.`
+        : "") + retargetMsg,
   };
 }
 
@@ -9743,18 +11851,29 @@ export function dualPurposeOptions(
   switch (room.type) {
     case "enfermeria":
     case "hospital":
-      // Trabajar de médico o tumbarse de paciente (si está herido).
-      return canWork && orc.health < orc.maxHealth
+      // Trabajar de médico o tumbarse de paciente (si está
+      // herido y la sala puede curar de verdad, ronda 18:
+      // personal presente, energía real y sin ataque).
+      return canWork && orc.health < orc.maxHealth &&
+          medicalRoomOperative(s, cell, now, orc.id)
         ? { workLabel: "Trabajar curando", serviceLabel: "Curarse como paciente" }
         : null;
     case "cerveceria":
-      // Tabernero o cliente de break (con tabernero presente).
-      return canWork && tavernHasKeeper(s, cell, now) &&
+      // Tabernero o cliente de break (con tabernero presente
+      // y taberna operativa estricta, ronda 17).
+      return canWork && tavernHasKeeper(s, cell, now, orc.id) &&
+          cellOperativeStrict(s, cell, now, {
+            excludeOrcIds: [orc.id],
+          }) &&
           tavernGuests(s, cell, orc.id) < TAVERN_GUESTS
         ? { workLabel: "Trabajar de tabernero", serviceLabel: "Tomar algo de break" }
         : null;
     case "templo":
-      return canWork
+      // Ronda 17: visitar exige templo operativo estricto
+      // (contando que el visitante deja su puesto).
+      return canWork && cellOperativeStrict(s, cell, now, {
+          excludeOrcIds: [orc.id],
+        })
         ? { workLabel: "Trabajar de padre", serviceLabel: "Visitar el templo" }
         : null;
     case "dormitorio":
@@ -9774,13 +11893,140 @@ export function assignOrcPurpose(
   s: GameState, orcId: number, cell: number,
   purpose: "work" | "service", now: number = Date.now(),
 ): ActionResult {
+  // Ronda 20: llegada/break/visita se fijan desde `now`.
+  return assignOrcPurposeSim(s, orcId, cell, purpose, clampClockNow(now));
+}
+function assignOrcPurposeSim(
+  s: GameState, orcId: number, cell: number,
+  purpose: "work" | "service", now: number = Date.now(),
+): ActionResult {
   if (purpose === "work" && s.cells[cell]?.type === "dormitorio") {
     return { ok: false, msg: "El dormitorio no tiene puestos: los orcos vienen a dormir, no a trabajar." };
   }
-  if (purpose === "work") return assignOrc(s, orcId, cell, now);
+  if (purpose === "work") return assignOrcSim(s, orcId, cell, now);
   const orc = s.orcs.find((o) => o.id === orcId);
   const room = s.cells[cell];
   if (!orc || !room) return { ok: false, msg: "Orco o sala no encontrados." };
+  // Ronda 14 (BAJA): el servicio revalida como assignOrc.
+  // Antes un caído, paciente, bloqueado entrenando, de
+  // expedición/excavación o durmiendo se podía mandar de
+  // paciente/cliente/visita y la sala podía estar arruinada
+  // o llena: el propósito saltaba todas las puertas.
+  if (orc.down) {
+    return { ok: false, msg: `${orc.name} está caído: usa una poción de salud en su ficha para revivirlo primero.` };
+  }
+  if (orc.medical) {
+    return { ok: false, msg: `${orc.name} está en la enfermería curándose: volverá a su sala al recuperarse.` };
+  }
+  if (orcMothering(orc)) {
+    return { ok: false, msg: orcPregnant(orc)
+      ? `${orc.name} está embarazada: no puede trabajar hasta dar a luz y cuidar a su bebé en la guardería.`
+      : `${orc.name} está cuidando a su bebé en la guardería: volverá a su puesto cuando tenga edad adecuada.` };
+  }
+  if (orcLocked(orc, now)) {
+    return { ok: false, msg: `${orc.name} está bloqueado entrenando hasta que acabe la hora.` };
+  }
+  if (orcRomance(s, orc.id)?.stage === "bedroom") {
+    return { ok: false, msg: `${orc.name} está en el dormitorio con su pareja: déjalos tranquilos un rato.` };
+  }
+  if (orc.digCell != null) {
+    return { ok: false, msg: `${orc.name} está excavando: termina o cancela la excavación primero.` };
+  }
+  if (orc.floorBreakFloor != null) {
+    return { ok: false, msg: `${orc.name} está rompiendo el piso a pico: termina o cancela la rotura primero.` };
+  }
+  if (orc.expeditionId != null) {
+    return { ok: false, msg: `${orc.name} está de expedición y volverá cuando termine.` };
+  }
+  if (orcSleeping(orc)) {
+    return { ok: false, msg: `${orc.name} está durmiendo: tócalo para despertarlo (pierde ${SLEEP_WAKE_PENALTY} de felicidad).` };
+  }
+  if (orcOnBreak(orc)) {
+    return { ok: false, msg: `${orc.name} está de break: despiértalo o espera a que vuelva a su puesto.` };
+  }
+  if (orc.rescueTargetId != null) {
+    return { ok: false, msg: `${orc.name} está rescatando a un orco caído para el hospital.` };
+  }
+  if (orc.nurseHomeCell != null) {
+    return { ok: false, msg: `${orc.name} está atendiendo heridos en la enfermería: volverá al hospital al terminar.` };
+  }
+  if (orc.drunkUntil != null && now < orc.drunkUntil) {
+    return { ok: false, msg: `${orc.name} está borracho en la taberna: espera a que se levante.` };
+  }
+  if (orc.defending) return { ok: false, msg: `${orc.name} está defendiendo una sala.` };
+  if (orc.meleePost != null) return { ok: false, msg: `${orc.name} está peleando cuerpo a cuerpo contra el JEFE.` };
+  if (orc.templeVisitUntil != null) return { ok: false, msg: `${orc.name} está de visita en el templo.` };
+  if (room.ruined) {
+    return { ok: false, msg: `${ROOMS[room.type].name} está arruinada: reconstrúyela primero.` };
+  }
+  // Cupo del servicio según la sala.
+  switch (room.type) {
+    case "hospital":
+    case "enfermeria": {
+      // Ronda 18 (BAJA): paciente solo si está herido de
+      // verdad y la sala puede curar (personal presente,
+      // energía real y sin ataque). Antes solo se miraba
+      // el cupo: a vida completa o en una sala apagada/
+      // peleando, la camilla era un refugio del enemigo.
+      if (orc.health >= orc.maxHealth) {
+        return { ok: false, msg: `${orc.name} está a vida completa: no necesita curarse como paciente.` };
+      }
+      if (!medicalRoomOperative(s, cell, now, orc.id)) {
+        return { ok: false, msg: `${ROOMS[room.type].name} no puede curar ahora (sin personal presente, sin energía o bajo ataque).` };
+      }
+      if (room.type === "hospital" &&
+          hospitalPatientCount(s, cell) >= HOSPITAL_MAX_PATIENTS) {
+        return { ok: false, msg: `Hospital lleno: ya hay ${HOSPITAL_MAX_PATIENTS} pacientes.` };
+      }
+      if (room.type === "enfermeria" &&
+          roomOrcs(s, cell).filter((o) => o.id !== orc.id).length >=
+            MAX_WORKERS + 2) {
+        return { ok: false, msg: "Enfermería llena: no cabe otro paciente." };
+      }
+      break;
+    }
+    case "dormitorio":
+      if (orc.room !== cell &&
+          restOccupants(s, cell, orc.id) >= dormSleepSpots(s, cell)) {
+        return { ok: false, msg: "Dormitorio lleno: no hay cama libre para dormir." };
+      }
+      break;
+    case "cerveceria":
+      if (tavernGuests(s, cell, orc.id) >= TAVERN_GUESTS) {
+        return { ok: false, msg: `Taberna llena: ya hay ${TAVERN_GUESTS} clientes tomando.` };
+      }
+      if (!tavernHasKeeper(s, cell, now, orc.id)) {
+        return { ok: false, msg: "La taberna necesita un tabernero presente para servir." };
+      }
+      // Ronda 17 (BAJA): cliente solo con taberna operativa
+      // estricta (energía real y sin ataque).
+      if (!cellOperativeStrict(s, cell, now, {
+        excludeOrcIds: [orc.id],
+      })) {
+        return { ok: false, msg: "La taberna no está operativa (sin energía o bajo ataque): no puede servir." };
+      }
+      break;
+    case "templo":
+      if (roomOrcs(s, cell).filter((o) => o.id !== orc.id).length >=
+          MAX_WORKERS) {
+        return { ok: false, msg: "Templo lleno: espera a que salga alguien." };
+      }
+      // Ronda 17 (BAJA): la visita manual también exige el
+      // templo operativo (energía real y sin ataque).
+      if (!cellOperativeStrict(s, cell, now, {
+        excludeOrcIds: [orc.id],
+      })) {
+        return { ok: false, msg: "El templo no está operativo (sin energía o bajo ataque): la visita no rinde." };
+      }
+      break;
+    default:
+      break;
+  }
+  if (orc.patrolCell != null) {
+    // Mover a un vigía cancela su ronda limpiamente.
+    orc.patrolCell = null; orc.patrolStartAt = null; orc.patrolArriveAt = null;
+    orc.patrolLeaveAt = null; orc.patrolBackAt = null; orc.patrolSearched = false;
+  }
   const from = orc.room;
   switch (room.type) {
     case "enfermeria":
@@ -9833,11 +12079,19 @@ export function assignOrcPurpose(
       return { ok: true, msg: `${orc.name} visita el templo.` };
     }
     default:
-      return assignOrc(s, orcId, cell, now);
+      return assignOrcSim(s, orcId, cell, now);
   }
 }
 
 export function assignOrc(
+  s: GameState, orcId: number, cell: number | null, now: number = Date.now(),
+): ActionResult {
+  // Ronda 20: `now` pasado = llegada instantánea y puerta
+  // de bloqueo (entrenamiento/borracho) evaluada en el pasado;
+  // futuro = bloqueo ya vencido. Mayordomo/IA usan el *Sim.
+  return assignOrcSim(s, orcId, cell, clampClockNow(now));
+}
+function assignOrcSim(
   s: GameState, orcId: number, cell: number | null, now: number = Date.now(),
 ): ActionResult {
   const orc = s.orcs.find((o) => o.id === orcId);
@@ -9915,7 +12169,7 @@ export function assignOrc(
         restOccupants(s, cell, orc.id) >= dormSleepSpots(s, cell)) {
       return { ok: false, msg: "Dormitorio lleno: no hay cama libre para dormir." };
     }
-    return assignOrcPurpose(s, orcId, cell, "service", now);
+    return assignOrcPurposeSim(s, orcId, cell, "service", now);
   }
   if (room.type === "fundicion") {
     const check = fundicionOrcCheck(orc);
@@ -9939,7 +12193,7 @@ export function assignOrc(
   if (reqMsg) return { ok: false, msg: reqMsg };
   // Mandarlo a entrenar/estudiar cobra de una vez y lo bloquea 1 h
   // (también si ya estaba en la sala libre tras una sesión anterior).
-  if (isTrainingRoom(room.type)) return startTraining(s, orc, cell, now);
+  if (isTrainingRoom(room.type)) return startTrainingSim(s, orc, cell, now);
   if (orc.room !== cell && roomStaff(s, cell).length >= roomWorkerCap(room.type)) {
     const cap = roomWorkerCap(room.type);
     const role = ROOM_ROLE[room.type];
@@ -10003,30 +12257,57 @@ export function orcRomance(s: GameState, orcId: number) {
   const r = s.romance ?? null;
   return r && (r.motherId === orcId || r.fatherId === orcId) ? r : null;
 }
+/** Tipos de ocupación de la puerta única (ronda 19): las
+ *  acciones directas declaran solo las exenciones legítimas
+ *  de su diseño (p. ej. huir a la enfermería sí puede
+ *  interrumpir la defensa o el break, pero no una
+ *  expedición) y el resto bloquea igual que en assignOrc. */
+export type OrcBusyKind =
+  | "down" | "medical" | "mothering" | "training" | "dig"
+  | "floorBreak" | "expedition" | "sleep" | "break"
+  | "defending" | "melee" | "rescue" | "nurse" | "drunk"
+  | "temple" | "patrol" | "romance";
+
 /** Puerta única de ocupación (v0.288): expedición, excavación,
  *  destierro, break, romance y templo consultan lo mismo. */
 export function orcBusyReason(
   s: GameState, orc: Orc, now: number,
-  opts: { requireUnassigned?: boolean } = {},
+  opts: {
+    requireUnassigned?: boolean;
+    except?: ReadonlySet<OrcBusyKind>;
+  } = {},
 ): string | null {
-  if (orc.down) return "está caído";
-  if (orc.medical) return "está en la enfermería";
-  if (orcMothering(orc)) return orcPregnant(orc) ? "está embarazada" : "está cuidando a su bebé";
-  if (orcLocked(orc, now)) return "está bloqueado entrenando";
-  if (orc.digCell != null) return "está excavando";
-  if (orc.floorBreakFloor != null) return "está rompiendo el piso a pico";
-  if (orc.expeditionId != null) return "está de expedición";
-  if (orcSleeping(orc)) return "está durmiendo";
-  if (orcOnBreak(orc)) return "está de break";
-  if (orc.defending) return "está defendiendo una sala";
-  if (orc.meleePost != null) return "está peleando contra el JEFE";
-  if (orc.rescueTargetId != null) return "está rescatando a un caído para el hospital";
-  if (orc.nurseHomeCell != null) return "está atendiendo heridos en la enfermería";
-  if (orc.drunkUntil != null && now < orc.drunkUntil) return "está borracho en la taberna";
-  if (orc.templeVisitUntil != null) return "está de visita en el templo";
-  if (orc.patrolCell != null) return "está de patrulla";
   const romance = orcRomance(s, orc.id);
-  if (romance) return romance.stage === "bedroom" ? "está en el dormitorio con su pareja" : "se está coqueteando";
+  const checks: [OrcBusyKind, boolean, string][] = [
+    ["down", orc.down, "está caído"],
+    ["medical", Boolean(orc.medical), "está en la enfermería"],
+    ["mothering", orcMothering(orc),
+      orcPregnant(orc) ? "está embarazada" : "está cuidando a su bebé"],
+    ["training", orcLocked(orc, now), "está bloqueado entrenando"],
+    ["dig", orc.digCell != null, "está excavando"],
+    ["floorBreak", orc.floorBreakFloor != null,
+      "está rompiendo el piso a pico"],
+    ["expedition", orc.expeditionId != null, "está de expedición"],
+    ["sleep", orcSleeping(orc), "está durmiendo"],
+    ["break", orcOnBreak(orc), "está de break"],
+    ["defending", Boolean(orc.defending), "está defendiendo una sala"],
+    ["melee", orc.meleePost != null, "está peleando contra el JEFE"],
+    ["rescue", orc.rescueTargetId != null,
+      "está rescatando a un caído para el hospital"],
+    ["nurse", orc.nurseHomeCell != null,
+      "está atendiendo heridos en la enfermería"],
+    ["drunk", orc.drunkUntil != null && now < orc.drunkUntil,
+      "está borracho en la taberna"],
+    ["temple", orc.templeVisitUntil != null,
+      "está de visita en el templo"],
+    ["patrol", orc.patrolCell != null, "está de patrulla"],
+    ["romance", Boolean(romance),
+      romance?.stage === "bedroom"
+        ? "está en el dormitorio con su pareja" : "se está coqueteando"],
+  ];
+  for (const [kind, busy, reason] of checks) {
+    if (busy && !opts.except?.has(kind)) return reason;
+  }
   if (opts.requireUnassigned && orc.room !== null) return "ya tiene un puesto asignado";
   return null;
 }
@@ -10055,28 +12336,62 @@ export function restOccupants(s: GameState, cell: number, excludeOrcId?: number)
 function emptiestRestRoom(
   s: GameState, type: RoomType, capacity: (cell: number) => number,
   occupants: (cell: number) => number,
+  prefer?: Set<number>,
 ): number | null {
-  let best: number | null = null;
-  let bestFrac = Infinity;
-  let bestOcc = Infinity;
-  for (let i = 0; i < s.cells.length; i++) {
-    const room = s.cells[i];
-    if (!room || room.type !== type || room.ruined) continue;
-    const cap = capacity(i);
-    if (cap <= 0) continue;
-    const occ = occupants(i);
-    if (occ >= cap) continue;
-    const frac = occ / cap;
-    if (frac < bestFrac || (frac === bestFrac && occ < bestOcc)) {
-      best = i; bestFrac = frac; bestOcc = occ;
+  // Ronda 18: si hay salas de descanso operativas con
+  // sitio, se prefiere una de ellas (el bono por nivel
+  // solo rinde ahí); si ninguna rinde, se cae a cualquier
+  // sala con sitio: descanso básico, nadie se queda sin
+  // poder dormir por falta de energía.
+  const pick = (onlyPreferred: boolean): number | null => {
+    let best: number | null = null;
+    let bestFrac = Infinity;
+    let bestOcc = Infinity;
+    for (let i = 0; i < s.cells.length; i++) {
+      const room = s.cells[i];
+      if (!room || room.type !== type || room.ruined) continue;
+      if (onlyPreferred && !prefer?.has(i)) continue;
+      const cap = capacity(i);
+      if (cap <= 0) continue;
+      const occ = occupants(i);
+      if (occ >= cap) continue;
+      const frac = occ / cap;
+      if (frac < bestFrac || (frac === bestFrac && occ < bestOcc)) {
+        best = i; bestFrac = frac; bestOcc = occ;
+      }
     }
+    return best;
+  };
+  if (prefer && prefer.size > 0) {
+    const operative = pick(true);
+    if (operative !== null) return operative;
   }
-  return best;
+  return pick(false);
 }
-export function findDormToSleep(s: GameState, excludeOrcId?: number): number | null {
+
+/** Salas de descanso operativas estrictas ahora (ronda
+ *  18): energía real en reparto compartido y sin ataque.
+ *  Para preferirlas al mandar a dormir/de break. */
+function operativeRestCells(s: GameState, now: number): Set<number> {
+  const rest: number[] = [];
+  s.cells.forEach((room, cell) => {
+    if (room && !room.ruined &&
+        (room.type === "dormitorio" || room.type === "estar")) {
+      rest.push(cell);
+    }
+  });
+  if (rest.length === 0) return new Set();
+  const powered = strictPoweredCells(s, now, rest);
+  return new Set(rest.filter((cell) =>
+    powered.has(cell) && !roomUnderAttack(s, cell)));
+}
+export function findDormToSleep(
+  s: GameState, excludeOrcId?: number, now?: number,
+): number | null {
   return emptiestRestRoom(s, "dormitorio",
     (i) => dormSleepSpots(s, i),
-    (i) => restOccupants(s, i, excludeOrcId));
+    (i) => restOccupants(s, i, excludeOrcId),
+    now != null ? operativeRestCells(s, now) : undefined);
 }
 /** Clientes de la taberna (v0.384): orcos de break tomando;
  *  caben 3 por taberna y hace falta el tabernero presente. */
@@ -10085,14 +12400,52 @@ export function tavernGuests(s: GameState, cell: number, excludeOrcId?: number):
   return s.orcs.filter((o) =>
     o.room === cell && o.id !== excludeOrcId && orcOnBreak(o)).length;
 }
-export function tavernHasKeeper(s: GameState, cell: number, now: number): boolean {
-  return s.orcs.some((o) =>
-    o.room === cell && !o.down && !o.medical && !orcOnBreak(o) &&
-    !orcSleeping(o) && !orcMothering(o) && orcArrived(o, now));
+export function tavernHasKeeper(
+  s: GameState, cell: number, now: number, excludeOrcId?: number,
+): boolean {
+  // Ronda 17: tabernero de verdad (personal de la sala
+  // llegado y en su puesto): un defensor, un borracho o un
+  // visitante en la celda ya no cuentan de tabernero.
+  return roomStaff(s, cell).some((o) =>
+    o.id !== excludeOrcId && orcArrived(o, now) &&
+    (o.drunkUntil == null || now >= o.drunkUntil));
+}
+/** ¿Esta taberna sirve ahora? Operativa (energía y sin
+ *  ataque, cellOperative) y con tabernero presente
+ *  (ronda 17). excludeOrcId: quien va a entrar de cliente
+ *  o a tomarse el break no se da el servicio a sí mismo. */
+export function tavernCellServing(
+  s: GameState, cell: number, now: number,
+  opts?: OperativeOpts & { excludeOrcId?: number },
+): boolean {
+  const room = s.cells[cell];
+  return room?.type === "cerveceria" && !room.ruined &&
+    tavernHasKeeper(s, cell, now, opts?.excludeOrcId) &&
+    cellOperative(s, cell, now, opts);
+}
+/** Nivel de la taberna que sirve más alta (0 si ninguna). */
+export function tavernOperativeLevel(
+  s: GameState, now: number,
+  opts?: OperativeOpts & { excludeOrcId?: number },
+): number {
+  const cells = operativeCells(s, now, opts);
+  let best = 0;
+  s.cells.forEach((room, i) => {
+    if (room?.type === "cerveceria" && room.level > best &&
+        tavernCellServing(s, i, now, { ...opts, ...cells })) {
+      best = room.level;
+    }
+  });
+  return best;
 }
 export function findTavern(s: GameState, now: number, excludeOrcId?: number): number | null {
+  // Ronda 17: de break solo a una taberna que sirve
+  // (operativa y con tabernero); apagada/bajo ataque no
+  // recibe clientes aunque el tabernero siga dentro.
+  const cells = operativeCells(s, now);
   return emptiestRestRoom(s, "cerveceria",
-    (i) => tavernHasKeeper(s, i, now) ? TAVERN_GUESTS : 0,
+    (i) => tavernCellServing(s, i, now, { ...cells, excludeOrcId })
+      ? TAVERN_GUESTS : 0,
     (i) => tavernGuests(s, i, excludeOrcId));
 }
 /** Sitio para descansar (v0.384, reparto v0.551): de break se
@@ -10106,8 +12459,8 @@ export function findTavern(s: GameState, now: number, excludeOrcId?: number): nu
 export function findRestSpot(
   s: GameState, orc: Orc, now: number, forSleep: boolean,
 ): number | null {
-  if (forSleep) return findDormToSleep(s, orc.id) ?? findLounge(s, orc.id);
-  const lounge = findLounge(s, orc.id);
+  if (forSleep) return findDormToSleep(s, orc.id, now) ?? findLounge(s, orc.id, now);
+  const lounge = findLounge(s, orc.id, now);
   const tavern = findTavern(s, now, orc.id);
   if (lounge !== null && tavern !== null) {
     const loungeRoom = s.cells[lounge];
@@ -10119,16 +12472,29 @@ export function findRestSpot(
     // Empate (ambas vacías): mitad a cada una según el orco.
     return orc.id % 2 === 0 ? lounge : tavern;
   }
-  return lounge ?? tavern ?? findDormToSleep(s, orc.id);
+  return lounge ?? tavern ?? findDormToSleep(s, orc.id, now);
 }
 /** El orco se va a dormir: dormitorio si hay sitio; si no,
  *  sala de estar si hay sitio; si no, en su propio puesto. */
 export function goToSleep(s: GameState, orc: Orc, now: number) {
+  goToSleepSim(s, orc, clampClockNow(now));
+}
+function goToSleepSim(s: GameState, orc: Orc, now: number) {
+  // Ronda 19 (MEDIA): puerta de ocupación. Dormir no corre
+  // en paralelo a expedición/excavación/rotura/entrenamiento/
+  // defensa/melee/rescate/enfermera fuera/borracho/templo/
+  // patrulla/romance/guardería ni siendo paciente o caído.
+  // Única exención: pasar del break al sueño (el break se
+  // corta, como ya hacía). Ya dormido: nada que hacer.
+  if (orcSleeping(orc)) return;
+  if (orcBusyReason(s, orc, now, {
+    except: new Set(["break"]),
+  })) return;
   orc.sleeping = true;
   orc.onBreak = false;
   orc.breakUntil = null;
-  const dorm = findDormToSleep(s, orc.id);
-  const target = dorm ?? findLounge(s, orc.id);
+  const dorm = findDormToSleep(s, orc.id, now);
+  const target = dorm ?? findLounge(s, orc.id, now);
   if (target !== null && target !== orc.room) {
     orc.noRestSpot = false;
     orc.restlessMin = 0;
@@ -10153,6 +12519,11 @@ export function goToSleep(s: GameState, orc: Orc, now: number) {
 export function wakeFromSleep(
   s: GameState, orc: Orc, now: number, powered?: Set<number>, forced = false,
 ) {
+  wakeFromSleepSim(s, orc, clampClockNow(now), powered, forced);
+}
+function wakeFromSleepSim(
+  s: GameState, orc: Orc, now: number, powered?: Set<number>, forced = false,
+) {
   orc.sleeping = false;
   if (forced) {
     orc.happiness = Math.max(0, orc.happiness - SLEEP_WAKE_PENALTY);
@@ -10165,7 +12536,7 @@ export function wakeFromSleep(
     // Reutiliza la vuelta del break: mismo puesto o sin trabajo.
     const wasBreak = orc.onBreak;
     orc.onBreak = true;
-    returnFromBreak(s, orc, now, powered);
+    returnFromBreakSim(s, orc, now, powered);
     orc.onBreak = wasBreak;
   } else {
     orc.returnRoom = null;
@@ -10196,16 +12567,24 @@ export function loungeCapacity(level: number): number {
   return 2 + 2 * Math.max(1, Math.min(5, level));
 }
 /** Sala de estar con sitio libre para un orco de break. */
-export function findLounge(s: GameState, excludeOrcId?: number): number | null {
+export function findLounge(
+  s: GameState, excludeOrcId?: number, now?: number,
+): number | null {
   return emptiestRestRoom(s, "estar",
     (i) => loungeCapacity(s.cells[i]?.level ?? 1),
-    (i) => restOccupants(s, i, excludeOrcId));
+    (i) => restOccupants(s, i, excludeOrcId),
+    now != null ? operativeRestCells(s, now) : undefined);
 }
 /** Fin del break (v0.242): si estaba en la sala de estar,
  *  vuelve caminando a su puesto anterior; si ese puesto ya no
  *  está (demolida/arruinada/llena/sin energía) queda sin
  *  trabajo asignado. Fuera de la sala de estar no se mueve. */
 export function returnFromBreak(
+  s: GameState, orc: Orc, now: number, powered?: Set<number>,
+) {
+  returnFromBreakSim(s, orc, clampClockNow(now), powered);
+}
+function returnFromBreakSim(
   s: GameState, orc: Orc, now: number, powered?: Set<number>,
 ) {
   orc.noRestSpot = false;
@@ -10247,8 +12626,20 @@ export function returnFromBreak(
 export function startBreak(
   s: GameState, orc: Orc, now: number, manual = false,
 ): ActionResult {
+  // Ronda 20: break manual con `now` pasado nacía vencido.
+  return startBreakSim(s, orc, clampClockNow(now), manual);
+}
+function startBreakSim(
+  s: GameState, orc: Orc, now: number, manual = false,
+): ActionResult {
   void manual;
-  if (orc.defending || orc.templeVisitUntil != null || orc.patrolCell != null || orcRomance(s, orc.id)) {
+  // Ronda 19: mismo patrón que las acciones directas de
+  // arriba; faltaban sueño, melee, rescate, enfermera
+  // fuera y borracho en esta puerta.
+  if (orc.defending || orc.templeVisitUntil != null || orc.patrolCell != null || orcRomance(s, orc.id) ||
+      orcSleeping(orc) || orc.meleePost != null ||
+      orc.rescueTargetId != null || orc.nurseHomeCell != null ||
+      (orc.drunkUntil != null && now < orc.drunkUntil)) {
     return { ok: false, msg: `${orc.name} está ocupado ahora y no puede tomarse un break.` };
   }
   if (orcMothering(orc)) return { ok: false, msg: `${orc.name} está en la guardería con su bebé: no necesita break.` };
@@ -10280,7 +12671,10 @@ export function startBreak(
   }
   if (orcOnBreak(orc)) return { ok: false, msg: `${orc.name} ya está de break.` };
   const fatigue = orc.fatigue ?? 0;
-  const cerv = roomLevelOf(s, "cerveceria");
+  // Ronda 17: el break solo se acorta si hay taberna que
+  // sirve (operativa con tabernero, sin contar al propio
+  // orco si era el tabernero que se va de break).
+  const cerv = tavernOperativeLevel(s, now, { excludeOrcId: orc.id });
   const minutes = Math.max(
     5,
     Math.round(Math.max(
@@ -10383,7 +12777,7 @@ export function idleRoomAi(s: GameState, now: number) {
         if (!orc) break;
         const fromGym = freeInGym(orc);
         if (fromGym) { orc.room = null; orc.arrivesAt = null; }
-        const res = assignOrc(s, orc.id, cell, now);
+        const res = assignOrcSim(s, orc.id, cell, now);
         if (!res.ok) break;
         moves++;
         logEvent(s, `${orc.name} ocupa solo el puesto libre de ${ROOM_ROLE[type] ?? ROOMS[type].name} en ${ROOMS[type].name}.`);
@@ -10409,7 +12803,7 @@ export function idleRoomAi(s: GameState, now: number) {
             s.resources.hierro < AUTO_TRAIN_IRON_RESERVE ||
             s.resources.hierro < cost * 4) continue;
         if (freeInGym(orc)) { orc.room = null; orc.arrivesAt = null; }
-        const res = startTraining(s, orc, cell, now);
+        const res = startTrainingSim(s, orc, cell, now);
         if (res.ok) {
           orc.autoTrainCooldownUntil = now + 6 * 3600_000;
           moves++;
@@ -10471,16 +12865,18 @@ export function idleRoomAi(s: GameState, now: number) {
 export function wakeOrc(
   s: GameState, orcId: number, now: number = Date.now(),
 ): ActionResult {
+  // Ronda 20: pasado dejaba el cooldown de break vencido.
+  now = clampClockNow(now);
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
   if (orcSleeping(orc)) {
-    wakeFromSleep(s, orc, now, derived(s, now).powered, true);
+    wakeFromSleepSim(s, orc, now, derived(s, now).powered, true);
     return { ok: true, msg: `${orc.name} se despierta y vuelve a su puesto (-${SLEEP_WAKE_PENALTY} de felicidad).` };
   }
   if (!orcOnBreak(orc)) return { ok: false, msg: `${orc.name} no está de break.` };
   orc.onBreak = false;
   orc.breakUntil = null;
-  returnFromBreak(s, orc, now, derived(s, now).powered);
+  returnFromBreakSim(s, orc, now, derived(s, now).powered);
   orc.breakCooldownUntil = now + WAKE_COOLDOWN_MIN * 60_000;
   orc.happiness = Math.max(0, orc.happiness - WAKE_HAPPINESS_PENALTY);
   logEvent(
@@ -10501,6 +12897,8 @@ export function wakeOrc(
 export function banishOrc(
   s: GameState, orcId: number, now: number = Date.now(),
 ): ActionResult {
+  // Ronda 20: futuro vencía el bloqueo de entrenamiento.
+  now = clampClockNow(now);
   const idx = s.orcs.findIndex((o) => o.id === orcId);
   if (idx < 0) return { ok: false, msg: "Orco no encontrado." };
   const orc = s.orcs[idx]!;
@@ -10521,8 +12919,11 @@ export function banishOrc(
   if (s.orcs.length <= 1) {
     return { ok: false, msg: "No puedes desterrar al último orco de la tribu." };
   }
-  for (const itemId of Object.values(orc.equip)) {
-    if (itemId) s.inventory[itemId] = (s.inventory[itemId] ?? 0) + 1;
+  for (const [stat, itemId] of Object.entries(orc.equip ?? {})) {
+    // Solo vuelve a la mochila el equipo válido en su slot;
+    // un id desconocido o en slot incorrecto se descarta.
+    if (validEquippedItem(stat, itemId))
+      s.inventory[itemId!] = (s.inventory[itemId!] ?? 0) + 1;
   }
   s.orcs.splice(idx, 1);
   s.counters.banished = (s.counters.banished ?? 0) + 1;
@@ -10533,7 +12934,15 @@ export function banishOrc(
 /** Acepta un candidato de la radio: entra a la tribu si hay cupo;
  *  sin cupo sigue esperando hasta que expire su plazo. */
 export function acceptCandidate(s: GameState, candidateId: number, now: number): ActionResult {
+  // Ronda 20: `now` pasado unía a un candidato ya expirado.
+  now = clampClockNow(now);
   ensureState(s);
+  // Ronda 17 (BAJA): aceptar exige radio operativa
+  // estricta; con la radio arruinada (o sin energía/bajo
+  // ataque) el candidato sigue esperando, no entra.
+  if (!operativeRoomLevelStrict(s, "radio", now)) {
+    return { ok: false, msg: "La radio no está operativa (arruinada, sin energía o bajo ataque): no se puede aceptar candidatos." };
+  }
   const idx = s.candidates!.findIndex((cand) => cand.id === candidateId);
   if (idx < 0) return { ok: false, msg: "Ese candidato ya no está." };
   const cand = s.candidates![idx]!;
@@ -10731,6 +13140,13 @@ export function useItem(
     return { ok: false, msg: "Eso no se puede usar." };
   }
   ensureState(s);
+  // Ronda 19 (MEDIA): un `now` futuro fabricaba boosts
+  // permanentes (pocion_produccion/elixir_guardia con
+  // *BoostUntil = now+30 min) y candidatos de antena que no
+  // expiraban; uno pasado hacía llegar al revivido al
+  // instante. Todo el efecto se calcula en la ventana de
+  // reloj real ±5 min.
+  now = clampClockNow(now);
   if ((s.inventory[itemId] ?? 0) <= 0) {
     return { ok: false, msg: `No tienes ${item.name}. Compra en la tienda.` };
   }
@@ -10755,7 +13171,7 @@ export function useItem(
           orc.happiness = Math.min(100, orc.happiness + 20);
         }
         const fellCell = orc.room;
-        const went = sendToInfirmary(s, orc, fellCell, now);
+        const went = sendToInfirmarySim(s, orc, fellCell, now);
         logEvent(
           s,
           went
@@ -10802,7 +13218,7 @@ export function useItem(
       return { ok: false, msg: "La poción de producción anterior aún hace efecto." };
     }
     consume();
-    s.labBoostUntil = now + 30 * 60_000;
+    s.labBoostUntil = now + BOOST_DURATION_MS;
     logEvent(s, "Poción de producción: +20% de producción durante 30 min.");
     return { ok: true, msg: "+20% de producción durante 30 min." };
   }
@@ -10811,7 +13227,7 @@ export function useItem(
       return { ok: false, msg: "El elixir de guardia anterior aún hace efecto." };
     }
     consume();
-    s.guardBoostUntil = now + 30 * 60_000;
+    s.guardBoostUntil = now + BOOST_DURATION_MS;
     logEvent(s, "Elixir de guardia: los defensores hacen +25% de daño durante 30 min.");
     return { ok: true, msg: "Defensores +25% de daño durante 30 min." };
   }
@@ -10833,16 +13249,49 @@ export function useItem(
       return { ok: false, msg: "Ninguna sala está dañada." };
     }
     consume();
-    for (const room of damaged) {
-      room!.hp = Math.min(roomMaxHp(room!.level), (room!.hp ?? 0) + 80);
+    // RONDA14: REPAIR_KIT_TOTAL_HP (80) es el total del kit,
+    // no por sala (cota agregada de api/save.js). Reparto
+    // equitativo determinista (water-filling en orden de
+    // celda): cada sala dañada recibe la misma parte, sin
+    // superar su maxHp; lo que una sala casi sana no puede
+    // absorber se redistribuye entre las que aún les falta.
+    // La suma reparada nunca pasa de 80 (ni del daño total).
+    let budget = REPAIR_KIT_TOTAL_HP;
+    let healedTotal = 0;
+    const pending = damaged.map((room) => ({
+      room: room!,
+      missing: roomMaxHp(room!.level) - (room!.hp ?? 0),
+    }));
+    while (budget > 1e-9 && pending.length) {
+      const share = budget / pending.length;
+      const capped = pending.filter((p) => p.missing <= share);
+      if (!capped.length) {
+        for (const p of pending) {
+          p.room.hp = Math.min(
+            roomMaxHp(p.room.level), (p.room.hp ?? 0) + share);
+          healedTotal += share;
+        }
+        budget = 0;
+        break;
+      }
+      for (const p of capped) {
+        p.room.hp = roomMaxHp(p.room.level);
+        healedTotal += p.missing;
+        budget -= p.missing;
+        pending.splice(pending.indexOf(p), 1);
+      }
     }
+    const healedShown = Number(healedTotal.toFixed(1));
     logEvent(s, `Kit de reparación: ${damaged.length} sala(s) reparadas.`);
-    return { ok: true, msg: `${damaged.length} sala(s) reparadas (+80 de vida).` };
+    return {
+      ok: true,
+      msg: `${damaged.length} sala(s) reparadas (+${healedShown} de vida en total).`,
+    };
   }
   if (item.id === "antena_imant") {
-    const hasRadio = s.cells.some((r) => r?.type === "radio" && !r.ruined);
-    if (!hasRadio) {
-      return { ok: false, msg: "Necesitas una radio construida para atraer candidatos." };
+    // Ronda 17: mismo servicio de radio, puerta estricta.
+    if (!operativeRoomLevelStrict(s, "radio", now)) {
+      return { ok: false, msg: "Necesitas una radio operativa (no arruinada, con energía y sin ataque) para atraer candidatos." };
     }
     if ((s.candidates?.length ?? 0) >= MAX_CANDIDATES) {
       return { ok: false, msg: `Lista de espera llena (${MAX_CANDIDATES}/${MAX_CANDIDATES}).` };
@@ -10877,13 +13326,31 @@ export function sellResource(
   if (!roomLevelOf(s, "mercado")) {
     return { ok: false, msg: "Necesitas un Mercado construido para vender recursos." };
   }
+  // Ronda 14 (BAJA): la venta manual exige lo mismo que la
+  // automática de los mercaderes (marketAutoInfo): mercader
+  // presente, mercado con energía y sin ataque. Antes se
+  // vendía ilimitado sin personal, a oscuras o peleando.
+  // Ronda 19 (MEDIA): ventana de reloj completa. Antes solo
+  // se acotaba el futuro para el precio y un `now` pasado
+  // elegía la hora premium histórica (y la puerta de
+  // mercader presente se evaluaba en esa hora).
+  const safeNow = clampClockNow(now);
+  const market = marketAutoInfo(s, safeNow);
+  if (!market.active) {
+    return {
+      ok: false,
+      msg: market.workers === 0
+        ? "Necesitas un mercader presente en el Mercado para vender."
+        : "El Mercado no puede vender sin energía o bajo ataque.",
+    };
+  }
   const available = Math.floor(s.resources[resource]);
   const sell = Math.min(qty, available);
   if (sell <= 0) return { ok: false, msg: `No tienes ${RESOURCE_NAMES[resource].toLowerCase()} para vender.` };
-  const { price } = marketPrice(resource, now);
+  const { price } = marketPrice(resource, safeNow);
   const gold = sell * price;
   s.resources[resource] -= sell;
-  addIron(s, gold, `Venta en el mercado: ${sell} de ${RESOURCE_NAMES[resource].toLowerCase()}`, now);
+  addIron(s, gold, `Venta en el mercado: ${sell} de ${RESOURCE_NAMES[resource].toLowerCase()}`, safeNow);
   addGeneratedIron(s, gold);
   addEarnedIron(s, gold);
   s.counters.soldUnits += sell;
@@ -10905,8 +13372,12 @@ export function equipItem(s: GameState, orcId: number, itemId: string): ActionRe
   }
   const previous = orc.equip[item.stat];
   if (previous) {
-    s.inventory[previous] = (s.inventory[previous] ?? 0) + 1;
-    const prevItem = SHOP.find((i) => i.id === previous);
+    // Solo se materializa en la mochila el equipo válido en
+    // su slot; un id desconocido o de otro slot se descarta
+    // sin crear el ítem ni aplicar su bono de vida.
+    const prevItem = validEquippedItem(item.stat, previous);
+    if (prevItem)
+      s.inventory[previous] = (s.inventory[previous] ?? 0) + 1;
     if (prevItem?.maxHealthBonus) {
       orc.maxHealth = Math.max(1, orc.maxHealth - prevItem.maxHealthBonus);
       orc.health = Math.min(orc.health, orc.maxHealth);
@@ -10921,11 +13392,16 @@ export function equipItem(s: GameState, orcId: number, itemId: string): ActionRe
     orc.maxHealth += item.maxHealthBonus;
     orc.health = Math.min(orc.health, orc.maxHealth);
   }
-  s.counters.equipped++;
   // v0.206: la misión de equipar cuenta ítems ÚNICOS equipados
   // alguna vez; intercambiar el mismo ítem ya no la farmea.
+  // Ronda 21: counters.equipped también cuenta únicos, para
+  // que el suelo al borrar equippedItemIds (ensureState) no
+  // crezca intercambiando el mismo equipo en bucle.
   s.equippedItemIds ??= [];
-  if (!s.equippedItemIds.includes(itemId)) s.equippedItemIds.push(itemId);
+  if (!s.equippedItemIds.includes(itemId)) {
+    s.equippedItemIds.push(itemId);
+    s.counters.equipped = finiteNonNeg(s.counters.equipped) + 1;
+  }
   return {
     ok: true,
     msg: `${orc.name} equipa ${item.name} (+${item.bonus ?? 2} ${item.stat}).`,
@@ -10948,6 +13424,7 @@ export function usePotion(s: GameState, orcId: number): ActionResult {
 export function reviveWithGold(
   s: GameState, orcId: number, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
+  now = clampClockNow(now);
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
   if (!orc.down) return { ok: false, msg: `${orc.name} no está caído.` };
@@ -10959,7 +13436,7 @@ export function reviveWithGold(
   orc.rescuedById = null;
   orc.health = Math.max(1, Math.ceil(orc.maxHealth * REVIVE_GOLD_FRAC));
   s.counters.healed = (s.counters.healed ?? 0) + orc.health;
-  const went = sendToInfirmary(s, orc, orc.room, now);
+  const went = sendToInfirmarySim(s, orc, orc.room, now);
   logEvent(
     s,
     went
@@ -10979,10 +13456,20 @@ export function reviveWithGold(
 export function finishTrainingWithGold(
   s: GameState, orcId: number, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
+  now = clampClockNow(now);
   const orc = s.orcs.find((o) => o.id === orcId);
   if (!orc) return { ok: false, msg: "Orco no encontrado." };
   if (!orcLocked(orc, now)) {
     return { ok: false, msg: `${orc.name} no está entrenando ahora.` };
+  }
+  // Ronda 19: mismo patrón de ocupación; una sesión en
+  // paralelo a expedición/excavación/etc. (estado forjado,
+  // startTraining ya no lo crea) no se resuelve cobrando.
+  const busy = orcBusyReason(s, orc, now, {
+    except: new Set(["training"]),
+  });
+  if (busy) {
+    return { ok: false, msg: `${orc.name} ${busy}: no se puede terminar su sesión ahora.` };
   }
   if (s.resources.oro < FINISH_TRAIN_GOLD_COST) {
     return { ok: false, msg: `Faltan ${FINISH_TRAIN_GOLD_COST - Math.floor(displayGold(s))} de oro para terminar la sesión de ${orc.name}.` };
@@ -11016,6 +13503,14 @@ export function rerollCandidates(
   s: GameState, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
   ensureState(s);
+  // Ronda 19: mismo patrón de reloj que useItem; un `now`
+  // futuro dejaba candidatos que no expiraban.
+  now = clampClockNow(now);
+  // Ronda 17 (BAJA): re-tirar exige radio operativa
+  // estricta y no cobra si no la hay.
+  if (!operativeRoomLevelStrict(s, "radio", now)) {
+    return { ok: false, msg: "La radio no está operativa (arruinada, sin energía o bajo ataque): no se puede re-tirar candidatos." };
+  }
   const count = s.candidates!.length;
   if (count === 0) {
     return { ok: false, msg: "No hay candidatos en espera para re-tirar." };
@@ -11046,7 +13541,9 @@ export function rerollMissions(
   s: GameState, period: MissionPeriod, now: number = Date.now(),
   paidOnChain = 0,
 ): ActionResult {
-  const m = ensureMissions(s, now);
+  // Ronda 20: periodo futuro = misiones frescas repetibles.
+  now = clampClockNow(now);
+  const m = ensureMissionsSim(s, now);
   const cost = REROLL_MISSIONS_GOLD_COST[period];
   const pending = m[period].filter((e) => !e.claimed);
   if (pending.length === 0) {
@@ -11135,10 +13632,39 @@ export function objectiveGoldReward(obj: Objective): number {
   return Math.max(1, Math.round(obj.reward / 50));
 }
 
+/** Sala que debe existir (no arruinada) para cobrar cada
+ *  objetivo (ronda 11): builtTypes forjado no cobra sin la
+ *  sala en pie. */
+const OBJECTIVE_REQUIRED_ROOM: Record<string, RoomType> = {
+  granja: "granja", forja: "forja", mina: "mina",
+  radio: "radio", fundicion: "fundicion", vender100: "mercado",
+};
+export function objectiveRequiredRoomOk(
+  s: GameState, id: string,
+): boolean {
+  const req = OBJECTIVE_REQUIRED_ROOM[id];
+  return !req ||
+    s.cells.some((r) => r && !r.ruined && r.type === req);
+}
+
 export function claimObjective(s: GameState, id: string): ActionResult {
   const obj = OBJECTIVES.find((o) => o.id === id);
   if (!obj) return { ok: false, msg: "Objetivo no encontrado." };
+  // Tombstone exacto: solo ids de objetivos reales y sin
+  // duplicados, para que ids basura no expulsen un reclamado
+  // ni un objetivo pagado pueda reclamarse otra vez.
+  // Ronda 21: y reconstruido desde diario/historial, para
+  // que borrar objectivesClaimed no re-cobre ni llamando
+  // aquí sin pasar por ensureState.
+  s.objectivesClaimed = reconstructObjectivesClaimed(s);
+  if (!Array.isArray(s.counters.builtTypes))
+    s.counters.builtTypes = [...new Set(
+      s.cells.flatMap((r) => r ? [r.type] : []))];
   if (s.objectivesClaimed.includes(id)) return { ok: false, msg: "Ya reclamado." };
+  // Ronda 11: builtTypes forjado no cobra sin la sala en pie.
+  const req = OBJECTIVE_REQUIRED_ROOM[id];
+  if (req && !objectiveRequiredRoomOk(s, id))
+    return { ok: false, msg: `Necesitas ${ROOMS[req].name} construida para cobrar este objetivo.` };
   const p = obj.progress(s);
   if (p.cur < p.target) return { ok: false, msg: "Objetivo aún no cumplido." };
   s.objectivesClaimed.push(id);
@@ -11676,10 +14202,151 @@ function topUpMissions(s: GameState, period: MissionPeriod, key: string) {
   }
 }
 
+/** Clave del libro de reclamadas: periodo + clave del
+ *  periodo + tipo (el tipo es único dentro del set). */
+function missionClaimKey(
+  period: MissionPeriod, periodKey: string, type: MissionType,
+): string {
+  return `${period}:${periodKey}:${type}`;
+}
+
+/** Sanea las entradas YA guardadas de un periodo (defensa
+ *  secundaria ante partidas editadas o corruptas): máximo
+ *  5 diarias / 7 semanales, tipos e ids únicos (si un tipo
+ *  viene duplicado se queda la entrada reclamada, nunca una
+ *  segunda oportunidad de cobrar), baseline finito y
+ *  target/reward/goldReward acotados a lo que las fórmulas
+ *  del juego pueden generar (fortaleza techo 60, muy por
+ *  encima de la partida avanzada S≈20, o el valor legacy).
+ *  Lo reclamado se anota en el libro missionsClaimedKeys y
+ *  lo que el libro ya tenga se marca claimed: no repetible
+ *  aunque la entrada vuelva con claimed=false. */
+function sanitizeMissionEntries(
+  s: GameState, period: MissionPeriod, periodKey: string,
+) {
+  const m = s.missions!;
+  const wanted = period === "daily" ? MISSION_DAILY_COUNT : MISSION_WEEKLY_COUNT;
+  const raw = Array.isArray(m[period]) ? m[period] : [];
+  const ledger = new Set(
+    (Array.isArray(s.missionsClaimedKeys) ? s.missionsClaimedKeys : [])
+      .filter((k) => typeof k === "string" && k.length <= 64),
+  );
+  const byType = new Map<MissionType, MissionEntry>();
+  const seenIds = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const type = entryType(entry);
+    if (!type || !MISSION_POOL.some((d) => d.type === type)) continue;
+    if (typeof entry.id !== "string" || !entry.id || entry.id.length > 64)
+      continue;
+    const def = missionDef(type);
+    const legacy = LEGACY_MISSIONS[entry.id];
+    const strength = missionStrength(s);
+    // Ronda 11: los topes salen de la fortaleza máxima que la
+    // partida ha tenido (nivel suelo + picos de orcos/salas),
+    // no de una fortaleza techo 60 inalcanzable. Una entrada
+    // legítima se creó con fortaleza <= esa, así que su
+    // meta/recompensa/oro caben; inflar goldReward o reward
+    // en el save se recorta a lo que la fórmula da aquí.
+    const strengthCap = missionStrengthFor(
+      Math.max(playerLevel(s), s.levelFloor ?? 1),
+      Math.max(s.orcs.length, s.peakOrcs ?? 0),
+      Math.max(s.cells.filter(Boolean).length, s.peakRooms ?? 0));
+    const capTarget = Math.max(
+      legacy?.target ?? 0, missionTarget(def, period, strengthCap));
+    const capReward = Math.max(
+      legacy?.reward ?? 0, missionReward(def, period, strengthCap));
+    const capGold = missionGoldReward(def, period, strengthCap);
+    // Meta mínima: bajarla a 1 en el save no completa la
+    // misión. Tipos con meta acotada por cupo real
+    // (reclutar/construir/mejorar/equipar) pueden valer 1
+    // legítimamente; el resto nunca baja de su meta con S=1.
+    const minTarget = ["reclutar", "construir", "mejorar", "equipar"]
+      .includes(type)
+      ? 1
+      : Math.min(capTarget, missionTarget(def, period, 1));
+    const clampNum = (
+      v: unknown, fallback: number, lo: number, hi: number,
+    ) => Number.isFinite(v)
+      ? Math.min(hi, Math.max(lo, Math.round(v as number)))
+      : fallback;
+    const clean: MissionEntry = {
+      id: entry.id,
+      type,
+      baseline: Number.isFinite(entry.baseline) && entry.baseline >= 0
+        ? entry.baseline
+        : metricValue(s, type),
+      claimed: entry.claimed === true ||
+        ledger.has(missionClaimKey(period, periodKey, type)),
+      target: clampNum(entry.target,
+        legacy?.target ?? missionTarget(def, period, strength),
+        minTarget, Math.max(capTarget, minTarget)),
+      reward: clampNum(entry.reward,
+        legacy?.reward ?? missionReward(def, period, strength),
+        0, capReward),
+      goldReward: clampNum(entry.goldReward, 0, 0, capGold),
+    };
+    const prev = byType.get(type);
+    if (prev) {
+      // Duplicado del mismo tipo: manda la reclamada (y su
+      // id); si ninguna lo está, se queda la primera.
+      if (clean.claimed && !prev.claimed) {
+        seenIds.delete(prev.id);
+        if (!seenIds.has(clean.id)) {
+          byType.set(type, clean);
+          seenIds.add(clean.id);
+        } else {
+          prev.claimed = true;
+        }
+      }
+      continue;
+    }
+    if (seenIds.has(clean.id)) continue;
+    byType.set(type, clean);
+    seenIds.add(clean.id);
+  }
+  let entries = [...byType.values()];
+  if (entries.length > wanted) {
+    // Al recortar a 5/7 se conservan primero las reclamadas:
+    // expulsar una reclamada no debe abrir hueco a cobrarla
+    // de nuevo vía topUp (el libro también lo impide).
+    entries = [
+      ...entries.filter((e) => e.claimed),
+      ...entries.filter((e) => !e.claimed),
+    ].slice(0, wanted);
+  }
+  m[period] = entries;
+  for (const entry of entries) {
+    if (entry.claimed && entry.type)
+      ledger.add(missionClaimKey(period, periodKey, entry.type));
+  }
+  s.missionsClaimedKeys = [...ledger];
+}
+
+/** Poda el libro de reclamadas a los periodos vigentes o
+ *  futuros (los pasados ya no tienen entradas que cobrar);
+ *  nunca poda el periodo guardado, aunque el reloj retroceda. */
+function pruneMissionClaimKeys(s: GameState) {
+  const m = s.missions;
+  if (!m || !Array.isArray(s.missionsClaimedKeys)) return;
+  s.missionsClaimedKeys = [...new Set(s.missionsClaimedKeys)].filter((k) => {
+    const [period, key] = k.split(":");
+    if (period === "daily") return !!key && key >= m.dayKey;
+    if (period === "weekly") return !!key && key >= m.weekKey;
+    return false;
+  });
+}
+
 /** Crea/renueva las misiones si cambió el día o la semana UTC
  *  (diarias 00:00 UTC, semanales lunes 00:00 UTC) y completa el
  *  set a 5/7 si viene del sistema anterior. */
 export function ensureMissions(s: GameState, now: number): MissionsState {
+  // Ronda 20: un periodo futuro renovaba misiones frescas
+  // cobrables y repetibles. Tick/offline usan el *Sim con
+  // su reloj simulado (la ausencia renueva al volver).
+  return ensureMissionsSim(s, clampClockNow(now));
+}
+function ensureMissionsSim(s: GameState, now: number): MissionsState {
   ensureState(s);
   const dayKey = utcDayKey(now);
   const weekKey = utcWeekKey(now);
@@ -11689,8 +14356,20 @@ export function ensureMissions(s: GameState, now: number): MissionsState {
       daily: freshEntries(s, "daily", dayKey, MISSION_DAILY_COUNT),
       weekly: freshEntries(s, "weekly", weekKey, MISSION_WEEKLY_COUNT),
     };
+    sanitizeMissionEntries(s, "daily", dayKey);
+    sanitizeMissionEntries(s, "weekly", weekKey);
+    pruneMissionClaimKeys(s);
     return s.missions;
   }
+  // Claves de periodo corruptas o futuras (reloj/partida
+  // editados) se acotan a hoy sin renovar: renovar daría
+  // misiones frescas cobrables y una clave futura dejaría
+  // el set sin renovar nunca.
+  const keyOk = (k: unknown, today: string) =>
+    typeof k === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k) && k <= today
+      ? k : today;
+  s.missions.dayKey = keyOk(s.missions.dayKey, dayKey);
+  s.missions.weekKey = keyOk(s.missions.weekKey, weekKey);
   if (dayKey > s.missions.dayKey) {
     s.missions.dayKey = dayKey;
     s.missions.daily = freshEntries(s, "daily", dayKey, MISSION_DAILY_COUNT);
@@ -11699,6 +14378,9 @@ export function ensureMissions(s: GameState, now: number): MissionsState {
     s.missions.weekKey = weekKey;
     s.missions.weekly = freshEntries(s, "weekly", weekKey, MISSION_WEEKLY_COUNT);
   }
+  sanitizeMissionEntries(s, "daily", s.missions.dayKey);
+  sanitizeMissionEntries(s, "weekly", s.missions.weekKey);
+  pruneMissionClaimKeys(s);
   topUpMissions(s, "daily", dayKey);
   topUpMissions(s, "weekly", weekKey);
   return s.missions;
@@ -11721,7 +14403,9 @@ export interface ActiveMission {
 export function activeMissions(
   s: GameState, period: MissionPeriod, now: number,
 ): ActiveMission[] {
-  const m = ensureMissions(s, now);
+  // Ronda 20: la consulta renueva el periodo (muta); un
+  // periodo futuro no se materializa desde la UI directa.
+  const m = ensureMissionsSim(s, clampClockNow(now));
   return m[period].flatMap((entry) => {
     const type = entryType(entry);
     if (!type) return [];
@@ -11741,19 +14425,61 @@ export function activeMissions(
   });
 }
 
+/** Sala que debe existir (no arruinada) para cobrar una
+ *  misión de este tipo (ronda 11): una entrada forjada o una
+ *  sala demolida tras crearla no paga sin la sala requerida.
+ *  No exige el resto de missionAvailable (cupos/headroom),
+ *  que al completar la misión puede haber llegado a cero. */
+export function missionRequiredRoomOk(
+  s: GameState, type: MissionType,
+): boolean {
+  const hasRoom = (t: RoomType) =>
+    s.cells.some((r) => r && !r.ruined && r.type === t);
+  switch (type) {
+    case "comida": return hasRoom("cocina") || hasRoom("granja");
+    case "agua": return hasRoom("destileria");
+    case "energia": return hasRoom("generador");
+    case "minerales": return hasRoom("mina");
+    case "oro_prod":
+      return hasRoom("taller") || (hasRoom("forja") && hasRoom("mina"));
+    case "entrenar":
+      return s.cells.some((r) => r && !r.ruined &&
+        isTrainingRoom(r.type));
+    case "reclutar": return hasRoom("radio");
+    case "curar": return hasRoom("enfermeria");
+    case "vendido": return hasRoom("mercado");
+    default: return true;
+  }
+}
+
 export function claimMission(
   s: GameState, period: MissionPeriod, id: string, now: number,
 ): ActionResult {
-  const m = ensureMissions(s, now);
+  // Ronda 20: periodo futuro renovaba y pagaba repetido.
+  now = clampClockNow(now);
+  const m = ensureMissionsSim(s, now);
   const entry = m[period].find((e) => e.id === id);
   const type = entry ? entryType(entry) : null;
   if (!entry || !type) return { ok: false, msg: "Misión no encontrada." };
-  if (entry.claimed) return { ok: false, msg: "Ya reclamado." };
+  // No repetible: claimed en la entrada O en el libro del
+  // periodo (ensureMissions ya fusiona ambos; esto es la
+  // segunda cerradura antes de pagar).
+  const claimKey = missionClaimKey(
+    period, period === "daily" ? m.dayKey : m.weekKey, type);
+  if (entry.claimed || (s.missionsClaimedKeys ?? []).includes(claimKey)) {
+    entry.claimed = true;
+    return { ok: false, msg: "Ya reclamado." };
+  }
+  if (!missionRequiredRoomOk(s, type))
+    return { ok: false, msg: "Necesitas la sala requerida de esta misión para cobrarla." };
   const target = entryTarget(entry);
   const reward = entryReward(entry);
   const cur = metricValue(s, type) - entry.baseline;
   if (cur < target) return { ok: false, msg: "Misión aún no cumplida." };
   entry.claimed = true;
+  s.missionsClaimedKeys = [...new Set([
+    ...(s.missionsClaimedKeys ?? []), claimKey,
+  ])];
   const gold = entry.goldReward ?? 0;
   addIron(s, reward, `Misión cumplida: ${formatMissionText(missionDef(type), period, target)}`, now);
   if (gold > 0) addGold(s, gold, "earned", "mission", `${period}:${type}`, now);
@@ -11772,11 +14498,51 @@ export function claimMission(
 
 /** Misiones diarias+semanales listas para reclamar. */
 export function claimableMissions(s: GameState, now: number): number {
+  now = clampClockNow(now);
   return (["daily", "weekly"] as const).reduce(
     (acc, period) =>
       acc + activeMissions(s, period, now).filter((m) => m.done && !m.claimed).length,
     0,
   );
+}
+
+/** Hierro/oro reclamables AHORA de misiones y objetivos
+ *  cumplidos sin reclamar (ronda 16): lo mismo que
+ *  pagarían claimMission/claimObjective a un clic —
+ *  cumplida, sin reclamar (ni en el libro del periodo),
+ *  periodo vigente (ensureMissions renueva y lo vencido
+ *  deja de contar), sala requerida en pie y recompensas
+ *  ya recortadas por sanitizeMissionEntries. El salvamento
+ *  de emergencia lo suma a la riqueza: tenerlo reclamable
+ *  no es estar en la ruina. */
+export function claimableQuestRewards(
+  s: GameState, now: number,
+): { hierro: number; oro: number } {
+  now = clampClockNow(now);
+  ensureState(s);
+  let hierro = 0;
+  let oro = 0;
+  const claimed = new Set(
+    Array.isArray(s.objectivesClaimed) ? s.objectivesClaimed : [],
+  );
+  for (const obj of OBJECTIVES) {
+    if (claimed.has(obj.id) || !objectiveRequiredRoomOk(s, obj.id))
+      continue;
+    const p = obj.progress(s);
+    if (p.cur >= p.target) {
+      hierro += obj.reward;
+      oro += objectiveGoldReward(obj);
+    }
+  }
+  for (const period of ["daily", "weekly"] as const) {
+    for (const m of activeMissions(s, period, now)) {
+      if (!m.done || m.claimed || !missionRequiredRoomOk(s, m.type))
+        continue;
+      hierro += Math.max(0, m.reward);
+      oro += Math.max(0, m.goldReward);
+    }
+  }
+  return { hierro, oro };
 }
 
 // ------------------------------------------------- simulación de misiones
@@ -11971,11 +14737,19 @@ export function prisonerCapacity(level: number): number {
 export const PRISON_CAPTURE_DAILY_CAP = 6;
 export const PRISON_SELL_DAILY_CAP = 4;
 export function prisonerDayReset(s: GameState, now: number) {
+  // Ronda 20: día futuro reseteaba capturas/ventas del día
+  // y el cupo real quedaba a cero al volver al día real.
+  prisonerDayResetSim(s, clampClockNow(now));
+}
+function prisonerDayResetSim(s: GameState, now: number) {
   const day = new Date(now).toISOString().slice(0, 10);
-  if (s.prisonerDay !== day) {
+  // Ronda 11: solo un día pasado válido resetea los cupos.
+  if (isDayKey(s.prisonerDay) && day > s.prisonerDay) {
     s.prisonerDay = day;
     s.prisonersCapturedToday = 0;
     s.prisonersSoldToday = 0;
+  } else if (s.prisonerDay !== day) {
+    s.prisonerDay = day;
   }
 }
 export function prisonerSellPrice(level: number, police = 0): number {
@@ -12005,9 +14779,20 @@ export function surpriseGearPool(bonus: 2 | 3): ShopItem[] {
 }
 function dailyCounter(s: GameState, dayField: "patrolDay"|"armoryDay"|"labDay", countField: "patrolLootToday"|"armoryCraftsToday"|"labPotionsToday", now: number): number {
   const day = new Date(now).toISOString().slice(0, 10);
-  // v0.336 (bajo 138): el día nunca retrocede.
-  if (!s[dayField] || day > s[dayField]) { s[dayField] = day; s[countField] = 0; }
-  return s[countField] ?? 0;
+  // v0.336 (bajo 138): el día nunca retrocede. Ronda 11: solo
+  // un día pasado válido resetea el contador; omitir el día o
+  // ponerlo en el futuro conserva el contador (materializado
+  // en ensureState), no lo pone a cero.
+  const stored = s[dayField];
+  if (isDayKey(stored) && day > stored) {
+    s[dayField] = day; s[countField] = 0;
+  } else if (stored !== day) {
+    s[dayField] = day;
+  }
+  const count = s[countField];
+  s[countField] = typeof count === "number" && Number.isFinite(count)
+    ? Math.max(0, count) : 0;
+  return s[countField];
 }
 
 /** Velocidad de fabricación de UN trabajador presente
@@ -12021,13 +14806,29 @@ export function craftWorkerFactor(orc: Orc, stat: Stat): number {
 }
 /** Velocidad total de una sala de fabricación ahora: suma de
  *  los trabajadores ya presentes y sin break (0 sin personal:
- *  el avance se pausa, no se pierde). */
+ *  el avance se pausa, no se pierde).
+ *  Ronda 14 (MEDIA): también 0 si la celda no está operativa
+ *  (sin energía o bajo ataque, cellOperative): armería y
+ *  laboratorio fabricaban igual a oscuras o peleando, y el
+ *  override offline capturaba esa velocidad al salir. Como
+ *  la captura offline pasa por aquí (armorySpeedInfo /
+ *  labSpeedInfo a lastSeen), salir sin energía ya captura 0. */
 export function craftSpeedFactor(
   s: GameState, cell: number, stat: Stat, now: number = Date.now(),
+  opts?: OperativeOpts,
 ): { speed: number; workers: number } {
-  const present = roomWorkers(s, cell).filter(
-    (o) => orcArrived(o, now) && !orcOnBreak(o),
-  );
+  const room = s.cells[cell];
+  const present = room && !room.ruined
+    ? productionWorkers(
+        roomWorkers(s, cell).filter(
+          (o) => orcArrived(o, now) && !orcOnBreak(o),
+        ),
+        room.type,
+      )
+    : [];
+  if (present.length === 0 || !cellOperative(s, cell, now, opts)) {
+    return { speed: 0, workers: present.length };
+  }
   return {
     speed: present.reduce((acc, o) => acc + craftWorkerFactor(o, stat), 0),
     workers: present.length,
@@ -12035,17 +14836,24 @@ export function craftSpeedFactor(
 }
 /** Armería que fabrica ahora (v0.581): la de mayor nivel con
  *  personal presente; a igual nivel, la más rápida. Sin
- *  personal, speed 0 y el nivel de la mejor armería. */
+ *  personal, speed 0 y el nivel de la mejor armería.
+ *  Ronda 14: una armería operativa (speed > 0) manda sobre
+ *  otra mayor sin energía o bajo ataque (speed 0). */
 export function armorySpeedInfo(
-  s: GameState, now: number = Date.now(),
+  s: GameState, now: number = Date.now(), opts?: OperativeOpts,
 ): { cell: number; level: number; speed: number; workers: number } {
   let best = { cell: -1, level: roomLevelOf(s, "armeria"), speed: 0, workers: 0 };
+  const operative = s.cells.some((r) => r?.type === "armeria" && !r.ruined)
+    ? operativeCells(s, now, opts) : opts;
   s.cells.forEach((room, cell) => {
     if (!room || room.type !== "armeria" || room.ruined) return;
-    const { speed, workers } = craftSpeedFactor(s, cell, "FUE", now);
+    const { speed, workers } = craftSpeedFactor(s, cell, "FUE", now, operative);
     if (workers === 0) return;
-    if (best.workers === 0 || room.level > best.level ||
-        (room.level === best.level && speed > best.speed)) {
+    if (best.workers === 0 ||
+        (speed > 0 && best.speed <= 0) ||
+        (speed > 0) === (best.speed > 0) &&
+          (room.level > best.level ||
+            (room.level === best.level && speed > best.speed))) {
       best = { cell, level: room.level, speed, workers };
     }
   });
@@ -12057,12 +14865,13 @@ export function armorySpeedInfo(
  *  personal: pausado). */
 export function labSpeedInfo(
   s: GameState, cell: number, now: number = Date.now(),
+  opts?: OperativeOpts,
 ): { speed: number; workers: number; baseMin: number;
      progressMin: number; etaMin: number | null } {
   const room = s.cells[cell];
   const baseMin = LAB_POTION_MIN[room?.level ?? 1] ?? 1440;
   const { speed, workers } = room?.type === "laboratorio" && !room.ruined
-    ? craftSpeedFactor(s, cell, "INT", now)
+    ? craftSpeedFactor(s, cell, "INT", now, opts)
     : { speed: 0, workers: 0 };
   const progressMin = Math.max(0, Math.min(baseMin,
     s.labProgressByCell?.[String(cell)] ?? 0));
@@ -12127,9 +14936,12 @@ export function armoryPool(rarity: Rarity): ShopItem[] {
 export function startArmoryCraft(
   s: GameState, now: number = Date.now(),
 ): ActionResult {
+  // Ronda 20: now+1 día reseteaba el tope diario de piezas.
+  now = clampClockNow(now);
   const info = armorySpeedInfo(s, now);
   if (!roomLevelOf(s, "armeria")) return { ok: false, msg: "Necesitas una armería." };
   if (info.workers === 0) return { ok: false, msg: "La armería necesita un orco trabajando para fabricar." };
+  if (info.speed <= 0) return { ok: false, msg: "La armería no puede fabricar sin energía o bajo ataque: el avance queda en pausa." };
   if (dailyCounter(s, "armoryDay", "armoryCraftsToday", now) >= ARMORY_DAILY_CAP) {
     return { ok: false, msg: `La armería ya fabricó ${ARMORY_DAILY_CAP} piezas hoy.` };
   }
@@ -12163,17 +14975,17 @@ export function resolveArmoryCraft(
   s: GameState, now: number, rand: () => number = Math.random,
   dtMin = 0, speedOverride?: number,
 ): boolean {
+  // Ronda 11: sanear antes de entregar (legacy sin avance,
+  // nivel forjado, empezada hoy sin pagar/contar o avance
+  // imposible se descarta o se convierte, nunca entrega
+  // instantánea por un endsAt en el pasado).
+  sanitizeArmoryJob(s, now);
   const job = s.armoryJob;
   if (!job) return false;
   const speed = speedOverride ?? armorySpeedInfo(s, now).speed;
-  if (job.progressMin == null || job.baseMin == null) {
-    if (now < job.endsAt) return false;
-    if (speed <= 0) {
-      // Sin herrero no se entrega gratis: se pausa hasta que vuelva.
-      job.endsAt = now + 5 * 60_000;
-      return false;
-    }
-  } else {
+  {
+    job.progressMin ??= 0;
+    job.baseMin ??= ARMORY_CRAFT_MIN[job.level] ?? 1440;
     if (speed > 0 && dtMin > 0) {
       job.progressMin = Math.min(job.baseMin,
         job.progressMin + dtMin * speed);
@@ -12204,15 +15016,29 @@ export function resolveArmoryCraft(
 /** ¿Armería libre para seguir trabajando? (v0.384): con
  *  orcos, sin fabricación en curso y sin llegar al tope. */
 export function armoryIdle(s: GameState, now: number = Date.now()): boolean {
+  // Ronda 20: la consulta muta el contador diario
+  // (dailyCounter); un día futuro lo reseteaba y la
+  // fabricación real siguiente saltaba el tope diario.
+  return armoryIdleSim(s, clampClockNow(now));
+}
+function armoryIdleSim(s: GameState, now: number = Date.now()): boolean {
   if (s.armoryJob) return false;
   if (dailyCounter(s, "armoryDay", "armoryCraftsToday", now) >= ARMORY_DAILY_CAP)
     return false;
-  return s.cells.some((room, cell) => room?.type === "armeria" && !room.ruined &&
-    roomWorkers(s, cell).some((o) => orcArrived(o, now) && !orcOnBreak(o)));
+  // Ronda 14: libre solo si de verdad puede fabricar
+  // (personal presente, energía y sin ataque).
+  return armorySpeedInfo(s, now).speed > 0;
 }
-/** Aviso «armería libre» una vez por parada (v0.384). */
+/** Aviso «armería libre» una vez por parada (v0.384).
+ *  Ronda 21 (MEDIA-BAJA): sin clamp, un now futuro reseteaba
+ *  el cupo diario vía dailyCounter (igual que armoryIdle en
+ *  ronda 20, pero esta vía quedó fuera). Wrapper acotado;
+ *  tick usa el *Sim con su reloj simulado. */
 export function armoryIdleTick(s: GameState, now: number) {
-  if (!armoryIdle(s, now)) {
+  armoryIdleTickSim(s, clampClockNow(now));
+}
+function armoryIdleTickSim(s: GameState, now: number) {
+  if (!armoryIdleSim(s, now)) {
     if (s.armoryJob) s.armoryIdleWarned = false;
     return;
   }
@@ -12266,12 +15092,18 @@ function labIdleWarn(s: GameState, cell: number, msg: string) {
 export function labIdleReason(
   s: GameState, cell: number, now: number = Date.now(),
 ): "tope" | "recursos" | null {
+  // Ronda 20: dailyCounter muta; día futuro reseteaba el
+  // tope diario de pociones igual que en armoryIdle.
+  now = clampClockNow(now);
   const room = s.cells[cell];
   if (!room || room.type !== "laboratorio" || room.ruined) return null;
   const workers = roomWorkers(s, cell).filter(
     (o) => orcArrived(o, now) && !orcOnBreak(o),
   );
   if (workers.length === 0) return null;
+  // Ronda 14: sin energía o bajo ataque no está «libre»,
+  // está parado por la sala, no por tope ni recursos.
+  if (!cellOperative(s, cell, now)) return null;
   if (dailyCounter(s, "labDay", "labPotionsToday", now) >= LAB_DAILY_CAP)
     return "tope";
   if (s.resources.minerales < LAB_INPUT.minerales ||
@@ -12285,21 +15117,39 @@ export function resolveLabProduction(
   s.labNextAtByCell ??= {};
   s.labProgressByCell ??= {};
   let produced = false;
+  // Ronda 14: contexto operativo una sola vez para todas
+  // las celdas (el override offline ya se capturó operativo
+  // al salir, vía labSpeedInfo a lastSeen).
+  const operative = s.cells.some((r) => r?.type === "laboratorio" && !r.ruined)
+    ? operativeCells(s, now) : undefined;
   for (let cell = 0; cell < s.cells.length; cell++) {
     const room = s.cells[cell];
     if (!room || room.type !== "laboratorio" || room.ruined) continue;
     const key = String(cell);
     const baseMin = LAB_POTION_MIN[room.level] ?? 1440;
     if (s.labProgressByCell[key] == null) {
-      // Conversión v0.581: la poción en curso conserva la
-      // fracción avanzada de su intervalo anterior.
+      // Conversión v0.581 acotada en ronda 11: omitir
+      // labProgressByCell conservando un labNextAt en el
+      // pasado ya no deja la poción lista al instante ni se
+      // puede repetir. Solo convierte un reloj legacy aún
+      // dentro de su intervalo y como máximo al 95% del
+      // tiempo base: siempre queda trabajo real por hacer,
+      // con personal, insumos y cupo diario.
       const legacyNext = s.labNextAtByCell[key] ?? s.labNextAt;
       const legacyMin = LEGACY_LAB_POTION_MIN[room.level] ?? 90;
-      s.labProgressByCell[key] = legacyNext == null ? 0
-        : baseMin * Math.max(0, Math.min(1,
-            1 - (legacyNext - now) / (legacyMin * 60_000)));
+      const legacyValid = legacyNext != null &&
+        Number.isFinite(legacyNext) &&
+        legacyNext > now - legacyMin * 60_000 &&
+        legacyNext <= now + legacyMin * 60_000;
+      s.labProgressByCell[key] = legacyValid
+        ? baseMin * Math.max(0, Math.min(0.95,
+            1 - (legacyNext - now) / (legacyMin * 60_000)))
+        : 0;
+      // El reloj legacy se consume al convertir.
+      delete s.labNextAtByCell[key];
+      if (s.labNextAt === legacyNext) s.labNextAt = undefined;
     }
-    const info = labSpeedInfo(s, cell, now);
+    const info = labSpeedInfo(s, cell, now, operative);
     const speed = speedByCellOverride?.[key] ?? info.speed;
     let progress = Math.max(0, s.labProgressByCell[key] ?? 0);
     if (speed > 0 && dtMin > 0) progress += dtMin * speed;
@@ -12346,6 +15196,10 @@ export function resolveLabProduction(
 /** Compatibilidad: ya no se elabora a mano (v0.268). Solo
  *  entrega si la poción ya completó su tiempo base. */
 export function brewLabPotion(s: GameState, now: number = Date.now()): ActionResult {
+  // Ronda 20: la entrega directa no resuelve con un día
+  // futuro (tope diario de pociones); la producción en
+  // tick/offline sigue en resolveLabProduction (sim).
+  now = clampClockNow(now);
   if (!roomLevelOf(s, "laboratorio")) return { ok: false, msg: "Necesitas un laboratorio." };
   if (resolveLabProduction(s, now)) {
     return { ok: true, msg: "Poción producida y guardada en el inventario." };
@@ -12356,13 +15210,22 @@ export function brewLabPotion(s: GameState, now: number = Date.now()): ActionRes
     ok: false,
     msg: info && info.etaMin != null
       ? `La poción estará lista en ${craftDurationText(info.etaMin)} con el personal actual.`
-      : "El laboratorio necesita un orco trabajando para producir pociones.",
+      : info && info.workers > 0
+        ? "El laboratorio no puede producir sin energía o bajo ataque: el avance queda en pausa."
+        : "El laboratorio necesita un orco trabajando para producir pociones.",
   };
 }
 
 /** Templo (v0.242): bendición por oro quemado en el Banco. */
 export function templeBlessing(s: GameState, paidOnChain = 0, now: number = Date.now()): ActionResult {
+  // Ronda 20 (BAJA): now+2 h saltaba el cooldown de 1 h.
+  now = clampClockNow(now);
   if (!roomLevelOf(s, "templo")) return { ok: false, msg: "Necesitas un templo." };
+  // Ronda 17 (BAJA): bendición solo con templo operativo
+  // estricto; vacío en standby sin energía o bajo ataque no.
+  if (!operativeRoomLevelStrict(s, "templo", now)) {
+    return { ok: false, msg: "El templo no está operativo (sin energía o bajo ataque): no puede bendecir." };
+  }
   if (now < (s.templeBlessingUntil ?? 0)) {
     return { ok: false, msg: "La bendición anterior aún hace efecto: espera una hora." };
   }
@@ -12431,14 +15294,21 @@ function returnToPost(s: GameState, orc: Orc, now: number): void {
 
 /** Herencia al azar por habilidad (v0.278): cada stat sale de
  *  la madre, del padre, de la media de ambos o de una tirada
- *  propia; dos bebés de los mismos padres no salen iguales. */
+ *  propia; dos bebés de los mismos padres no salen iguales.
+ *  Ronda 14 (BAJA): hereda las stats BASE de los padres, no
+ *  las efectivas: el equipo puesto (+5 mítico) ya no se
+ *  duplica en el bebé sin perder la pieza. */
 export function inheritBabyStats(
   mother: Orc, father: Orc, rand: () => number = Math.random,
 ): Record<Stat, number> {
+  const baseStat = (orc: Orc, stat: Stat): number => {
+    const v = orc.stats?.[stat];
+    return Number.isFinite(v) ? v : stat === "EFI" ? 0 : 1;
+  };
   const stats = {} as Record<Stat, number>;
   for (const stat of STATS) {
-    const m = effectiveStat(mother, stat);
-    const f = effectiveStat(father, stat);
+    const m = baseStat(mother, stat);
+    const f = baseStat(father, stat);
     const roll = rand();
     let value: number;
     if (roll < 0.32) value = m;
@@ -12455,19 +15325,30 @@ export function inheritBabyStats(
   return stats;
 }
 
+/** Semántica guardería (ronda 18, BAJA): sin guardería
+ *  operativa ESTRICTA (energía real y sin ataque) no hay
+ *  embarazo nuevo —ni la probabilidad base del 18% ni el
+ *  tiempo por nivel máximo construido—; el nivel que
+ *  fija NURSERY_GROW_MIN es el de la guardería operativa
+ *  más alta y la madre se queda en esa. Las niñeras solo
+ *  acortan/mejoran si están presentes en una guardería
+ *  operativa. Un bebé ya en curso no se pierde si la
+ *  guardería deja de rendir: su reloj no se acelera ni
+ *  se retrasa, pero no se une a la tribu hasta que haya
+ *  guardería operativa otra vez (resolveNurseryBaby). */
 function startPregnancy(
   s: GameState, mother: Orc, father: Orc, now: number,
   rand: () => number,
-): void {
-  const nurseries = s.cells.map((r, i) => ({ r, i }))
-    .filter(({ r }) => r?.type === "guarderia" && !r.ruined)
-    .sort((a, b) => b.r!.level - a.r!.level);
-  const cell = nurseries[0]?.i ?? -1;
-  const level = cell >= 0 ? s.cells[cell]!.level : 1;
+): boolean {
+  const nursery = strictOperativeRoomLevel(s, "guarderia", now);
+  if (nursery.level <= 0) return false;
+  const cell = nursery.cell;
+  const level = nursery.level;
   // Niñeras presentes (v0.571): gestación y crianza más
   // cortas (-15% con 1, -30% con 2) y bebé con mejores
-  // habilidades (+1 en 2 por niñera).
-  const nannies = roleStaffInfo(s, "guarderia", now).workers;
+  // habilidades (+1 en 2 por niñera). Ronda 18: solo las
+  // de una guardería operativa estricta.
+  const nannies = operativeStaffInfoStrict(s, "guarderia", now).workers;
   const totalMin = Math.round(
     (NURSERY_GROW_MIN[level] ?? 180) * nannyGrowFactor(nannies));
   const pregnantMin = Math.round(totalMin / 2);
@@ -12500,6 +15381,7 @@ function startPregnancy(
   recordRoomEvent(s, "guarderia", "embarazo", now, mother,
     cell >= 0 ? cell : undefined);
   logEvent(s, `¡${mother.name} está embarazada de ${father.name}! Deja su puesto y se queda en la guardería hasta dar a luz (~${pregnantMin} min) y cuidar al bebé.${nannies > 0 ? ` Las niñeras acortan la espera y el bebé nacerá con mejores habilidades.` : ""}`);
+  return true;
 }
 
 /** Avanza el romance (v0.278). Con allowStart=false (offline)
@@ -12561,14 +15443,18 @@ export function resolveRomance(
     // nada; rara vez, embarazo.
     s.romance = null;
     s.nextRomanceAt = now + romanceDelayMs(rand);
-    const nursery = s.cells.some((r) => r?.type === "guarderia" && !r.ruined);
+    // Ronda 18: concebir exige guardería operativa
+    // estricta; la probabilidad base y el bono de niñera
+    // solo existen con ella rindiendo.
+    const nursery = strictOperativeRoomLevel(s, "guarderia", now).level > 0;
     const d = derived(s, now);
     const canConceive = nursery && !s.nurseryBaby &&
       now >= (s.nurseryReadyAt ?? 0) && s.orcs.length < d.cap &&
       s.resources.comida >= PREGNANCY_FOOD_COST;
-    if (canConceive && rand() < nannyPregnancyChance(roleStaffInfo(s, "guarderia", now).workers)) {
+    if (canConceive && rand() < nannyPregnancyChance(
+        operativeStaffInfoStrict(s, "guarderia", now).workers) &&
+        startPregnancy(s, mother, father, now, rand)) {
       returnToPost(s, father, now);
-      startPregnancy(s, mother, father, now, rand);
     } else {
       returnToPost(s, mother, now);
       returnToPost(s, father, now);
@@ -12582,10 +15468,11 @@ export function resolveRomance(
     return false;
   }
   if (now < s.nextRomanceAt) return false;
-  // Solo puede surgir si hay dormitorio y guardería, cupo en la
-  // tribu y comida para un posible embarazo.
+  // Solo puede surgir si hay dormitorio y guardería
+  // operativa (ronda 18: estricta, no solo en pie), cupo
+  // en la tribu y comida para un posible embarazo.
   const hasBedroom = s.cells.some((r) => r?.type === "dormitorio" && !r.ruined);
-  const hasNursery = s.cells.some((r) => r?.type === "guarderia" && !r.ruined);
+  const hasNursery = strictOperativeRoomLevel(s, "guarderia", now).level > 0;
   const d = derived(s, now);
   const pool = s.orcs.filter((o) => romanceEligible(s, o, now));
   if (!hasBedroom || !hasNursery || s.orcs.length >= d.cap ||
@@ -12646,6 +15533,16 @@ export function resolveNurseryBaby(s: GameState, now: number): boolean {
   }
   const d = derived(s, now);
   if (s.orcs.length >= d.cap) return false;
+  // Ronda 18 (BAJA): el bebé en curso no se pierde si la
+  // guardería dejó de rendir (apagada, bajo ataque o
+  // arruinada), pero tampoco se une sin guardería
+  // operativa estricta. Como con el cupo lleno, la madre
+  // ya quedó liberada arriba y el bebé espera en la cuna
+  // hasta que la guardería vuelva a rendir: progreso
+  // legítimo conservado, sin atajo.
+  if (strictOperativeRoomLevel(s, "guarderia", now).level <= 0) {
+    return false;
+  }
   const used = new Set(s.orcs.map((o) => o.name));
   const orc = randomOrc(s.nextOrcId++, used);
   orc.stats = { ...baby.stats };
@@ -12664,8 +15561,14 @@ export function resolveNurseryBaby(s: GameState, now: number): boolean {
 
 /** Prisión (v0.242): convertir o vender prisioneros. */
 export function prisonerConvert(s: GameState, now: number = Date.now()): ActionResult {
+  now = clampClockNow(now);
   if ((s.prisoners ?? 0) < 1) return { ok: false, msg: "No hay prisioneros." };
   if (!roomLevelOf(s, "prision")) return { ok: false, msg: "Necesitas una prisión para convertir prisioneros." };
+  // Ronda 17 (BAJA): convertir exige prisión operativa
+  // estricta (energía real y sin ataque), no solo en pie.
+  if (!operativeRoomLevelStrict(s, "prision", now)) {
+    return { ok: false, msg: "La prisión no está operativa (sin energía o bajo ataque): no puede convertir prisioneros." };
+  }
   const d = derived(s, now);
   if (s.orcs.length >= d.cap) return { ok: false, msg: "Sin cupo: construye o mejora un dormitorio." };
   s.prisoners = (s.prisoners ?? 0) - 1;
@@ -12679,13 +15582,28 @@ export function prisonerConvert(s: GameState, now: number = Date.now()): ActionR
 export function prisonerSell(
   s: GameState, now: number = Date.now(),
 ): ActionResult {
+  // Ronda 20: días futuros saltaban el tope de 4 ventas/día.
+  now = clampClockNow(now);
   if ((s.prisoners ?? 0) < 1) return { ok: false, msg: "No hay prisioneros." };
-  prisonerDayReset(s, now);
+  // Ronda 14 (BAJA): vender exige prisión no arruinada,
+  // como convertir. Antes demoler la prisión nv5 dejaba
+  // vender 4/día a precio base sin sala.
+  if (!roomLevelOf(s, "prision")) {
+    return { ok: false, msg: "Necesitas una prisión para vender prisioneros." };
+  }
+  // Ronda 17 (BAJA): vender exige prisión operativa
+  // estricta, y el precio sale del nivel de la prisión que
+  // rinde (no de una arruinada/apagada de más nivel).
+  const prisonLevel = operativeRoomLevelStrict(s, "prision", now);
+  if (!prisonLevel) {
+    return { ok: false, msg: "La prisión no está operativa (sin energía o bajo ataque): no puede vender prisioneros." };
+  }
+  prisonerDayResetSim(s, now);
   if ((s.prisonersSoldToday ?? 0) >= PRISON_SELL_DAILY_CAP)
     return { ok: false, msg: `La prisión ya vendió ${PRISON_SELL_DAILY_CAP} prisioneros hoy. Mañana más.` };
   s.prisoners = (s.prisoners ?? 0) - 1;
   s.prisonersSoldToday = (s.prisonersSoldToday ?? 0) + 1;
-  const iron = prisonerSellPrice(roomLevelOf(s, "prision"), roleStaffInfo(s, "prision", now).workers);
+  const iron = prisonerSellPrice(prisonLevel, roleStaffInfo(s, "prision", now).workers);
   addIron(s, iron, "Prisionero vendido", now);
   addGeneratedIron(s, iron);
   addEarnedIron(s, iron);
@@ -12702,8 +15620,16 @@ export function prisonerSell(
 export function treasuryIronInterestPerDay(level: number): number {
   return 0.001 * Math.max(0, Math.min(5, level));
 }
-export function depositIron(s: GameState, amount: number): ActionResult {
+export function depositIron(
+  s: GameState, amount: number, now: number = Date.now(),
+): ActionResult {
+  now = clampClockNow(now);
   if (!roomLevelOf(s, "tesoreria")) return { ok: false, msg: "Necesitas una tesorería." };
+  // Ronda 17 (BAJA): depositar/retirar exigen tesorería
+  // operativa estricta (energía real y sin ataque).
+  if (!operativeRoomLevelStrict(s, "tesoreria", now)) {
+    return { ok: false, msg: "La tesorería no está operativa (sin energía o bajo ataque): no puede recibir depósitos." };
+  }
   const n = Math.floor(amount);
   if (!(n > 0)) return { ok: false, msg: "Escribe cuánto hierro quieres depositar." };
   if (s.resources.hierro < n) {
@@ -12714,8 +15640,14 @@ export function depositIron(s: GameState, amount: number): ActionResult {
   logEvent(s, `Depositas ${n} de hierro en la tesorería (total guardado: ${Math.floor(s.treasuryIron)}).`);
   return { ok: true, msg: `${n} de hierro depositado y protegido.` };
 }
-export function withdrawIron(s: GameState, amount: number): ActionResult {
+export function withdrawIron(
+  s: GameState, amount: number, now: number = Date.now(),
+): ActionResult {
+  now = clampClockNow(now);
   if (!roomLevelOf(s, "tesoreria")) return { ok: false, msg: "Necesitas una tesorería." };
+  if (!operativeRoomLevelStrict(s, "tesoreria", now)) {
+    return { ok: false, msg: "La tesorería no está operativa (sin energía o bajo ataque): no puede entregar retiros." };
+  }
   const n = Math.floor(amount);
   if (!(n > 0)) return { ok: false, msg: "Escribe cuánto hierro quieres retirar." };
   if ((s.treasuryIron ?? 0) < n) {
@@ -12745,6 +15677,9 @@ export function nameChangeState(
 export function renamePlayer(
   s: GameState, name: string, now: number = Date.now(), paidOnChain = 0,
 ): ActionResult {
+  // Ronda 20: futuro saltaba el cooldown de 7 días y
+  // pasado dejaba el siguiente cambio ya vencido.
+  now = clampClockNow(now);
   const clean = name.trim().slice(0, 24);
   if (!clean) return { ok: false, msg: "Escribe un nombre de usuario." };
   if (clean === (s.playerName ?? "").trim()) {
@@ -12792,7 +15727,15 @@ function clearPatrol(orc: Orc) {
   orc.patrolLeaveAt = null;
   orc.patrolBackAt = null;
 }
-export function updatePatrols(s: GameState, now: number) {
+export function updatePatrols(
+  s: GameState, now: number, opts?: OperativeOpts,
+) {
+  // Ronda 14 (BAJA): la patrulla rinde solo con la torre
+  // operativa (energía y sin ataque), como el resto de
+  // cargos por presencia. Bajo ataque ya se cortaba por el
+  // incidente; sin energía seguía saliendo y encontrando
+  // botín. El contexto se calcula una vez si hay vigías.
+  let operative: { powered: Set<number>; attacked: Set<number> } | null = null;
   for (const orc of s.orcs) {
     const torreCell = orc.room !== null && s.cells[orc.room]?.type === "torre" && !s.cells[orc.room]?.ruined
       ? orc.room : -1;
@@ -12802,6 +15745,12 @@ export function updatePatrols(s: GameState, now: number) {
       orc.templeVisitUntil == null && !orcMothering(orc);
     if (!isGuard) {
       if (orc.patrolCell != null && orc.room !== torreCell) clearPatrol(orc);
+      continue;
+    }
+    operative ??= operativeCells(s, now, opts);
+    if (!operative.powered.has(torreCell) ||
+        operative.attacked.has(torreCell)) {
+      clearPatrol(orc);
       continue;
     }
     if (s.incident) {
@@ -12998,7 +15947,15 @@ export function updateTempleVisits(s: GameState, now: number) {
     if (now < orc.templeVisitUntil && !s.incident) continue;
     const kind = orc.templeVisitKind;
     const level = orc.room !== null ? (s.cells[orc.room]?.level ?? 1) : 1;
-    if (!s.incident && orcArrived(orc, now)) {
+    // Ronda 17: la visita solo rinde si el templo sigue
+    // operativo al terminar; arruinado/apagado a mitad,
+    // vuelve sin el bono. Estricta: el visitante no cuenta
+    // como ocupante en derived y un templo vacío quedaría
+    // en standby powered sin energía real.
+    const templeOperative = orc.room !== null &&
+      s.cells[orc.room]?.type === "templo" &&
+      cellOperativeStrict(s, orc.room, now);
+    if (!s.incident && templeOperative && orcArrived(orc, now)) {
       // Padre presente (v0.571): la visita deja +4 extra.
       const priestHere = roleStaffInfo(s, "templo", now).workers > 0;
       orc.happiness = clamp(
@@ -13034,17 +15991,33 @@ export function updateTempleVisits(s: GameState, now: number) {
     return;
   }
   if (now < s.nextTempleVisitAt) return;
-  s.nextTempleVisitAt = now + (3 + Math.random() * 4) * 60_000 * priestFactor;
-  const freeTemple = templeCells.find(({ i }) => roomOrcs(s, i).length < MAX_WORKERS);
-  if (!freeTemple) return;
-  const targetTemple = freeTemple.i;
+  // Sin ningún templo operativo no se busca visitante cada
+  // tick: reintento corto hasta que vuelva la energía.
+  if (!templeCells.some(({ i }) => cellOperativeStrict(s, i, now))) {
+    s.nextTempleVisitAt = now + 15_000;
+    return;
+  }
   const eligible = s.orcs.filter((o) =>
     o.room !== null && s.cells[o.room]?.type !== "templo" &&
     !orcBusyReason(s, o, now) && orcArrived(o, now) &&
     s.cells[o.room]?.type !== "estar" && s.cells[o.room]?.type !== "dormitorio",
   );
-  if (eligible.length === 0) return;
-  const orc = eligible[Math.floor(Math.random() * eligible.length)]!;
+  // Ronda 17 (BAJA): la visita automática solo sale hacia
+  // un templo operativo estricto (energía real para
+  // ocuparlo y sin ataque), contando que el visitante deja
+  // su puesto. Sin templo operativo no se consume el turno:
+  // se reintenta cuando vuelva la energía.
+  const options = eligible.flatMap((o) => {
+    const cell = templeCells.find(({ i }) =>
+      roomOrcs(s, i).length < MAX_WORKERS &&
+      cellOperativeStrict(s, i, now, { excludeOrcIds: [o.id] }))?.i;
+    return cell === undefined ? [] : [{ orc: o, cell }];
+  });
+  if (options.length === 0) return;
+  s.nextTempleVisitAt = now + (3 + Math.random() * 4) * 60_000 * priestFactor;
+  const picked = options[Math.floor(Math.random() * options.length)]!;
+  const orc = picked.orc;
+  const targetTemple = picked.cell;
   const kinds = ["confesion", "pedir", "misa"] as const;
   orc.templeVisitKind = kinds[Math.floor(Math.random() * kinds.length)]!;
   orc.returnRoom = orc.room;
