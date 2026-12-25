@@ -2046,7 +2046,7 @@ export function isDefinitiveTradeRejection(
  *  quemaba el oro sin entrega ni registro. */
 export function isDefinitiveBurnCancel(
   error: unknown,
-  server?: { status?: string; txHash?: string } | null,
+  server?: { status?: string; txHash?: string | null } | null,
 ): boolean {
   if (server?.txHash) return false;
   if (server?.status && server.status !== "issued") return false;
