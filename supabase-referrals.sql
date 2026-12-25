@@ -344,6 +344,36 @@
 -- función tainted/conocida. Sin cambios de esquema ni de
 -- datos: una sola transacción idempotente, como antes.
 -- =====================================================================
+-- Corrección 2026-12-25 (errores al re-pegar, auditoría ejecutando
+-- el archivo ENTERO contra Postgres real 15.8 y 17.6, no solo
+-- parser): (1) 42703 record "pol" has no field "polrelid" no era
+-- la columna —pg_policy sí tiene polrelid—: la variable record
+-- `pol` tapaba el alias pg_policy pol; igual la variable `t`
+-- contra alias pg_type/pg_trigger `t` y el alias `v` contra el
+-- record `v` (renombrados v_tbl/gpol/vals). (2) 2201B regex
+-- opaca: un ')' de más en la alternativa nextval cerraba el
+-- grupo exterior. (3) 42725 text || "char" al acumular avisos
+-- con relkind/tgenabled (ahora ::text). (4) 42702 en
+-- welcomeClaimed: alias `u` contra la variable %rowtype `u`
+-- (ahora gu). Verificado pegando y re-pegando en limpio, sobre
+-- datos legacy did:privy: con constraint estricta NOT VALID y
+-- ciclo de referidos, con objetos tipo Supabase
+-- (auth/storage/realtime/vault/graphql, políticas, triggers,
+-- event trigger, vista/matview/secuencia/agregado/operador/
+-- cast/tipo/partición/herencia), 20 objetos hostiles que deben
+-- abortar con «Verificación final falló» y smoke tests de todas
+-- las funciones RPC, en PG15 y PG17. Sin cambios de esquema ni
+-- de datos: re-pegar el archivo entero.
+-- Corrección 2026-12-25 (42P01 relation "pg_temp.r19_norm_fn"
+-- does not exist al pegar en Supabase): el editor SQL ejecuta
+-- cada sentencia top-level en sesión/transacción separada, así
+-- que la función y las tablas temporales r19 creadas como
+-- sentencias sueltas (on commit drop) ya no existían al correr
+-- el DO de verificación. Ahora todo lo pg_temp de la
+-- verificación nace y muere dentro de ese único DO. Verificado
+-- simulando sesiones separadas (una conexión por sentencia,
+-- pegado y re-pegado) además del pegado en una sola sesión.
+-- =====================================================================
 begin;
 set local lock_timeout = '10s';
 set local statement_timeout = '5min';
@@ -361,6 +391,34 @@ set local idle_in_transaction_session_timeout = '120s';
 do $$
 begin
   perform pg_advisory_xact_lock(hashtext('ghorzun-referral-graph'));
+end $$;
+
+-- Corrección 2026-12-25 (23514 al re-pegar): las constraints
+-- de formato wallet se sueltan AQUÍ, al principio y antes de
+-- cualquier UPDATE del archivo. La versión anterior de la
+-- constraint solo aceptaba 0x… y las filas legacy did:privy:
+-- la violan desde antes de que existiera (NOT VALID no las
+-- revisó al crearla, pero sí se exige en cualquier UPDATE que
+-- toque la fila): el update de last_seen_at de más abajo
+-- tocaba una fila did:privy: y el pegado abortaba antes de
+-- llegar al DROP que vivía en el bloque de constraints
+-- (línea ~2644). La constraint nueva (0x… o did:privy:) se
+-- re-crea en ese bloque, tras los UPDATE de limpieza, igual
+-- que antes. Guarda to_regclass: en una BD nueva las tablas
+-- aún no existen en este punto. Va tras el advisory lock del
+-- grafo (orden de locks B2, ver arriba) y dentro de la misma
+-- transacción: si el pegado falla después, el DROP se
+-- revierte con todo lo demás.
+do $$
+begin
+  if to_regclass('public.ghorzun_users') is not null then
+    alter table public.ghorzun_users
+      drop constraint if exists ghorzun_users_wallet_format;
+  end if;
+  if to_regclass('public.ghorzun_saves') is not null then
+    alter table public.ghorzun_saves
+      drop constraint if exists ghorzun_saves_wallet_format;
+  end if;
 end $$;
 
 create table if not exists public.ghorzun_users (
@@ -1762,15 +1820,17 @@ begin
 
   elsif p_action = 'welcomeClaimed' then
     -- Libera el tramo disponible; claimed solo al entregar todo.
+    -- Alias gu, no u (corrección 2026-12-25, 42702): `u` es
+    -- la variable %rowtype de la función y u.user_id era ambiguo.
     update public.ghorzun_welcome w set
       released = least(w.gold, w.released + greatest(0, least(
         w.gold - w.released,
         greatest(floor(w.gold * (case
           when not w.tranches then 1
-          when u.created_at < now() - interval '72 hours'
-               and u.generated_credited >= 2000 then 1
-          when u.created_at < now() - interval '24 hours'
-               and u.generated_credited >= 500 then 0.6
+          when gu.created_at < now() - interval '72 hours'
+               and gu.generated_credited >= 2000 then 1
+          when gu.created_at < now() - interval '24 hours'
+               and gu.generated_credited >= 500 then 0.6
           else 0.2 end))::integer,
           case when w.released = 0 then least(100, w.gold) else 0 end)
         - w.released))),
@@ -1778,15 +1838,15 @@ begin
         w.gold - w.released,
         greatest(floor(w.gold * (case
           when not w.tranches then 1
-          when u.created_at < now() - interval '72 hours'
-               and u.generated_credited >= 2000 then 1
-          when u.created_at < now() - interval '24 hours'
-               and u.generated_credited >= 500 then 0.6
+          when gu.created_at < now() - interval '72 hours'
+               and gu.generated_credited >= 2000 then 1
+          when gu.created_at < now() - interval '24 hours'
+               and gu.generated_credited >= 500 then 0.6
           else 0.2 end))::integer,
           case when w.released = 0 then least(100, w.gold) else 0 end)
         - w.released))) >= w.gold)
-    from public.ghorzun_users u
-    where u.user_id = p_user_id
+    from public.ghorzun_users gu
+    where gu.user_id = p_user_id
       and w.user_id = p_user_id
       and w.id = v_welcome_id::uuid;
 
@@ -2637,9 +2697,14 @@ grant all on table public.ghorzun_docs to service_role;
 -- legacy imposibles de limpiar sin destruir datos (user_id no
 -- wallet de cuentas legacy aún sin migrar, state gigante, key
 -- desconocida), queda NOT VALID con NOTICE y el pegado no falla.
--- Las de formato wallet se sueltan primero y se re-crean al
--- final: si no, los UPDATE de limpieza sobre filas legacy
--- fallarían contra el propio check de formato.
+-- Las de formato wallet se sueltan al PRINCIPIO del archivo
+-- (antes de cualquier UPDATE, corrección 2026-12-25: el
+-- update de last_seen_at tocaba filas legacy did:privy: que
+-- violan la constraint vieja solo-0x y el pegado abortaba
+-- con 23514 sin llegar hasta aquí) y se re-crean al final de
+-- este bloque, tras los UPDATE de limpieza. Los DROP de
+-- abajo quedan como red idempotente sin efecto si el del
+-- principio ya las soltó.
 -- =====================================================================
 alter table public.ghorzun_users
   drop constraint if exists ghorzun_users_wallet_format;
@@ -3262,12 +3327,12 @@ end $$;
 -- directos) leen el cuerpo normalizado.
 -- =====================================================================
 -- Ronda 19: normalizador temporal de comentarios SQL. Solo
--- vive en pg_temp durante esta transacción (las tablas
--- temporales caen on commit drop y la función se borra
--- tras la verificación; si ésta aborta, el rollback lo
--- retira todo). No es SECURITY DEFINER y su schema
--- pg_temp queda fuera de los barridos, así que no se
--- marca a sí misma.
+-- vive en pg_temp durante la verificación (las tablas
+-- temporales caen on commit drop y la función se borra al
+-- final del bloque DO; si éste aborta, el rollback de su
+-- sentencia lo retira todo). No es SECURITY DEFINER y su
+-- schema pg_temp queda fuera de los barridos, así que no
+-- se marca a sí misma.
 -- Cada comentario se sustituye por UN espacio (es
 -- whitespace: priv/*x*/ate son dos tokens, no uno). Los
 -- literales ('...', E'...', U&'...'), el dollar-quoting y
@@ -3280,6 +3345,96 @@ end $$;
 -- cuerpo no es ejecutable tal cual: se devuelve tal cual
 -- más el centinela ' execute ', que casa el tier opaco
 -- (fail-closed) sin inventar nombres para el taint.
+-- La función y las tablas temporales se crean DENTRO del
+-- bloque DO de verificación de abajo (ver el comentario
+-- 42P01 allí), no como sentencias sueltas.
+
+do $$
+declare
+  problems text := '';
+  -- Corrección 2026-12-25 (42703 record "pol" has no field
+  -- "polrelid"): pg_policy SÍ tiene polrelid en el catálogo;
+  -- el fallo era colisión de nombres PL/pgSQL: la variable
+  -- record `pol` tapaba el alias `pg_policy pol` y
+  -- pol.polrelid se resolvía como campo del record. Igual
+  -- con la variable `t` contra los alias pg_type/pg_trigger
+  -- `t` de más abajo (t.oid/t.tgfoid habrían fallado después)
+  -- y el alias de subquery `v` contra el record `v`. Regla
+  -- en este bloque: variables con prefijo v_ o nombre largo
+  -- (problems/f/idx/pol/fn/trg/evtrg/rul/expr, sin alias
+  -- homónimo en ninguna query) y alias de catálogo que nunca
+  -- repitan una variable declarada.
+  v_tbl text;
+  f record;
+  fn_oid oid;
+  idx record;
+  v_idx_valid boolean;
+  v_idx_ready boolean;
+  v_idx_live boolean;
+  v_idx_def text;
+  v_idx_cols text[];
+  v_tables text[] := array[
+    'ghorzun_users', 'ghorzun_welcome', 'ghorzun_claims',
+    'ghorzun_migrated_legacy', 'ghorzun_saves', 'ghorzun_docs',
+    'ghorzun_rate_limits', 'ghorzun_pruned_users',
+    'ghorzun_welcome_comp'];
+  v_anon oid;
+  v_auth oid;
+  v_priv text;
+  v_col text;
+  v_table_privs text[] := array[
+    'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
+    'REFERENCES', 'TRIGGER'];
+  v record;
+  pol record;
+  fn record;
+  v_known_fn_oids oid[] := '{}'::oid[];
+  -- Ronda 16 (1): barrido amplio de acceso indirecto.
+  trg record;
+  evtrg record;
+  rul record;
+  expr record;
+  v_client_roles oid[] := '{}'::oid[];
+  v_game_rel_oids oid[] := '{}'::oid[];
+  v_game_seq_oids oid[] := '{}'::oid[];
+  v_tainted_rel_oids oid[] := '{}'::oid[];
+  v_tainted_fn_oids oid[] := '{}'::oid[];
+  v_privileged_roles oid[] := '{}'::oid[];
+  v_allowlisted_fn_oids oid[] := '{}'::oid[];
+  v_new_oids oid[];
+  v_new_priv_oids oid[];
+  v_before integer;
+  v_opaque_pattern text;
+  -- Ronda 17: familia partición/herencia, funciones peligrosas
+  -- y cierre de alcanzabilidad desde el cliente.
+  v_game_family_rel_oids oid[] := '{}'::oid[];
+  v_danger_fn_oids oid[] := '{}'::oid[];
+  v_danger_rel_write_oids oid[] := '{}'::oid[];
+  v_reach_fn_oids oid[] := '{}'::oid[];
+  v_reach_priv_fn_oids oid[] := '{}'::oid[];
+  v_processed_fn_oids oid[] := '{}'::oid[];
+  v_processed_priv_fn_oids oid[] := '{}'::oid[];
+  v_frontier_fn_oids oid[] := '{}'::oid[];
+  v_frontier_priv_fn_oids oid[] := '{}'::oid[];
+  v_reach_rel_read_oids oid[] := '{}'::oid[];
+  v_reach_rel_read_priv_oids oid[] := '{}'::oid[];
+  v_reach_rel_write_oids oid[] := '{}'::oid[];
+  v_reach_rel_write_priv_oids oid[] := '{}'::oid[];
+  v_client_privileged boolean := false;
+begin
+  -- Corrección 2026-12-25 (42P01 relation
+  -- "pg_temp.r19_norm_fn" does not exist): el editor SQL de
+  -- Supabase ejecuta cada sentencia top-level en sesión/
+  -- transacción separada, así que la función y las tablas
+  -- temporales creadas como sentencias sueltas (con
+  -- on commit drop) ya no existían cuando corría este DO.
+  -- Todo lo pg_temp de la verificación nace y muere dentro
+  -- de esta única sentencia: misma sesión, misma
+  -- transacción, con o sin begin/commit envolvente.
+  -- Nombres sin prefijo del juego para no ser semilla
+  -- tainted. DDL vía execute: sin sustitución de variables
+  -- PL/pgSQL (fn_oid es variable declarada de este bloque).
+  execute $r19ddl$
 create or replace function pg_temp.r19_strip_sql_comments(
   p_src text)
 returns text
@@ -3475,13 +3630,16 @@ begin
       -- Dollar-quoting $tag$...$tag$ (tag sin $; $1 es un
       -- parámetro, no apertura). Un $ pegado a un carácter
       -- de identificador es parte de ese identificador.
-      if case when i = 0 then false
+      -- Paréntesis obligatorios: sin ellos PL/pgSQL toma el
+      -- THEN del CASE como el THEN del IF y la condición
+      -- queda truncada (42601 en Supabase, 2026-12-25).
+      if (case when i = 0 then false
               else get_byte(b, i - 1) >= 128
                    or get_byte(b, i - 1) between 48 and 57
                    or get_byte(b, i - 1) between 65 and 90
                    or get_byte(b, i - 1) between 97 and 122
                    or get_byte(b, i - 1) in (95, 36)
-         end then
+         end) then
         i := i + 1;
       else
         taglen := 0;
@@ -3499,8 +3657,8 @@ begin
                       or get_byte(b, j) = 95);
             j := j + 1;
           end loop;
-          if case when j < n then get_byte(b, j) = 36
-                  else false end then
+          if (case when j < n then get_byte(b, j) = 36
+                  else false end) then
             taglen := j - i + 1;
           end if;
         end if;
@@ -3534,105 +3692,43 @@ begin
   return convert_from(out_b, 'UTF8');
 end;
 $r19$;
+$r19ddl$;
+  execute 'drop table if exists pg_temp.r19_norm_fn';
+  execute 'create temp table pg_temp.r19_norm_fn ('
+          || 'fn_oid oid primary key, body text not null'
+          || ') on commit drop';
+  execute 'drop table if exists pg_temp.r19_norm_view';
+  execute 'create temp table pg_temp.r19_norm_view ('
+          || 'rel_oid oid primary key, body text not null'
+          || ') on commit drop';
 
--- Ronda 19: cuerpos normalizados una sola vez (ver arriba).
--- Nombres sin prefijo del juego para no ser semilla tainted.
-drop table if exists pg_temp.r19_norm_fn;
-create temp table pg_temp.r19_norm_fn (
-  fn_oid oid primary key,
-  body text not null
-) on commit drop;
-drop table if exists pg_temp.r19_norm_view;
-create temp table pg_temp.r19_norm_view (
-  rel_oid oid primary key,
-  body text not null
-) on commit drop;
-
-do $$
-declare
-  problems text := '';
-  t text;
-  f record;
-  fn_oid oid;
-  idx record;
-  v_idx_valid boolean;
-  v_idx_ready boolean;
-  v_idx_live boolean;
-  v_idx_def text;
-  v_idx_cols text[];
-  v_tables text[] := array[
-    'ghorzun_users', 'ghorzun_welcome', 'ghorzun_claims',
-    'ghorzun_migrated_legacy', 'ghorzun_saves', 'ghorzun_docs',
-    'ghorzun_rate_limits', 'ghorzun_pruned_users',
-    'ghorzun_welcome_comp'];
-  v_anon oid;
-  v_auth oid;
-  v_priv text;
-  v_col text;
-  v_table_privs text[] := array[
-    'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
-    'REFERENCES', 'TRIGGER'];
-  v record;
-  pol record;
-  fn record;
-  v_known_fn_oids oid[] := '{}'::oid[];
-  -- Ronda 16 (1): barrido amplio de acceso indirecto.
-  trg record;
-  evtrg record;
-  rul record;
-  expr record;
-  v_client_roles oid[] := '{}'::oid[];
-  v_game_rel_oids oid[] := '{}'::oid[];
-  v_game_seq_oids oid[] := '{}'::oid[];
-  v_tainted_rel_oids oid[] := '{}'::oid[];
-  v_tainted_fn_oids oid[] := '{}'::oid[];
-  v_privileged_roles oid[] := '{}'::oid[];
-  v_allowlisted_fn_oids oid[] := '{}'::oid[];
-  v_new_oids oid[];
-  v_new_priv_oids oid[];
-  v_before integer;
-  v_opaque_pattern text;
-  -- Ronda 17: familia partición/herencia, funciones peligrosas
-  -- y cierre de alcanzabilidad desde el cliente.
-  v_game_family_rel_oids oid[] := '{}'::oid[];
-  v_danger_fn_oids oid[] := '{}'::oid[];
-  v_danger_rel_write_oids oid[] := '{}'::oid[];
-  v_reach_fn_oids oid[] := '{}'::oid[];
-  v_reach_priv_fn_oids oid[] := '{}'::oid[];
-  v_processed_fn_oids oid[] := '{}'::oid[];
-  v_processed_priv_fn_oids oid[] := '{}'::oid[];
-  v_frontier_fn_oids oid[] := '{}'::oid[];
-  v_frontier_priv_fn_oids oid[] := '{}'::oid[];
-  v_reach_rel_read_oids oid[] := '{}'::oid[];
-  v_reach_rel_read_priv_oids oid[] := '{}'::oid[];
-  v_reach_rel_write_oids oid[] := '{}'::oid[];
-  v_reach_rel_write_priv_oids oid[] := '{}'::oid[];
-  v_client_privileged boolean := false;
-begin
   select oid into v_anon from pg_roles where rolname = 'anon';
   select oid into v_auth from pg_roles where rolname = 'authenticated';
   if current_setting('server_version_num')::integer >= 170000 then
-    v_table_privs := v_table_privs || 'MAINTAIN';
+    -- array_append, no «|| 'MAINTAIN'»: el literal sin tipo se
+    -- resuelve como array y Postgres lo parsea como literal de
+    -- array (22P02 malformed array literal).
+    v_table_privs := array_append(v_table_privs, 'MAINTAIN');
   end if;
 
-  foreach t in array v_tables
+  foreach v_tbl in array v_tables
   loop
     if not exists (select 1 from pg_class c
                    join pg_namespace n on n.oid = c.relnamespace
-                   where n.nspname = 'public' and c.relname = t
+                   where n.nspname = 'public' and c.relname = v_tbl
                      and c.relrowsecurity) then
-      problems := problems || ' RLS desactivado o falta tabla ' || t || ';';
+      problems := problems || ' RLS desactivado o falta tabla ' || v_tbl || ';';
     end if;
     if exists (select 1 from pg_class c
                join pg_namespace n on n.oid = c.relnamespace
                cross join lateral aclexplode(c.relacl) a
-               where n.nspname = 'public' and c.relname = t
+               where n.nspname = 'public' and c.relname = v_tbl
                  and (a.grantee = 0 or a.grantee in (
                    select oid from pg_roles
                    where rolname in ('anon', 'authenticated')))) then
       problems := problems
         || ' privilegios de tabla para public/anon/authenticated en '
-        || t || ';';
+        || v_tbl || ';';
     end if;
     -- Ronda 10 (7): grants de columna (attacl), invisibles
     -- en relacl.
@@ -3641,13 +3737,13 @@ begin
                join pg_attribute a on a.attrelid = c.oid
                  and a.attnum > 0 and not a.attisdropped
                cross join lateral aclexplode(a.attacl) acl
-               where n.nspname = 'public' and c.relname = t
+               where n.nspname = 'public' and c.relname = v_tbl
                  and (acl.grantee = 0 or acl.grantee in (
                    select oid from pg_roles
                    where rolname in ('anon', 'authenticated')))) then
       problems := problems
         || ' privilegios de columna para public/anon/authenticated en '
-        || t || ';';
+        || v_tbl || ';';
     end if;
     -- Ronda 15 (2): privilegios efectivos de tabla y columna
     -- para anon/authenticated, incluidos los heredados por
@@ -3662,19 +3758,19 @@ begin
                             and pg_has_role(v_anon, r.oid, 'MEMBER'))
                         or (v_auth is not null
                             and pg_has_role(v_auth, r.oid, 'MEMBER')))
-                   and has_table_privilege(r.oid, 'public.' || t,
+                   and has_table_privilege(r.oid, 'public.' || v_tbl,
                                            v_priv)) then
         problems := problems
           || ' privilegio efectivo ' || v_priv
           || ' para anon/authenticated (directo/heredado/public) en '
-          || t || ';';
+          || v_tbl || ';';
       end if;
     end loop;
     for v_col in
       select a.attname from pg_attribute a
       join pg_class c on c.oid = a.attrelid
       join pg_namespace n on n.oid = c.relnamespace
-      where n.nspname = 'public' and c.relname = t
+      where n.nspname = 'public' and c.relname = v_tbl
         and a.attnum > 0 and not a.attisdropped
     loop
       foreach v_priv in array array[
@@ -3686,25 +3782,25 @@ begin
                               and pg_has_role(v_anon, r.oid, 'MEMBER'))
                           or (v_auth is not null
                               and pg_has_role(v_auth, r.oid, 'MEMBER')))
-                     and has_column_privilege(r.oid, 'public.' || t,
+                     and has_column_privilege(r.oid, 'public.' || v_tbl,
                                               v_col, v_priv)) then
           problems := problems
             || ' privilegio efectivo de columna ' || v_priv
             || ' para anon/authenticated (directo/heredado/public) en '
-            || t || '.' || v_col || ';';
+            || v_tbl || '.' || v_col || ';';
         end if;
       end loop;
     end loop;
     if not (has_table_privilege('service_role',
-              'public.' || t, 'SELECT')
+              'public.' || v_tbl, 'SELECT')
         and has_table_privilege('service_role',
-              'public.' || t, 'INSERT')
+              'public.' || v_tbl, 'INSERT')
         and has_table_privilege('service_role',
-              'public.' || t, 'UPDATE')
+              'public.' || v_tbl, 'UPDATE')
         and has_table_privilege('service_role',
-              'public.' || t, 'DELETE')) then
+              'public.' || v_tbl, 'DELETE')) then
       problems := problems
-        || ' service_role sin acceso completo a ' || t || ';';
+        || ' service_role sin acceso completo a ' || v_tbl || ';';
     end if;
   end loop;
 
@@ -3804,11 +3900,15 @@ begin
                             and pg_has_role(v_auth, r.oid, 'MEMBER')))
                    and has_table_privilege(r.oid, v.rel_oid,
                                            v_priv)) then
+        -- relkind/tgenabled son "char": sin ::text, text || "char"
+        -- es ambiguo (42725) y el aviso abortaba con error de
+        -- operador en vez del mensaje de verificación
+        -- (corrección 2026-12-25, auditoría con objetos hostiles).
         problems := problems
           || ' acceso indirecto ' || v_priv
           || ' para anon/authenticated vía '
           || v.sch || '.' || v.relname
-          || ' (' || v.relkind || ');';
+          || ' (' || v.relkind::text || ');';
       end if;
     end loop;
   end loop;
@@ -3834,7 +3934,7 @@ begin
       ('public.ghorzun_compensate_welcome(text,numeric,numeric,boolean,timestamptz)', false),
       ('public.ghorzun_release_welcome_comp(text)', false),
       ('public.ghorzun_sanitize_legacy(text,jsonb)', false)
-    ) as v(sig, service_must_execute)
+    ) as vals(sig, service_must_execute)
   loop
     fn_oid := to_regprocedure(f.sig);
     if fn_oid is null then
@@ -4072,12 +4172,12 @@ begin
                           or gc.relowner = r.oid
                           or r.rolbypassrls
                           or exists (
-                               select 1 from pg_policy pol
-                               where pol.polrelid = gc.oid
-                                 and (0::oid = any (pol.polroles)
+                               select 1 from pg_policy gpol
+                               where gpol.polrelid = gc.oid
+                                 and (0::oid = any (gpol.polroles)
                                       or exists (
                                            select 1
-                                           from unnest(pol.polroles)
+                                           from unnest(gpol.polroles)
                                              as pr(role_oid)
                                            where pr.role_oid = r.oid
                                               or pg_has_role(
@@ -4230,7 +4330,11 @@ begin
     || '|procedure|sequence|policy|role|trigger'
     || '|event\s+trigger|extension)\M'
     || '|\mcopy\M[^;]*\mprogram\M'
-    || '|\m(nextval|setval|currval)\s*\(\s*[^''[:space:]])'
+    -- Sin ')' final en esta alternativa (corrección
+    -- 2026-12-25, 2201B parentheses not balanced): cerraba
+    -- el grupo exterior y el ')' del final quedaba huérfano;
+    -- la forma buena es la de to_reg... de abajo.
+    || '|\m(nextval|setval|currval)\s*\(\s*[^''[:space:]]'
     || '|\mset\s+(local\s+)?search_path\M'
     || '|\mset_config\s*\([^)]*(search_path|role'
     || '|session_authorization)'
@@ -5390,7 +5494,7 @@ begin
         || ' composición alcanzable desde anon/authenticated'
         || ' a relación que toca el juego en contexto'
         || ' privilegiado (ronda 17): '
-        || v.sch || '.' || v.relname || ' (' || v.relkind
+        || v.sch || '.' || v.relname || ' (' || v.relkind::text
         || ');';
     end if;
   end loop;
@@ -5642,7 +5746,7 @@ begin
                                              tp.priv)))) then
       problems := problems
         || ' acceso indirecto para anon/authenticated vía '
-        || v.sch || '.' || v.relname || ' (' || v.relkind
+        || v.sch || '.' || v.relname || ' (' || v.relkind::text
         || ', ronda 16);';
     end if;
   end loop;
@@ -5709,7 +5813,7 @@ begin
         || ' en ' || trg.src_sch || '.' || trg.src_rel
         || ' -> ' || trg.fn_sch || '.' || trg.fn_name
         || '(' || trg.fn_args || ') [enabled='
-        || trg.tgenabled || '];';
+        || trg.tgenabled::text || '];';
     elsif trg.tgenabled <> 'D'
       and (trg.fireable or trg.src_reach_write
            or trg.src_sch in ('auth', 'storage', 'realtime'))
@@ -6121,7 +6225,7 @@ begin
        'window_start', null),
       ('ghorzun_welcome_comp_user_idx', 'ghorzun_welcome_comp',
        'user_id,since', null)
-    ) as v(idx_name, tbl, cols, def_like)
+    ) as vals(idx_name, tbl, cols, def_like)
   loop
     select i.indisvalid, i.indisready, i.indislive,
            pg_get_indexdef(i.indexrelid),
@@ -6155,15 +6259,20 @@ begin
     end if;
   end loop;
 
+  -- Ronda 19: nada pg_temp queda creado tras la
+  -- verificación (las tablas caerían on commit drop, pero
+  -- en sesión reutilizada sin commit envolvente quedarían;
+  -- se borran aquí, también si problems va a abortar).
+  execute 'drop table if exists pg_temp.r19_norm_fn';
+  execute 'drop table if exists pg_temp.r19_norm_view';
+  execute 'drop function if exists '
+          || 'pg_temp.r19_strip_sql_comments(text)';
+
   if problems <> '' then
     raise exception 'Verificación final falló:%', problems;
   end if;
   raise notice
     'Verificación final OK: RLS activo, sin grants directos ni efectivos/heredados ni acceso indirecto para public/anon/authenticated, service_role operativo.';
 end $$;
-
--- Ronda 19: la función temporal de normalización no queda
--- creada (las tablas temporales caen on commit drop).
-drop function if exists pg_temp.r19_strip_sql_comments(text);
 
 commit;
