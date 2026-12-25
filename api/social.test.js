@@ -178,7 +178,16 @@ const socialDoc = () => docs.social.db;
   pdb.claims.done = { id: "done", applied: true };
   pruneSocialDb(pdb, now);
   assert.equal(pdb.listings.old, undefined);
-  assert.equal(pdb.claims.done, undefined);
+  // Loop-11: el tombstone aplicado SIN appliedAt ya no se
+  // poda (podarlo permitía recrear el claim y cobrar dos
+  // veces): se fecha con `now` y se conserva para siempre.
+  assert.ok(pdb.claims.done, "tombstone aplicado podado");
+  assert.equal(pdb.claims.done.applied, true);
+  assert.equal(pdb.claims.done.appliedAt, now);
+  assert.equal(pdb.claims.done.createdAt, now);
+  pruneSocialDb(pdb, now + 365 * 24 * 3600_000);
+  assert.ok(pdb.claims.done, "tombstone aplicado podado al año");
+  assert.equal(pdb.claims.done.appliedAt, now);
 
   console.log("OK social.test.js v0.255: escrow, pago ligado, " +
     "sin oro gratis, clanes anti-sybil, poda");

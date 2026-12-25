@@ -137,10 +137,23 @@ function weekKey(now) {
   return new Date(monday).toISOString().slice(0, 10);
 }
 function cleanName(v, max) {
-  // v0.593 (run-8): fuera controles, bidi y zero-width.
-  return String(v || "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>&"']/g, "")
-    .replace(/\s+/g, " ").trim().slice(0, max);
+  // loop-11: fuera controles, bidi y zero-width COMPLETO
+  // (incl. U+034F, U+180E, U+2028/2029, U+206A-206F,
+  // especiales U+FFF0-FFF8, no-caracteres y etiquetas
+  // invisibles U+E0001/U+E0020-E007F) y truncado sin
+  // partir pares subrogados (un slice a secas dejaba un
+  // surrogate suelto en el nombre guardado).
+  const cleaned = String(v || "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff\ufff0-\ufff8\ufffe\uffff<>&"']/g, "")
+    .replace(/[\u{E0001}\u{E0020}-\u{E007F}]/gu, "")
+    .replace(/\s+/g, " ").trim();
+  let out = cleaned.slice(0, max);
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+  // Surrogates sueltos de la entrada tampoco sobreviven.
+  return out.replace(
+    /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
+    "");
 }
 function memberHandle(clanId, userId) {
   return crypto.createHash("sha256")
@@ -260,9 +273,11 @@ const actions = {
       }
     }
     if (Object.keys(db.clans).length >= 5000) return { error: "clan_cap" };
-    db.clanCooldowns[userId] = now;
+    // loop-10: nombre ocupado no consume el cooldown; solo
+    // se marca cuando el clan se crea de verdad.
     if (Object.values(db.clans).some((c) => c.name.toLowerCase() === name.toLowerCase()))
       return { error: "clan_name_taken" };
+    db.clanCooldowns[userId] = now;
     const id = `clan_${crypto.randomBytes(6).toString("hex")}`;
     db.clans[id] = { id, name, tag, createdAt: now, founder: userId };
     db.members[userId] = { clanId: id, name: cleanName(body.playerName, 24),
@@ -780,9 +795,35 @@ async function supabaseDocRead(cfg, key = DOC_KEY) {
     throw new Error(`supabase_doc_read_${res.status}`);
   }
   if (!res.ok) throw new Error(`supabase_doc_read_${res.status}`);
-  const rows = await res.json().catch(() => []);
-  if (!Array.isArray(rows) || !rows.length) return { row: null };
-  return { row: rows[0] };
+  // loop-11: un documento malformado NO es ausencia.
+  // Antes un parseo fallido o un mapa corrupto caía a
+  // documento vacío y la siguiente escritura borraba
+  // listings/clans/claims (tombstones incluidos).
+  let rows;
+  try {
+    rows = await res.json();
+  } catch {
+    throw new Error("social_backend_unavailable: documento ilegible");
+  }
+  if (!Array.isArray(rows))
+    throw new Error("social_backend_unavailable: documento ilegible");
+  if (!rows.length) return { row: null };
+  const row = rows[0];
+  const doc = row && row.doc;
+  if (!doc || typeof doc !== "object" || Array.isArray(doc))
+    throw new Error("social_backend_unavailable: documento ilegible");
+  const knownMaps = key === GOLD_DOC_KEY
+    ? ["balances", "burnIntents", "sessionRevocations",
+        "sessionEpochs", "sessionChallenges", "sessionSeen"]
+    : ["listings", "clans", "members", "claims",
+        "sessionFirstSeen", "sessionRevocations",
+        "sessionEpochs", "clanCooldowns", "listingQuota"];
+  for (const field of knownMaps)
+    if (doc[field] !== undefined &&
+        (!doc[field] || typeof doc[field] !== "object" ||
+          Array.isArray(doc[field])))
+      throw new Error("social_backend_unavailable: documento ilegible");
+  return { row };
 }
 async function supabaseDocInsert(cfg, db) {
   const res = await fetch(`${cfg.url}/rest/v1/ghorzun_docs`, {
@@ -922,9 +963,15 @@ function pruneSocialDb(db, now) {
   for (const l of Object.values(db.listings || {})) {
     if (l && l.reserveHistory &&
         typeof l.reserveHistory === "object") {
+      // loop-18: sin expulsión por tamaño. Cortar a las
+      // últimas 100 entradas permitía que 100 reservas
+      // Sybil empujaran fuera la del atacante y este
+      // re-reservara más allá del bloqueo 3/24 h. Solo
+      // se podan las expiradas (>=24 h); el tamaño se
+      // acota al reservar (cap de wallets nuevas por
+      // listing), nunca expulsando bloqueos vigentes.
       const entries = Object.entries(l.reserveHistory)
-        .filter(([, h]) => h && now - (Number(h.until) || 0) < DAY)
-        .slice(-100);
+        .filter(([, h]) => h && now - (Number(h.until) || 0) < DAY);
       l.reserveHistory = Object.fromEntries(entries);
     }
   }
@@ -949,17 +996,35 @@ function pruneSocialDb(db, now) {
     // v0.336 (bajo 83): backfill createdAt desde la semana.
     if (!c.createdAt && c.week)
       c.createdAt = Date.parse(`${c.week}T00:00:00Z`) || now;
-    // v0.593: tombstone de ítem aplicado 180 días; podarlo
-    // a los 7 permitía recuperar el huérfano dos veces.
-    if (c.applied && (!c.appliedAt ||
-        now - c.appliedAt > (c.kind === "item" ? 180 : 7) * DAY))
-      delete db.claims[id];
-    // Sin aplicar >30 días (v0.326, medio 17): el ítem/oro ya
-    // está en el inventario/derecho servidor; la entrega a la
-    // partida local caduca y el tombstone no vive 180 días.
-    else if (!c.applied && c.createdAt &&
-        now - c.createdAt > 30 * DAY)
-      delete db.claims[id];
+    // loop-11: el tombstone de un claim APLICADO no se
+    // poda nunca. Podarlo (a los 7/180 días, o al instante
+    // si faltaba appliedAt) permitía recrear el claim con
+    // el mismo id y entregar ítem/oro/hierro dos veces.
+    // Se compacta a lo mínimo que bloquea la recreación
+    // (id/userId/kind/applied y, en clan, clanId/week para
+    // el pool semanal) y se conserva.
+    if (c.applied) {
+      if (!c.appliedAt) c.appliedAt = now;
+      db.claims[id] = {
+        id: c.id || id, userId: c.userId, kind: c.kind,
+        applied: true, appliedAt: c.appliedAt,
+        createdAt: c.createdAt || c.appliedAt,
+        ...(c.kind === "iron"
+          ? { clanId: c.clanId, week: c.week } : {}),
+      };
+    }
+    // Sin aplicar >30 días: la entrega caduca, pero el id
+    // queda como tombstone expirado en vez de borrarse;
+    // borrarlo permitía recrearlo y reentregarlo.
+    else if (c.createdAt && now - c.createdAt > 30 * DAY) {
+      db.claims[id] = {
+        id: c.id || id, userId: c.userId, kind: c.kind,
+        applied: true, appliedAt: now, expired: true,
+        createdAt: c.createdAt,
+        ...(c.kind === "iron"
+          ? { clanId: c.clanId, week: c.week } : {}),
+      };
+    }
   }
   for (const [k, issuedAt] of Object.entries(db.sessionFirstSeen || {})) {
     if (Number(issuedAt) + SESSION_MAX_TTL_MS <= now)
@@ -1086,11 +1151,19 @@ function creditTradeGoldCapped(found, amount) {
   }
   const earnedToday = eco.earnedDayKey === day
     ? (eco.earnedCreditedToday || 0) : 0;
-  const immediate = round2(Math.min(
-    amount,
-    Math.max(0, 15 - (eco.tradeEarnedToday || 0) - earnedToday)));
-  const pending = round2(amount - immediate);
-  eco.tradeEarnedToday = round2((eco.tradeEarnedToday || 0) + immediate);
+  // loop-18: truncar a céntimos sin superar el cap.
+  // round2 redondeaba sobre el cap diario (restante
+  // 0,006 acreditaba 0,01); ahora el inmediato es el
+  // suelo en céntimos de min(importe, restante) y el
+  // resto queda pendiente, sin crear céntimos.
+  const amountCents = Math.floor(amount * 100 + 1e-9);
+  const remainingCents = Math.floor(Math.max(0,
+    15 - (eco.tradeEarnedToday || 0) - earnedToday) * 100 + 1e-9);
+  const immediateCents = Math.min(amountCents, remainingCents);
+  const immediate = immediateCents / 100;
+  const pending = (amountCents - immediateCents) / 100;
+  eco.tradeEarnedToday = Math.floor(
+    ((eco.tradeEarnedToday || 0) + immediate) * 100 + 1e-9) / 100;
   eco.tradeEarnedPending = round2((eco.tradeEarnedPending || 0) + pending);
   ledger.balance = round2((ledger.balance || 0) + immediate);
   ledger.totalEarned = round2((ledger.totalEarned || 0) + immediate);
@@ -1353,6 +1426,21 @@ async function reconcileTradeStates(now = Date.now()) {
     .finally(() => { reconcileInFlight = null; });
   return reconcileInFlight;
 }
+/** loop-12: abrir un listing consume la entrega pendiente
+ *  del mismo ítem (vender la copia entregada no la duplica
+ *  al aplicarla después), sea quien sea quien lo abra:
+ *  listItem o el reconcile. deliveryConsumed hace el
+ *  consumo idempotente entre ambas ramas en carrera. */
+function consumePendingDelivery(db, listing, now) {
+  if (!listing || listing.deliveryConsumed) return;
+  listing.deliveryConsumed = true;
+  const delivery = Object.values(db.claims || {})
+    .filter((c) => c && c.userId === listing.seller &&
+      !c.applied && c.kind === "item" &&
+      c.itemId === listing.itemId)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0];
+  if (delivery) { delivery.applied = true; delivery.appliedAt = now; }
+}
 async function reconcileTradeStatesInner(now = Date.now()) {
   let listings = [];
   try {
@@ -1408,7 +1496,10 @@ async function reconcileTradeStatesInner(now = Date.now()) {
         if (escrow?.status === "escrowed") {
           await mutateDb((db) => {
             const l = db.listings[listing.id];
-            if (l?.status === "escrow_pending") { l.status = "open"; l.escrowed = true; }
+            if (l?.status === "escrow_pending") {
+              l.status = "open"; l.escrowed = true;
+              consumePendingDelivery(db, l, now);
+            }
             return { ok: true };
           });
         } else if (escrow?.status === "returned") {
@@ -1689,19 +1780,19 @@ async function handleTradeAction(action, userId, body, now) {
       // v0.460 (run-7 #45): si el reconcile ya lo abrió, es
       // éxito (no liberar el escrow dejando fantasma abierto);
       // vendido/cancelado tampoco libera aquí.
-      if (l && l.status === "open" && l.escrowed === true)
+      // loop-12: la rama ya-abierto (el reconcile ganó la
+      // carrera) también consume la entrega pendiente;
+      // antes solo consumía la rama que abría aquí y la
+      // entrega quedaba aplicable: ítem duplicado.
+      if (l && l.status === "open" && l.escrowed === true) {
+        consumePendingDelivery(db, l, now);
         return { listingId: id, ...publicState(db, userId, now) };
+      }
       if (!l || l.status !== "escrow_pending")
         return { error: "listing_gone",
           listingStatus: l ? l.status : null };
       l.status = "open"; l.escrowed = true;
-      // Vender la copia entregada consume su entrega
-      // (v0.326, medio 53): aplicarla después no duplica.
-      const delivery = Object.values(db.claims)
-        .filter((c) => c && c.userId === userId && !c.applied &&
-          c.kind === "item" && c.itemId === itemId)
-        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0];
-      if (delivery) { delivery.applied = true; delivery.appliedAt = now; }
+      consumePendingDelivery(db, l, now);
       return { listingId: id, ...publicState(db, userId, now) };
     });
     if (opened.error &&
@@ -1750,6 +1841,14 @@ async function handleTradeAction(action, userId, body, now) {
       l.reserveHistory = l.reserveHistory &&
         typeof l.reserveHistory === "object" ? l.reserveHistory : {};
       const hist = l.reserveHistory[userId] || { count: 0, until: 0 };
+      // loop-18: cap de wallets en el historial sin
+      // expulsar a nadie: con el historial lleno una
+      // wallet nueva espera a que expiren entradas
+      // (24 h) en vez de empujar fuera un bloqueo
+      // vigente. Las ya registradas no se ven afectadas.
+      if (!(userId in l.reserveHistory) &&
+          Object.keys(l.reserveHistory).length >= 500)
+        return { error: "listing_reserved" };
       if (hist.count >= 3 && now - (hist.until || 0) < 24 * 3600_000)
         return { error: "listing_reserved" };
       if (hist.until && hist.until <= now &&
@@ -1811,8 +1910,11 @@ async function handleTradeAction(action, userId, body, now) {
       // Solo devuelve ítem si hubo escrow real (v0.255).
       if (returned) {
         const cid = `${userId}:return:${listingId}`;
-        db.claims[cid] = { id: cid, userId, kind: "item",
-          itemId: listing.itemId, applied: false, createdAt: now };
+        // loop-10: solo si no existe; recrearlo pisaba un
+        // claim ya aplicado y entregaba el ítem dos veces.
+        if (!db.claims[cid])
+          db.claims[cid] = { id: cid, userId, kind: "item",
+            itemId: listing.itemId, applied: false, createdAt: now };
       }
       return publicState(db, userId, now);
     });
@@ -2079,8 +2181,8 @@ async function verifySessionChallenge(db, session) {
   if (statelessChallengeOk(session)) {
     const hash = sessionNonceHash(session.nonce, session.userId);
     if ((goldDb.sessionSeen || {})[hash]) return "ok";
-    if (session.issuedAt <= Date.parse("2026-12-25T02:00:00Z"))
-      return "ok";
+    // loop-18: sin grandfather por fecha de emisión;
+    // token viejo sin seen = firmar en 10 min o re-login.
     return Date.now() - session.issuedAt <= 10 * 60_000 ? "ok" : null;
   }
   const hash = sessionNonceHash(session.nonce, session.userId);
@@ -2204,4 +2306,4 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: clearError(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, pruneSocialDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams };
+module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams };
