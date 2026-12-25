@@ -111,8 +111,9 @@ pid = proj['id']
 #    anterior y mutando el proyecto aunque ya estuviera bien).
 # 2) Nombres de variables de entorno de produccion presentes
 #    (los valores se leen para verificarlos, nunca se
-#    imprimen). Sin ellas las funciones fallan cerradas en
-#    produccion.
+#    imprimen; las de tipo sensitive se aceptan por presencia
+#    sin leer su valor, que Vercel no devuelve). Sin ellas
+#    las funciones fallan cerradas en produccion.
 # 3) Ronda 20: SESSION_ALLOW_LOCALHOST no activa en
 #    produccion (ver el chequeo tras las requeridas).
 # 4) Ronda 21: SESSION_DOMAINS sin dominios loopback en
@@ -158,9 +159,18 @@ check(not _env_missing,
       ', '.join(_env_missing))
 # Valores no vacios (y MIGRATED != 0) SIN imprimir secretos:
 # solo se nombra la clave que falla. Si el listado no trae
-# el valor (tipo sensitive), se pide esa variable concreta
-# con decrypt; si aun asi no hay valor legible, se falla
-# cerrado en vez de desplegar sin verificar.
+# el valor, se pide esa variable concreta con decrypt; si
+# aun asi no hay valor legible, se falla cerrado en vez de
+# desplegar sin verificar. Excepcion: una requerida de tipo
+# sensitive (p. ej. GHORZUN_OPERATOR_PRIVATE_KEY) se acepta
+# por presencia en produccion SIN leer su valor ni pedir
+# decrypt: Vercel no devuelve el valor de una sensitive, y
+# exigirlo bloqueaba el despliegue con la variable puesta.
+# No aplica a GHORZUN_SUPABASE_MIGRATED (es un flag: hay que
+# verificar que no vale 0, asi que debe ser legible) ni a
+# SESSION_ALLOW_LOCALHOST/SESSION_DOMAINS de abajo (ahi el
+# contenido es el chequeo de seguridad y siguen fail-closed
+# si no son verificables).
 def _env_value(_entry):
     _v = _entry.get('value')
     if isinstance(_v, str) and _v.strip():
@@ -178,15 +188,30 @@ def _env_value(_entry):
     # preflight si el decrypt fallara). Las requeridas ya
     # fallaban cerrado con "" igual que con None.
     return None
+_env_sensitive_ok = []
 for _k in _env_required:
     for _entry in _env_entries.get(_k, []):
+        if (_entry.get('type') == 'sensitive'
+                and _k != 'GHORZUN_SUPABASE_MIGRATED'):
+            # Presente en produccion general (sin gitBranch,
+            # ya filtrado arriba): basta la presencia, no se
+            # lee el valor ni se pide decrypt.
+            _env_sensitive_ok.append(_k)
+            continue
         _v = _env_value(_entry)
         check(isinstance(_v, str) and _v.strip() != '',
-              f'variable de produccion vacia o no verificable: {_k}')
+              f'variable de produccion vacia o no verificable: {_k}'
+              + (' (es sensitive y su valor no se puede leer: '
+                 'ponla como variable normal con valor 1)'
+                 if _k == 'GHORZUN_SUPABASE_MIGRATED'
+                 and _entry.get('type') == 'sensitive' else ''))
         if _k == 'GHORZUN_SUPABASE_MIGRATED':
             check(_v.strip() not in ('0', 'false', 'False'),
                   'GHORZUN_SUPABASE_MIGRATED vale 0 en produccion: '
                   'la migracion a Supabase no esta activada')
+if _env_sensitive_ok:
+    print('preflight env sensitive presentes '
+          '(valor no leido):', ', '.join(_env_sensitive_ok))
 print('preflight env valores OK (sin imprimirlos):',
       ', '.join(_env_required))
 # Ronda 20 (bajo): SESSION_ALLOW_LOCALHOST prohibida activa
@@ -795,7 +820,17 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # claims con id nuevo). Web regenerada version.json
 # 0.593. Anuncio 24 h exacto v0.593 Auditoria /
 # Hallazgos corregidos.
-check(json.loads(version_json).get('version') == '0.593', f'version.json no es 0.593: {version_json}')
+# v0.603 (Auditoria, GRANDE +0,01): bucle de auditorias
+# ordenado por el usuario hasta bajar del 10% de
+# hallazgos: 105 -> 10 en tres rondas seguidas en 10,
+# corregidos en codigo local (web-src + api + SQL).
+# SQL nuevo aplicado por el usuario en Supabase el
+# 2026-12-25. Cliente sincronizado de web-src al Space;
+# parches de App en build-web.ts condicionales para no
+# pisar las correcciones. Web regenerada version.json
+# 0.603. Anuncio 24 h exacto v0.603 Auditoria /
+# Hallazgos bajo el 10%.
+check(json.loads(version_json).get('version') == '0.603', f'version.json no es 0.603: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

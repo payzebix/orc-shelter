@@ -94,6 +94,18 @@ function patch(source: string, from: string | RegExp, to: string, label: string)
   if (next === source) throw new Error(`Parche no aplicado: ${label}`);
   return next;
 }
+// v0.603: el bucle de auditoría corrigió el cliente en
+// web-src/ (la copia estática ya parcheada) y ese código se
+// sincronizó tal cual al Space, así que App.tsx ya trae la
+// cabecera localStorage//api/save y no los imports de
+// plataforma. Los parches de App solo se aplican si su
+// patrón sigue presente; la comprobación final de tokens
+// de plataforma sigue siendo obligatoria.
+function patchOpt(source: string, from: string | RegExp, to: string, label: string): string {
+  const present = typeof from === "string" ? source.includes(from) : from.test(source);
+  if (!present) return source;
+  return patch(source, from, to, label);
+}
 
 async function readCapped(res: Response, cap: number): Promise<Buffer> {
   // v0.336 (bajo 88): cap DURANTE la lectura, no tras bufferizar.
@@ -194,7 +206,7 @@ async function main() {
   // 2. App.tsx: servidor -> localStorage (misma partida, mismas ganancias
   //    offline: el motor ya las calcula desde lastSeen al cargar).
   let app = await readFile(join(STAGE, "App.tsx"), "utf8");
-  app = patch(
+  app = patchOpt(
     app,
     `import { useMutation, useQuery } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
@@ -635,7 +647,7 @@ function persistGame(state: string): boolean {
 `,
     "imports de plataforma",
   );
-  app = patch(
+  app = patchOpt(
     app,
     `  const load = useQuery({
     queryKey: ["game", currentUserId],
@@ -660,7 +672,7 @@ function persistGame(state: string): boolean {
     "",
     "hooks de servidor",
   );
-  app = patch(
+  app = patchOpt(
     app,
     `  const lastLoadedRef = useRef<string | null>(null);
   useEffect(() => {
@@ -701,20 +713,20 @@ function persistGame(state: string): boolean {
   );
   // v0.336: App ya importa currentWalletAddress (#110).
   if (!app.includes("currentWalletAddress, disconnectWallet")) {
-    app = patch(
+    app = patchOpt(
       app,
       "  disconnectWallet, ensureWalletChain, getWalletToken,",
       "  currentWalletAddress, disconnectWallet, ensureWalletChain, getWalletToken,",
       "import currentWalletAddress para /api/save",
     );
   }
-  app = patch(
+  app = patchOpt(
     app,
     "      if (token) await api.revokeSession({ token }).catch(() => undefined);",
     "      // Web estática: disconnectWallet revoca en /api/gold y /api/referrals.",
     "revocación de sesión del Space",
   );
-  app = patch(
+  app = patchOpt(
     app,
     `      const book = JSON.stringify({ v: 2, saves: saveBookRef.current });
       save.mutate(book, {
@@ -753,7 +765,7 @@ function persistGame(state: string): boolean {
       }`,
     "autoguardado del libro",
   );
-  app = patch(
+  app = patchOpt(
     app,
     /  if \(authenticated && loadedFor !== currentUserId && loadedFor !== "__local__"\) \{[\s\S]*?\n  \}\n/,
     `  if (!bookLoaded) {
