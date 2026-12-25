@@ -5702,7 +5702,6 @@ export function App() {
     try {
       // Revocar la sesión en el Space antes de borrarla local
       // (v0.206); disconnectWallet revoca en oro/referidos.
-      const token = getWalletToken();
       // Web estática: disconnectWallet revoca en /api/gold y /api/referrals.
       await disconnectWallet();
     } finally {
@@ -19625,6 +19624,14 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-25", time: "02:55",
+    title: { es: "v0.603 — Auditoría", en: "v0.603 — Audit" },
+    body: {
+      es: "Hallazgos bajo el 10%.",
+      en: "Findings under 10%.",
+    },
+  },
   {
     date: "2026-12-24", time: "19:41",
     title: { es: "v0.593 — Auditoría", en: "v0.593 — Audit" },
