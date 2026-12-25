@@ -31,6 +31,7 @@ contract GhorzunGoldShopTest {
         // 2026-12-21 12:00 UTC: día UTC estable para las pruebas.
         vm.warp(1_796_000_000);
         shop = new GhorzunGoldShop(TREASURY);
+        shop.setPaused(false); // run-11: nace pausada
         vm.deal(BUYER, 100 ether);
         vm.deal(BUYER2, 100 ether);
         vm.deal(REFERRER, 0);
@@ -186,7 +187,11 @@ contract GhorzunGoldShopTest {
 
     function testSetTreasury() public {
         address newTreasury = address(0x7EA5);
+        // run-9: setTreasury propone; rige tras timelock 2d.
         shop.setTreasury(newTreasury);
+        require(shop.treasury() != newTreasury, "tesoreria aun no rige");
+        vm.warp(block.timestamp + 2 days);
+        shop.executeTreasury();
         vm.prank(BUYER);
         shop.buyGold{value: 0.1 ether}(0, address(0));
         _eq(newTreasury.balance, 0.1 ether, "cobra la nueva tesoreria");
