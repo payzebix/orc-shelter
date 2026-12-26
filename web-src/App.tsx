@@ -11,6 +11,32 @@ const SAVE_KEY = "orc-shelter-partida-v1";
 // que sirva la página (itch.io, un iframe o un clon) y el
 // token de sesión viajaría a ese origen ajeno.
 const SAVE_API_URL = "https://orc-shelter.vercel.app/api/save";
+// Sesión única entre dispositivos (v0.605, orden del
+// usuario): cada pestaña tiene su deviceId; al abrir se
+// reclama la sesión en /api/save (claim) y se espera con
+// loading a que el otro dispositivo guarde y suelte. El
+// dueño revisa el relevo por heartbeat cada 5 s: guarda su
+// partida, suelta y se cierra con el aviso de simultáneo.
+const DEVICE_ID = (() => {
+  try {
+    const existing = window.sessionStorage.getItem("ghorzun-device-id");
+    if (existing) return existing;
+    const fresh = `dev-${Date.now().toString(36)}-${Math.random()
+      .toString(36).slice(2, 10)}`;
+    window.sessionStorage.setItem("ghorzun-device-id", fresh);
+    return fresh;
+  } catch {
+    return `dev-${Math.random().toString(36).slice(2, 12)}`;
+  }
+})();
+type SessionPhase = "loading" | "ready" | "blocked";
+let sessionPhase: SessionPhase = "ready";
+function setSessionPhase(phase: SessionPhase) {
+  if (sessionPhase === phase) return;
+  sessionPhase = phase;
+  window.dispatchEvent(new CustomEvent("ghorzun-session",
+    { detail: phase }));
+}
 // Respaldo del libro tal como estaba al abrir el juego: si el
 // principal se corrompe o desaparece, se restaura este en vez de
 // empezar de cero y pisar lo que hubiera. Nunca se borra al
@@ -2879,11 +2905,18 @@ let saveRetryTimer: number | undefined = undefined;
 let saveInFlight = false;
 let saveFlushAgain = false;
 let saveConflictRetries = 0;
-function saveFailed(pending: { wallet: string; state: string }) {
+function saveFailed(
+  pending: { wallet: string; state: string },
+  detail?: string,
+) {
   // Restaurar fusionando con lo que hubiera llegado en
   // pleno envío (ronda 13): nunca se descarta un pendiente.
   setPendingServerSave(pending.wallet, pending.state);
-  window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
+  // v0.604: el banner muestra el error real del servidor;
+  // sin él, diagnosticar un fallo de guardado era adivinar.
+  window.dispatchEvent(new CustomEvent("ghorzun-save-error", {
+    detail: detail ?? "",
+  }));
   const delay = Math.min(60_000, 5_000 * 2 ** saveFailures);
   saveFailures += 1;
   window.clearTimeout(saveRetryTimer);
@@ -2911,6 +2944,7 @@ async function flushServerSave(urgent = false) {
   let failed = false;
   try {
     const body = JSON.stringify({ action: "save", state: pending.state,
+      deviceId: DEVICE_ID,
       // v0.301: obligatorio en servidor; 0 = aún sin fila.
       expectedVersion: serverSaveVersionByWallet[pending.wallet] ?? 0 });
     const res = await fetch(SAVE_API_URL, {
@@ -2953,6 +2987,14 @@ async function flushServerSave(urgent = false) {
       const serverP = data && typeof data.state === "string"
         ? saveProgressOf(data.state) : null;
       const errKind = (data as { error?: unknown } | null)?.error;
+      // v0.605: otro dispositivo tomó la sesión; esta copia
+      // se cierra sin reintentar (su partida ya quedó
+      // guardada antes del relevo o en el último autoguardado).
+      if (errKind === "session_taken") {
+        saveFailures = 0;
+        setSessionPhase("blocked");
+        return;
+      }
       // Ronda 13: reintentar si lo nuestro no es vacío y no
       // es una copia más vieja que la del servidor (versión
       // CAS; el score ya no decide contra una copia nueva).
@@ -3052,11 +3094,14 @@ async function flushServerSave(urgent = false) {
     // y sube tras reconectar, sin reintentar con token muerto.
     if (res.status === 401) expireWalletSession();
     failed = true;
-    saveFailed(pending);
+    const errData = (await res.json().catch(() => null)) as
+      { error?: unknown } | null;
+    saveFailed(pending,
+      `${res.status} ${typeof errData?.error === "string" ? errData.error : ""}`.trim());
   } catch {
     // Sin red: pendiente restaurado + aviso + reintento solo.
     failed = true;
-    saveFailed(pending);
+    saveFailed(pending, "sin red");
   } finally {
     saveInFlight = false;
     // Lo pedido en pleno envío sale ahora (con la versión ya
@@ -3180,15 +3225,29 @@ async function loadServerSave(
     if (wallet) serverSaveLoadOkByWallet[wallet] = false;
     return null;
   }
+  // v0.605: abrir = reclamar la sesión única y cargar la
+  // última partida guardada. Si otro dispositivo la tiene,
+  // el servidor pide el relevo (pending): loading mientras
+  // ese dispositivo guarda y suelta (o vence el plazo).
+  setSessionPhase("loading");
   try {
-    const res = await fetch(SAVE_API_URL, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer " + token,
-      },
-      body: JSON.stringify({ action: "load" }),
-    });
+    let res: Response | null = null;
+    for (let poll = 0; poll < 25; poll++) {
+      res = await fetch(SAVE_API_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({ action: "claim", deviceId: DEVICE_ID }),
+      });
+      if (!res.ok) break;
+      const peek = (await res.clone().json().catch(() => null)) as
+        { pending?: unknown } | null;
+      if (!peek || peek.pending !== true) break;
+      await new Promise((r) => setTimeout(r, 2_000));
+    }
+    if (!res) throw new Error("save_load_http");
     if (res.status === 401) {
       // Sesión muerta: reconectar, no reintentar la carga.
       serverSaveLoadOkByWallet[wallet] = false;
@@ -3208,6 +3267,7 @@ async function loadServerSave(
       return null;
     }
     serverSaveLoadOkByWallet[wallet] = true;
+    setSessionPhase("ready");
     if (typeof data.version === "number")
       serverSaveVersionByWallet[wallet] = data.version;
     serverSaveGateWallet = wallet;
@@ -3253,6 +3313,7 @@ async function loadServerSave(
     }
     serverSaveGateFailed = true;
     serverSaveLoadOkByWallet[wallet] = false;
+    if (sessionPhase === "loading") setSessionPhase("ready");
     window.dispatchEvent(new CustomEvent("ghorzun-save-load-error"));
     if (pendingServerSaves.has(wallet))
       window.dispatchEvent(new CustomEvent("ghorzun-save-error"));
@@ -3268,6 +3329,46 @@ async function loadServerSave(
     }, delay);
     return null;
   }
+}
+// Heartbeat de sesión única (v0.605): devuelve "takeover"
+// si otro dispositivo pidió abrir, "taken" si ya tomó la
+// sesión, u "owner" si esta copia sigue siendo la dueña.
+async function sessionHeartbeat(): Promise<"owner" | "takeover" | "taken"> {
+  const token = getWalletToken();
+  if (!token) return "owner";
+  try {
+    const res = await fetch(SAVE_API_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify({ action: "heartbeat", deviceId: DEVICE_ID }),
+    });
+    if (!res.ok) return "owner";
+    const data = (await res.json().catch(() => null)) as
+      { takeover?: unknown; taken?: unknown } | null;
+    if (data?.taken === true) return "taken";
+    if (data?.takeover === true) return "takeover";
+    return "owner";
+  } catch {
+    return "owner";
+  }
+}
+async function sessionRelease(): Promise<void> {
+  const token = getWalletToken();
+  if (!token) return;
+  try {
+    await fetch(SAVE_API_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + token,
+      },
+      body: JSON.stringify({ action: "release", deviceId: DEVICE_ID }),
+      keepalive: true,
+    });
+  } catch { /* el plazo del servidor fuerza el relevo igual */ }
 }
 function loadSavedGame(): string | null {
   try {
@@ -5458,6 +5559,7 @@ export function App() {
   // Aviso persistente de guardado (v0.311): si guardar falla
   // se reintenta solo con backoff y se avisa hasta lograrlo.
   const [saveError, setSaveError] = useState(false);
+  const [saveErrorDetail, setSaveErrorDetail] = useState("");
   const saveFailuresRef = useRef(0);
   const saveRetryTimerRef = useRef<number | undefined>(undefined);
   const [toastFading, setToastFading] = useState(false);
@@ -5472,6 +5574,22 @@ export function App() {
   const adoptionDecisionRef = useRef<Map<string, boolean>>(new Map());
   const [frame, setFrame] = useState(0);
   const [paused, setPaused] = useState(false);
+  // Splash (v0.605, orden del usuario): pantalla de arranque
+  // breve al abrir, y overlay de sesión única (loading al
+  // buscar la última partida guardada / bloqueo si otro
+  // dispositivo tomó la sesión).
+  const [showSplash, setShowSplash] = useState(true);
+  const [sessionUi, setSessionUi] = useState<SessionPhase>(sessionPhase);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShowSplash(false), 1_000);
+    const onSession = (e: Event) =>
+      setSessionUi((e as CustomEvent<SessionPhase>).detail);
+    window.addEventListener("ghorzun-session", onSession);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("ghorzun-session", onSession);
+    };
+  }, []);
   const [walkers, setWalkers] = useState<Walker[]>([]);
   const [bursts, setBursts] = useState<Burst[]>([]);
   const [floaters, setFloaters] = useState<
@@ -5556,6 +5674,7 @@ export function App() {
   const currentUserId = walletState.session?.address ?? "";
   pausedRef.current =
     paused || portraitPhone || !authenticated ||
+    sessionUi === "blocked" ||
     boundUserRef.current !== currentUserId;
 
   const gameRef = useRef<GameState | null>(null);
@@ -6309,6 +6428,36 @@ export function App() {
     });
     return () => { cancelled = true; };
   }, [authenticated, currentUserId, initSaveBook]);
+
+  // Sesión única (v0.605): heartbeat cada 5 s. Si otro
+  // dispositivo pidió abrir, esta copia guarda su partida,
+  // suelta la sesión y se cierra con el aviso; el otro entra
+  // con la última guardada. Si ya la tomó, cierre directo.
+  useEffect(() => {
+    if (!authenticated || !currentUserId) return undefined;
+    let cancelled = false;
+    let handingOver = false;
+    const check = async () => {
+      if (cancelled || handingOver || sessionPhase === "blocked")
+        return;
+      const result = await sessionHeartbeat();
+      if (cancelled || result === "owner") return;
+      handingOver = true;
+      if (result === "takeover") {
+        // Guardar antes de cerrar: flush local + envío ya.
+        flushSaveRef.current();
+        await flushServerSave(true).catch(() => undefined);
+        await sessionRelease();
+      }
+      if (!cancelled) setSessionPhase("blocked");
+    };
+    const id = window.setInterval(() => void check(), 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated, currentUserId]);
 
   // Vincula la partida de la wallet que conectó: la suya si
   // existe; si no, adopta la de la cuenta anterior reclamada
@@ -10147,10 +10296,16 @@ export function App() {
     flushSaveRef.current = doSave;
     // Versión web: el guardado local/servidor avisa por
     // eventos (v0.311); en el Space no se disparan.
-    const onSaveError = () => {
+    const onSaveError = (ev: Event) => {
       setSaveError(true);
+      const detail = (ev as CustomEvent<unknown>).detail;
+      if (typeof detail === "string" && detail)
+        setSaveErrorDetail(detail);
     };
-    const onSaveOk = () => setSaveError(false);
+    const onSaveOk = () => {
+      setSaveError(false);
+      setSaveErrorDetail("");
+    };
     const onSaveLoadError = () => {
       showToastRef.current(
         t(settingsRef.current.lang, "saveLoadLocalToast"));
@@ -10321,9 +10476,51 @@ export function App() {
     setSheet({ kind: "orc", id: orc.id });
   }, [update]);
 
+  const sessionOverlay = showSplash || sessionUi !== "ready" ? (
+    <div className="fixed inset-0 z-[90] flex flex-col items-center justify-center gap-4 bg-[#100c26] px-6 text-center">
+      <img
+        src={ggoldLogo}
+        alt=""
+        width={96}
+        height={96}
+        className="pixelated"
+        draggable={false}
+      />
+      <p className="font-pixel text-lg text-[#ffcd75]">GHORZUN</p>
+      {sessionUi === "blocked" && !showSplash ? (
+        <>
+          <p className="max-w-sm text-lg leading-snug text-[#f4f4f4]">
+            {lang === "es"
+              ? "No se puede abrir el juego en simultáneo con otro dispositivo. Tu partida quedó guardada."
+              : "The game cannot be open on two devices at the same time. Your game was saved."}
+          </p>
+          <button
+            type="button"
+            className="px-btn bg-[#38b764] px-5 py-3 font-pixel text-xs text-[#0b0820]"
+            onClick={() => window.location.reload()}
+          >
+            {lang === "es" ? "ABRIR AQUÍ" : "OPEN HERE"}
+          </button>
+        </>
+      ) : (
+        <p className="font-pixel px-blink text-xs text-[#a7f070]">
+          {sessionUi === "loading"
+            ? (lang === "es"
+              ? "BUSCANDO TU ÚLTIMA PARTIDA GUARDADA…"
+              : "FINDING YOUR LATEST SAVED GAME…")
+            : t(lang, "loading")}
+        </p>
+      )}
+      <p className="font-pixel text-[10px] text-[#a8b8e8]">
+        v{GAME_VERSION}
+      </p>
+    </div>
+  ) : null;
+
   if (!bookLoaded) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
+        {sessionOverlay}
         <p className="font-pixel px-blink text-xs text-[#a7f070]">{t(lang, "loading")}</p>
       </div>
     );
@@ -10336,6 +10533,7 @@ export function App() {
   if (!authenticated) {
     return (
       <>
+        {sessionOverlay}
         {updateVersion && (
           <UpdateBanner lang={lang} updateVersion={updateVersion} onUpdate={onUpdateGame} onDismiss={onDismissUpdate} />
         )}
@@ -10355,6 +10553,7 @@ export function App() {
   if (!game) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#100c26] px-6">
+        {sessionOverlay}
         {updateVersion && (
           <UpdateBanner lang={lang} updateVersion={updateVersion} onUpdate={onUpdateGame} onDismiss={onDismissUpdate} />
         )}
@@ -10424,6 +10623,7 @@ export function App() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[#100c26] text-[#f4f4f4]">
+      {sessionOverlay}
       {/* Franja superior integrada (2026-12-21): sin rectángulos
           por recurso. Retrato/nivel a la izquierda, recursos como
           icono + cantidad separados por divisiones sutiles en
@@ -10832,6 +11032,11 @@ export function App() {
         >
           <p className="flex-1 text-base leading-4 text-white">
             {t(lang, "saveRetryToast")}
+            {saveErrorDetail && (
+              <span className="block text-sm leading-4 text-[#ffb3ba]">
+                {saveErrorDetail}
+              </span>
+            )}
           </p>
           <button
             type="button"
@@ -19624,6 +19829,22 @@ interface NewsEntry {
   body: Record<Lang, string>;
 }
 const NEWS: NewsEntry[] = [
+  {
+    date: "2026-12-25", time: "09:27",
+    title: { es: "v0.605 — Guardado", en: "v0.605 — Saving" },
+    body: {
+      es: "Partida sincronizada.",
+      en: "Save synced.",
+    },
+  },
+  {
+    date: "2026-12-25", time: "09:09",
+    title: { es: "v0.604 — Guardado", en: "v0.604 — Saving" },
+    body: {
+      es: "Partida sincronizada.",
+      en: "Save synced.",
+    },
+  },
   {
     date: "2026-12-25", time: "02:55",
     title: { es: "v0.603 — Auditoría", en: "v0.603 — Audit" },
