@@ -1324,9 +1324,15 @@ function maskedId(userId) {
 // Modelo de datos
 // ------------------------------------------------------------------
 
+// Reinicio total v0.638: el doc anterior se descarta
+// (identidad/código/referido viven en ghorzun_users con
+// contadores a cero; bienvenidas viejas no se cobran).
+// Solo sobreviven las sesiones.
+const RESET_EPOCH = 638;
 function emptyDb() {
   return {
-    version: 1, users: {}, codes: {}, migrated: {}, prunedUsers: {},
+    version: 1, resetEpoch: RESET_EPOCH,
+    users: {}, codes: {}, migrated: {}, prunedUsers: {},
     sessionRevocations: {}, sessionEpochs: {}, rateLimits: {},
     sessionFirstSeen: {},
   };
@@ -1334,6 +1340,15 @@ function emptyDb() {
 
 function normalizeDb(db) {
   if (!db || typeof db !== "object") return emptyDb();
+  if (db.resetEpoch !== RESET_EPOCH) {
+    const out = emptyDb();
+    for (const key of [
+      "sessionRevocations", "sessionEpochs", "sessionFirstSeen",
+    ]) {
+      if (db[key] && typeof db[key] === "object") out[key] = db[key];
+    }
+    return out;
+  }
   db.users = db.users && typeof db.users === "object" ? db.users : {};
   db.codes = db.codes && typeof db.codes === "object" ? db.codes : {};
   db.migrated =
