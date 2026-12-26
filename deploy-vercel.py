@@ -1554,7 +1554,15 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # regenerada version.json 0.657. Anuncio 24 h exacto
 # aprobado v0.657 Comercio / Venta segura y mochila
 # restaurada.
-check(json.loads(version_json).get('version') == '0.657', f'version.json no es 0.657: {version_json}')
+# v0.658 (Guardado cola pagada, normal +0,001, aprobada
+# 26 dic 16:55): compra pagada con marcas avanzadas y
+# cola aun alta rechazaba al limpiarse; suelo autoritativo
+# pendingBurn consumible en save.js y sync de inventario/
+# reparacion al entrar (timer cancelado por renderTick).
+# Sin SQL ni variables nuevas. Web regenerada
+# version.json 0.658. Anuncio 24 h exacto aprobado
+# v0.658 Guardado / Cola pagada y mochila al entrar.
+check(json.loads(version_json).get('version') == '0.658', f'version.json no es 0.658: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
