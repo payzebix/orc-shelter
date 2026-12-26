@@ -1228,6 +1228,31 @@ async function fetchServerSaveState(userId) {
     return { available: false, state: null };
   }
 }
+/** v0.659: prueba de venta pendiente persistida. El
+ *  cliente v0.657 decrementa la mochila y retira la pieza
+ *  exacta en la misma mutación que anota
+ *  savePendingListItem y persiste la partida ANTES de
+ *  listItem: al validar, la pieza ya no consta en
+ *  itemPieces. Ese pendiente solo prueba la pieza si
+ *  coincide entero (clientListId+pieceId+itemId, tipos
+ *  exactos) con la petición; cualquier falta o diferencia
+ *  no prueba nada (fail-closed). */
+function savePendingListMatches(state, clientListId,
+    pieceId, itemId) {
+  if (!state || typeof state !== "object" ||
+      Array.isArray(state))
+    return false;
+  if (typeof clientListId !== "string" ||
+      validClientListId(clientListId) !== clientListId ||
+      typeof pieceId !== "string" || !pieceId)
+    return false;
+  const pending = state.savePendingListItem;
+  return Boolean(pending) && typeof pending === "object" &&
+    !Array.isArray(pending) &&
+    pending.clientListId === clientListId &&
+    pending.pieceId === pieceId &&
+    pending.itemId === itemId;
+}
 /** v0.657: validación pre-escrow de listItem, garantizada
  *  antes de crear el listing y de tocar el escrow:
  *  pieza ajena -> piece_not_yours; equipada/inválida (o
@@ -1235,9 +1260,17 @@ async function fetchServerSaveState(userId) {
  *  bad_piece, códigos definitivos sin escrow ni
  *  decremento. Sin pieceId (cliente viejo) se elige una
  *  pieza probada en mochila por la partida servidor; sin
- *  partida legible se conserva el camino legacy. */
+ *  partida legible se conserva el camino legacy.
+ *  v0.659: la pieza ausente de itemPieces también se
+ *  prueba con el savePendingListItem coincidente de la
+ *  partida servidor (decremento atómico ya persistido);
+ *  presente equipada/con otro itemId/duplicada sigue
+ *  bad_piece aunque el pendiente coincida, y el registro
+ *  gold (ajena/escrowed/vendida) manda antes que el
+ *  pendiente. Sin clientListId no hay prueba pendiente:
+ *  sin dedupe no se escrow una pieza ya retirada. */
 async function validateListPiecePreEscrow(userId, itemId,
-    pieceId, listingId = null) {
+    pieceId, listingId = null, clientListId = null) {
   if (!ITEM_PIECE_CODE[itemId])
     return pieceId ? { error: "bad_piece" }
       : { pieceId: null };
@@ -1272,16 +1305,42 @@ async function validateListPiecePreEscrow(userId, itemId,
   }
   const save = await fetchServerSaveState(userId);
   let chosenPieceId = pieceId || null;
+  // Sin pieceId pero con pendiente coincidente en
+  // clientListId+itemId: la pieza exacta a escrowar es
+  // la del pendiente, nunca otra de la mochila.
+  if (!pieceId && save.available && save.state &&
+      typeof save.state.savePendingListItem?.pieceId ===
+        "string" &&
+      save.state.savePendingListItem.pieceId &&
+      savePendingListMatches(save.state, clientListId,
+        save.state.savePendingListItem.pieceId, itemId)) {
+    pieceId = save.state.savePendingListItem.pieceId;
+    chosenPieceId = pieceId;
+    if (!isValidItemPieceId(pieceId, itemId))
+      return { error: "bad_piece" };
+    const err = pieceListError(goldDb, userId, itemId,
+      pieceId);
+    if (err) return { error: err };
+  }
   if (pieceId) {
     if (!save.available)
       return { error: "gold_backend_unavailable" };
     const pieces = save.state &&
         Array.isArray(save.state.itemPieces)
-      ? save.state.itemPieces : null;
-    const inSave = pieces
-      ? pieces.find((p) => p && p.id === pieceId) : null;
-    if (!inSave || inSave.itemId !== itemId ||
-        typeof inSave.orcId === "number")
+      ? save.state.itemPieces : [];
+    const inSave = pieces.filter(
+      (p) => p && p.id === pieceId);
+    // En mochila (una sola vez, mismo itemId, sin orco):
+    // prueba clásica. Ausente: solo vale el pendiente
+    // coincidente entero. Equipada, con otro itemId o
+    // duplicada: bad_piece aunque el pendiente coincida.
+    const inBag = inSave.length === 1 &&
+      inSave[0].itemId === itemId &&
+      typeof inSave[0].orcId !== "number";
+    const pendingProof = inSave.length === 0 &&
+      savePendingListMatches(save.state, clientListId,
+        pieceId, itemId);
+    if (!inBag && !pendingProof)
       return { error: "bad_piece" };
   } else if (save.available && save.state &&
       Array.isArray(save.state.itemPieces)) {
@@ -2119,9 +2178,15 @@ async function handleTradeAction(action, userId, body, now) {
         (requestedPieceId && existing.pieceId &&
           existing.pieceId !== requestedPieceId);
       if (existing.status === "escrow_pending") {
+        // v0.659: reanudar con el mismo clientListId del
+        // dedupe: el savePendingListItem coincidente
+        // prueba la pieza ya retirada de la mochila. La
+        // pieza del listing manda; si el listing legacy
+        // no la trae, la pedida exacta, nunca otra.
         const pre = await validateListPiecePreEscrow(
-          userId, existing.itemId, existing.pieceId || null,
-          existing.id);
+          userId, existing.itemId,
+          existing.pieceId || requestedPieceId || null,
+          existing.id, clientListId);
         if (pre.error) {
           await mutateDb((db) => {
             const l = db.listings[existing.id];
@@ -2173,7 +2238,7 @@ async function handleTradeAction(action, userId, body, now) {
     // listing: pieza ajena/equipada/inválida no crea
     // listing, no escrow y no decrementa.
     const pre = await validateListPiecePreEscrow(
-      userId, itemId, requestedPieceId);
+      userId, itemId, requestedPieceId, null, clientListId);
     if (pre.error) return { error: pre.error };
     const id = clientListId
       ? clientListListingId(userId, clientListId)
@@ -2718,4 +2783,4 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: clearError(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams, ITEM_PIECE_CODE, isValidItemPieceId, pickEscrowPiece, transferPiece, escrowTradeItem, validClientListId, clientListListingId, findClientListing, pieceListError, validateListPiecePreEscrow };
+module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams, ITEM_PIECE_CODE, isValidItemPieceId, pickEscrowPiece, transferPiece, escrowTradeItem, validClientListId, clientListListingId, findClientListing, pieceListError, validateListPiecePreEscrow, savePendingListMatches };
