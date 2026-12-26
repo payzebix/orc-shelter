@@ -1,6 +1,6 @@
 # Rooms
 
-Tap the rock to dig a new room; tap a built room to assign orcs, upgrade or demolish it. Each room holds up to **4 orcs** and goes up to **level 5**. Upgrading to level 5 also costs some gold. The more rooms you have, the more the next one costs.
+Tap the rock to dig a new room; tap a built room to assign orcs, upgrade or demolish it. Each room holds up to **4 orcs** and goes up to **level 5**. Upgrading to level 5 also costs some gold and requires a built Treasury. The more rooms you have, the more the next one costs.
 
 ## Kitchen
 
