@@ -1500,7 +1500,40 @@
 // Supabase el 2026-12-25. Es GRANDE: +0,01 => 0.603.
 // Anuncio 24 h exacto «v0.603 — Auditoría» /
 // «Hallazgos bajo el 10%.»
-export const GAME_VERSION = "0.603";
+// Guardado (2026-12-25, capturas del usuario en teléfono y
+// laptop: «No se pudo guardar» y la laptop con partida
+// vieja). Causa real: counters.goldEarned es HIERRO ganado
+// (addEarnedIron, nombre histórico), pero el validador de
+// /api/save le daba presupuesto de oro [100, 100/día]; una
+// partida avanzada gana miles de hierro por hora y todo
+// guardado caía con «salto de contador goldEarned». Además
+// el renombre de fila checksum a minúsculas va ahora en el
+// mismo PATCH (la constraint nueva lo exige) y el banner
+// muestra el error del servidor. Es normal: +0,001 =>
+// 0.604, anuncio 24 h exacto «v0.604 — Guardado» /
+// «Partida sincronizada.»
+// Guardado y sesión única (2026-12-25, capturas del
+// usuario: «400 implausible_save: incident subcampos» con
+// un JEFE NV3 en curso y «misiones reclamada sin
+// progreso»). Causas reales, auditadas contra la partida
+// avanzada y simulación del motor: el validador calculaba
+// la vecindad con 9 columnas (celdas por piso) en vez de
+// GRID_COLS=7, así que las salas vecinas verticales del
+// jefe rechazaban todo guardado durante el ataque; la
+// reclamada sin progreso viene de la fusión de tombstones
+// entre dispositivos (claimed no paga nada). Auditoría del
+// resto de rechazos: areaDamage/roomDamage con el tope
+// real del motor (defensores caídos destruyen al 100%),
+// orcHitAt y trainPaid escalan con la tribu (100 orcos),
+// labNextAt derivado puede desaparecer sin personal y la
+// holgura de goldGeneratedTotal cuenta las recompensas de
+// misiones reclamadas. Sesión única entre dispositivos
+// (orden del usuario): al abrir en otro, el anterior
+// guarda y se cierra con aviso, el nuevo entra con la
+// última partida guardada tras un loading; splash al
+// arrancar. Es normal: +0,001 => 0.605, anuncio 24 h
+// exacto «v0.605 — Guardado» / «Partida sincronizada.»
+export const GAME_VERSION = "0.605";
 
 /** Compara versiones decimales "0.101": true si `remote` es mayor. */
 export function isNewerVersion(remote: string, current: string = GAME_VERSION): boolean {
