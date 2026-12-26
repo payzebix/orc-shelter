@@ -491,14 +491,21 @@ const GOLD_CONFIG = {
   // oro registrada. La economía pasa entera a BankV7;
   // BankV6 queda legacy para el historial. Mismas
   // direcciones/bloques que gold-config.ts.
+  // REINICIO v0.638 (2026-12-25): GGOLD nuevo
+  // 0x5B2AA8ca1cD0a9534c05cf7CbE01C8b44e7c7fb0 y BankV7 nuevo
+  // 0x4EDB9A8201128dEc23f041551c5b150165E06d04, ambos bloque
+  // 76597117, minter = Banco nuevo, spot 9773, pool
+  // 10.125,521963 USDC + 0,01 ETH, despausado, migración
+  // registrada de 11.989,63 oro. Banco anterior pausado
+  // legacy. Mismas direcciones/bloques que gold-config.ts.
   bankV7Deployed: true,
   bankV7Active: true,
-  bankV7Address: "0xD074446874146ab88d76C69d7F1132600Fb1ea8e",
-  bankV7DeployBlock: 76029473,
+  bankV7Address: "0x4EDB9A8201128dEc23f041551c5b150165E06d04",
+  bankV7DeployBlock: 76597117,
   ggoldTokenDeployed: true,
   // GGOLD nuevo de BankV7 (v0.519).
-  ggoldTokenAddress: "0x7e78cca04e792F537B30eCFA5BA610Bb46546355",
-  ggoldTokenDeployBlock: 76029447,
+  ggoldTokenAddress: "0x5B2AA8ca1cD0a9534c05cf7CbE01C8b44e7c7fb0",
+  ggoldTokenDeployBlock: 76597117,
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -562,6 +569,27 @@ const BANK_DEPLOY_BLOCK = 75137431;
 // Saldo inicial de una wallet nueva: el oro de partida del
 // juego (START.oro) + compras verificadas. Nunca el declarado.
 const START_GOLD = 10;
+// Reinicio total v0.638 (orden del usuario 2026-12-25):
+// las 5 cuentas guardadas empiezan de cero con 10.000
+// de hierro + 500 de oro; su oro comprado sin gastar
+// (saldo del Banco al pausar el anterior) migra al
+// Banco nuevo como derecho saldo+500 reclamable por
+// el titular. El doc sin resetEpoch 638 es anterior
+// al reinicio: normalizeDb lo descarta y siembra los
+// ledgers del registro (replicado en engine.ts y
+// api/save.js), conservando solo sesiones y nonces
+// del operator. Historial limpio: «Saldo migrado» y
+// «Paquete inicial» legibles.
+const RESET_EPOCH = 638;
+const RESET_IRON_GRANT = 10000;
+const RESET_GOLD_PACKAGE = 500;
+const RESET_638_GRANTS = {
+  "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a": { migrated: 758.75 },
+  "0xf418fedf2a1571ac43376e8a582d59937eab2651": { migrated: 711.43 },
+  "0xcfdb9c2ccd122c6c6869d8253b43a264e699e5ec": { migrated: 8018.25 },
+  "0xd3a5c68560c40bfc82209ac09cf5f17dcc385ed7": { migrated: 0 },
+  "0xf7cea54a46e59bddbdec4e915a0f2ed0082a2924": { migrated: 1.2 },
+};
 // Allowance de oro ganado (v0.206, anti-alt): prorrateado por
 // tiempo, sin suelo por llamada, acorde al ingreso real de
 // oro (misiones/objetivos/jefes: ~1,25/h sostenido). Lo no
@@ -2787,11 +2815,15 @@ const goldToWei = (gold) => BigInt(Math.round(gold * 100)) * 10n ** 16n;
 
 class MintError extends Error {
   constructor(message, { txHash = null, sent = false, amount = null,
-    nonceConsumed = false } = {}) {
+    nonceConsumed = false, detail = null } = {}) {
     super(message);
     this.txHash = txHash;
     this.sent = sent;
     this.amount = amount;
+    // v0.625: causa real acotada (tipo, importe, tope,
+    // selector del revert) para el registro de errores de
+    // fondo; nunca sale tal cual al jugador.
+    this.detail = detail;
     // Ronda 12 (medio): el nonce lo consumió OTRA tx y este
     // hash no existe en cadena: el vuelo se puede re-emitir
     // con nonce nuevo, no queda sent=true eterno.
@@ -2938,7 +2970,11 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
     );
   const fastDeps = { ...deps, rpcTimeoutMs: deps.rpcTimeoutMs ?? 5000 };
   const chainHex = await rpc("eth_chainId", [], fastDeps).catch((e) => {
-    throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
+    throw new MintError(
+      "mint_rpc: la red Base Sepolia no respondió al servidor; tu oro sigue acumulado, inténtalo de nuevo en unos segundos",
+      { detail: { reason: "mint_rpc",
+        rpcError: String(e && e.message || e).slice(0, 120) } },
+    );
   });
   if (parseInt(chainHex, 16) !== GOLD_CONFIG.chainId)
     throw new MintError(`mint_rpc: RPC en cadena ${chainHex}`);
@@ -2989,10 +3025,16 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
     ]);
     const gasLimit = (BigInt(gasHex) * 120n) / 100n + 5000n;
     if (gasLimit > OPERATOR_MAX_GAS_LIMIT)
-      throw new MintError("mint_gas_too_high: la estimación de gas supera el tope del operator");
+      throw new MintError(
+        "mint_gas_too_high: el gas de la red está demasiado alto ahora mismo; tu oro sigue acumulado, inténtalo en un rato",
+        { detail: { reason: "mint_gas_too_high",
+          gasLimit: Number(gasLimit) } });
     const networkGasPrice = BigInt(gasPriceHex);
     if (networkGasPrice > OPERATOR_MAX_GAS_PRICE_WEI)
-      throw new MintError("mint_gas_too_high: el precio de gas supera el tope del operator");
+      throw new MintError(
+        "mint_gas_too_high: el gas de la red está demasiado alto ahora mismo; tu oro sigue acumulado, inténtalo en un rato",
+        { detail: { reason: "mint_gas_too_high",
+          gasPriceGwei: Number(networkGasPrice) / 1e9 } });
     const gasPrice = (networkGasPrice * 150n) / 100n + 1n;
     const chainNonce = BigInt(nonceHex);
     const nonce = allocateNonce
@@ -3037,15 +3079,27 @@ async function prepareBankOperatorTx({ data, allocateNonce, allowSellPaused = fa
     // por defecto. La captura del usuario era justo esto:
     // segunda compra con el tope diario agotado.
     const revertMessage = String(error && error.message || error);
+    const revertDetail = { selector: revertSelectorOf(error),
+      rpcError: revertMessage.slice(0, 120) };
     if (/0xa4875a49/i.test(revertMessage))
       throw new MintError(revertErrors?.cap ||
-        "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe");
+        "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede firmar ese importe",
+        { detail: { reason: "cap_exceeded", ...revertDetail } });
     if (/0x1dc930eb/i.test(revertMessage))
       throw new MintError(revertErrors?.insufficient ||
-        "insufficient_gold: no tienes oro suficiente en el Banco para este gasto");
-    // v0.471: nunca el error crudo del RPC al jugador.
+        "insufficient_gold: no tienes oro suficiente en el Banco para este gasto",
+        { detail: { reason: "insufficient", ...revertDetail } });
+    // v0.625: Unauthorized (0x82b42900) es el operator sin
+    // autorizar en el Banco, no un fallo de conexión.
+    if (/0x82b42900/i.test(revertMessage))
+      throw new MintError(
+        "mint_operator_mismatch: el operador del Banco no está autorizado en cadena ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
+        { detail: { reason: "unauthorized", ...revertDetail } });
+    // v0.471: nunca el error crudo del RPC al jugador; la
+    // causa exacta queda en el detalle del registro.
     throw new MintError(
       "mint_failed: el Banco rechazó el movimiento en cadena; no se movió nada, inténtalo de nuevo en un rato",
+      { detail: { reason: "mint_failed", ...revertDetail } },
     );
   }
 }
@@ -3147,6 +3201,110 @@ function verifyBankEventReceipt(receipt, topic, player, amount) {
 const OPERATOR_MAX_GAS_PRICE_WEI = 5_000_000_000n; // 5 gwei
 const OPERATOR_MAX_GAS_LIMIT = 300_000n;
 
+
+/** Selector del revert del Banco en un error RPC, si vino
+ *  (rpcOnce conserva los 4 bytes: Paused 0x9e87fac8,
+ *  CapExceeded 0xa4875a49, Insufficient 0x1dc930eb,
+ *  Unauthorized 0x82b42900, BadAmount 0x749b5939,
+ *  BadState 0x8523b62a). */
+function revertSelectorOf(error) {
+  const m = /0x[0-9a-f]{8}\b/i.exec(
+    String(error && error.message || error || ""));
+  return m ? m[0].toLowerCase() : null;
+}
+
+/** v0.625 («SIN CONEXION» al reclamar 22,58 con tope
+ *  12/12, claim 057302af fallido sin hash ni consumo de
+ *  tope): los contadores diarios del Banco
+ *  (smelteryCreditedOn/GlobalOn, earnedCreditedOn/
+ *  GlobalOn, consumedOn/GlobalOn) son mappings INTERNOS
+ *  desde BankV4: no tienen getter y leerlos revierte en
+ *  los 3 RPC (verificado en cadena contra BankV7
+ *  0xD074…1ea8e; totalSmelteryCredited seguía en 0, o
+ *  sea ningún reclamo había minteado en V7). La lectura
+ *  por getter moría antes de firmar y salía como
+ *  mint_rpc genérico. Como ya hacía fetchSpendAllowance
+ *  con spentOn, el importe que cabe hoy se SIMULA con
+ *  eth_call desde el operator (no persiste nada: el
+ *  creditId de la simulación es aleatorio y el real solo
+ *  se usa al firmar) y, si revierte CapExceeded, se
+ *  busca el máximo por bisección a céntimos. El contrato
+ *  sigue imponiendo los topes al emitir; la simulación
+ *  solo dimensiona. Un endpoint que responde definitivo
+ *  (éxito o revert con selector) manda; solo el error
+ *  inconcluyente (timeout, rate limit) pasa al siguiente,
+ *  y si ninguno responde es mint_rpc de verdad. */
+async function simulateBankOperatorCall(data, operator, deps = {}) {
+  const urls = Array.isArray(deps.rpcUrls) && deps.rpcUrls.length
+    ? deps.rpcUrls : GOLD_CONFIG.rpcUrls;
+  let lastError = null;
+  for (const url of urls) {
+    try {
+      await rpc("eth_call", [
+        { from: lower(operator), to: activeBankAddress(), data },
+        "latest",
+      ], { ...deps, rpcUrls: [url], rpcSingle: true,
+        rpcTimeoutMs: deps.rpcTimeoutMs ?? 5000 });
+      return { ok: true };
+    } catch (error) {
+      const selector = revertSelectorOf(error);
+      if (selector) return { ok: false, selector,
+        rpcError: String(error && error.message || error)
+          .slice(0, 120) };
+      lastError = error;
+    }
+  }
+  throw new MintError(
+    "mint_rpc: la red Base Sepolia no respondió al servidor; tu oro sigue acumulado, inténtalo de nuevo en unos segundos",
+    { detail: { reason: "mint_rpc",
+      rpcError: String(lastError && lastError.message ||
+        lastError || "sin respuesta").slice(0, 120) } },
+  );
+}
+
+/** Máximo importe en céntimos, entre minCents y hiCents,
+ *  que el Banco aceptaría ahora para buildData(cents).
+ *  0 si ni el mínimo cabe por tope. Pausa y operator sin
+ *  autorizar salen con su causa real, no como conexión. */
+async function bankOperatorFitCents(
+  { kind, buildData, hiCents, minCents, operator }, deps = {},
+) {
+  if (!(hiCents >= minCents) || !(minCents > 0)) return 0;
+  const failFor = (sim) => {
+    if (sim.selector === "0x9e87fac8")
+      return new MintError(
+        "mint_bank_paused: el Banco está en pausa para reclamos ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
+        { detail: { kind, reason: "bank_paused",
+          selector: sim.selector } });
+    if (sim.selector === "0x82b42900")
+      return new MintError(
+        "mint_operator_mismatch: el operador del Banco no está autorizado en cadena ahora mismo; tu oro sigue acumulado, inténtalo más tarde",
+        { detail: { kind, reason: "unauthorized",
+          selector: sim.selector } });
+    return new MintError(
+      "mint_failed: el Banco rechazó el movimiento en cadena; no se movió nada, inténtalo de nuevo en un rato",
+      { detail: { kind, reason: "mint_failed",
+        selector: sim.selector, rpcError: sim.rpcError } });
+  };
+  const first = await simulateBankOperatorCall(
+    buildData(hiCents), operator, deps);
+  if (first.ok) return hiCents;
+  if (first.selector !== "0xa4875a49") throw failFor(first);
+  // Suelo en el mínimo: por debajo el Banco revierte
+  // BadAmount (creditSmeltery exige >= 1), no CapExceeded.
+  let lo = minCents - 1;
+  let hi = hiCents;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    const sim = await simulateBankOperatorCall(
+      buildData(mid), operator, deps);
+    if (sim.ok) lo = mid;
+    else if (sim.selector === "0xa4875a49") hi = mid;
+    else throw failFor(sim);
+  }
+  return lo >= minCents ? lo : 0;
+}
+
 /** Prepara (firma) el mint SIN emitirlo (v0.220): valida
  *  operator/cadena/topes en cadena, asigna el nonce con el
  *  asignador persistente del llamador (sin colisiones entre
@@ -3160,83 +3318,62 @@ async function prepareSmelteryMint(
 ) {
   const capGold = Math.min(12, Math.max(0, dailyCap || 0));
   const wanted = round2(Math.max(0, amount || 0));
+  const wantedCents = Math.round(wanted * 100);
+  const operator = lower(
+    deps.operatorAddress || GOLD_CONFIG.bankOperatorWallet);
+  const playerWord = lower(player).replace(/^0x/, "").padStart(64, "0");
+  // v0.625: sin getters de contadores (internos en
+  // BankV4+), lo que cabe hoy se simula contra el Banco.
+  const smelteryFitCents = await bankOperatorFitCents({
+    kind: "smeltery", operator,
+    hiCents: Math.min(wantedCents, Math.round(capGold * 100)),
+    minCents: 100,
+    buildData: (cents) =>
+      selectorOf("creditSmeltery(address,uint256,uint256,bytes32)") +
+      playerWord +
+      wordHex(BigInt(cents) * 10n ** 16n) +
+      wordHex(goldToWei(capGold)) +
+      crypto.randomBytes(32).toString("hex"),
+  }, deps);
   let mintable = 0;
   let mintKind = "smeltery";
-  try {
-    const latest = await rpc(
-      "eth_getBlockByNumber", ["latest", false], deps,
-    );
-    const blockTs = latest && latest.timestamp
-      ? parseInt(latest.timestamp, 16) : Math.floor(Date.now() / 1000);
-    const day = Math.floor(blockTs / 86400);
-    const playerWord = lower(player).replace(/^0x/, "").padStart(64, "0");
-    const [mintedTodayWei, mintedGlobalWei, earnedTodayWei,
-      earnedGlobalWei] = await Promise.all([
-      economyUint(
-        selectorOf("smelteryCreditedOn(address,uint256)") +
-          playerWord + wordHex(day),
-        deps,
-      ),
-      economyUint(
-        selectorOf("smelteryCreditedGlobalOn(uint256)") + wordHex(day),
-        deps,
-      ),
-      allowEarnedOverflow
-        ? economyUint(
-            selectorOf("earnedCreditedOn(address,uint256)") +
-              playerWord + wordHex(day),
-            deps,
-          )
-        : Promise.resolve(0n),
-      allowEarnedOverflow
-        ? economyUint(
-            selectorOf("earnedCreditedGlobalOn(uint256)") + wordHex(day),
-            deps,
-          )
-        : Promise.resolve(0n),
-    ]);
-    const smelteryAvail = round2(Math.max(0, Math.min(
-      capGold - Number(mintedTodayWei) / 1e18,
-      SMELTERY_GLOBAL_DAILY_CAP - Number(mintedGlobalWei) / 1e18,
-    )));
-    // v0.473 (captura: reclamó 8,17, quedaron 2,86 y el tope
-    // de Fundición ya no cubría 1 oro): el resto acumulado de
-    // una fundición VERIFICADA mintea por la vía de oro
-    // ganado (creditEarned, topes 15/día y 500 global) en vez
-    // de quedarse bloqueado hasta mañana. Sin verificar no
-    // hay desborde: sigue su tope Sybil.
-    const earnedAvail = allowEarnedOverflow
-      ? round2(Math.max(0, Math.min(
-          GOLD_CONFIG.bankEarnedDailyCapGold -
-            Number(earnedTodayWei) / 1e18,
-          GOLD_CONFIG.bankEarnedDailyCapGlobalGold -
-            Number(earnedGlobalWei) / 1e18,
-        )))
+  if (wantedCents >= 100 && smelteryFitCents >= wantedCents) {
+    mintable = wanted; mintKind = "smeltery";
+  } else {
+    // v0.473: el resto de una fundición VERIFICADA mintea
+    // por creditEarned (15/día, 500 global) si entero cabe
+    // ahí; sin verificar no hay desborde (tope Sybil).
+    const earnedFitCents = allowEarnedOverflow
+      ? await bankOperatorFitCents({
+          kind: "earned", operator,
+          hiCents: Math.min(wantedCents,
+            GOLD_CONFIG.bankEarnedDailyCapGold * 100),
+          minCents: 1,
+          buildData: (cents) =>
+            selectorOf("creditEarned(address,uint256,bytes32)") +
+            playerWord +
+            wordHex(BigInt(cents) * 10n ** 16n) +
+            crypto.randomBytes(32).toString("hex"),
+        }, deps)
       : 0;
-    if (wanted >= 1 && wanted <= smelteryAvail) {
-      mintable = wanted; mintKind = "smeltery";
-    } else if (wanted > 0 && wanted <= earnedAvail) {
+    if (wantedCents > 0 && earnedFitCents >= wantedCents) {
       mintable = wanted; mintKind = "earned";
-    } else if (smelteryAvail >= 1) {
-      mintable = round2(Math.min(wanted, smelteryAvail));
-      mintKind = "smeltery";
-    } else if (earnedAvail > 0) {
-      mintable = round2(Math.min(wanted, earnedAvail));
-      mintKind = "earned";
+    } else if (smelteryFitCents >= 100) {
+      mintable = smelteryFitCents / 100; mintKind = "smeltery";
+    } else if (earnedFitCents > 0) {
+      mintable = earnedFitCents / 100; mintKind = "earned";
     }
-  } catch (error) {
-    if (error instanceof MintError) throw error;
-    throw new MintError("mint_rpc: sin conexión con la red; inténtalo de nuevo en unos segundos");
   }
   if (!(mintable > 0) || (mintKind === "smeltery" && mintable < 1))
     throw new MintError(
       "mint_cap_reached: hoy ya cubriste los topes diarios del Banco y no se puede mintear más; tu oro sigue acumulado y mañana podrás reclamarlo",
+      { detail: { kind: "smeltery", reason: "cap_reached",
+        amount: wanted, dailyCap: capGold } },
     );
   // v0.326 (medio 8): nunca copiar el claimId crudo a
   // calldata (un id no hex revertía el mint y el claim
   // fallido se retenía); bytes32 derivado como el resto.
   const creditHex = bankBytes32Word(creditId);
-  const playerWord = lower(player).replace(/^0x/, "").padStart(64, "0");
   const data = mintKind === "earned"
     ? selectorOf("creditEarned(address,uint256,bytes32)") +
       playerWord + wordHex(goldToWei(mintable)) + creditHex
@@ -3246,7 +3383,10 @@ async function prepareSmelteryMint(
       wordHex(goldToWei(capGold)) +
       creditHex;
   const prepared = await prepareBankOperatorTx(
-    { data, allocateNonce }, deps,
+    { data, allocateNonce,
+      revertErrors: {
+        cap: "mint_cap_reached: hoy ya cubriste los topes diarios del Banco y no se puede mintear más; tu oro sigue acumulado y mañana podrás reclamarlo",
+      } }, deps,
   );
   return { amount: mintable, kind: mintKind, ...prepared };
 }
@@ -3424,7 +3564,7 @@ function publicSmelteryMint(claim) {
  *  se queda en cola y la parte de cola que iba a mintear
  *  (queuedAmount) vuelve a ella: pending resultante = cola
  *  previa, exactamente como antes del claim. */
-function refundSmelteryClaimDb(db, claim) {
+function refundSmelteryClaimDb(db, claim, failure = null) {
   const ledger = db.balances[claim.userId];
   if (ledger) {
     const eco = ensureEconomy(ledger);
@@ -3481,6 +3621,9 @@ function refundSmelteryClaimDb(db, claim) {
   }
   claim.status = "failed";
   claim.failedAt = Date.now();
+  // v0.625: la causa real queda en el claim (antes solo
+  // status/txHash y el fallo era indistinguible).
+  if (failure) claim.failure = failure;
 }
 
 /** Acredita un mint confirmado: saldo nuevo entra, la cola
@@ -3556,7 +3699,8 @@ function assertTxFresh(blockTsMs, nowMs) {
 
 function emptyDb() {
   return {
-    version: 2, purchases: {}, balances: {}, intents: {},
+    version: 2, resetEpoch: RESET_EPOCH,
+    purchases: {}, balances: {}, intents: {},
     migrated: {}, economyTxs: {}, burnIntents: {},
     sessionRevocations: {}, sessionEpochs: {}, globalCaps: {},
     rateLimits: {}, smelteryClaims: {},
@@ -3695,6 +3839,15 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
       ];
       for (const f of sumFields)
         eco[f] = round2((eco[f] || 0) + (legacyEco[f] || 0));
+      // v0.607: el crédito de gasto pagado se suma si
+      // alguna rama ya lo tenía; si ninguna, queda sin
+      // definir y la semilla de la sync lo repara desde
+      // la cobertura consumida fusionada.
+      if (typeof eco.paidSpendCredit === "number" ||
+          typeof legacyEco.paidSpendCredit === "number")
+        eco.paidSpendCredit = round2(
+          (eco.paidSpendCredit || 0) +
+            (legacyEco.paidSpendCredit || 0));
       if (typeof legacyEco.migrationEntitlement === "number")
         eco.migrationEntitlement = round2(Math.min(MIGRATION_CAP,
           (typeof eco.migrationEntitlement === "number"
@@ -4090,8 +4243,75 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
   return true;
 }
 
+/** Siembra del reinicio v0.638: doc limpio con los
+ *  ledgers de las 5 afectadas (saldo único = 10
+ *  iniciales + migrado + 500; derecho on-chain =
+ *  migrado + 500 aún sin reclamar) e historial
+ *  legible. Del doc anterior solo sobreviven sesiones
+ *  (nadie se desloguea) y el estado de nonces del
+ *  operator (seguridad de firma) y el registro de
+ *  IDs de entidades (sin reutilizar IDs). */
+function seedResetDb(oldDb, nowMs) {
+  const db = emptyDb();
+  const old = oldDb && typeof oldDb === "object" ? oldDb : {};
+  for (const key of [
+    "sessionEpochs", "sessionRevocations", "sessionSeen",
+    "sessionChallenges", "operatorAbandonedNonces",
+    "operatorNonceAllocations", "entityIds",
+  ]) {
+    if (old[key] && typeof old[key] === "object") db[key] = old[key];
+  }
+  if (Number.isFinite(Number(old.operatorNextNonce)))
+    db.operatorNextNonce = Number(old.operatorNextNonce);
+  const day = utcDayKey(nowMs);
+  for (const [wallet, grant] of Object.entries(RESET_638_GRANTS)) {
+    const migrated = round2(grant.migrated);
+    const entitlement = round2(migrated + RESET_GOLD_PACKAGE);
+    const movements = [
+      { kind: "start", amount: START_GOLD, at: nowMs, day },
+    ];
+    if (migrated > 0)
+      movements.push({
+        kind: "reset_migrated", amount: migrated, at: nowMs, day,
+      });
+    movements.push({
+      kind: "reset_package", amount: RESET_GOLD_PACKAGE,
+      at: nowMs, day,
+    });
+    db.balances[wallet] = {
+      balance: round2(START_GOLD + entitlement),
+      initialAt: nowMs,
+      lastSyncAt: nowMs,
+      totalEarned: 0,
+      totalSpent: 0,
+      totalPurchased: migrated,
+      earnAllowance: EARN_ALLOWANCE_INITIAL,
+      ironAllowance: IRON_ALLOWANCE_INITIAL,
+      // El paquete de 10.000 de hierro ya es el snapshot
+      // base: la primera sync no lo recorta al tope de
+      // cuenta nueva (3.600).
+      lastSnapshot: { at: nowMs, hierro: RESET_IRON_GRANT },
+      goldMovements: movements,
+      economy: {
+        startCredit: START_GOLD,
+        bankPurchasedGold: migrated,
+        bankMigrationEntitlement: entitlement,
+        bankMigrationClaimed: 0,
+        bankMigrationRemaining: entitlement,
+        upkeepDerivedAt: nowMs,
+        upkeepRatePerMin: 0,
+      },
+    };
+  }
+  return db;
+}
 function normalizeDb(db) {
-  if (!db || typeof db !== "object") return emptyDb();
+  if (!db || typeof db !== "object") return seedResetDb(null, Date.now());
+  // Reinicio v0.638: doc anterior a la época (o recreado
+  // por el cliente viejo en la ventana previa al
+  // redespliegue) se descarta y se re-siembra.
+  if (db.resetEpoch !== RESET_EPOCH)
+    return seedResetDb(db, Date.now());
   db.purchases =
     db.purchases && typeof db.purchases === "object" ? db.purchases : {};
   // Libro mayor de oro (v0.134) e intenciones de compra: los
@@ -4193,6 +4413,10 @@ function publicEconomy(ledger) {
     // la reserva server-side; ver debtBackingShortfallDb).
     debtBackingShortfall: eco.debtBackingShortfall || 0,
     sellDebtBlocked: eco.sellDebtBlocked === true,
+    // v0.626: cola fantasma ya matada/restaurada; el
+    // cliente no vuelve a reportar esa cola.
+    phantomKilledTotal: eco.phantomKilledTotalV626 || 0,
+    escrowRepairTotal: eco.escrowRepairV624Total || 0,
   };
 }
 
@@ -4719,8 +4943,8 @@ function pruneSyncReceiptsDb(db, nowMs = Date.now()) {
  *  reportado (sin eso, la derivación de consumo
  *  debitaba el upkeep/robo otra vez como exceso). */
 function saveEscrowOwedDb(eco, ledger, serverSave) {
-  const empty = { owed: 0, queueEff: 0, burnItem: 0,
-    burnUpgrade: 0, consumptionUpkeep: 0,
+  const empty = { owed: 0, queueEff: 0, spent: 0,
+    burnItem: 0, burnUpgrade: 0, consumptionUpkeep: 0,
     consumptionSteal: 0, scale: 0 };
   if (!serverSave || typeof serverSave !== "object")
     return empty;
@@ -4742,7 +4966,10 @@ function saveEscrowOwedDb(eco, ledger, serverSave) {
     ? bodyAmount(budget.goldEscrow) : queueEff;
   if (queueEff <= 0.001 || escrow <= 0.001) {
     delete eco.saveEscrowClosure;
-    return { ...empty, queueEff };
+    return { ...empty, queueEff,
+      spent: num0(serverSave.goldPendingSpent),
+      burnItem, burnUpgrade, consumptionUpkeep,
+      consumptionSteal };
   }
   const authPaid = budget &&
       Number.isFinite(budget.goldAuthPaid) &&
@@ -4779,9 +5006,226 @@ function saveEscrowOwedDb(eco, ledger, serverSave) {
     owed = escrow;
   }
   owed = round2(Math.min(owed, escrow, queueEff));
-  return { owed, queueEff, burnItem, burnUpgrade,
-    consumptionUpkeep, consumptionSteal,
+  return { owed, queueEff,
+    spent: num0(serverSave.goldPendingSpent),
+    burnItem, burnUpgrade,
+    consumptionUpkeep, consumptionSteal, sig,
     scale: queueEff > 0 ? owed / queueEff : 0 };
+}
+/** v0.624/v0.626 («compré 1200 y no están» y «se volvió
+ *  a perder oro», wallet principal): el escrow de cola
+ *  heredado de una partida vieja se debitó contra el
+ *  saldo y contra la compra recién acreditada, aunque
+ *  esa cola ya se había liquidado en cadena antes del
+ *  débito (8 quemas burnUpgrade de 1.000 con
+ *  queueCleared el 25 dic, tras el último guardado
+ *  bueno y antes de que el guardado volviera a
+ *  funcionar): cobro duplicado. La cola de mejoras
+ *  tampoco podía ser real: todo el oro invertido en
+ *  salas suma 973 y no había diferido vivo que la
+ *  respaldara.
+ *  La v0.624 devolvía lo debitado y perdonaba el resto
+ *  de esa misma cola por firma exacta, pero la firma
+ *  cambia en cuanto un importe se mueve (upkeep,
+ *  fundición, interés): la siguiente sync volvía a
+ *  debitar (747,19 más), se volvía a restaurar y el
+ *  historial (+3.718,97) no cuadraba con el saldo
+ *  (782,46) porque cada sync dejaba un débito nuevo
+ *  sin restaurar y la cola pendiente del servidor
+ *  (7.731,53) se rellenaba con el reporte del cliente
+ *  escalado a ese débito. Bucle débito/restauración.
+ *  v0.626 mata la cola fantasma en la fuente:
+ *  - El perdón ya no depende de la firma: con el
+ *    fantasma probado (reparación v0.624 previa, o
+ *    débito escrow + limpieza en cadena anterior +
+ *    cola sin respaldo), se perdona la parte del
+ *    escrow debido y del reporte del cliente que es
+ *    exceso fantasma: quema reportada muy por encima
+ *    del gasto reportado, el consumo reportado y el
+ *    diferido vivo. Un gasto legítimo sube gasto y
+ *    quema a la vez (burnGold) y una deuda diferida
+ *    legítima está respaldada por su intención: ni
+ *    uno ni otra entran en el exceso, así que no se
+ *    abre deuda diferida legítima nueva ni gasto
+ *    gratis.
+ *  - La cola pendiente del servidor se corta a lo
+ *    respaldado (diferido vivo + cola/vuelo de
+ *    consumo), una sola vez hasta el nivel fantasma
+ *    observado al detectarla (phantomQueueV626.level):
+ *    el cliente adopta esa cola autoritativa y deja
+ *    de reportar la fantasma; las reducciones del
+ *    registro de sync la restan también en copias
+ *    guardadas viejas. El total cortado
+ *    (phantomKilledTotalV626) es evidencia en save.js
+ *    para que la bajada de cola al guardar no caiga
+ *    como «colas de oro bajan sin débito» ni
+ *    re-siembre escrow.
+ *  - Se devuelve todo lo debitado por escrow aún sin
+ *    restaurar (hasta lo limpiado en cadena antes del
+ *    débito), totalSpent baja en lo devuelto y queda
+ *    movimiento «repair» en el historial: sin débitos
+ *    nuevos, el historial cuadra con el saldo y
+ *    varias sync seguidas mantienen el saldo. */
+function repairPhantomEscrowDb(db, userId, ledger, eco,
+    saveEscrow, nowMs, reported = {}) {
+  const none = { amount: 0, killed: 0, forgiveEscrow: 0,
+    cutBurnItem: 0, cutBurnUpgrade: 0, phantom: false };
+  const receipts = db.syncReceipts &&
+      Array.isArray(db.syncReceipts[userId])
+    ? db.syncReceipts[userId] : [];
+  let debitedTotal = 0;
+  let firstEscrowAt = null;
+  for (const r of receipts) {
+    const amt = r && r.result &&
+      Number(r.result.appliedSaveEscrowSpent) || 0;
+    if (amt > 0.001) {
+      debitedTotal = round2(debitedTotal + amt);
+      const at = Number(r.at) || 0;
+      if (firstEscrowAt === null || at < firstEscrowAt)
+        firstEscrowAt = at;
+    }
+  }
+  const repairedTotal = Math.max(0,
+    Number(eco.escrowRepairV624Total) || 0);
+  if (firstEscrowAt === null && eco.escrowRepairV624 &&
+      Number.isFinite(eco.escrowRepairV624.firstEscrowAt))
+    firstEscrowAt = eco.escrowRepairV624.firstEscrowAt;
+  let clearedBefore = 0;
+  if (firstEscrowAt !== null) {
+    for (const tx of Object.values(db.economyTxs || {})) {
+      if (!tx || tx.userId !== userId) continue;
+      const cleared = Number(tx.queueCleared) || 0;
+      if (cleared > 0 && (Number(tx.at) || 0) < firstEscrowAt)
+        clearedBefore = round2(clearedBefore + cleared);
+    }
+  }
+  const deferred = deferredBurnOutstandingDb(db, userId);
+  const backed = deferred +
+    consumptionQueueTotals(eco).total +
+    consumptionFlightTotals(eco).total;
+  const pendingItem = Math.max(0,
+    Number(eco.pendingBurnItem) || 0);
+  const pendingUpgrade = Math.max(0,
+    Number(eco.pendingBurnUpgrade) || 0);
+  const pendingTotal = pendingItem + pendingUpgrade;
+  const unbacked = Math.max(0, pendingTotal - backed);
+  const proven = repairedTotal > 0.001 ||
+    !!(eco.phantomQueueV626 &&
+      typeof eco.phantomQueueV626 === "object");
+  const fresh = debitedTotal > 0.001 &&
+    clearedBefore > 0.001 && unbacked > 0.001;
+  if (!proven && !fresh) return none;
+  // Nivel fantasma: se fija al detectar/matar y acota
+  // todo perdón/corte posterior. Sin nivel previo, el
+  // de ahora es la cola sin respaldo observada (en la
+  // cuenta principal 7.731,53 menos lo respaldado).
+  const prevPhantom = eco.phantomQueueV626 &&
+      typeof eco.phantomQueueV626 === "object"
+    ? eco.phantomQueueV626 : null;
+  const level = prevPhantom &&
+      Number(prevPhantom.level) > 0.001
+    ? round2(Number(prevPhantom.level))
+    : round2(Math.max(unbacked,
+        Math.min(clearedBefore, unbacked + repairedTotal)));
+  if (!(level > 0.001)) return none;
+  // 1) Devolver lo debitado por la cola fantasma y aún
+  //    sin restaurar. Sin recibos (podados) no se
+  //    inventa crédito: solo se mata la cola.
+  const unbackedCap = unbacked + repairedTotal;
+  const target = debitedTotal > 0.001
+    ? Math.min(debitedTotal,
+        clearedBefore > 0.001 ? clearedBefore : debitedTotal,
+        unbackedCap)
+    : repairedTotal;
+  const amount = round2(Math.max(0, target - repairedTotal));
+  if (amount > 0.001) {
+    ledger.balance = round2((ledger.balance || 0) + amount);
+    ledger.totalSpent = round2(Math.max(0,
+      (ledger.totalSpent || 0) - amount));
+    eco.escrowRepairV624Total = round2(repairedTotal + amount);
+    eco.escrowRepairV624 = {
+      at: nowMs, amount, total: eco.escrowRepairV624Total,
+      debitedTotal, clearedBefore, firstEscrowAt,
+    };
+    recordGoldMovement(ledger, "repair", amount, nowMs);
+  }
+  // 2) Matar la cola pendiente del servidor hasta lo
+  //    respaldado, acotado al nivel fantasma ya no
+  //    cortado. Mejoras primero (la fantasma), luego
+  //    ítems; lo respaldado por diferido/consumo queda.
+  const killedPrev = Math.max(0,
+    Number(eco.phantomKilledTotalV626) || 0);
+  // El corte de la cola del servidor se hace una sola
+  // vez (killedDone): después, una quema pendiente
+  // legítima nueva (gasto ya debitado esperando
+  // quema/neteo) no se vuelve a cortar aunque quede
+  // nivel de perdón para escrow/reporte de copias
+  // viejas. El reporte fantasma se corta antes de
+  // re-añadirse, así que la cola no se regenera.
+  let killed = prevPhantom && prevPhantom.killedDone
+    ? 0 : round2(unbacked);
+  if (killed > 0.001) {
+    let left = killed;
+    const cutUpgrade = Math.min(left, pendingUpgrade);
+    eco.pendingBurnUpgrade = round2(pendingUpgrade - cutUpgrade);
+    left = round2(left - cutUpgrade);
+    if (left > 0)
+      eco.pendingBurnItem = round2(Math.max(0,
+        pendingItem - left));
+    eco.phantomKilledTotalV626 = round2(killedPrev + killed);
+  } else {
+    killed = 0;
+  }
+  eco.phantomQueueV626 = {
+    at: (prevPhantom && prevPhantom.at) || nowMs,
+    level,
+    killedDone: true,
+    killedTotal: eco.phantomKilledTotalV626 || 0,
+    lastKillAt: killed > 0.001 ? nowMs
+      : (prevPhantom && prevPhantom.lastKillAt) || null,
+  };
+  // 3) Perdonar el escrow debido y cortar el reporte
+  //    del cliente en su exceso fantasma, cambie o no
+  //    la firma. Exceso = quema por encima de gasto +
+  //    consumo reportados + diferido vivo, acotado al
+  //    nivel fantasma (no acumulativo: una copia vieja
+  //    que re-reporta la misma cola se corta igual,
+  //    sin consumir presupuesto nuevo).
+  const excessOf = (burn, spent, upkeep, steal) =>
+    round2(Math.min(level, Math.max(0,
+      burn - spent - upkeep - steal - deferred)));
+  const saveExcess = excessOf(
+    (saveEscrow.burnItem || 0) + (saveEscrow.burnUpgrade || 0),
+    saveEscrow.spent || 0,
+    saveEscrow.consumptionUpkeep || 0,
+    saveEscrow.consumptionSteal || 0);
+  const forgiveEscrow = round2(Math.min(
+    Math.max(0, saveEscrow.owed || 0), saveExcess));
+  const reportBurnItem = Math.max(0,
+    Number(reported.burnItem) || 0);
+  const reportBurnUpgrade = Math.max(0,
+    Number(reported.burnUpgrade) || 0);
+  const reportExcess = excessOf(
+    reportBurnItem + reportBurnUpgrade,
+    Math.max(0, Number(reported.spent) || 0),
+    Math.max(0, Number(reported.consumptionUpkeep) || 0),
+    Math.max(0, Number(reported.consumptionSteal) || 0));
+  let cutLeft = reportExcess;
+  const cutBurnUpgrade = round2(Math.min(
+    cutLeft, reportBurnUpgrade));
+  cutLeft = round2(cutLeft - cutBurnUpgrade);
+  const cutBurnItem = round2(Math.min(cutLeft, reportBurnItem));
+  // Compatibilidad v0.624: la firma perdonada se sigue
+  // registrando, pero ya no manda.
+  if (saveEscrow && saveEscrow.sig) {
+    const forgiven = Array.isArray(eco.escrowForgivenSigsV624)
+      ? eco.escrowForgivenSigsV624 : [];
+    if (!forgiven.includes(saveEscrow.sig))
+      eco.escrowForgivenSigsV624 =
+        [...forgiven, saveEscrow.sig].slice(-20);
+  }
+  return { amount, killed, forgiveEscrow,
+    cutBurnItem, cutBurnUpgrade, phantom: true };
 }
 function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const ggoldBalance =
@@ -4959,16 +5403,40 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   // respuesta le baja la cola al cliente como siempre).
   const saveEscrow = saveEscrowOwedDb(
     eco, ledger, opts.serverSave);
+  // v0.624/v0.626: cola fantasma ya liquidada en
+  // cadena: se devuelve lo debitado, se mata la cola
+  // pendiente y el exceso fantasma del escrow/reporte
+  // no se cobra ni se re-añade, cambie o no la firma
+  // (ver repairPhantomEscrowDb).
+  const escrowRepair = repairPhantomEscrowDb(
+    db, userId, ledger, eco, saveEscrow, nowMs, {
+      spent: pendingSpent,
+      burnItem: bodyAmount(body.pendingBurnItem),
+      burnUpgrade: bodyAmount(body.pendingBurnUpgrade),
+      consumptionUpkeep:
+        bodyAmount(body.pendingConsumptionUpkeep),
+      consumptionSteal:
+        bodyAmount(body.pendingConsumptionSteal),
+    });
+  if (escrowRepair.forgiveEscrow > 0 &&
+      saveEscrow.owed > 0) {
+    saveEscrow.owed = round2(Math.max(0,
+      saveEscrow.owed - escrowRepair.forgiveEscrow));
+    saveEscrow.scale = saveEscrow.queueEff > 0
+      ? saveEscrow.owed / saveEscrow.queueEff : 0;
+  }
   const effectivePendingSpent = round2(
     Math.max(pendingSpent, saveEscrow.owed));
   const saveEscrowExtra = round2(Math.max(0,
     effectivePendingSpent - pendingSpent));
-  const effectiveBurnItem = round2(Math.max(
+  const effectiveBurnItem = round2(Math.max(0, Math.max(
     bodyAmount(body.pendingBurnItem),
-    saveEscrow.burnItem * saveEscrow.scale));
-  const effectiveBurnUpgrade = round2(Math.max(
+    saveEscrow.burnItem * saveEscrow.scale) -
+    escrowRepair.cutBurnItem));
+  const effectiveBurnUpgrade = round2(Math.max(0, Math.max(
     bodyAmount(body.pendingBurnUpgrade),
-    saveEscrow.burnUpgrade * saveEscrow.scale));
+    saveEscrow.burnUpgrade * saveEscrow.scale) -
+    escrowRepair.cutBurnUpgrade));
   const effectiveConsumptionUpkeep = round2(Math.max(
     bodyAmount(body.pendingConsumptionUpkeep),
     Math.min(saveEscrow.owed,
@@ -5563,22 +6031,48 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
             (migrationOnChain ? migrationOnChain.entitlement : 0),
         ))
     : Math.max(0, ledger.balance);
-  const appliedSpent = round2(Math.min(
+  // v0.607: gasto de intención YA pagado (cobertura
+  // consumida al reclamar: oro inicial/ganado sin mintear,
+  // o quema en cadena) cuyo reporte pendingSpent del
+  // cliente aún no se limpió. Sin este crédito quedaba
+  // atascado para siempre: el claim ya consumió el
+  // startCredit, así que claimCapBeforeSpent ya no lo
+  // incluye y appliedSpent salía 0; la deuda fantasma se
+  // comía el oro ganado después (cuenta nueva: +10
+  // inicial, -10 acelerar, +8 ganado => saldo 0). La
+  // parte con crédito se limpia sin volver a debitar el
+  // saldo (ya bajó al pagar/recortarse por la invariante)
+  // y sin consumir startCredit otra vez. Semilla de
+  // reparación una sola vez para cuentas ya atascadas:
+  // cobertura consumida que appliedSpent nunca aplicó.
+  ensurePaidSpendCredit(eco, ledger);
+  const appliedFromPaidCredit = round2(Math.min(
     effectivePendingSpent,
+    Math.max(0, eco.paidSpendCredit || 0),
+  ));
+  eco.paidSpendCredit = round2(Math.max(0,
+    (eco.paidSpendCredit || 0) - appliedFromPaidCredit));
+  const appliedNormalSpent = round2(Math.min(
+    Math.max(0, effectivePendingSpent - appliedFromPaidCredit),
     Math.max(0, ledger.balance),
     claimCapBeforeSpent,
   ));
-  ledger.balance = round2(ledger.balance - appliedSpent);
+  const appliedSpent = round2(
+    appliedFromPaidCredit + appliedNormalSpent);
+  ledger.balance = round2(Math.max(0,
+    ledger.balance - appliedNormalSpent));
   ledger.totalSpent = round2((ledger.totalSpent || 0) + appliedSpent);
   // El oro inicial no redimible se gasta primero (v0.206):
   // esa parte no crea obligación de quema ni derecho. Pero
   // el startCredit RESERVADO por una intención de quema viva
   // no se gasta aquí (v0.311, run-5 A3): ese gasto entra
   // como burnable y la intención conserva su cobertura.
+  // v0.607: solo la parte normal consume startCredit; la
+  // del crédito ya lo consumió al reclamar la intención.
   const startConsumed = round2(Math.min(
     Math.max(0, (eco.startCredit || 0) -
       reservedStartCredit(db, userId, null, eco.startCredit || 0)),
-    appliedSpent,
+    appliedNormalSpent,
   ));
   if (startConsumed > 0) {
     eco.startCredit = round2((eco.startCredit || 0) - startConsumed);
@@ -6076,32 +6570,56 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const clamp = {};
   const prev = ledger.lastSnapshot;
   const iron = Number(snapshot.hierro);
+  // v0.640 (captura del usuario: paquete +10.000 y ajuste
+  // del tope -8.828, saldo 1.172): el snapshot anterior
+  // bajo (368 de la partida sin paquete) mas el allowance
+  // ya consumido recorto el paquete sembrado del reinicio.
+  // Una afectada tiene suelo de 10.000 hasta que el
+  // paquete queda aceptado una vez (snapshot >= paquete o
+  // la exencion se usa por encima del tope normal); la
+  // subida exenta no consume allowance. Despues manda el
+  // tope normal de siempre.
+  const resetIronFloor =
+    RESET_638_GRANTS[String(userId).toLowerCase()] &&
+    !ledger.resetIronPackageAccepted
+      ? RESET_IRON_GRANT : 0;
   if (iron === Infinity) {
     // Ronda 21: hierro no finito se recorta al tope sin
     // tocar snapshot ni allowance (antes se ignoraba y el
     // cliente conservaba el valor imposible).
-    const cap0 = prev && Number.isFinite(prev.hierro)
-      ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
-      : 3600;
+    const cap0 = Math.max(
+      prev && Number.isFinite(prev.hierro)
+        ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
+        : 3600,
+      resetIronFloor);
     clamp.hierro = Math.floor(Math.min(cap0, BODY_AMOUNT_MAX));
   } else if (Number.isFinite(iron) && iron >= 0) {
-    // Sin snapshot anterior: inicio (600) + bienvenida máxima
+    // Sin snapshot anterior: inicio (600) + bienvenida maxima
     // (2500) + holgura. Con snapshot: anterior + allowance.
-    const cap = prev && Number.isFinite(prev.hierro)
+    const capBase = prev && Number.isFinite(prev.hierro)
       ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
       : 3600;
+    const cap = Math.max(capBase, resetIronFloor);
     if (iron > cap) clamp.hierro = Math.floor(cap);
     const acceptedIron = Math.min(iron, clamp.hierro ?? iron);
+    if (resetIronFloor > 0 &&
+        (acceptedIron >= RESET_IRON_GRANT - 0.5 ||
+          acceptedIron > capBase))
+      ledger.resetIronPackageAccepted = true;
     const ironAllowanceBefore = ledger.ironAllowance || 0;
     if (prev && Number.isFinite(prev.hierro) && acceptedIron > prev.hierro) {
       ledger.ironAllowance = round2(Math.max(
-        0, (ledger.ironAllowance || 0) - (acceptedIron - prev.hierro),
+        0, (ledger.ironAllowance || 0) -
+          Math.max(0, acceptedIron -
+            Math.max(prev.hierro, resetIronFloor)),
       ));
     } else if (!prev) {
       // El primer snapshot consume el allowance inicial: si no,
-      // el siguiente tope sería snapshot + 3600 (doble banco).
+      // el siguiente tope seria snapshot + 3600 (doble banco).
+      // La parte del paquete exento no lo consume (v0.640).
       ledger.ironAllowance = round2(Math.max(
-        0, IRON_ALLOWANCE_INITIAL - acceptedIron,
+        0, IRON_ALLOWANCE_INITIAL -
+          Math.max(0, acceptedIron - resetIronFloor),
       ));
     }
     if (ironAllowanceBefore > (ledger.ironAllowance || 0))
@@ -6787,6 +7305,12 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       saveEscrowExtra,
       Math.max(0, appliedSpent - pendingSpent))),
     saveEscrowOwed: saveEscrow.owed,
+    // v0.626: cola fantasma matada en esta sync y
+    // escrow perdonado; el cliente corta su cola local
+    // a la autoritativa y no la regenera.
+    phantomQueueKilled: escrowRepair.killed,
+    phantomForgivenEscrow: escrowRepair.forgiveEscrow,
+    escrowRepairAmount: escrowRepair.amount,
     acceptedSmelteryMint,
     smelteryCountedAmount,
     bankBalance,
@@ -6855,6 +7379,81 @@ function supabaseDocHeaders(cfg, extra = {}) {
     ...extra,
   };
 }
+/** v0.625: registro de errores de oro en segundo plano
+ *  (misma tabla ghorzun_error_log que el guardado, si el
+ *  SQL está pegado; sin tabla se traga y la causa queda
+ *  en el claim). Solo wallet, código y detalle acotado
+ *  por allowlist: sin partida, sesión, IP ni secretos.
+ *  El mismo error no se escribe más de 1/min por wallet
+ *  en esta instancia. Nunca rompe la respuesta. */
+const goldErrorThrottle = new Map();
+function sanitizeGoldErrorDetail(input) {
+  if (!input || typeof input !== "object" ||
+      Array.isArray(input)) return null;
+  const out = {};
+  if (["smeltery", "earned", "consumption"]
+      .includes(input.kind)) out.kind = input.kind;
+  if (typeof input.reason === "string" &&
+      /^[a-z][a-z0-9_]{0,40}$/.test(input.reason))
+    out.reason = input.reason;
+  if (typeof input.selector === "string" &&
+      /^0x[0-9a-f]{8}$/.test(input.selector))
+    out.selector = input.selector;
+  for (const field of ["amount", "dailyCap", "gasLimit",
+      "gasPriceGwei"]) {
+    const v = input[field];
+    if (Number.isFinite(v))
+      out[field] = Math.round(
+        Math.max(-1e9, Math.min(1e9, v)) * 100) / 100;
+  }
+  if (typeof input.rpcError === "string" && input.rpcError)
+    out.rpcError = input.rpcError
+      .replace(/0x[0-9a-fA-F]{16,}/g, "0x…").slice(0, 120);
+  return Object.keys(out).length ? out : null;
+}
+async function recordGoldError(wallet, error, detail = null) {
+  try {
+    const w = lower(wallet);
+    if (!/^0x[0-9a-f]{40}$/.test(w)) return { stored: null };
+    const code = String(error || "unknown").slice(0, 160);
+    const clean = sanitizeGoldErrorDetail(detail);
+    const throttleKey = `${w}|${code}`;
+    const now = Date.now();
+    if (now - (goldErrorThrottle.get(throttleKey) || 0) <
+        60_000) return { stored: "throttled" };
+    goldErrorThrottle.set(throttleKey, now);
+    if (goldErrorThrottle.size > 5000) goldErrorThrottle.clear();
+    const cfg = supabaseConfig();
+    const res = await fetch(
+      `${cfg.url}/rest/v1/ghorzun_error_log`,
+      { method: "POST",
+        headers: supabaseDocHeaders(cfg,
+          { prefer: "return=minimal" }),
+        body: JSON.stringify({
+          wallet: w, error: code, version: null,
+          context: clean ? { detail: clean } : {},
+        }),
+        signal: AbortSignal.timeout(8000),
+        redirect: "error" }).catch(() => null);
+    return { stored: res && res.ok ? "table" : null };
+  } catch {
+    return { stored: null };
+  }
+}
+/** Código + detalle de un fallo de mint para registro. */
+function mintFailureOf(error, fallback = {}) {
+  const message = String(error && error.message || error || "");
+  const code = /^[a-z][a-z0-9_]*/.exec(message)?.[0] ||
+    "mint_failed";
+  const detail = sanitizeGoldErrorDetail({
+    ...fallback,
+    ...(error && error.detail ? error.detail : {}),
+    reason: (error && error.detail && error.detail.reason) ||
+      code,
+  });
+  return { code, detail, at: Date.now() };
+}
+
 async function supabaseDocRead(cfg, key = DOC_KEY) {
   const res = await fetch(
     `${cfg.url}/rest/v1/ghorzun_docs?key=eq.${encodeURIComponent(key)}&select=doc,version`,
@@ -7466,6 +8065,190 @@ function subjectIdForDescriptor(descriptor) {
     default: return `service:${descriptor.type}`;
   }
 }
+
+// IDs únicos de equipo (v0.620): BWAE82d71q = B (Beta) +
+// WAE (War Axe Epic, tipo fijo + rareza) + 6 aleatorios
+// únicos comprobados en servidor. Solo equipo; pociones y
+// consumibles apilables sin ID. Registro en db.itemPieces
+// del documento gold: { id, itemId, owner, status, source,
+// at, updatedAt }. ID interno/historial, no va en paneles.
+// Espejo de ITEM_PIECE_CODE en engine.ts/social.js/save.js.
+const ITEM_PIECE_CODE = {
+  hacha_tosca: "CAC", amuleto_hueso: "BAC", botas_cuero: "LBC",
+  collar_dientes: "TNC", colmillo_roto: "BFC",
+  guantes_remendados: "PGC", hacha_hierro: "IAU",
+  amuleto_chaman: "SAU", botas_rapidas: "SBU", collar_jefe: "CNU",
+  colmillo_suerte: "LFU", guantes_obrero: "WGU",
+  escudo_hueso: "BSR", tambor_guerra: "WDR",
+  hacha_reforzada: "RAR", cetro_cristal: "CSR",
+  botas_sombra: "DBR", manto_piel: "FMR", hacha_guerra: "WAE",
+  cetro_arcano: "ASE", botas_viento: "WBE", manto_jefe: "CME",
+  hacha_ancestral: "AAL", cetro_vacio: "VSL",
+  botas_tormenta: "TBL", corona_jefe: "CCL", guantes_titan: "TGL",
+  colmillo_dragon: "DFL", hacha_montana: "MAM",
+  cetro_estrella: "SSM", botas_vacio: "VBM", manto_rey: "KMM",
+};
+const PIECE_ID_RE = /^B[A-Z]{3}[0-9a-z]{6}$/;
+function isValidItemPieceId(id, itemId) {
+  return typeof id === "string" && PIECE_ID_RE.test(id) &&
+    !!ITEM_PIECE_CODE[itemId] &&
+    id.slice(1, 4) === ITEM_PIECE_CODE[itemId];
+}
+function pieceRegistry(db) {
+  db.itemPieces = db.itemPieces && typeof db.itemPieces === "object"
+    ? db.itemPieces : {};
+  return db.itemPieces;
+}
+function mintItemPiece(db, itemId, owner, source, nowMs) {
+  const registry = pieceRegistry(db);
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  for (let attempt = 0; attempt < 200; attempt++) {
+    let suffix = "";
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) suffix += alphabet[bytes[i] % 36];
+    const id = `B${ITEM_PIECE_CODE[itemId]}${suffix}`;
+    if (registry[id]) continue;
+    registry[id] = { id, itemId, owner, status: "owned",
+      source, at: nowMs, updatedAt: nowMs };
+    return id;
+  }
+  throw new Error("piece_id_collision");
+}
+/** Registra la pieza exacta propuesta por el cliente
+ *  (migración/sync) si el ID es válido y está libre o ya es
+ *  de esta wallet; si es de otra, acuña uno nuevo y lo
+ *  devuelve para que el cliente lo adopte (nunca se rechaza
+ *  una partida real que migra por una colisión). */
+function registerItemPiece(db, pieceId, itemId, owner, source, nowMs) {
+  if (!isValidItemPieceId(pieceId, itemId))
+    return mintItemPiece(db, itemId, owner, source, nowMs);
+  const registry = pieceRegistry(db);
+  const existing = registry[pieceId];
+  if (existing) {
+    if (existing.owner === owner && existing.itemId === itemId) {
+      if (existing.status === "sold" || existing.status === "consumed") {
+        existing.status = "owned";
+        existing.updatedAt = nowMs;
+      }
+      return pieceId;
+    }
+    return mintItemPiece(db, itemId, owner, source, nowMs);
+  }
+  registry[pieceId] = { id: pieceId, itemId, owner,
+    status: "owned", source, at: nowMs, updatedAt: nowMs };
+  return pieceId;
+}
+
+// IDs únicos a todo (v0.621): misiones, salas y orcos con
+// el mismo formato B + código de tipo + 6 aleatorios
+// únicos comprobados en servidor (db.entityIds del
+// documento gold), sin nivel ni estadísticas en el ID.
+// Solo se registra lo que consta en la partida servidor
+// guardada (no se puede inundar el registro con IDs
+// inventados); si colisiona con otra wallet/tipo se acuña
+// otro y se devuelve en entityIdMap para que el cliente
+// lo adopte, sin rechazar la partida que migra.
+// Espejo de engine.ts/save.js. Interno, no paneles.
+const MISSION_ID_CODE = {
+  comida: "FOD", agua: "WTR", energia: "ENR",
+  minerales: "MIN", oro_prod: "GLD", oro_ganado: "GLG",
+  vendido: "SLD", enemigos: "ENM", elite: "ELT",
+  jefe: "BOS", entrenar: "TRN", reclutar: "REC",
+  construir: "BLD", mejorar: "UPG", equipar: "EQP",
+  curar: "HEA",
+};
+const ROOM_ID_CODE = {
+  cocina: "KIT", destileria: "DST", generador: "GEN",
+  granja: "FRM", forja: "FOR", taller: "WRK",
+  dormitorio: "DOR", entrenamiento: "GYM",
+  biblioteca: "LIB", enfermeria: "INF", hospital: "HSP",
+  radio: "RAD", almacen: "STO", mina: "MNE",
+  fundicion: "FND", estar: "LIV", torre: "WTC",
+  armeria: "ARM", invernadero: "GRH", laboratorio: "LAB",
+  tesoreria: "TRY", guarderia: "NUR", templo: "TEM",
+  prision: "PRS", cerveceria: "TAV", clanes: "CLN",
+  expedicion: "EXP", mercado: "MKT", mayordomo: "BUT",
+};
+const ORC_ID_CODE = "ORC";
+function entityIdCode(kind, type) {
+  if (kind === "mission") return MISSION_ID_CODE[type] || null;
+  if (kind === "room") return ROOM_ID_CODE[type] || null;
+  if (kind === "orc") return ORC_ID_CODE;
+  return null;
+}
+function isValidEntityId(id, code) {
+  return typeof id === "string" && PIECE_ID_RE.test(id) &&
+    !!code && id.slice(1, 4) === code;
+}
+function entityRegistry(db) {
+  db.entityIds = db.entityIds && typeof db.entityIds === "object"
+    ? db.entityIds : {};
+  return db.entityIds;
+}
+function mintEntityId(db, code, owner, kind, type, nowMs) {
+  const registry = entityRegistry(db);
+  const pieces = db.itemPieces && typeof db.itemPieces === "object"
+    ? db.itemPieces : {};
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  for (let attempt = 0; attempt < 200; attempt++) {
+    let suffix = "";
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) suffix += alphabet[bytes[i] % 36];
+    const id = `B${code}${suffix}`;
+    if (registry[id] || pieces[id]) continue;
+    registry[id] = { id, kind, type, owner,
+      at: nowMs, updatedAt: nowMs };
+    return id;
+  }
+  throw new Error("entity_id_collision");
+}
+function registerEntityIdsDb(db, owner, proposed, serverSave,
+    nowMs = Date.now()) {
+  const registry = entityRegistry(db);
+  const present = new Set();
+  const save = serverSave && typeof serverSave === "object"
+    ? serverSave : {};
+  for (const period of ["daily", "weekly"])
+    for (const entry of (Array.isArray(save.missions?.[period])
+        ? save.missions[period] : []))
+      if (entry && typeof entry.id === "string")
+        present.add(`mission:${entry.type}:${entry.id}`);
+  for (const cell of (Array.isArray(save.cells) ? save.cells : []))
+    if (cell && typeof cell.uid === "string")
+      present.add(`room:${cell.type}:${cell.uid}`);
+  for (const orc of (Array.isArray(save.orcs) ? save.orcs : []))
+    if (orc && typeof orc.uid === "string")
+      present.add(`orc:orc:${orc.uid}`);
+  const entityIdMap = {};
+  let registered = 0;
+  const list = Array.isArray(proposed) ? proposed.slice(0, 512) : [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const kind = item.kind;
+    const type = kind === "orc" ? "orc" : item.type;
+    const code = entityIdCode(kind, type);
+    if (!code || !isValidEntityId(item.id, code)) continue;
+    if (!present.has(`${kind}:${type}:${item.id}`)) continue;
+    const existing = registry[item.id];
+    if (existing) {
+      if (existing.owner === owner &&
+          existing.kind === kind && existing.type === type) {
+        registered++;
+        continue;
+      }
+      const minted = mintEntityId(
+        db, code, owner, kind, type, nowMs);
+      entityIdMap[item.id] = minted;
+      registered++;
+      continue;
+    }
+    registry[item.id] = { id: item.id, kind, type, owner,
+      at: nowMs, updatedAt: nowMs };
+    registered++;
+  }
+  return { registered, entityIdMap };
+}
+
 const PURCHASE_LEDGER_MAX = 5000;
 function appendPurchaseLedger(db, entry) {
   if (!Array.isArray(db.purchaseLedger)) db.purchaseLedger = [];
@@ -7488,6 +8271,7 @@ function ledgerEntryForIntent(intent, status, nowMs) {
     deferredBurn: Math.max(0, Number(intent.deferredBurn) || 0),
     kind: intent.kind,
     status,
+    pieceIds: Array.isArray(intent.pieceIds) ? intent.pieceIds : [],
     oneClick: intent.oneClick === true,
     txHash: intent.txHash || null,
     at: nowMs,
@@ -7502,7 +8286,9 @@ function publicPurchaseLedger(db, userId) {
       qty: e.qty || 1, amount: e.amount,
       onChainAmount: e.onChainAmount || 0,
       deferredBurn: e.deferredBurn || 0, kind: e.kind || "",
-      status: e.status || "", oneClick: e.oneClick === true,
+      status: e.status || "",
+      pieceIds: Array.isArray(e.pieceIds) ? e.pieceIds : [],
+      oneClick: e.oneClick === true,
       txHash: e.txHash || null, at: e.at || 0,
     }));
 }
@@ -7817,6 +8603,7 @@ function publicBurnIntent(intent) {
     deferredUnpaid: deferredUnpaidOf(intent),
     deferredRemaining: deferredRemainingOf(intent),
     subjectId: intent.subjectId || subjectIdForDescriptor(intent.descriptor),
+    pieceIds: Array.isArray(intent.pieceIds) ? intent.pieceIds : [],
     oneClick: intent.oneClick === true,
     burnedAt: intent.burnedAt || null,
     claimedAt: intent.claimedAt || null,
@@ -8758,6 +9545,17 @@ function settleDeferredBurnDb(db, userId) {
     const take = round2(Math.min(settled, remaining));
     intent.deferredRemaining = round2(remaining - take);
     settled = round2(settled - take);
+    // v0.607: el diferido liquidado ya está pagado; su
+    // reporte pendingSpent se limpia con el crédito.
+    if (take > 0 && (intent.status === "claimed" ||
+        intent.status === "burned" ||
+        intent.status === "no_burn_required")) {
+      ensurePaidSpendCredit(eco, ledger);
+      eco.paidSpendCredit = round2(
+        (eco.paidSpendCredit || 0) + take);
+      intent.paidSpendCreditRecorded = round2(
+        (Number(intent.paidSpendCreditRecorded) || 0) + take);
+    }
     if (intent.deferredRemaining > 0.001) continue;
     intent.deferredRemaining = 0;
     const qty = Math.max(
@@ -8797,6 +9595,41 @@ function settleDeferredBurnDb(db, userId) {
   }
   return { settled: settledTotal, released };
 }
+/** Crédito de gasto ya pagado (v0.607): importe de
+ *  intenciones reclamadas (cobertura consumida o quema en
+ *  cadena) cuyo reporte pendingSpent del cliente aún no
+ *  se limpió en una sync. La semilla de reparación, una
+ *  sola vez, es la cobertura consumida que appliedSpent
+ *  nunca aplicó (cuentas atascadas antes de v0.607: el
+ *  claim consumía el startCredit y la sync ya no podía
+ *  aplicar el gasto, así que la deuda fantasma se comía
+ *  el oro ganado después). */
+function ensurePaidSpendCredit(eco, ledger) {
+  if (typeof eco.paidSpendCredit !== "number")
+    eco.paidSpendCredit = round2(Math.max(0,
+      (eco.intentCoverageConsumed || 0) -
+        ((ledger && ledger.totalSpent) || 0)));
+  return eco.paidSpendCredit;
+}
+/** Registra el crédito de una intención reclamada por la
+ *  parte ya pagada (total menos diferido sin liquidar),
+ *  idempotente por intención. El diferido se acredita al
+ *  liquidarse en settleDeferredBurnDb. */
+function recordPaidSpendCreditDb(db, userId, intent) {
+  const ledger = db.balances && db.balances[userId];
+  if (!ledger || !intent) return;
+  const eco = ensureEconomy(ledger);
+  ensurePaidSpendCredit(eco, ledger);
+  const paid = round2(Math.max(0,
+    (Number(intent.amount) || 0) - deferredRemainingOf(intent)));
+  const already = Math.max(0,
+    Number(intent.paidSpendCreditRecorded) || 0);
+  if (paid > already + 0.001) {
+    eco.paidSpendCredit = round2(
+      (eco.paidSpendCredit || 0) + paid - already);
+    intent.paidSpendCreditRecorded = paid;
+  }
+}
 /** Consume el resto no quemado de una intención al reclamarla
  *  (v0.255): startCredit, ganado sin mintear, fundición
  *  pendiente y migración neteable bajan de verdad; reclamar
@@ -8804,6 +9637,12 @@ function settleDeferredBurnDb(db, userId) {
  *  El importe consumido se recuerda para que la sync que
  *  reporta el gasto no netee el mismo derecho dos veces. */
 function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
+  // v0.607: semilla del crédito ANTES de consumir la
+  // cobertura de esta intención (después parecería deuda
+  // vieja y se contaría dos veces).
+  const ledgerSeed = db.balances && db.balances[userId];
+  if (ledgerSeed)
+    ensurePaidSpendCredit(ensureEconomy(ledgerSeed), ledgerSeed);
   // v0.593 (run-8, altos): el resto diferido se registra EN
   // SERVIDOR al reclamar, omita o no el cliente su reporte:
   // entra en la quema pendiente y reserva el saldo del
@@ -8837,9 +9676,13 @@ function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
   ));
   if (!(remainder > 0)) {
     intent.coverageFromStart = intent.coverageFromStart || 0;
+    recordPaidSpendCreditDb(db, userId, intent);
     return 0;
   }
-  if (intent.coverageConsumed) return intent.coverageConsumed;
+  if (intent.coverageConsumed) {
+    recordPaidSpendCreditDb(db, userId, intent);
+    return intent.coverageConsumed;
+  }
   const ledger = db.balances[userId];
   if (!ledger) throw new Error("sync_required");
   const { eco, earned, nettableMigration, available } =
@@ -8974,6 +9817,7 @@ function consumeBurnIntentCoverageDb(db, userId, intent, nowMs = Date.now()) {
     smeltery: round2(fromSmeltery),
     migration: round2(Math.max(0, remainder - fromStart - fromEarned - fromSmeltery)),
   };
+  recordPaidSpendCreditDb(db, userId, intent);
   return remainder;
 }
 function tradeInventoryOf(eco) {
@@ -9434,9 +10278,15 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     ? eco.tradeEscrows : {};
   const bag = cleanItemCounts(body && body.inventory);
   const worn = cleanItemCounts(body && body.equipped);
+  const proposedPieces = (Array.isArray(body && body.pieces)
+    ? body.pieces : [])
+    .filter((x) => x && typeof x.id === "string" &&
+      ITEM_PIECE_CODE[x.itemId])
+    .slice(0, 512);
   const countsFingerprint = clientSyncId
     ? JSON.stringify([bag, worn].map((counts) =>
-        Object.fromEntries(Object.entries(counts).sort())))
+        Object.fromEntries(Object.entries(counts).sort()))
+        .concat([proposedPieces.map((x) => x.id).sort()]))
     : null;
   if (clientSyncId) {
     const receipt = findReceiptDb(db, "tradeInventorySyncReceipts",
@@ -9656,6 +10506,54 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     migratedNow = true;
   }
   eco.tradeInventorySyncedAt = nowMs;
+  // v0.620: registro de piezas exactas. Las propuestas por
+  // el cliente (migración de partidas actuales y ganancias
+  // de armería/cofres/bienvenida) se registran a su nombre
+  // hasta el total declarado y acotado por la partida
+  // servidor; una colisión con otra wallet acuña ID nuevo
+  // (pieceMap) en vez de rechazar la migración. Si el
+  // cliente no propone piezas (versión vieja), el servidor
+  // acuña las que falten hasta el total servidor y las
+  // devuelve en registeredPieces para que las adopte.
+  const pieceMap = {};
+  const registeredPieces = [];
+  {
+    const proposedByItem = {};
+    for (const piece of proposedPieces) {
+      const cap = localTotal[piece.itemId] || 0;
+      proposedByItem[piece.itemId] =
+        (proposedByItem[piece.itemId] || 0) + 1;
+      if (proposedByItem[piece.itemId] > cap) continue;
+      const registered = registerItemPiece(
+        db, piece.id, piece.itemId, userId, "sync", nowMs);
+      if (registered !== piece.id) pieceMap[piece.id] = registered;
+      registeredPieces.push({ id: registered, itemId: piece.itemId });
+    }
+    const registry = pieceRegistry(db);
+    let minted = 0;
+    for (const itemId of Object.keys(ITEM_PIECE_CODE)) {
+      const serverTotal = (inv[itemId] || 0) +
+        (eco.tradeEquipped[itemId] || 0) + (escrowed[itemId] || 0);
+      if (serverTotal <= 0) continue;
+      let owned = 0;
+      for (const rec of Object.values(registry))
+        if (rec && rec.owner === userId && rec.itemId === itemId &&
+            (rec.status === "owned" || rec.status === "escrowed"))
+          owned++;
+      while (owned < serverTotal && minted < 120) {
+        const id = mintItemPiece(db, itemId, userId,
+          "sync_migration", nowMs);
+        registeredPieces.push({ id, itemId });
+        owned++;
+        minted++;
+      }
+    }
+  }
+  // v0.621: registro de IDs de misión/sala/orco que ya
+  // constan en la partida servidor guardada.
+  const entityRegistration = registerEntityIdsDb(
+    db, userId, body && body.entityIds,
+    opts.serverSave || null, nowMs);
   const result = {
     inventory: { ...inv },
     equipped: { ...eco.tradeEquipped },
@@ -9664,6 +10562,10 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     migrated: migratedNow,
     migrationDone: Boolean(eco.tradeInventoryMigratedAt),
     progressRequired: false,
+    pieceMap,
+    registeredPieces,
+    entityIdMap: entityRegistration.entityIdMap,
+    registeredEntities: entityRegistration.registered,
     ...(clientSyncId ? { clientSyncId } : {}),
   };
   if (clientSyncId)
@@ -9940,15 +10842,52 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
       throw new Error("bad_burn_intent_price");
   }
   if (descriptor.type === "accelerateDig") {
+    // v0.613 («no se puede acelerar»): el precio sale del
+    // progreso VIVO del cliente, pero aquí se exigía el
+    // precio exacto de la copia guardada en el servidor,
+    // que va atrasada (autoguardado cada 30 s, y si el
+    // guardado fallaba quedaba congelada): en cuanto la
+    // excavación cruzaba un 10% desde el último guardado,
+    // el importe ya era menor que el «exacto» del servidor
+    // y acelerar salía rechazado siempre
+    // (bad_burn_intent_price). La excavación solo avanza
+    // con el tiempo, así que se acepta cualquier importe
+    // entre el precio de la copia guardada y el que
+    // tendría con el avance máximo posible desde su
+    // lastSeen (40 puntos/min por excavador, techo real
+    // del motor con FUE/EFI al máximo y equipo; máx. 4
+    // excavadores). Nadie consigue el descuento más rápido
+    // de lo que el tiempo real permite picar, y pagar de
+    // más que el precio guardado sigue rechazado.
     const dig = opts.serverSave && Array.isArray(opts.serverSave.digs)
       ? opts.serverSave.digs.find((d) => d && d.cell === descriptor.cell)
       : null;
-    const exact = dig
-      ? Math.max(1, Math.ceil(
-          Math.max(0, 1 - (Number(dig.progress) || 0) /
-            Math.max(1, Number(dig.total) || 1)) * 10))
-      : opts.variablePriceStrict === false ? amount : 10;
-    if (Math.abs(amount - exact) > 0.001)
+    const priceAt = (progress, total) => Math.max(1, Math.ceil(
+      Math.max(0, 1 - progress / Math.max(1, total)) * 10));
+    let exact;
+    let minAmount;
+    if (dig) {
+      const total = Math.max(1, Number(dig.total) || 1);
+      const progress = Math.max(0, Number(dig.progress) || 0);
+      exact = priceAt(progress, total);
+      const lastSeen = Number(opts.serverSave.lastSeen) || 0;
+      const elapsedMin = lastSeen > 0
+        ? Math.min(24 * 60, Math.max(0, (nowMs - lastSeen) / 60_000))
+        : 0;
+      const diggers = Math.min(4, Math.max(1,
+        Array.isArray(dig.orcIds) ? dig.orcIds.length : 1));
+      const maxProgress = Math.min(total,
+        progress + diggers * 40 * elapsedMin);
+      minAmount = priceAt(maxProgress, total);
+    } else {
+      // Sin excavación en la copia guardada (empezó tras el
+      // último guardado): el cliente guarda antes de
+      // acelerar (v0.613), así que sin ella solo se acepta
+      // el precio entero, como antes.
+      exact = opts.variablePriceStrict === false ? amount : 10;
+      minAmount = exact;
+    }
+    if (amount < minAmount - 0.001 || amount > exact + 0.001)
       throw new Error("bad_burn_intent_price");
   }
   db.burnIntents = db.burnIntents && typeof db.burnIntents === "object"
@@ -10036,11 +10975,32 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   // confirmación) ya no bloquea la celda 7 días; sigue viva
   // para recuperación y si se pagó, su entrega es inocua
   // (la sala ya construida se da por entregada sin cobrar).
-  if (descriptor.type === "accelerateDig" && mine.some((i) =>
-      i.descriptor && i.descriptor.type === "accelerateDig" &&
-      i.descriptor.cell === descriptor.cell &&
-      burnIntentReserving(i, nowMs)))
-    throw new Error("burn_intent_duplicate: ya hay una aceleración pagada o en curso para esa celda");
+  // v0.615 («aún no se puede acelerar»): la reserva de 30 min
+  // de una "issued" SIN pagar y sin tx dejaba la celda
+  // bloqueada media hora tras cualquier intento abandonado
+  // o fallido, aunque el jugador volviera a tocar ACELERAR.
+  // Pasado 1 min sin tx (ni del operador en vuelo) ese
+  // intento no se pagó: se borra y el nuevo gasto sigue en
+  // el acto. Pagada (burned/no_burn_required), con tx o
+  // recién emitida sigue bloqueando el duplicado.
+  if (descriptor.type === "accelerateDig") {
+    for (const i of mine) {
+      if (i.descriptor && i.descriptor.type === "accelerateDig" &&
+          i.descriptor.cell === descriptor.cell &&
+          i.status === "issued" && !i.txHash &&
+          !i.operatorRawTx &&
+          !((i.deferredPrepaid || 0) > 0.001) &&
+          !i.deferredDebitFlight &&
+          nowMs - (i.createdAt || 0) > 60_000)
+        delete db.burnIntents[i.id];
+    }
+    if (Object.values(db.burnIntents).some((i) =>
+        i && i.userId === userId &&
+        i.descriptor && i.descriptor.type === "accelerateDig" &&
+        i.descriptor.cell === descriptor.cell &&
+        burnIntentReserving(i, nowMs)))
+      throw new Error("burn_intent_duplicate: ya hay una aceleración pagada o en curso para esa celda");
+  }
   // Romper piso (v0.397): igual que acelerar, si ya hay una
   // intención activa para ese piso (pagada sin entregar) no
   // se crea otra: reintentar tras un fallo ya no cobra dos
@@ -10874,25 +11834,22 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
   if (earnedWanted >= 1) {
     let earnedFlight = null;
     try {
-      const latest = await rpc("eth_getBlockByNumber", ["latest", false], deps);
-      const blockTs = latest && latest.timestamp
-        ? parseInt(latest.timestamp, 16) : Math.floor(Date.now() / 1000);
-      const day = Math.floor(blockTs / 86400);
-      const [todayWei, globalWei] = await Promise.all([
-        economyUint(
-          selectorOf("earnedCreditedOn(address,uint256)") +
-            lower(userId).replace(/^0x/, "").padStart(64, "0") + wordHex(day),
-          deps,
-        ),
-        economyUint(
-          selectorOf("earnedCreditedGlobalOn(uint256)") + wordHex(day), deps,
-        ),
-      ]);
-      const amount = round2(Math.min(
-        earnedWanted,
-        Math.max(0, GOLD_CONFIG.bankEarnedDailyCapGold - Number(todayWei) / 1e18),
-        Math.max(0, GOLD_CONFIG.bankEarnedDailyCapGlobalGold - Number(globalWei) / 1e18),
-      ));
+      // v0.625: earnedCreditedOn/GlobalOn son internos
+      // sin getter desde BankV4; lo que cabe hoy (15/día,
+      // 500 global) se simula contra el Banco.
+      const amount = (await bankOperatorFitCents({
+        kind: "earned",
+        operator: lower(deps.operatorAddress ||
+          GOLD_CONFIG.bankOperatorWallet),
+        hiCents: Math.min(Math.round(earnedWanted * 100),
+          GOLD_CONFIG.bankEarnedDailyCapGold * 100),
+        minCents: 100,
+        buildData: (cents) =>
+          selectorOf("creditEarned(address,uint256,bytes32)") +
+          lower(userId).replace(/^0x/, "").padStart(64, "0") +
+          wordHex(BigInt(cents) * 10n ** 16n) +
+          crypto.randomBytes(32).toString("hex"),
+      }, deps)) / 100;
       if (amount >= 1) {
         let earnedFlightMined = false;
         try {
@@ -11045,6 +12002,14 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
         }
       }
     } catch (error) {
+      // v0.625: la causa real al registro de fondo; antes
+      // el flush fallaba en silencio (getters internos).
+      if (!error?.debtBlocked) {
+        const failure = mintFailureOf(error, {
+          kind: "earned", amount: earnedWanted });
+        await recordGoldError(userId, failure.code,
+          failure.detail);
+      }
       if (error && error.debtBlocked && earnedFlight) {
         await mutateDb((db) => {
           const eco = ensureEconomy(db.balances[userId]);
@@ -11138,26 +12103,23 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
     if (!(wanted > 0)) continue;
     let consumptionFlight = null;
     try {
-      const latest = await rpc("eth_getBlockByNumber", ["latest", false], deps);
-      const blockTs = latest && latest.timestamp
-        ? parseInt(latest.timestamp, 16) : Math.floor(Date.now() / 1000);
-      const day = Math.floor(blockTs / 86400);
-      const [todayWei, globalWei] = await Promise.all([
-        economyUint(
-          selectorOf("consumedOn(address,uint256)") +
-            lower(userId).replace(/^0x/, "").padStart(64, "0") + wordHex(day),
-          deps,
-        ),
-        economyUint(
-          selectorOf("consumedGlobalOn(uint256)") + wordHex(day), deps,
-        ),
-      ]);
-      const amount = round2(Math.min(
-        wanted,
-        Math.max(0, GOLD_CONFIG.bankConsumptionDailyCapGold - Number(todayWei) / 1e18),
-        Math.max(0, GOLD_CONFIG.bankConsumptionDailyCapGlobalGold - Number(globalWei) / 1e18),
-        bankBalance,
-      ));
+      // v0.625: consumedOn/GlobalOn también son internos
+      // sin getter; el débito que cabe hoy se simula.
+      const amount = (await bankOperatorFitCents({
+        kind: "consumption",
+        operator: lower(deps.operatorAddress ||
+          GOLD_CONFIG.bankOperatorWallet),
+        hiCents: Math.floor(Math.min(wanted, bankBalance,
+          GOLD_CONFIG.bankConsumptionDailyCapGold) * 100),
+        minCents: 1,
+        buildData: (cents) =>
+          selectorOf(
+            "debitConsumption(address,uint256,uint8,bytes32)") +
+          lower(userId).replace(/^0x/, "").padStart(64, "0") +
+          wordHex(BigInt(cents) * 10n ** 16n) +
+          wordHex(BigInt(category)) +
+          crypto.randomBytes(32).toString("hex"),
+      }, deps)) / 100;
       if (!(amount > 0)) continue;
       let flight = await mutateDb((db) => {
         const ledger = db.balances[userId];
@@ -11292,6 +12254,13 @@ async function flushBankOperatorMovements(userId, syncResult, deps = {}) {
       if (bankBalance !== null)
         bankBalance = round2(Math.max(0, bankBalance - flight.amount));
     } catch (error) {
+      // v0.625: causa real al registro de fondo.
+      {
+        const failure = mintFailureOf(error, {
+          kind: "consumption", amount: wanted });
+        await recordGoldError(userId, failure.code,
+          failure.detail);
+      }
       if (error && error.nonceConsumed && consumptionFlight) {
         // Ronda 13: el vuelo se conserva con su id, sin
         // rawTx/nonce y lease vencido, para re-prepararlo
@@ -12002,6 +12971,20 @@ function claimOrCancelBurnIntentDb(db, userId, intentId,
       consumeBurnIntentCoverageDb(db, userId, intent, now);
       intent.status = "claimed";
       intent.claimedAt = now;
+      // v0.620: cada pieza de equipo entregada nace con su
+      // ID único registrado en servidor; el ledger y la
+      // intención guardan los IDs exactos y el cliente los
+      // adopta al entregar. Reclamar dos veces no re-acuña.
+      if (intent.descriptor &&
+          intent.descriptor.type === "buyItem" &&
+          ITEM_PIECE_CODE[intent.descriptor.itemId] &&
+          !Array.isArray(intent.pieceIds)) {
+        const qtyPieces = Math.max(1, Math.min(5,
+          intent.descriptor.qty || 1));
+        intent.pieceIds = Array.from({ length: qtyPieces }, () =>
+          mintItemPiece(db, intent.descriptor.itemId, userId,
+            "shop", now));
+      }
       // ID exacto en BD (v0.483): qué ítem/mejora fue.
       appendPurchaseLedger(db,
         ledgerEntryForIntent(intent, "claimed", now));
@@ -13232,24 +14215,34 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
             "eth_getTransactionReceipt", [claim.txHash], deps,
           ).catch(() => null);
           if (countHex && parseInt(countHex, 16) > claim.nonce && !receipt) {
+            const failure = mintFailureOf(new Error(
+              "mint_replaced"), { kind: "smeltery",
+              amount: claim.total, dailyCap: claim.dailyCap });
             await mutateDb((db) => {
               const stored = db.smelteryClaims?.[claimId];
               if (stored && stored.status === "minting")
-                refundSmelteryClaimDb(db, stored);
+                refundSmelteryClaimDb(db, stored, failure);
               return { refunded: true };
             });
+            await recordGoldError(userId, failure.code,
+              failure.detail);
             throw new Error(
               "mint_replaced: el mint anterior fue reemplazado en cadena; vuelve a reclamar, no se minteó nada",
             );
           }
         }
         if (error instanceof MintError && !error.sent) {
+          const failure = mintFailureOf(error, {
+            kind: "smeltery", amount: claim.total,
+            dailyCap: claim.dailyCap });
           await mutateDb((db) => {
             const stored = db.smelteryClaims?.[claimId];
             if (stored && stored.status === "minting")
-              refundSmelteryClaimDb(db, stored);
+              refundSmelteryClaimDb(db, stored, failure);
             return { refunded: true };
           });
+          await recordGoldError(userId, failure.code,
+            failure.detail);
           throw new Error(error.message);
         }
         throw new Error(error.message);
@@ -13368,12 +14361,17 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       // oro sigue reclamable y el cliente muestra el error.
       if (preparedMint && typeof preparedMint.nonce === "number")
         await abandonOperatorNonce(preparedMint.nonce);
+      const failure = mintFailureOf(mintError, {
+        kind: "smeltery", amount: claim.total,
+        dailyCap: claim.dailyCap });
       const refunded = await mutateDb((db) => {
         const stored = db.smelteryClaims?.[claimId];
         if (stored && stored.status === "minting")
-          refundSmelteryClaimDb(db, stored);
+          refundSmelteryClaimDb(db, stored, failure);
         return { economy: publicEconomy(db.balances[userId]) };
       });
+      await recordGoldError(userId, failure.code,
+        failure.detail);
       const result = phase1.result;
       result.acceptedSmelteryMint = 0;
       result.smelteryMint = null;
@@ -14501,7 +15499,10 @@ module.exports = async (req, res) => {
 
 // Para pruebas locales (no se usa en producción).
 module.exports._test = {
-  GOLD_CONFIG,
+  seedResetDb, RESET_EPOCH, RESET_638_GRANTS,
+  RESET_IRON_GRANT, RESET_GOLD_PACKAGE,
+  GOLD_CONFIG, ITEM_PIECE_CODE, isValidItemPieceId,
+  mintItemPiece, registerItemPiece, claimOrCancelBurnIntentDb,
   packageById,
   ethWei,
   verifyTransferTx,
@@ -14595,6 +15596,12 @@ module.exports._test = {
   checkSessionChallengeDb,
   fetchMigrationOnChain,
   prepareSmelteryMint,
+  bankOperatorFitCents,
+  simulateBankOperatorCall,
+  revertSelectorOf,
+  sanitizeGoldErrorDetail,
+  recordGoldError,
+  mintFailureOf,
   prepareBankOperatorTx,
   broadcastSmelteryMint,
   burnDescriptorPriceRange,
@@ -14611,6 +15618,8 @@ module.exports._test = {
   bankCreditEarnedCalldata,
   bankDebitConsumptionCalldata,
   syncTradeInventoryDb,
+  registerEntityIdsDb, MISSION_ID_CODE, ROOM_ID_CODE,
+  ORC_ID_CODE, isValidEntityId,
   TRADEABLE_ITEMS,
   TRADE_ITEM_META,
   burnKindForDescriptor,
@@ -14717,6 +15726,7 @@ module.exports._test = {
   finalizeOperatorBurnDb,
   // Ronda 19b.
   saveEscrowOwedDb,
+  repairPhantomEscrowDb,
   // Ronda 21.
   bodyAmount,
   bodyInt,
