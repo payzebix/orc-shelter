@@ -1201,7 +1201,7 @@ function equipmentBreakdownOf(g, authoritativeEquip = null) {
  *  presupuesto/crédito como antes. Sin piezas
  *  (cliente viejo) no se toca nada. */
 function normalizeDuplicateEquipment(raw, authoritativeEquip = null,
-    prevRaw = null, authPieceIds = null) {
+    prevRaw = null, authPieceIds = null, pieceOwner = null) {
   try {
     const parsed = typeof raw === "string"
       ? JSON.parse(raw) : raw;
@@ -1223,9 +1223,65 @@ function normalizeDuplicateEquipment(raw, authoritativeEquip = null,
             ? JSON.parse(prevRaw) : prevRaw);
       } catch { prevCounts = null; }
     }
-    const authIds = authPieceIds &&
-        typeof authPieceIds === "object"
-      ? new Set(Object.keys(authPieceIds)) : null;
+    // v0.657: solo se normalizan sobrantes NO registrados.
+    // Una pieza registrada propia y owned nunca se recorta
+    // (el techo sube hasta el total registrado y el
+    // validador
+    // decide por presupuesto/evidencia, sin relajar la
+    // invariante piezas <= mochila + puesto). Una pieza
+    // inválida/duplicada/de otro tipo/ajena tampoco se
+    // retira aquí para taparla: queda intacta y el
+    // validador la rechaza duro.
+    const protectedPieces = new Set();
+    const hardBadPieces = new Set();
+    const protectedCounts = {};
+    {
+      const seenById = new Map();
+      for (const piece of parsed.itemPieces) {
+        if (!piece || typeof piece !== "object" ||
+            !ITEM_PIECE_CODE[piece.itemId] ||
+            typeof piece.id !== "string" ||
+            !PIECE_ID_RE.test(piece.id) ||
+            piece.id.slice(1, 4) !==
+              ITEM_PIECE_CODE[piece.itemId] ||
+            seenById.has(piece.id)) {
+          if (piece && typeof piece === "object") {
+            hardBadPieces.add(piece);
+            // Duplicada: también la primera ocurrencia
+            // queda intacta; recortarla taparía el
+            // duplicado y el validador no lo vería.
+            const first = piece && seenById.get(piece.id);
+            if (first) {
+              hardBadPieces.add(first);
+              protectedPieces.delete(first);
+            }
+          }
+          continue;
+        }
+        seenById.set(piece.id, piece);
+        const auth = authPieceIds &&
+            typeof authPieceIds === "object"
+          ? authPieceIds[piece.id] : null;
+        if (!auth) continue;
+        if ((auth.itemId && auth.itemId !== piece.itemId) ||
+            (pieceOwner && auth.owner &&
+              String(auth.owner).toLowerCase() !==
+                String(pieceOwner).toLowerCase())) {
+          hardBadPieces.add(piece);
+          continue;
+        }
+        if (auth.status && auth.status !== "owned") continue;
+        protectedPieces.add(piece);
+        const counts = protectedCounts[piece.itemId] ||
+          (protectedCounts[piece.itemId] =
+            { total: 0, bag: 0, worn: 0 });
+        counts.total++;
+        if (typeof piece.orcId === "number") counts.worn++;
+        else counts.bag++;
+      }
+    }
+    const protectedOf = (id) => protectedCounts[id] ||
+      { total: 0, bag: 0, worn: 0 };
     let changed = false;
     // id -> piezas a conservar tras recortar.
     const capByItem = {};
@@ -1275,9 +1331,13 @@ function normalizeDuplicateEquipment(raw, authoritativeEquip = null,
       const bagN = bag[id] || 0;
       const pieceTotal = pieces[id] || 0;
       if (subsetOfDelivered && (deliveredOf(id) || 0) > 0) {
+        const prot = protectedOf(id);
         const cap = Math.max(deliveredOf(id),
-          prevTotalOf(id));
+          prevTotalOf(id), prot.total);
         if (bagN + wornN > cap) {
+          // La marca orcId de la pieza puede venir sin
+          // marcar (unmarked): manda el total registrado
+          // (cap ya lo cubre), no el reparto mochila/puesto.
           const effectiveWorn = Math.min(wornN, cap);
           const effectiveBag =
             Math.max(0, cap - effectiveWorn);
@@ -1301,7 +1361,8 @@ function normalizeDuplicateEquipment(raw, authoritativeEquip = null,
             }
           }
           capByItem[id] = cap;
-          changed = true;
+          if (bagN > effectiveBag || wornN > effectiveWorn)
+            changed = true;
           continue;
         }
         if (pieceTotal > bagN + wornN) {
@@ -1339,6 +1400,10 @@ function normalizeDuplicateEquipment(raw, authoritativeEquip = null,
             ? cap : Math.min(capTotal, cap);
       }
       if (capTotal === null) continue;
+      // v0.657: el techo nunca baja de lo registrado
+      // propio; solo el sobrante no registrado se recorta.
+      const prot = protectedOf(id);
+      capTotal = Math.max(capTotal, prot.total);
       // Sin techo 0.628 el puesto no se recorta: se
       // conservan piezas para puesto + resto.
       capByItem[id] = Math.max(capTotal, wornN);
@@ -1351,19 +1416,25 @@ function normalizeDuplicateEquipment(raw, authoritativeEquip = null,
       }
     }
     // Piezas sobrantes sobre el techo exacto (duplicadas
-    // acuñadas en local): se retiran conservando primero
-    // los IDs registrados en servidor; sin esto el
-    // validador las rechazaría por «pieza sin equipo»
-    // tras recortar la mochila.
+    // acuñadas en local): se retiran solo las NO
+    // registradas; las registradas propias y las
+    // inválidas/duplicadas/ajenas quedan intactas (estas
+    // últimas las rechaza duro el validador, no se tapan
+    // normalizando). Si lo registrado supera el techo,
+    // queda entero y manda la invariante
+    // piezas <= mochila + puesto del validador.
     for (const [id, keepLimit] of Object.entries(capByItem)) {
-      if ((pieces[id] || 0) <= keepLimit) continue;
       const mine = parsed.itemPieces.filter(
         (piece) => piece && piece.itemId === id);
-      const keep = new Set([
-        ...mine.filter((piece) =>
-          authIds && authIds.has(piece.id)),
-        ...mine,
-      ].slice(0, keepLimit));
+      if (mine.length <= keepLimit) continue;
+      const keep = new Set(mine.filter((piece) =>
+        protectedPieces.has(piece) ||
+        hardBadPieces.has(piece)));
+      for (const piece of mine) {
+        if (keep.size >= keepLimit) break;
+        keep.add(piece);
+      }
+      if (keep.size >= mine.length) continue;
       parsed.itemPieces = parsed.itemPieces.filter(
         (piece) => !piece || piece.itemId !== id ||
           keep.has(piece));
@@ -1451,7 +1522,8 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   {
     const normalized = normalizeDuplicateEquipment(
       JSON.stringify(parsed), authEquip,
-      existingRaw, opts.goldAuthPieces || null);
+      existingRaw, opts.goldAuthPieces || null,
+      opts.pieceOwner || null);
     if (typeof normalized === "string")
       parsed = JSON.parse(normalized);
   }
@@ -8284,7 +8356,7 @@ async function storeSave(wallet, stateIn, progress, expectedVersion = null, opts
           goldAuthDelivered &&
             typeof goldAuthDelivered === "object"
             ? goldAuthDelivered.equip : null,
-          row ? row.state : null, goldAuthPieces);
+          row ? row.state : null, goldAuthPieces, wallet);
       } catch { /* sin evidencia autoritativa */ }
       // loop-9: el presupuesto consumido se inyecta en la
       // fila al escribir; el contenido del cliente se
