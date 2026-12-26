@@ -5,8 +5,10 @@ El Banco es donde se compran y venden los paquetes de oro. Funciona en la **test
 | Paquete | ETH |
 | --- | --- |
 | ![Oro](assets/icon-oro.png) 20 de oro | ≈ 0,1 ETH |
-| ![Oro](assets/icon-oro.png) 110 de oro (+10% extra) | ≈ 0,5 ETH |
-| ![Oro](assets/icon-oro.png) 240 de oro (+20% extra) | ≈ 1 ETH |
+| ![Oro](assets/icon-oro.png) 110 de oro (+5% extra) | ≈ 0,524 ETH |
+| ![Oro](assets/icon-oro.png) 240 de oro (+10% extra) | ≈ 1,091 ETH |
+| ![Oro](assets/icon-oro.png) 500 de oro (+15% extra) | ≈ 2,174 ETH |
+| ![Oro](assets/icon-oro.png) 1200 de oro (+20% extra) | ≈ 5 ETH |
 
 Los precios de los paquetes flotan con la curva del Banco: la cotización exacta en ETH se muestra en el Banco antes de firmar.
 

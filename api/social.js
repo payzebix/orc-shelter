@@ -45,15 +45,24 @@ const TRADEABLE_ITEMS = new Set([
   "pocion_vigor", "pocion_alegria", "pocion_produccion",
   "elixir_guardia",
 ]);
+// Reinicio total v0.638: clanes/comercio anteriores se
+// descartan; solo sobreviven las sesiones.
+const RESET_EPOCH = 638;
 function emptyDb() {
-  return { listings: {}, clans: {}, members: {}, claims: {},
+  return { resetEpoch: RESET_EPOCH,
+    listings: {}, clans: {}, members: {}, claims: {},
     sessionFirstSeen: {}, sessionRevocations: {}, sessionEpochs: {},
     clanCooldowns: {}, listingQuota: {} };
 }
 function normalizeDb(db) {
   const out = emptyDb();
   if (db && typeof db === "object") {
+    const epochOk = db.resetEpoch === RESET_EPOCH;
     for (const k of Object.keys(out)) {
+      if (k === "resetEpoch") continue;
+      // Sin época: solo sesiones; clanes, anuncios y
+      // reclamos de ítems que ya no existen se tiran.
+      if (!epochOk && !k.startsWith("session")) continue;
       if (db[k] && typeof db[k] === "object") out[k] = db[k];
     }
   }
@@ -225,6 +234,7 @@ function publicState(db, userId, now) {
   const deliveries = Object.values(db.claims)
     .filter((c) => c && c.userId === userId && !c.applied)
     .map((c) => ({ id: c.id, kind: c.kind, itemId: c.itemId || null,
+      pieceId: c.pieceId || null,
       gold: c.gold || 0, iron: c.iron || 0 }));
   return { listings, clans, clan, deliveries, feeRate: TRADE_FEE_RATE };
 }
@@ -1079,6 +1089,94 @@ function goldEco(db, wallet) {
   return { ledger, eco };
 }
 const round2 = (n) => Math.round(n * 100) / 100;
+
+// IDs únicos de equipo (v0.620): BWAE82d71q = B (Beta) +
+// WAE (tipo fijo + rareza) + 6 aleatorios únicos. El
+// registro vive en db.itemPieces del documento gold (ver
+// api/gold.js); el comercio mueve la pieza exacta:
+// escrow la aparta, la venta cambia su dueño y el ledger
+// registra su ID. Solo equipo; consumibles sin ID.
+const ITEM_PIECE_CODE = {
+  hacha_tosca: "CAC", amuleto_hueso: "BAC", botas_cuero: "LBC",
+  collar_dientes: "TNC", colmillo_roto: "BFC",
+  guantes_remendados: "PGC", hacha_hierro: "IAU",
+  amuleto_chaman: "SAU", botas_rapidas: "SBU", collar_jefe: "CNU",
+  colmillo_suerte: "LFU", guantes_obrero: "WGU",
+  escudo_hueso: "BSR", tambor_guerra: "WDR",
+  hacha_reforzada: "RAR", cetro_cristal: "CSR",
+  botas_sombra: "DBR", manto_piel: "FMR", hacha_guerra: "WAE",
+  cetro_arcano: "ASE", botas_viento: "WBE", manto_jefe: "CME",
+  hacha_ancestral: "AAL", cetro_vacio: "VSL",
+  botas_tormenta: "TBL", corona_jefe: "CCL", guantes_titan: "TGL",
+  colmillo_dragon: "DFL", hacha_montana: "MAM",
+  cetro_estrella: "SSM", botas_vacio: "VBM", manto_rey: "KMM",
+};
+const PIECE_ID_RE = /^B[A-Z]{3}[0-9a-z]{6}$/;
+function isValidItemPieceId(id, itemId) {
+  return typeof id === "string" && PIECE_ID_RE.test(id) &&
+    !!ITEM_PIECE_CODE[itemId] &&
+    id.slice(1, 4) === ITEM_PIECE_CODE[itemId];
+}
+function pieceRegistry(db) {
+  db.itemPieces = db.itemPieces && typeof db.itemPieces === "object"
+    ? db.itemPieces : {};
+  return db.itemPieces;
+}
+function mintItemPiece(db, itemId, owner, source, nowMs) {
+  const registry = pieceRegistry(db);
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  for (let attempt = 0; attempt < 200; attempt++) {
+    let suffix = "";
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) suffix += alphabet[bytes[i] % 36];
+    const id = `B${ITEM_PIECE_CODE[itemId]}${suffix}`;
+    if (registry[id]) continue;
+    registry[id] = { id, itemId, owner, status: "owned",
+      source, at: nowMs, updatedAt: nowMs };
+    return id;
+  }
+  throw new Error("piece_id_collision");
+}
+/** Pieza exacta para escrow: la que el cliente puso a la
+ *  venta si está registrada a su nombre; si no, otra suya
+ *  del mismo tipo; si aún no hay registro (migración), se
+ *  acuña una para la copia que ya estaba en inventario
+ *  servidor. Consumibles: null. */
+function pickEscrowPiece(db, listing, nowMs) {
+  if (!ITEM_PIECE_CODE[listing.itemId]) return null;
+  const registry = pieceRegistry(db);
+  const wanted = listing.pieceId && registry[listing.pieceId];
+  if (wanted && wanted.owner === listing.seller &&
+      wanted.itemId === listing.itemId &&
+      wanted.status === "owned") return wanted.id;
+  for (const rec of Object.values(registry))
+    if (rec && rec.owner === listing.seller &&
+        rec.itemId === listing.itemId && rec.status === "owned")
+      return rec.id;
+  if (isValidItemPieceId(listing.pieceId, listing.itemId) &&
+      !registry[listing.pieceId]) {
+    registry[listing.pieceId] = { id: listing.pieceId,
+      itemId: listing.itemId, owner: listing.seller,
+      status: "owned", source: "trade_migration",
+      at: nowMs, updatedAt: nowMs };
+    return listing.pieceId;
+  }
+  return mintItemPiece(db, listing.itemId, listing.seller,
+    "trade_migration", nowMs);
+}
+function transferPiece(db, pieceId, itemId, toWallet, status, nowMs) {
+  if (!ITEM_PIECE_CODE[itemId]) return null;
+  const registry = pieceRegistry(db);
+  let id = pieceId;
+  if (!id || !registry[id] || registry[id].itemId !== itemId)
+    id = mintItemPiece(db, itemId, toWallet, "trade", nowMs);
+  const rec = registry[id];
+  rec.owner = toWallet;
+  rec.status = status;
+  rec.updatedAt = nowMs;
+  return id;
+}
+
 async function escrowTradeItem(listing) {
   return mutateGoldDoc((db) => {
     const found = goldEco(db, listing.seller);
@@ -1091,11 +1189,20 @@ async function escrowTradeItem(listing) {
     if (!((eco.tradeInventory[listing.itemId] || 0) > 0))
       return { ok: false, error: "item_not_in_server_inventory" };
     eco.tradeInventory[listing.itemId] -= 1;
+    const pieceId = pickEscrowPiece(db, listing, Date.now());
+    if (pieceId) {
+      const rec = pieceRegistry(db)[pieceId];
+      rec.status = "escrowed";
+      rec.listingId = listing.id;
+      rec.updatedAt = Date.now();
+      listing.pieceId = pieceId;
+    }
     eco.tradeEscrows[listing.id] = {
       itemId: listing.itemId, seller: listing.seller,
       status: "escrowed", at: Date.now(),
+      ...(pieceId ? { pieceId } : {}),
     };
-    return { ok: true };
+    return { ok: true, pieceId };
   });
 }
 async function releaseTradeEscrow(listing, toWallet, status) {
@@ -1117,12 +1224,16 @@ async function releaseTradeEscrow(listing, toWallet, status) {
       if (!dest0) return { ok: false, error: "no_ledger" };
       dest0.eco.tradeInventory[listing.itemId] =
         (dest0.eco.tradeInventory[listing.itemId] || 0) + 1;
+      const orphanPieceId = transferPiece(db, listing.pieceId,
+        listing.itemId, toWallet, "owned", Date.now());
       eco.tradeEscrows[listing.id] = {
         itemId: listing.itemId, seller: listing.seller,
         status, releasedTo: toWallet, releasedAt: Date.now(),
         orphanRecovered: true,
+        ...(orphanPieceId ? { pieceId: orphanPieceId } : {}),
       };
-      return { ok: true, orphanRecovered: true };
+      return { ok: true, orphanRecovered: true,
+        pieceId: orphanPieceId };
     }
     if (!rec || rec.status !== "escrowed" || rec.itemId !== listing.itemId)
       return { ok: false, error: "no_escrow" };
@@ -1133,7 +1244,10 @@ async function releaseTradeEscrow(listing, toWallet, status) {
     rec.status = status;
     rec.releasedTo = toWallet;
     rec.releasedAt = Date.now();
-    return { ok: true };
+    const pieceId = transferPiece(db, rec.pieceId || listing.pieceId,
+      listing.itemId, toWallet, "owned", Date.now());
+    if (pieceId) rec.pieceId = pieceId;
+    return { ok: true, pieceId };
   });
 }
 /** Crédito de oro de comercio/reembolso con el cupo diario
@@ -1186,6 +1300,8 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
       return { ok: false, error: "payment_not_verified" };
     if (intent.tradeSettledAt)
       return { ok: true, already: true,
+        pieceId: Array.isArray(intent.pieceIds)
+          ? intent.pieceIds[0] || null : null,
         fee: intent.tradeFee ?? round2(listing.priceGold * TRADE_FEE_RATE),
         sellerGold: intent.tradeSellerGold ??
           round2(listing.priceGold - round2(listing.priceGold * TRADE_FEE_RATE)) };
@@ -1208,6 +1324,14 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
     rec.releasedAt = Date.now();
     buyerEco.eco.tradeInventory[listing.itemId] =
       (buyerEco.eco.tradeInventory[listing.itemId] || 0) + 1;
+    // v0.620: la pieza exacta cambia de dueño y su ID queda
+    // en la intención y en ambas entradas del ledger.
+    const pieceId = transferPiece(db, rec.pieceId || listing.pieceId,
+      listing.itemId, buyer, "owned", Date.now());
+    if (pieceId) {
+      rec.pieceId = pieceId;
+      intent.pieceIds = [pieceId];
+    }
     creditTradeGoldCapped(seller, sellerGold);
     // ID exacto en BD (v0.483): compra y venta del mismo ítem.
     if (!Array.isArray(db.purchaseLedger)) db.purchaseLedger = [];
@@ -1216,6 +1340,7 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
       { id: `${intent.id}:buy`, wallet: buyer, seller: listing.seller,
         subjectId: `item:${listing.itemId}`, itemId: listing.itemId,
         qty: 1, descriptor: d, listingId: listing.id,
+        pieceIds: pieceId ? [pieceId] : [],
         amount: listing.priceGold, onChainAmount: intent.onChainAmount,
         deferredBurn: 0, kind: "trade_buy", status: "settled",
         oneClick: false, txHash: intent.txHash, at: ledgerAt },
@@ -1223,6 +1348,7 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
         seller: listing.seller, buyer,
         subjectId: `item:${listing.itemId}`, itemId: listing.itemId,
         qty: 1, descriptor: d, listingId: listing.id,
+        pieceIds: pieceId ? [pieceId] : [],
         amount: sellerGold, onChainAmount: intent.onChainAmount,
         deferredBurn: 0, kind: "trade_sell", status: "settled",
         oneClick: false, txHash: intent.txHash, at: ledgerAt },
@@ -1234,7 +1360,7 @@ async function settleTradePayment(listing, buyer, paymentIntentId) {
       db.purchaseLedger = db.purchaseLedger.slice(-5000);
     seller.eco.tradeEarnedTotal =
       round2((seller.eco.tradeEarnedTotal || 0) + sellerGold);
-    return { ok: true, fee, sellerGold };
+    return { ok: true, fee, sellerGold, pieceId };
   });
 }
 /** Reembolso de un pago quemado sin entrega (v0.301,
@@ -1372,7 +1498,7 @@ async function validateTradePayment(listing, buyer, paymentIntentId) {
   });
 }
 async function finalizeSoldListing(
-  listing, buyer, sellerGold, fee, now, paymentIntentId,
+  listing, buyer, sellerGold, fee, now, paymentIntentId, pieceId = null,
 ) {
   return mutateDb((db) => {
     const l = db.listings[listing.id];
@@ -1384,7 +1510,11 @@ async function finalizeSoldListing(
     const itemClaim = `${buyer}:item:${listing.id}`;
     if (!db.claims[itemClaim])
       db.claims[itemClaim] = { id: itemClaim, userId: buyer, kind: "item",
-        itemId: listing.itemId, applied: false, createdAt: now };
+        itemId: listing.itemId, applied: false, createdAt: now,
+        ...(pieceId || listing.pieceId
+          ? { pieceId: pieceId || listing.pieceId } : {}) };
+    else if ((pieceId || listing.pieceId) && !db.claims[itemClaim].pieceId)
+      db.claims[itemClaim].pieceId = pieceId || listing.pieceId;
     const goldClaim = `${listing.seller}:gold:${listing.id}`;
     if (!db.claims[goldClaim])
       db.claims[goldClaim] = { id: goldClaim, userId: listing.seller,
@@ -1473,7 +1603,8 @@ async function reconcileTradeStatesInner(now = Date.now()) {
           : { ok: false };
         if (settled.ok) {
           await finalizeSoldListing(pseudo, intent.userId,
-            settled.sellerGold, settled.fee, now, intent.id);
+            settled.sellerGold, settled.fee, now, intent.id,
+            settled.pieceId);
         } else {
           const refunded = await refundTradePaymentByIntent(
             listingId, intent.id);
@@ -1559,7 +1690,8 @@ async function reconcileTradeStatesInner(now = Date.now()) {
           : await settleTradePayment(listing, buyer, intent.id);
         if (settled.ok) {
           await finalizeSoldListing(listing, buyer,
-            settled.sellerGold, settled.fee, now, intent.id);
+            settled.sellerGold, settled.fee, now, intent.id,
+            settled.pieceId);
           listing.status = "sold";
           continue;
         }
@@ -1741,7 +1873,9 @@ async function handleTradeAction(action, userId, body, now) {
       return { error: "bad_price" };
     const id = `lst_${crypto.randomBytes(8).toString("hex")}`;
     const listing = { id, itemId, priceGold: price, seller: userId,
-      status: "escrow_pending", escrowed: false, createdAt: now };
+      status: "escrow_pending", escrowed: false, createdAt: now,
+      ...(isValidItemPieceId(body.pieceId, itemId)
+        ? { pieceId: body.pieceId } : {}) };
     const created = await mutateDb((db) => {
       const mine = Object.values(db.listings).filter((l) =>
         l.seller === userId &&
@@ -1792,6 +1926,7 @@ async function handleTradeAction(action, userId, body, now) {
         return { error: "listing_gone",
           listingStatus: l ? l.status : null };
       l.status = "open"; l.escrowed = true;
+      if (escrow.pieceId) l.pieceId = escrow.pieceId;
       consumePendingDelivery(db, l, now);
       return { listingId: id, ...publicState(db, userId, now) };
     });
@@ -1982,8 +2117,9 @@ async function handleTradeAction(action, userId, body, now) {
       });
       return { error: settled.error || "payment_not_verified" };
     }
-    await finalizeSoldListing(listing, userId, settled.sellerGold, settled.fee, now, paymentIntentId);
+    await finalizeSoldListing(listing, userId, settled.sellerGold, settled.fee, now, paymentIntentId, settled.pieceId);
     return mutateDb((db) => ({ bought: { itemId: listing.itemId,
+      pieceId: settled.pieceId || null,
       priceGold: listing.priceGold, fee: settled.fee },
       ...publicState(db, userId, now) }));
   }
@@ -2306,4 +2442,4 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: clearError(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams };
+module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams, ITEM_PIECE_CODE, isValidItemPieceId, pickEscrowPiece, transferPiece, escrowTradeItem };

@@ -98,6 +98,14 @@ Cura orcos · CAR.
 
 ![Hierro](assets/icon-hierro.png) desde 208 de hierro · Rinde con Carisma
 
+## Hospital
+
+![Hospital](assets/rooms/hospital.avif)
+
+Premium · rescata caídos · nv10+.
+
+![Hierro](assets/icon-hierro.png) desde 338 de hierro + ![Oro](assets/icon-oro.png) 26 de oro · Rinde con Inteligencia
+
 ## Sala de estar
 
 ![Sala de estar](assets/rooms/estar.avif)
@@ -134,7 +142,7 @@ Comida y hierbas · AGI.
 
 ![Laboratorio](assets/rooms/laboratorio.avif)
 
-Pociones variadas. Produce pociones sola: vigor, alegría, producción y guardia.
+Pociones · nv15+ INT 8. Produce pociones sola: vigor, alegría, producción y guardia.
 
 ![Hierro](assets/icon-hierro.png) desde 260 de hierro + ![Oro](assets/icon-oro.png) 20 de oro · Rinde con Inteligencia
 
@@ -170,11 +178,11 @@ Captura saqueadores. Los saqueadores derrotados quedan capturados: únelos a tu 
 
 ![Hierro](assets/icon-hierro.png) desde 195 de hierro + ![Oro](assets/icon-oro.png) 15 de oro · Rinde con Fuerza
 
-## Cervecería
+## Taberna
 
-![Cervecería](assets/rooms/cerveceria.avif)
+![Taberna](assets/rooms/cerveceria.avif)
 
-Felicidad y breaks cortos.
+1 tabernero · 3 clientes.
 
 ![Hierro](assets/icon-hierro.png) desde 182 de hierro + ![Oro](assets/icon-oro.png) 14 de oro · Rinde con Carisma
 
@@ -198,9 +206,17 @@ Expediciones por botín · SUE.
 
 ![Mercado](assets/rooms/mercado.avif)
 
-Vende recursos por hierro · CAR.
+Vende el excedente a buen precio · CAR.
 
 ![Hierro](assets/icon-hierro.png) desde 169 de hierro · Rinde con Carisma
+
+## Mayordomo
+
+![Mayordomo](assets/rooms/mayordomo.avif)
+
+Premium · auto-asigna y cuida · 1 oro/día.
+
+![Hierro](assets/icon-hierro.png) desde 650 de hierro + ![Oro](assets/icon-oro.png) 50 de oro · Rinde con Carisma
 
 ## Almacén
 

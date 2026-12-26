@@ -50,7 +50,7 @@ The shop sells gear, potions, resources, crates and permanent upgrades for **gol
 | ![Production Potion](assets/icon-pocion.png) | **Production Potion** | +20% production in every room for 30 min (used from the shop) | Laboratory |
 | ![Guard Elixir](assets/icon-pocion.png) | **Guard Elixir** | Defenders deal +25% damage to enemies for 30 min (used from the shop) | Laboratory |
 | ![Tribe Feast](assets/icon-comida.png) | **Tribe Feast** | Whole tribe: +25 happiness and +15 health (used from the shop). Gold price scales with tribe size: 4 + 1 per 8 orcs | 5–12 gold, by tribe size |
-| ![Repair Kit](assets/icon-martillo.png) | **Repair Kit** | +80 health to every damaged room, ruined rooms excluded (used from the shop) | 10 gold |
+| ![Repair Kit](assets/icon-martillo.png) | **Repair Kit** | Shares 80 health in total among damaged rooms, ruined rooms excluded (used from the shop) | 10 gold |
 | ![Magnet Antenna](assets/icon-antena.png) | **Magnet Antenna** | Attracts a radio candidate instantly if you have a radio and list space (used from the shop) | 15 gold |
 
 ## Resources

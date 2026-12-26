@@ -1,6 +1,6 @@
 # Enemigos
 
-Los enemigos entran caminando y atacan una sala. Cada uno viene en **tres niveles**: NV1, NV2 (élite) y NV3 (jefe: sus ataques también alcanzan las salas vecinas). Cada nivel tiene su ataque especial. Derrotarlos da hierro y, a veces, oro.
+Los enemigos entran caminando y atacan una sala. **Aparecen de 4 a 8 por día, en horas distintas** (uno cada 3 a 6 horas). Cada uno viene en **tres niveles**: NV1, NV2 (élite) y NV3 (jefe: sus ataques también alcanzan las salas vecinas). Cada nivel tiene su ataque especial. Derrotarlos da hierro y, a veces, oro.
 
 ## Rata de cueva
 

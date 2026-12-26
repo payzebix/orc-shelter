@@ -1,6 +1,6 @@
 # Enemies
 
-Enemies walk in and attack a room. Each comes in **three levels**: LV1, LV2 (elite) and LV3 (boss — its attacks also hit neighboring rooms). Each level has its own special attack. Defeating them gives iron, and sometimes gold.
+Enemies walk in and attack a room. **4 to 8 appear a day, at different hours** (one every 3 to 6 hours). Each comes in **three levels**: LV1, LV2 (elite) and LV3 (boss — its attacks also hit neighboring rooms). Each level has its own special attack. Defeating them gives iron, and sometimes gold.
 
 ## Cave rat
 

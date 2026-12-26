@@ -98,6 +98,14 @@ Heals orcs · CHA.
 
 ![Iron](assets/icon-hierro.png) from 208 iron · Best with Charisma
 
+## Hospital
+
+![Hospital](assets/rooms/hospital.avif)
+
+Premium · rescues fallen · LV10+.
+
+![Iron](assets/icon-hierro.png) from 338 iron + ![Gold](assets/icon-oro.png) 26 gold · Best with Intelligence
+
 ## Lounge
 
 ![Lounge](assets/rooms/estar.avif)
@@ -134,7 +142,7 @@ Food and herbs · AGI.
 
 ![Laboratory](assets/rooms/laboratorio.avif)
 
-Varied potions. Brews potions on its own: vigor, joy, production and guard.
+Potions · LV15+ INT 8. Brews potions on its own: vigor, joy, production and guard.
 
 ![Iron](assets/icon-hierro.png) from 260 iron + ![Gold](assets/icon-oro.png) 20 gold · Best with Intelligence
 
@@ -170,11 +178,11 @@ Captures raiders. Defeated raiders are captured: recruit them or sell them for i
 
 ![Iron](assets/icon-hierro.png) from 195 iron + ![Gold](assets/icon-oro.png) 15 gold · Best with Strength
 
-## Brewery
+## Tavern
 
-![Brewery](assets/rooms/cerveceria.avif)
+![Tavern](assets/rooms/cerveceria.avif)
 
-Happiness, shorter breaks.
+1 keeper · 3 guests.
 
 ![Iron](assets/icon-hierro.png) from 182 iron + ![Gold](assets/icon-oro.png) 14 gold · Best with Charisma
 
@@ -198,9 +206,17 @@ Loot expeditions · LCK.
 
 ![Market](assets/rooms/mercado.avif)
 
-Sell resources for iron · CHA.
+Sells surplus at a good price · CHA.
 
 ![Iron](assets/icon-hierro.png) from 169 iron · Best with Charisma
+
+## Butler
+
+![Butler](assets/rooms/mayordomo.avif)
+
+Premium · auto-assigns and cares · 1 gold/day.
+
+![Iron](assets/icon-hierro.png) from 650 iron + ![Gold](assets/icon-oro.png) 50 gold · Best with Charisma
 
 ## Storage
 

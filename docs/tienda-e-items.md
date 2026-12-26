@@ -50,7 +50,7 @@ La tienda vende equipo, pociones, recursos, cajas y mejoras permanentes por **or
 | ![Poción de producción](assets/icon-pocion.png) | **Poción de producción** | +20% de producción de todas las salas durante 30 min (se usa desde la tienda) | Laboratorio |
 | ![Elixir de guardia](assets/icon-pocion.png) | **Elixir de guardia** | Los defensores hacen +25% de daño a los enemigos durante 30 min (se usa desde la tienda) | Laboratorio |
 | ![Festín de la tribu](assets/icon-comida.png) | **Festín de la tribu** | Toda la tribu: +25 de felicidad y +15 de salud (se usa desde la tienda). Precio en oro según el tamaño de la tribu: 4 + 1 por cada 8 orcos | 5–12 de oro, según el tamaño de la tribu |
-| ![Kit de reparación](assets/icon-martillo.png) | **Kit de reparación** | +80 de vida a cada sala dañada, sin reconstruir las arruinadas (se usa desde la tienda) | 10 de oro |
+| ![Kit de reparación](assets/icon-martillo.png) | **Kit de reparación** | Reparte 80 de vida en total entre las salas dañadas, sin reconstruir las arruinadas (se usa desde la tienda) | 10 de oro |
 | ![Antena imán](assets/icon-antena.png) | **Antena imán** | Atrae un candidato de radio al instante si hay radio y hueco en la lista (se usa desde la tienda) | 15 de oro |
 
 ## Recursos
