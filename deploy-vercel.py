@@ -1562,7 +1562,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # Sin SQL ni variables nuevas. Web regenerada
 # version.json 0.658. Anuncio 24 h exacto aprobado
 # v0.658 Guardado / Cola pagada y mochila al entrar.
-check(json.loads(version_json).get('version') == '0.658', f'version.json no es 0.658: {version_json}')
+# v0.659 (Comercio sincroniza y vende, normal +0,001,
+# aprobada 26 dic 17:31): puerta pre-fetch de sync
+# frenaba por techo de Botas con compra solo en journal
+# de copia guardada; ganancia maxima memoria/guardada,
+# espera persistencia BD antes de diferir y pendiente
+# coincidente como prueba de pieza al vender en
+# social.js. Sin SQL ni variables nuevas. Web
+# regenerada version.json 0.659. Anuncio 24 h exacto
+# aprobado v0.659 Comercio / Sincroniza y vende.
+check(json.loads(version_json).get('version') == '0.659', f'version.json no es 0.659: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
