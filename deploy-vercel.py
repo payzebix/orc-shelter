@@ -1364,7 +1364,188 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # nuevo ni variables nuevas. Web regenerada version.json
 # 0.644. Anuncio 24 h exacto v0.644 Produccion / Offline
 # corregido.
-check(json.loads(version_json).get('version') == '0.644', f'version.json no es 0.644: {version_json}')
+# v0.645 (Misiones, normal +0,001, orden del usuario con
+# captura del panel): misiones y objetivos ordenados por
+# estado en diarias, semanales y unicas: primero las
+# disponibles para reclamar, luego las casi cumplidas
+# (mayor progreso primero), luego las que aun no se han
+# realizado y de ultimo las ya realizadas/reclamadas.
+# sortQuestsByStatus solo ordena la vista, no muta la
+# partida. Regresion tests/engine-0.645. Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json 0.645.
+# Anuncio 24 h exacto v0.645 Misiones / Ordenadas por
+# estado.
+# v0.646 (Banco, normal +0,001, captura del usuario
+# 26 dic 11:15 cuenta 0xf418 saldo visible 38,25: se
+# debito 2 veces): historial con cada gasto dos veces
+# y el mismo tx (libro con nombre + evento generico);
+# verificado en cadena una sola tx por gasto y
+# goldBalanceOf 1.074,13: en cadena debito una vez,
+# el visible bajo de mas por gasto pendiente ya pagado
+# atascado. La tx ya representada en el libro no se
+# repite y la sync restaura lo atascado sin respaldo,
+# acotado a lo pagado reclamado menos lo restaurado,
+# sin subir totalSpent, con movimiento Oro restaurado.
+# Regresion tests/engine-0.646 + api/banco-0.646. Sin
+# SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.646. Anuncio 24 h exacto v0.646 Banco
+# / Debito corregido.
+# v0.647 (Banco, orden del usuario: cada jugador con su
+# wallet de contrato; diseno confirmado "Si, despliega
+# BankV8 asi"): BankV8
+# 0x16C4AaDBD5cf564e40Ab6496dce62c78b9bC9C55 + GGOLD
+# nuevo 0xa8D3dCf64E643CF05A7C6BaaEA304e4fC9e8335f +
+# factory CREATE2 0xdF5be3b65325a20f749B83BE3341be0dad5D9adc
+# en Base Sepolia bloque 76892441, solo USDC. El oro
+# vive en la wallet de contrato de cada jugador; el
+# operador solo gasta dentro de la autorizacion 1-clic
+# de esa wallet, sin backdoor del owner, guardian
+# opcional 7 dias. BankV7 pausado del todo; saldos
+# migrados como entitlement reclamable (4.383,48).
+# Tests contrato 18/18. Regresion tests/banco-0.647 +
+# api/banco-0.647. Sin SQL nuevo ni variables nuevas.
+# Web regenerada version.json 0.647. Anuncio 24 h
+# exacto v0.647 Banco / Tu oro en tu wallet.
+# v0.648 (Banco, normal +0,001, capturas del usuario
+# 26 dic 12:06 cuenta 0xf418 saldo visible 0: ya no
+# aparece el oro): compro +1200 (tx 0x11d8, 12,757635
+# USDC), mensaje +1200 acreditado, wallet de contrato
+# 0xc063 creada con guardian, HUD y Saldo del Banco en
+# 0. Verificado en cadena: la wallet de contrato guarda
+# 1.200 GGOLD (balanceOf y goldBalance 1.200) y BankV8
+# goldBalanceOf da 1.200; el visible no lo leia/sumaba.
+# Cliente y servidor leen el GGOLD directo de la wallet
+# de contrato y manda el mayor con goldBalanceOf en HUD,
+# Banco, estado de cadena y migracion; el visible solo
+# resta colas con respaldo real (fuera de cadena,
+# diferido o consumo), nunca 0 teniendo oro; al
+# acreditar una compra se relee el saldo al momento.
+# Regresion tests/banco-0.648 + api/banco-0.648. Sin
+# SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.648. Anuncio 24 h exacto v0.648 Banco
+# / Saldo corregido.
+# v0.649 (Banco, normal +0,001, captura del usuario
+# 26 dic 12:13 cuenta 0xf418 saldo 1.199,84 tras
+# comprar 1.200: por que dice menos y donde esta el
+# oro anterior): verificado en cadena wallet de
+# contrato con exactamente 1.200 GGOLD, BankV8
+# goldBalanceOf 1.200, entitlement migracion 0; el
+# oro anterior se gasto entero en mejoras el mismo
+# dia (-1.000 y -74,13 = 1.074,13; BankV7 en 0). Los
+# 0,16 son deuda diferida anterior a BankV8 intacta
+# en el libro: con saldo 0 el visible la absorbia y
+# al comprar reaparecio restando sin entrada. La
+# sync restaura solo ese caso acotado (diferido
+# previo a BankV8 + entitlement BankV8 en 0), limpia
+# deuda y cola con movimiento Oro restaurado y el
+# historial reconcilia. Regresion tests/banco-0.649
+# + api/banco-0.649. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.649. Anuncio
+# 24 h exacto v0.649 Banco / Saldo reconciliado.
+# v0.650 (Guardado, normal +0,001, error del usuario
+# 26 dic 12:21 v0.649 cuenta 0xf418: 400
+# implausible_save salto de oro tras comprar 1.200
+# en BankV8 y la restauracion de 0,16): registro
+# _srvErrors gain 1.161,57 contra available 829,21;
+# fila con oro 0, libro en 0 (invariante de sync:
+# Banco + ganado - cola de quema 1.499,17 ya quemada
+# en cadena) y lastBankBalance 1.200; en cadena la
+# wallet de contrato guarda 1.200 GGOLD. El techo
+# de oro del intervalo en el validador solo usaba
+# el libro y el visible legitimo 1.199,84 caia como
+# salto forjado. Ahora techo = mayor(libro, saldo
+# del Banco verificado en cadena) + ganado +
+# restitucion, como la baseline v0.615; gastar
+# sigue exigiendo escrow/debito real. Regresion
+# api/guardado-0.650. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.650.
+# Anuncio 24 h exacto v0.650 Guardado / Oro
+# corregido.
+# v0.651 (Banco, normal +0,001, capturas del usuario
+# 26 dic 12:33 v0.650 cuenta 0xf418 saldo 562,48):
+# 1) Almacen reforzado 60 1-clic rechazado: semilla 0
+# de mejora creciente verificada en partida se
+# rechazaba si ya habia comprado otra cosa en tienda;
+# solo se rechaza la no verificada. 2) Liquidar
+# mejoras 0,87 = 0,43 mejoras + 0,44 mantenimiento de
+# salas (nombrado en panel); firmar con wallet fallo
+# sin tx en cadena: con 1 clic liquida el operador
+# (settlePendingBurn, vuelo persistido, cola
+# revalidada, sin doble liquidacion). 3) Vendibles
+# 525,08 = todo su oro comprado restante (2.400
+# comprados, 1.874,92 gastados; resto visible ganado
+# pendiente bloqueado nivel 15, explicado en panel);
+# venta capada a 60/dia por jugador como el contrato
+# (240 global), antes 240 revertia. Regresion
+# api/banco-0.651. Sin SQL nuevo ni variables nuevas.
+# Web regenerada version.json 0.651. Anuncio 24 h
+# exacto v0.651 Banco / Compras corregidas.
+# v0.652 (Tienda, normal +0,001, orden del usuario
+# 26 dic 12:48 con captura de Almacen reforzado:
+# precio creciente debe salir comprar 1 en 1): las
+# mejoras con precio creciente ya no muestran el
+# selector de cantidad 1-5 en la tienda y se compran
+# de 1 en 1; el motor capa la cantidad a 1 en
+# shopPriceTotal y buyItem. Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json
+# 0.652. Anuncio 24 h exacto v0.652 Tienda / Precio
+# creciente 1 en 1.
+# v0.653 (Tesoreria, normal +0,001, orden del usuario
+# 26 dic: mantenimiento cada 24 h pagado por adelantado,
+# sin cobro fraccionado, aviso de cuota vencida y oro
+# depositado en Tesoreria para cobrar de ahi; precios
+# diarios aprobados Forja/Taller/Hospital 0,5, Radio
+# 0,4, Enfermeria 0,25, Mayordomo 0,5, total 2,65/dia
+# con todo nivel 5): cuota diaria por sala, Tesoreria
+# con deuda diaria, desglose, deposito, dias cubiertos
+# y botones +1/+7/+30 dias; servidor deriva la cuota
+# pagada una vez y no debita la vencida sin pagar. Sin
+# SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.653. Anuncio 24 h exacto v0.653
+# Tesoreria / Mantenimiento diario.
+# v0.654 (Tesoreria nivel 5, normal +0,001, orden del
+# usuario 26 dic: todo el que tenga nivel 5 sin
+# Tesoreria baja a nivel 4 y recibe 30k de hierro y 200
+# de oro; la Tesoreria es requerida para nivel 5):
+# migracion unica al entrar por cuenta existente con
+# aviso claro (compensacion por cuenta, no por sala),
+# marca permanente verificada en api/save.js contra la
+# partida anterior, los 200 de oro acreditados una vez
+# sin topes en api/gold.js solo con la marca en la
+# partida del servidor, y subida a nivel 5 bloqueada
+# sin Tesoreria construida en motor, boton y validador
+# (la propia Tesoreria si puede subir a 5). Sin SQL
+# nuevo ni variables nuevas. Web regenerada
+# version.json 0.654. Anuncio 24 h exacto v0.654
+# Tesoreria / Requerida para nivel 5.
+# v0.655 (Tesoreria hierro completo, normal +0,001,
+# captura del usuario 26 dic 13:24 v0.654: la
+# compensacion de +30.000 de hierro recortada por el
+# tope del servidor -15.435,6): la compensacion de
+# 30k queda exenta del tope de hierro como el paquete
+# inicial (api/gold.js, una vez con la marca v0.654
+# verificada; si ya hubo recorte la exencion cubre lo
+# recortado) y el cliente devuelve lo recortado a las
+# afectadas una sola vez al entrar. En la misma ronda
+# la barra superior abrevia los numeros grandes con
+# K, M, B y un decimal (12.719 -> 12,7K). Sin SQL
+# nuevo ni variables nuevas. Web regenerada
+# version.json 0.655. Anuncio 24 h exacto v0.655
+# Tesoreria / Hierro completo.
+# v0.656 (Comercio vender tras equipar, normal +0,001,
+# captura del usuario 26 dic 15:51: vender Manto del Rey
+# Orco x5 salia aun se esta sincronizando): techo de
+# decremento viejo {bag:0,total:8} de equipar el ultimo
+# manto nunca limpio tras comprar 5 mas; el cliente
+# capaba con el marcador crudo y rechazaba pre-sync sin
+# llegar al servidor. Arreglo solo cliente: techo elevado
+# con ganancia propia neta posterior, vender sincroniza
+# antes de rechazar (max 2 syncs), reparacion de techos
+# viejos por exceso en copia BD. Sin cambios servidor,
+# sin SQL ni variables nuevas. Web regenerada
+# version.json 0.656. Anuncio 24 h exacto aprobado
+# v0.656 Comercio / Vender items tras equipar.
+check(json.loads(version_json).get('version') == '0.656', f'version.json no es 0.656: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re

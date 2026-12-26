@@ -1126,7 +1126,7 @@ createRoot(rootEl).render(
     `OK ${FINAL_DIR}: intercambio atómico, ${manifest.length + 1} archivos (manifiesto build-manifest.json)`,
   );
   console.log(
-    `Banco activo: BankV7 ${GOLD_PURCHASE_CONFIG.bankV7Address} bloque ${GOLD_PURCHASE_CONFIG.bankV7DeployBlock} (reinicio v0.638; GGOLD ${GOLD_PURCHASE_CONFIG.ggoldTokenAddress})`,
+    `Banco activo: BankV8 ${GOLD_PURCHASE_CONFIG.bankV8Address} bloque ${GOLD_PURCHASE_CONFIG.bankV8DeployBlock} (wallet por jugador v0.647; factory ${GOLD_PURCHASE_CONFIG.walletFactoryAddress}; GGOLD ${GOLD_PURCHASE_CONFIG.ggoldTokenAddress})`,
   );
 }
 
@@ -1309,8 +1309,8 @@ function roomsPage(lang: Lang): string {
   }).join("");
   return [
     p(T(lang,
-      `Tap the rock to dig a new room and tap a built room to assign orcs, upgrade or demolish it. Each room holds up to <b>${MAX_WORKERS} orcs</b> and goes up to <b>level ${ROOM_MAX_LEVEL}</b>: higher level, more production. Upgrading to level 5 also costs some gold.`,
-      `Toca la roca para excavar una sala nueva y toca una sala construida para asignar orcos, mejorarla o demolerla. Cada sala admite hasta <b>${MAX_WORKERS} orcos</b> y sube hasta <b>nivel ${ROOM_MAX_LEVEL}</b>: a más nivel, más producción. Subir a nivel 5 también cuesta algo de oro.`)),
+      `Tap the rock to dig a new room and tap a built room to assign orcs, upgrade or demolish it. Each room holds up to <b>${MAX_WORKERS} orcs</b> and goes up to <b>level ${ROOM_MAX_LEVEL}</b>: higher level, more production. Upgrading to level 5 also costs some gold and requires a built Treasury.`,
+      `Toca la roca para excavar una sala nueva y toca una sala construida para asignar orcos, mejorarla o demolerla. Cada sala admite hasta <b>${MAX_WORKERS} orcos</b> y sube hasta <b>nivel ${ROOM_MAX_LEVEL}</b>: a más nivel, más producción. Subir a nivel 5 también cuesta algo de oro y requiere la Tesorería construida.`)),
     p(T(lang,
       "The more rooms you have, the more the next one costs, so build in a sensible order. Demolishing refunds most of what you invested.",
       "Cuantas más salas tengas, más cuesta la siguiente, así que construye en un orden sensato. Demoler devuelve la mayor parte de lo invertido.")),
