@@ -502,10 +502,35 @@ const GOLD_CONFIG = {
   bankV7Active: true,
   bankV7Address: "0x4EDB9A8201128dEc23f041551c5b150165E06d04",
   bankV7DeployBlock: 76597117,
+  // BankV8 wallet por jugador (v0.647, orden del usuario
+  // «cada jugador debería tener su wallet del contrato y
+  // enviar el oro a esa wallet» + «Sí, despliega BankV8
+  // así», 2026-12-26): GGOLD nuevo
+  // 0xa8D3dCf64E643CF05A7C6BaaEA304e4fC9e8335f (bloque
+  // 76892440), factory CREATE2
+  // 0xdF5be3b65325a20f749B83BE3341be0dad5D9adc y BankV8
+  // 0x16C4AaDBD5cf564e40Ab6496dce62c78b9bC9C55 (bloque
+  // 76892441), minter = BankV8, spot 12476 replicado,
+  // pool 75 USDC, solo USDC. El oro vive en la wallet de
+  // contrato de cada jugador; el operador solo gasta
+  // dentro de la autorización 1-clic guardada EN su
+  // wallet, sin backdoor del owner. BankV7 pausado del
+  // todo y migración registrada de 4.383,48 oro (saldo
+  // del Banco + migración pendiente al pausar; oro
+  // inicial y ganado sin mintear quedan en el libro).
+  // Mismas direcciones/bloques que gold-config.ts.
+  bankV8Deployed: true,
+  bankV8Active: true,
+  bankV8Address: "0x16C4AaDBD5cf564e40Ab6496dce62c78b9bC9C55",
+  bankV8DeployBlock: 76892441,
+  walletFactoryAddress: "0xdF5be3b65325a20f749B83BE3341be0dad5D9adc",
+  playerWalletImplAddress: "0x1a011a06525412a1a7077584ba65b9d5356c3906",
   ggoldTokenDeployed: true,
-  // GGOLD nuevo de BankV7 (v0.519).
-  ggoldTokenAddress: "0x5B2AA8ca1cD0a9534c05cf7CbE01C8b44e7c7fb0",
-  ggoldTokenDeployBlock: 76597117,
+  // GGOLD nuevo de BankV8 (v0.647); el de BankV7 queda
+  // legacy pausado.
+  ggoldTokenAddress: "0xa8D3dCf64E643CF05A7C6BaaEA304e4fC9e8335f",
+  ggoldTokenDeployBlock: 76892440,
+  ggoldTokenV7Address: "0x5B2AA8ca1cD0a9534c05cf7CbE01C8b44e7c7fb0",
   ggoldTokenName: "Ghorzun Gold",
   ggoldTokenSymbol: "GGOLD",
   ggoldTokenDecimals: 18,
@@ -517,7 +542,13 @@ const GOLD_CONFIG = {
   usdcAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
   usdcDecimals: 6,
   ethUsdFeedAddress: "0x4aDC67696bA383F43DD60A9e78F2C97Fbbfc7cb1",
-  bankSellDailyCapGold: 240,
+  // v0.651 (captura del usuario 26 dic 12:33: venta de
+  // 240 preparada): el contrato capa 60/día por jugador
+  // (SELL_MAX_DAILY_PER_PLAYER) y 240/día global; aquí
+  // decía 240 por jugador y vender más de 60 revertía
+  // CapExceeded. Su oro comprado restante (525,08) sí era
+  // todo vendible, a 60 por día.
+  bankSellDailyCapGold: 60,
   bankSellDailyCapGlobalGold: 240,
   bankSmelteryClaimMinGold: 1,
   bankSmelteryDailyCapGold: 12,
@@ -583,6 +614,27 @@ const START_GOLD = 10;
 const RESET_EPOCH = 638;
 const RESET_IRON_GRANT = 10000;
 const RESET_GOLD_PACKAGE = 500;
+// Tesorería requerida para nivel 5 (v0.654, orden del
+// usuario): quien tenía salas nivel 5 sin Tesorería bajó
+// a nivel 4 al entrar y recibe 30.000 de hierro (en la
+// partida) y 200 de oro por cuenta, una sola vez. El
+// oro entra en el cliente como ganado pendiente visible;
+// aquí se acredita entero sin topes de ganado solo si la
+// partida del servidor trae la marca de la migración
+// (treasuryGate654 + salas bajadas), que api/save.js ya
+// verificó contra la partida anterior. Una vez por
+// cuenta: eco.treasuryGate654Credited.
+const TREASURY_GATE_GOLD = 200;
+// v0.655 (captura del usuario 26 dic 13:24 v0.654:
+// compensacion +30.000 recortada por el tope de hierro
+// -15.435,6): los 30.000 de hierro de la compensacion
+// quedan exentos del tope como el paquete inicial del
+// reinicio (v0.640), una vez por cuenta y solo con la
+// marca verificada en la partida del servidor. Si el
+// tope ya recorto (ajuste en el historial tras la
+// compensacion), la exencion cubre lo recortado para
+// que la restauracion del cliente entre entera.
+const TREASURY_GATE_IRON = 30000;
 const RESET_638_GRANTS = {
   "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a": { migrated: 758.75 },
   "0xf418fedf2a1571ac43376e8a582d59937eab2651": { migrated: 711.43 },
@@ -752,20 +804,31 @@ function bankV7Active() {
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
 }
 
-/** Banco con operador (1 solo clic): BankV7 si está activo,
- *  si no BankV6. La autorización vive ahí. */
+/** BankV8 (v0.647, wallet por jugador) activo solo con
+ *  dirección real pegada tras el despliegue confirmado. */
+function bankV8Active() {
+  return GOLD_CONFIG.bankV8Active === true &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV8Address || "") &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.walletFactoryAddress || "") &&
+    /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
+}
+
+/** Banco con operador (1 solo clic): BankV8 si está activo
+ *  (la autorización vive en la wallet del jugador), si no
+ *  BankV7 o BankV6. */
 function operatorBankActive() {
-  return bankV7Active() || bankV6Active();
+  return bankV8Active() || bankV7Active() || bankV6Active();
 }
 
 function operatorBankAddress() {
+  if (bankV8Active()) return GOLD_CONFIG.bankV8Address;
   return bankV7Active()
     ? GOLD_CONFIG.bankV7Address : GOLD_CONFIG.bankV6Address;
 }
 
 /** Tope diario de gasto del Banco activo (oro/día). */
 function spendDailyCapGold() {
-  return bankV7Active() ? 10000 : 2000;
+  return bankV8Active() || bankV7Active() ? 10000 : 2000;
 }
 
 /** Topes elegibles de 1 solo clic (v0.519): el jugador
@@ -785,10 +848,10 @@ function bankV6MinterPending() {
 }
 
 function bankV5Active() {
-  // BankV7/BankV6 son superconjunto de BankV5 (v0.494): con
-  // V7 o V6 activo todas las rutas V5 valen contra
+  // BankV8/V7/BankV6 son superconjunto de BankV5 (v0.494):
+  // con V8, V7 o V6 activo todas las rutas V5 valen contra
   // activeBankAddress().
-  if (bankV7Active() || bankV6Active()) return true;
+  if (bankV8Active() || bankV7Active() || bankV6Active()) return true;
   return GOLD_CONFIG.bankV5Active === true &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.bankV5Address || "") &&
     /^0x[0-9a-fA-F]{40}$/.test(GOLD_CONFIG.ggoldTokenAddress || "");
@@ -803,6 +866,9 @@ function bankUsdcActive() {
  *  si no BankV4, si no el Banco actual. Todo lo demás
  *  (operator, saldo, verificación) apunta aquí. */
 function activeBankAddress() {
+  // v0.647: BankV8 (wallet por jugador) manda; BankV7
+  // queda pausado legacy.
+  if (bankV8Active()) return GOLD_CONFIG.bankV8Address;
   // v0.519: BankV7 (tope diario 10.000) manda en cuanto el
   // principal pegue su dirección; hasta entonces BankV6
   // (v0.505, minter del GGOLD desde su despliegue).
@@ -814,6 +880,7 @@ function activeBankAddress() {
 }
 
 function activeBankDeployBlock() {
+  if (bankV8Active()) return GOLD_CONFIG.bankV8DeployBlock || 0;
   if (bankV7Active()) return GOLD_CONFIG.bankV7DeployBlock || 0;
   if (bankV6EconomyActive()) return GOLD_CONFIG.bankV6DeployBlock || 0;
   if (bankV5Active()) return GOLD_CONFIG.bankV5DeployBlock || 0;
@@ -2656,20 +2723,68 @@ async function fetchBankState(address, deps = {}) {
       call("migrationEntitlement(address)"),
       call("migrationClaimed(address)"),
       call("migrationRemaining(address)"),
-      call("walletGoldLocked(address)"),
+      // BankV8 no tiene walletGoldLocked (sin
+      // migrateWalletGold): revertiría el lote entero y el
+      // estado saldría ok=false siempre. Se repite el saldo
+      // y walletLocked se mapea a 0 abajo.
+      call(bankV8Active()
+        ? "goldBalanceOf(address)" : "walletGoldLocked(address)"),
     ], deps);
-    const [balance, entitlement, claimed, remaining, walletLocked] =
+    const [balance, entitlement, claimed, remaining, walletLockedRaw] =
       hexes.map((hex) => Number(BigInt(hex || "0x0")) / 1e18);
+    const walletLocked = bankV8Active() ? 0 : walletLockedRaw;
+    // v0.648 (captura del usuario 26 dic 12:06, cuenta
+    // 0xf418…2651: +1200 acreditado y saldo visible 0):
+    // el oro comprado vive en la wallet de contrato del
+    // jugador (verificado en cadena: 0xc063…c0212 guarda
+    // 1.200 GGOLD y goldBalanceOf da 1.200). Se lee
+    // también directo de esa wallet (playerWallet +
+    // balanceOf del GGOLD nuevo) y manda el mayor: el
+    // saldo del Banco incluye el oro de la wallet de
+    // contrato aunque goldBalanceOf devuelva 0. Si esta
+    // lectura extra falla, manda goldBalanceOf como antes.
+    let contractWallet = null;
+    let contractWalletGold = null;
+    if (bankV8Active()) {
+      try {
+        const walletHex = await rpc("eth_call", [{
+          to: GOLD_CONFIG.bankV8Address,
+          data: selectorOf("playerWallet(address)") + arg,
+        }, "latest"], deps);
+        const wallet = "0x" + String(walletHex || "")
+          .replace(/^0x/, "").slice(-40).toLowerCase();
+        if (/^0x[0-9a-f]{40}$/.test(wallet) &&
+            !/^0x0{40}$/.test(wallet)) {
+          contractWallet = wallet;
+          const goldHex = await rpc("eth_call", [{
+            to: GOLD_CONFIG.ggoldTokenAddress,
+            data: "0x70a08231" +
+              wallet.replace(/^0x/, "").padStart(64, "0"),
+          }, "latest"], deps);
+          contractWalletGold =
+            Number(BigInt(goldHex || "0x0")) / 1e18;
+        }
+      } catch {
+        contractWalletGold = null;
+      }
+    }
     return {
       ok: true,
-      balance: round2(balance),
+      balance: round2(Math.max(
+        balance,
+        typeof contractWalletGold === "number"
+          ? contractWalletGold : 0,
+      )),
+      contractWallet,
+      contractWalletGold: typeof contractWalletGold === "number"
+        ? round2(contractWalletGold) : null,
       entitlement: round2(entitlement),
       claimed: round2(claimed),
       remaining: round2(remaining),
       walletLocked: round2(walletLocked),
     };
   } catch {
-    return { ok: false, balance: null, entitlement: 0, claimed: 0, remaining: 0, walletLocked: 0 };
+    return { ok: false, balance: null, contractWallet: null, contractWalletGold: null, entitlement: 0, claimed: 0, remaining: 0, walletLocked: 0 };
   }
 }
 
@@ -3983,7 +4098,8 @@ function migrateLegacyDb(db, userId, legacyUserId, legacyWallet) {
       // tope 12) y el destino no, la siguiente sync la
       // sembraba otra vez sobre la allowance fusionada.
       for (const f of ["smelteryVerified", "smelteryBuildPaid",
-          "fundicionAllowanceSeeded593"])
+          "fundicionAllowanceSeeded593",
+          "treasuryGate654Credited"])
         eco[f] = eco[f] === true || legacyEco[f] === true;
       for (const mapName of [
         "tradeInventory", "tradeEquipped", "shopPurchases",
@@ -5605,8 +5721,19 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   const activityCap = hasActivity
     ? Math.max(0, eco.activityBacking || 0)
     : Math.max(0, 3 - (eco.earnedCreditedToday || 0));
+  // v0.654: compensación Tesorería. Solo con la marca
+  // verificada en la partida del servidor y una vez por
+  // cuenta; se acredita de lo reportado como ganado
+  // pendiente (el resto sigue con sus topes normales).
+  const treasuryGateSave = opts.serverSave &&
+      opts.serverSave.treasuryGate654 === true &&
+      Array.isArray(opts.serverSave.treasuryGate654Rooms) &&
+      opts.serverSave.treasuryGate654Rooms.length > 0;
+  const treasuryGateCredit = treasuryGateSave &&
+      eco.treasuryGate654Credited !== true
+    ? round2(Math.min(TREASURY_GATE_GOLD, pendingEarned)) : 0;
   const creditedEarned = round2(Math.min(
-    pendingEarned,
+    Math.max(0, pendingEarned - treasuryGateCredit),
     activityCap,
     Math.max(0, 15 - (eco.earnedCreditedToday || 0) -
       (eco.tradeEarnedDay === earnDayKey
@@ -5658,6 +5785,14 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   eco.earnedEntitlement = round2((eco.earnedEntitlement || 0) + creditedEarned);
   if (creditedEarned > 0)
     recordGoldMovement(ledger, "earned", creditedEarned, nowMs);
+  if (treasuryGateCredit > 0) {
+    eco.treasuryGate654Credited = true;
+    eco.earnedEntitlement = round2(
+      (eco.earnedEntitlement || 0) + treasuryGateCredit);
+    ledger.balance = round2(ledger.balance + treasuryGateCredit);
+    recordGoldMovement(
+      ledger, "treasury_gate", treasuryGateCredit, nowMs);
+  }
   // Fundición validada contra estado verificable (v0.206):
   // el snapshot autodeclarado ya no basta para acreditar el
   // tope diario de golpe. Se exige plausibilidad (jugador
@@ -6112,6 +6247,121 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
   eco.pendingBurnUpgrade = round2(
     (eco.pendingBurnUpgrade || 0) + reportedBurnUpgrade,
   );
+  // v0.646 («se debitó 2 veces», captura 26 dic 11:15,
+  // cuenta 0xf418…2651): en cadena cada gasto debitó una
+  // vez (goldBalanceOf 1.074,13 tras «MANTO DEL REY ORCO
+  // x5 -475»), pero el saldo visible era 38,25: gasto
+  // pendiente ya pagado (crédito consumido por otra
+  // sync/escrow o nunca registrado) quedó atascado y la
+  // fórmula del saldo único lo restaba otra vez sobre
+  // el saldo del Banco. Restauración acotada: solo el
+  // gasto atascado SIN respaldo de quema pendiente
+  // (diferido/consumo siguen debiendo) y hasta lo ya
+  // pagado y reclamado según el libro menos lo ya
+  // restaurado; no sube totalSpent (no fabrica evidencia
+  // de pago para el guardado) ni crea oro sobre el
+  // Banco. Queda movimiento «Oro restaurado» y la bajada
+  // de cola se explica con la misma evidencia fantasma
+  // de la v0.626 (phantomKilledTotalV626).
+  let restoredGold = 0;
+  {
+    const stuckSpent = round2(Math.max(0,
+      effectivePendingSpent - appliedSpent));
+    const backedDebt = round2(
+      (eco.pendingBurnItem || 0) +
+        (eco.pendingBurnUpgrade || 0));
+    const excessStuck = round2(Math.max(0,
+      stuckSpent - backedDebt));
+    if (excessStuck > 0.01) {
+      const restoredPrev = Math.max(0,
+        Number(eco.doubleDebitRestoredTotalV646) || 0);
+      const proofCap = round2(Math.max(0,
+        claimedPaidProofDb(db, userId) - restoredPrev));
+      restoredGold = round2(Math.min(excessStuck, proofCap));
+      if (restoredGold > 0.01) {
+        eco.doubleDebitRestoredTotalV646 = round2(
+          restoredPrev + restoredGold);
+        eco.phantomKilledTotalV626 = round2(
+          (Math.max(0,
+            Number(eco.phantomKilledTotalV626) || 0)) +
+            restoredGold);
+        recordGoldMovement(
+          ledger, "repair", restoredGold, nowMs);
+      } else {
+        restoredGold = 0;
+      }
+    }
+  }
+  // v0.649 («por qué dice menos si se pagó por 1200 y
+  // dónde está el oro que tenía antes», captura 26 dic
+  // 12:13, cuenta 0xf418…2651, saldo 1.199,84 tras
+  // comprar 1.200): verificado en cadena (Base Sepolia)
+  // la wallet de contrato guarda exactamente 1.200
+  // GGOLD y BankV8 goldBalanceOf da 1.200, sin
+  // entitlement de migración; el oro anterior se gastó
+  // entero en mejoras el mismo día (-1.000 y -74,13 =
+  // 1.074,13, BankV7 goldBalanceOf 0), así que no
+  // faltaba oro anterior. Los 0,16 son deuda diferida
+  // anterior a BankV8 (bloque 76892441, 15:52 UTC) que
+  // quedó intacta en el libro: con el saldo en 0 el
+  // visible la absorbía (tope en cero) y al comprar
+  // reapareció restando sobre el oro nuevo, sin
+  // entrada en el historial. Solo se restaura ese
+  // caso acotado: diferido reclamado antes de BankV8
+  // y entitlement BankV8 en 0 (saldo 0 al migrar; con
+  // entitlement el visible ya neteaba la deuda y no
+  // cambia). Se limpia la deuda y su cola de quema,
+  // queda movimiento «Oro restaurado» y el historial
+  // reconcilia: +1.200 compra, +0,16 restaurado,
+  // saldo 1.200. Una sola vez: sin deuda diferida
+  // previa no hay nada que restaurar.
+  {
+    const BANK_V8_EPOCH_MS = 1798300357000;
+    if (bankV8Active() && bankState &&
+        (bankState.entitlement || 0) <= 0.01 &&
+        !(Number(eco.deferredRestoredV649) > 0)) {
+      let deferredRestored = 0;
+      for (const intent of
+          Object.values(db.burnIntents || {})) {
+        if (!intent || intent.userId !== userId) continue;
+        if (intent.status !== "claimed" &&
+            intent.status !== "burned" &&
+            intent.status !== "no_burn_required") continue;
+        const claimedAt = Number(intent.claimedAt) ||
+          Number(intent.createdAt) || 0;
+        if (!(claimedAt > 0) ||
+            claimedAt >= BANK_V8_EPOCH_MS) continue;
+        const remaining = deferredRemainingOf(intent);
+        if (!(remaining > 0.001)) continue;
+        const type = intent.descriptor &&
+          intent.descriptor.type;
+        const key = type === "build" ||
+            type === "upgrade" || type === "floorBreak"
+          ? "pendingBurnUpgrade" : "pendingBurnItem";
+        const cut = round2(Math.min(
+          remaining, Math.max(0, eco[key] || 0)));
+        eco[key] = round2(Math.max(0, (eco[key] || 0) - cut));
+        intent.deferredRemaining = 0;
+        intent.deferredRestoredV649 = remaining;
+        deferredRestored = round2(
+          deferredRestored + remaining);
+      }
+      if (deferredRestored > 0.01) {
+        eco.deferredRestoredV649 = deferredRestored;
+        eco.phantomKilledTotalV626 = round2(
+          (Math.max(0,
+            Number(eco.phantomKilledTotalV626) || 0)) +
+            deferredRestored);
+        ensurePaidSpendCredit(eco, ledger);
+        eco.paidSpendCredit = round2(
+          (eco.paidSpendCredit || 0) + deferredRestored);
+        recordGoldMovement(
+          ledger, "repair", deferredRestored, nowMs);
+        restoredGold = round2(
+          restoredGold + deferredRestored);
+      }
+    }
+  }
   // Migración legacy sin doble gasto (v0.220, altos A2-A4).
   // Ya NO se crea derecho nuevo desde el saldo legacy sin
   // quemar (las conversiones V183/V184/V208 quedan cerradas:
@@ -6465,7 +6715,7 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         typeof eco.consumptionInFlight[k].amount === "number"
         ? eco.consumptionInFlight[k].amount : 0), 0,
     );
-    const uncredited = Math.max(0, pendingEarned - creditedEarned);
+    const uncredited = Math.max(0, pendingEarned - creditedEarned - treasuryGateCredit);
     const dailyLeft = Math.max(0, 15 - (eco.earnedCreditedToday || 0) -
       (eco.tradeEarnedDay === earnDayKey
         ? (eco.tradeEarnedToday || 0) : 0));
@@ -6583,15 +6833,51 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     RESET_638_GRANTS[String(userId).toLowerCase()] &&
     !ledger.resetIronPackageAccepted
       ? RESET_IRON_GRANT : 0;
+  // v0.655: exencion de la compensacion Tesoreria.
+  // Sin recorte previo en el historial exime los 30.000
+  // enteros sobre el tope normal; con recorte (ajuste
+  // del tope dentro de los 7 dias tras la compensacion,
+  // como la captura) exime solo lo recortado, que es lo
+  // que el cliente restaura una vez. Sin marca
+  // verificada o ya aceptada, no hay exencion.
+  let treasuryGateIronRestored = false;
+  const treasuryGateIronExemption = (() => {
+    if (!treasuryGateSave ||
+        ledger.treasuryGate654IronAccepted) return 0;
+    const entries = Array.isArray(opts.serverSave.ironLedger)
+      ? opts.serverSave.ironLedger : [];
+    const compIdx = entries.findIndex((e) => e &&
+      e.reason === "Compensación Tesorería v0.654" &&
+      Number(e.delta) > 0);
+    if (compIdx < 0) return TREASURY_GATE_IRON;
+    const compAt = Number(entries[compIdx].at) || 0;
+    let cut = 0;
+    for (const e of entries.slice(compIdx + 1)) {
+      if (!e) continue;
+      if (e.reason ===
+          "Hierro restaurado (Tesorería v0.655)" &&
+          Number(e.delta) > 0)
+        treasuryGateIronRestored = true;
+      if (e.reason ===
+          "Ajuste de saldo (tope del servidor)" &&
+          Number(e.delta) < 0 &&
+          Number(e.at) >= compAt &&
+          Number(e.at) - compAt <= 7 * 86_400_000)
+        cut -= Number(e.delta);
+    }
+    return cut > 0
+      ? Math.min(TREASURY_GATE_IRON, cut)
+      : TREASURY_GATE_IRON;
+  })();
   if (iron === Infinity) {
     // Ronda 21: hierro no finito se recorta al tope sin
     // tocar snapshot ni allowance (antes se ignoraba y el
     // cliente conservaba el valor imposible).
+    const capBase0 = prev && Number.isFinite(prev.hierro)
+      ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
+      : 3600;
     const cap0 = Math.max(
-      prev && Number.isFinite(prev.hierro)
-        ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
-        : 3600,
-      resetIronFloor);
+      capBase0 + treasuryGateIronExemption, resetIronFloor);
     clamp.hierro = Math.floor(Math.min(cap0, BODY_AMOUNT_MAX));
   } else if (Number.isFinite(iron) && iron >= 0) {
     // Sin snapshot anterior: inicio (600) + bienvenida maxima
@@ -6599,19 +6885,31 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     const capBase = prev && Number.isFinite(prev.hierro)
       ? prev.hierro + Math.max(0, ledger.ironAllowance || 0)
       : 3600;
-    const cap = Math.max(capBase, resetIronFloor);
+    const cap = Math.max(
+      capBase + treasuryGateIronExemption, resetIronFloor);
     if (iron > cap) clamp.hierro = Math.floor(cap);
     const acceptedIron = Math.min(iron, clamp.hierro ?? iron);
     if (resetIronFloor > 0 &&
         (acceptedIron >= RESET_IRON_GRANT - 0.5 ||
           acceptedIron > capBase))
       ledger.resetIronPackageAccepted = true;
+    // v0.655: la exencion se acepta una vez, cuando se
+    // usa por encima del tope normal o cuando la
+    // restauracion ya viene en la partida del servidor
+    // (esta sync la deja entrar y despues manda el tope
+    // normal de siempre).
+    if (treasuryGateIronExemption > 0 &&
+        (acceptedIron > capBase || treasuryGateIronRestored))
+      ledger.treasuryGate654IronAccepted = true;
     const ironAllowanceBefore = ledger.ironAllowance || 0;
     if (prev && Number.isFinite(prev.hierro) && acceptedIron > prev.hierro) {
+      // La subida exenta (paquete v0.640 o compensacion
+      // v0.655) no consume allowance.
       ledger.ironAllowance = round2(Math.max(
         0, (ledger.ironAllowance || 0) -
           Math.max(0, acceptedIron -
-            Math.max(prev.hierro, resetIronFloor)),
+            Math.max(prev.hierro, resetIronFloor,
+              treasuryGateIronExemption > 0 ? cap : 0)),
       ));
     } else if (!prev) {
       // El primer snapshot consume el allowance inicial: si no,
@@ -6619,7 +6917,9 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
       // La parte del paquete exento no lo consume (v0.640).
       ledger.ironAllowance = round2(Math.max(
         0, IRON_ALLOWANCE_INITIAL -
-          Math.max(0, acceptedIron - resetIronFloor),
+          Math.max(0, acceptedIron -
+            Math.max(resetIronFloor,
+              treasuryGateIronExemption > 0 ? cap : 0)),
       ));
     }
     if (ironAllowanceBefore > (ledger.ironAllowance || 0))
@@ -6682,9 +6982,16 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         : storedPerMin;
       const pendingUpkeep = consumptionQueueAmount(
         eco.upkeepAccruedPending);
-      if (effectivePerMin !== null || pendingUpkeep > 0) {
+      const dailyDerived = dailyUpkeepDerived(eco, save, nowMs);
+      if (dailyDerived !== null || effectivePerMin !== null ||
+          pendingUpkeep > 0) {
         let derived = pendingUpkeep;
-        if (effectivePerMin !== null && effectivePerMin > 0) {
+        if (dailyDerived !== null) {
+          // v0.653: cuota diaria entera por sala pagada sin
+          // alinear; la vencida sin pagar no se debita.
+          derived = dailyDerived;
+          alignUpkeepPaidByRoom(eco, save, nowMs);
+        } else if (effectivePerMin !== null && effectivePerMin > 0) {
           const prevAt = typeof eco.upkeepDerivedAt === "number"
             ? eco.upkeepDerivedAt
             : accruedFallbackStart(ledger, prevLastSyncAt);
@@ -7287,7 +7594,8 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     debtBackingShortfall,
     sellDebtBlocked: eco.sellDebtBlocked === true,
     initial,
-    creditedEarned,
+    creditedEarned: round2(creditedEarned + treasuryGateCredit),
+    treasuryGateCredit,
     // Componentes del saldo único (v0.313): sin ellos la
     // cifra visible bajaba sola al acreditarse lo ganado en
     // fracciones y el oro inicial no se veía nunca.
@@ -7296,7 +7604,11 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
         reservedStartCredit(db, userId, null, eco.startCredit || 0),
     )),
     goldMovements: publicGoldMovements(ledger),
-    appliedSpent,
+    // v0.646: appliedSpent incluye lo restaurado para
+    // que el cliente limpie su gasto pendiente atascado;
+    // totalSpent solo subió por la parte real de arriba.
+    appliedSpent: round2(appliedSpent + restoredGold),
+    restoredGold,
     // Ronda 19b: parte de appliedSpent que debitó el
     // escrow guardado sin reporte del cliente (el resto
     // es su cola reportada); owed es lo que quedaba por
@@ -7314,6 +7626,12 @@ function syncBalanceDb(db, userId, body, nowMs, opts = {}) {
     acceptedSmelteryMint,
     smelteryCountedAmount,
     bankBalance,
+    // v0.648: GGOLD en la wallet de contrato del jugador;
+    // el cliente lo suma al saldo visible (HUD y Banco)
+    // aunque bankBalance llegue en 0.
+    contractWalletGold: bankState &&
+        typeof bankState.contractWalletGold === "number"
+      ? bankState.contractWalletGold : null,
     consumptionSettled: consumptionSettledByNetting,
     restitutionCredited: restitutionCreditedNow,
     consumptionCandidate,
@@ -8514,11 +8832,40 @@ function finalizeOperatorBurnDb(db, userId, intentId, txHash, nowMs) {
   return { txHash: intent.txHash,
     intent: publicBurnIntent(intent) };
 }
-/** Autorización onchain restante del jugador en el Banco
- *  con operador activo, BankV7 o BankV6 (oro); null sin
- *  Banco con operador o sin lectura. */
+/** Autorización onchain restante del jugador (oro): en
+ *  BankV8 vive EN su wallet de contrato (sin wallet creada
+ *  es 0; caduca a 30 días); en BankV7/BankV6 vivía en el
+ *  Banco. Null sin Banco con operador o sin lectura. */
 async function fetchSpendAllowanceOnChain(userId, deps = {}) {
   if (!operatorBankActive()) return null;
+  if (bankV8Active()) {
+    try {
+      const walletHex = await rpc("eth_call", [{
+        to: GOLD_CONFIG.bankV8Address,
+        data: selectorOf("playerWallet(address)") +
+          bankAddressWord(userId),
+      }, "latest"], deps);
+      const wallet = "0x" + String(walletHex || "")
+        .replace(/^0x/, "").slice(-40);
+      if (!/^0x[0-9a-fA-F]{40}$/.test(wallet) ||
+          /^0x0{40}$/.test(wallet)) return 0;
+      const code = await rpc("eth_getCode", [wallet, "latest"], deps)
+        .catch(() => "0x");
+      if (!code || code === "0x") return 0;
+      const [allowanceHex, expiresHex] = await Promise.all([
+        rpc("eth_call", [{
+          to: wallet, data: selectorOf("spendAllowance()"),
+        }, "latest"], deps),
+        rpc("eth_call", [{
+          to: wallet,
+          data: selectorOf("spendAllowanceExpiresAt()"),
+        }, "latest"], deps),
+      ]);
+      const expiresAt = Number(BigInt(expiresHex || "0x0"));
+      if (expiresAt > 0 && expiresAt * 1000 < Date.now()) return 0;
+      return Number(BigInt(allowanceHex || "0x0")) / 1e18;
+    } catch { return null; }
+  }
   const call = {
     to: operatorBankAddress(),
     data: selectorOf("spendAllowance(address)") +
@@ -8557,6 +8904,7 @@ async function oneClickState(db, userId, deps = {}) {
     // clientes anteriores); bankV7Active distingue el nuevo.
     bankV6Active: operatorBankActive(),
     bankV7Active: bankV7Active(),
+    bankV8Active: bankV8Active(),
     spendDailyCapGold: spendDailyCapGold(),
     oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
     bankV6MinterPending: bankV6MinterPending(),
@@ -8883,10 +9231,104 @@ function reservedBurnOnChain(db, userId, excludeId = null, nowMs = Date.now()) {
   }
   return round2(total);
 }
+/** v0.653: mantenimiento diario adelantado. Cuotas de
+ *  24 h aprobadas: Forja/Taller/Hospital 0,5, Radio 0,4,
+ *  Enfermería 0,25 (solo nivel 5) y Mayordomo activo 0,5.
+ *  El cliente cobra de una vez y marca upkeepPaidUntil en
+ *  la sala; el servidor deriva la cuota UNA vez por sala
+ *  pagada cuyo vencimiento aún no alineó en
+ *  eco.upkeepPaidUntilByRoom (así una sala pagada sin
+ *  reporte no sale gratis, y la reportada no se cobra dos
+ *  veces: sync cobra max(reportado, derivado)). La sala
+ *  con cuota vencida sin pagar NO se debita: rinde a la
+ *  mitad en el cliente, sin deuda acumulada. Partida de
+ *  cliente viejo (sin treasuryGold ni upkeepPaidUntil)
+ *  sigue con la derivación fraccionada anterior. */
+const UPKEEP_DAILY_V653 = { forja: 0.5, taller: 0.5,
+  radio: 0.4, enfermeria: 0.25, hospital: 0.5 };
+const UPKEEP_BUTLER_DAILY_V653 = 0.5;
+const UPKEEP_PERIOD_MS_V653 = 24 * 60 * 60_000;
+function isLegacyUpkeepSave(save) {
+  if (!save || typeof save !== "object" ||
+      !Array.isArray(save.cells)) return true;
+  if (save.treasuryGold !== undefined) return false;
+  return !save.cells.some((c) => c &&
+    typeof c.upkeepPaidUntil === "number");
+}
+function upkeepDailyLinesFromSave(save) {
+  const out = [];
+  if (!save || typeof save !== "object" ||
+      !Array.isArray(save.cells)) return out;
+  save.cells.forEach((cell, idx) => {
+    if (!cell || cell.ruined) return;
+    let fee = 0;
+    if (cell.level >= 5 && UPKEEP_DAILY_V653[cell.type])
+      fee = UPKEEP_DAILY_V653[cell.type];
+    else if (cell.type === "mayordomo" &&
+        !(save.butler && save.butler.enabled === false))
+      fee = UPKEEP_BUTLER_DAILY_V653;
+    if (!(fee > 0)) return;
+    out.push({
+      key: typeof cell.uid === "string" && cell.uid
+        ? `u:${cell.uid}` : `c:${idx}:${cell.type}`,
+      fee,
+      paidUntil: typeof cell.upkeepPaidUntil === "number" &&
+          Number.isFinite(cell.upkeepPaidUntil)
+        ? cell.upkeepPaidUntil : 0,
+    });
+  });
+  return out;
+}
+function upkeepPaidByRoom(eco) {
+  const raw = eco && eco.upkeepPaidUntilByRoom &&
+      typeof eco.upkeepPaidUntilByRoom === "object"
+    ? eco.upkeepPaidUntilByRoom : {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw))
+    if (typeof v === "number" && Number.isFinite(v) && v > 0)
+      out[String(k)] = v;
+  return out;
+}
+/** Cuota diaria derivable ahora (null = partida legacy o
+ *  sin celdas: manda la derivación fraccionada). */
+function dailyUpkeepDerived(eco, save, nowMs) {
+  if (!save || isLegacyUpkeepSave(save)) return null;
+  const aligned = upkeepPaidByRoom(eco);
+  let fees = 0;
+  for (const line of upkeepDailyLinesFromSave(save)) {
+    if (line.paidUntil > nowMs &&
+        (aligned[line.key] || 0) <= nowMs)
+      fees += line.fee;
+  }
+  return round2(consumptionQueueAmount(
+    eco.upkeepAccruedPending) + fees);
+}
+/** Alinea el vencimiento servidor con el de la partida
+ *  (acotado a 24 h + ventana de reloj) y poda salas que
+ *  ya no pagan cuota. Solo partidas v0.653. */
+function alignUpkeepPaidByRoom(eco, save, nowMs) {
+  if (!save || isLegacyUpkeepSave(save)) return;
+  const aligned = upkeepPaidByRoom(eco);
+  const next = {};
+  for (const line of upkeepDailyLinesFromSave(save)) {
+    const cap = nowMs + UPKEEP_PERIOD_MS_V653 + 5 * 60_000;
+    next[line.key] = Math.max(aligned[line.key] || 0,
+      Math.min(line.paidUntil, cap));
+    if (!(next[line.key] > 0)) delete next[line.key];
+  }
+  eco.upkeepPaidUntilByRoom = next;
+}
 /** Ronda 17 (medio): tasa de upkeep de la partida y robo
  *  del incidente, como los deriva la sync. Null si la
- *  partida no trae celdas verificables. */
+ *  partida no trae celdas verificables. En v0.653 es la
+ *  deuda diaria / 1440 (solo firma/reloj; el cobro es la
+ *  cuota entera, ver dailyUpkeepDerived). */
 function upkeepRateFromSave(save) {
+  if (save && !isLegacyUpkeepSave(save)) {
+    if (!Array.isArray(save.cells)) return null;
+    return upkeepDailyLinesFromSave(save)
+      .reduce((a, l) => a + l.fee, 0) / 1440;
+  }
   if (!save || typeof save !== "object" ||
       !Array.isArray(save.cells)) return null;
   const rates = { forja: 0.005, taller: 0.005, radio: 0.004,
@@ -8918,6 +9360,8 @@ function upkeepRateFromSave(save) {
  *  previa sigue sin prueba en la partida: residual. */
 function ruinedUpkeepCells(save) {
   const out = {};
+  // v0.653: la sala en ruina no paga cuota diaria.
+  if (save && !isLegacyUpkeepSave(save)) return out;
   if (!save || typeof save !== "object" ||
       !Array.isArray(save.cells)) return out;
   const rates = { forja: 0.005, taller: 0.005, radio: 0.004,
@@ -9015,7 +9459,10 @@ function accruedConsumptionDb(db, userId, serverSave,
   const pendingUpkeep = consumptionQueueAmount(
     eco.upkeepAccruedPending);
   let upkeep = pendingUpkeep;
-  if (perMin !== null && perMin > 0) {
+  const dailyDerived = dailyUpkeepDerived(eco, save, nowMs);
+  if (dailyDerived !== null) {
+    upkeep = dailyDerived;
+  } else if (perMin !== null && perMin > 0) {
     const startAt = typeof eco.upkeepDerivedAt === "number"
       ? eco.upkeepDerivedAt
       : typeof opts.prevLastSyncAt === "number"
@@ -9102,6 +9549,10 @@ function persistAccruedConsumptionDb(db, userId, serverSave,
   if (serverSave && Array.isArray(serverSave.cells))
     eco.upkeepRuinedChargedByCell =
       ruinedUpkeepCells(serverSave);
+  // v0.653: la cuota observada queda en el pendiente y el
+  // vencimiento servidor se alinea con la partida, así la
+  // misma cuota no se deriva dos veces.
+  alignUpkeepPaidByRoom(eco, serverSave, nowMs);
   return accrued;
 }
 /** Ronda 18 (medio-bajo): observación completa de la
@@ -9610,6 +10061,27 @@ function ensurePaidSpendCredit(eco, ledger) {
       (eco.intentCoverageConsumed || 0) -
         ((ledger && ledger.totalSpent) || 0)));
   return eco.paidSpendCredit;
+}
+/** v0.646 («se debitó 2 veces»): prueba de gasto ya
+ *  pagado y reclamado según el libro de compras (importe
+ *  menos diferido, sin ventas de comercio). Es el tope
+ *  de la restauración del gasto pendiente fantasma: en
+ *  cadena cada gasto debitó una sola vez (verificado:
+ *  goldBalanceOf 1.074,13 con saldo visible 38,25), así
+ *  que restaurar solo devuelve el visible al saldo del
+ *  Banco, nunca crea oro por encima de lo ya pagado. */
+function claimedPaidProofDb(db, userId) {
+  let total = 0;
+  for (const e of Array.isArray(db.purchaseLedger)
+    ? db.purchaseLedger : []) {
+    if (!e || e.wallet !== userId) continue;
+    if (e.kind === "trade_sell") continue;
+    if (e.status && e.status !== "claimed") continue;
+    total += Math.max(0,
+      (Number(e.amount) || 0) -
+        Math.max(0, Number(e.deferredBurn) || 0));
+  }
+  return round2(total);
 }
 /** Registra el crédito de una intención reclamada por la
  *  parte ya pagada (total menos diferido sin liquidar),
@@ -10804,7 +11276,18 @@ function createBurnIntentDb(db, userId, body, nowMs = Date.now(), opts = {}) {
         // el nivel exacto más alto compatible (conservador).
         shopOwnedSeed = Math.max(...matches);
       }
-      if (shopOwnedSeed === 0 && boughtShop)
+      // v0.651 (captura del usuario 26 dic 12:32, cuenta
+      // 0xf418…2651: Almacén reforzado 60 con 1 clic salía
+      // «el Banco no pudo completar este gasto»): la semilla
+      // 0 verificada contra la partida (upgrades presente
+      // sin la mejora) se rechazaba igual que la semilla
+      // sacada del importe si ya había comprado otra cosa
+      // en la tienda, y la primera compra de toda mejora
+      // creciente (almacén reforzado, decoración, sala de
+      // trofeos, corazón de la montaña) fallaba siempre
+      // para quien ya era cliente. El rechazo solo vale
+      // para la semilla no verificada (saveOwned null).
+      if (saveOwned === null && shopOwnedSeed === 0 && boughtShop)
         throw new Error("bad_burn_intent_price");
     }
     // v0.460 (run-7 #37): intenciones vivas del mismo ítem
@@ -11320,6 +11803,15 @@ function bankStatus() {
         spendDailyCapGold: spendDailyCapGold(),
         oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
       },
+      bankV8: {
+        deployed: GOLD_CONFIG.bankV8Deployed === true,
+        active: bankV8Active(),
+        address: GOLD_CONFIG.bankV8Address || null,
+        deployBlock: GOLD_CONFIG.bankV8DeployBlock || null,
+        walletFactoryAddress: GOLD_CONFIG.walletFactoryAddress || null,
+        spendDailyCapGold: spendDailyCapGold(),
+        oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
+      },
       ggoldToken: {
         deployed: GOLD_CONFIG.ggoldTokenDeployed === true,
         address: GOLD_CONFIG.ggoldTokenAddress || null,
@@ -11531,6 +12023,125 @@ function finalizeConsumptionFlightDb(db, userId, key, flight) {
   settleDeferredBurnDb(db, userId);
   return { finalized: true, already: Boolean(already) };
 }
+/** Liquidar la cola de quema pendiente con 1 solo clic
+ *  (v0.651, capturas del usuario 26 dic 12:33, cuenta
+ *  0xf418…2651: «LIQUIDAR MEJORAS 0,87» firmando spendGold
+ *  con la wallet salía «No se pudo completar» y en cadena
+ *  no llegó ninguna tx; la cola era 0,43 de resto de
+ *  mejoras + 0,44 de deuda de mantenimiento de salas que
+ *  la sync suma a pendingBurnUpgrade). Con 1 clic activo
+ *  el operador firma spendGoldFor igual que en una compra:
+ *  sin popup de wallet que pueda fallar y con la cola
+ *  revalidada en la misma mutación que reclama el vuelo,
+ *  así dos pestañas/dispositivos no liquidan dos veces el
+ *  mismo importe (la segunda ve la cola ya reducida o el
+ *  vuelo en curso). El vuelo se persiste antes de emitir
+ *  (rawTx+nonce) y finalizar limpia cola de quema y de
+ *  consumo de su tipo una sola vez por hash. */
+function claimPendingBurnFlightDb(db, userId, kind, amount, token, nowMs) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { reason: "sync_required" };
+  if (!oneClickAuth(db, userId))
+    return { reason: "one_click_disabled" };
+  const eco = ensureEconomy(ledger);
+  const existing = eco.pendingBurnFlight;
+  if (existing && typeof existing === "object") {
+    if (existing.rawTx) return { existing: { ...existing } };
+    if ((existing.claimUntil || 0) > nowMs)
+      return { reason: "in_flight" };
+    eco.pendingBurnFlight = null;
+  }
+  const queueKey = kind === "upgrade"
+    ? "pendingBurnUpgrade" : "pendingBurnItem";
+  const queue = round2(Math.max(0, Number(eco[queueKey]) || 0));
+  const amt = round2(Math.min(
+    Math.max(0, Number(amount) || 0), queue, 1000));
+  if (!(amt > 0.001)) return { reason: "nothing_pending", queue };
+  const flight = {
+    id: crypto.randomUUID(), kind, amount: amt,
+    claimToken: token, claimUntil: nowMs + 120_000,
+    txHash: null, rawTx: null, nonce: null, operator: null,
+    createdAt: nowMs,
+  };
+  eco.pendingBurnFlight = flight;
+  return { flight: { ...flight }, queue };
+}
+function persistPendingBurnFlightDb(db, userId, flightId, token, prepared) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { persisted: false };
+  const eco = ensureEconomy(ledger);
+  const flight = eco.pendingBurnFlight;
+  if (!flight || flight.id !== flightId ||
+      flight.claimToken !== token)
+    return { persisted: false,
+      existing: flight && flight.rawTx ? { ...flight } : null };
+  eco.pendingBurnFlight = {
+    ...flight, ...prepared, claimUntil: Date.now() + 120_000,
+  };
+  return { persisted: true, flight: { ...eco.pendingBurnFlight } };
+}
+function clearPendingBurnFlightDb(db, userId, flightId) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { cleared: false };
+  const eco = ensureEconomy(ledger);
+  if (!eco.pendingBurnFlight ||
+      eco.pendingBurnFlight.id !== flightId)
+    return { cleared: false };
+  eco.pendingBurnFlight = null;
+  return { cleared: true };
+}
+function finalizePendingBurnFlightDb(db, userId, flight) {
+  const ledger = db.balances[userId];
+  if (!ledger) return { finalized: false };
+  const eco = ensureEconomy(ledger);
+  if (!eco.pendingBurnFlight ||
+      eco.pendingBurnFlight.id !== flight.id)
+    return { finalized: false, already: true,
+      economy: publicEconomy(ledger) };
+  eco.pendingBurnFlight = null;
+  db.economyTxs = db.economyTxs && typeof db.economyTxs === "object"
+    ? db.economyTxs : {};
+  const already = flight.txHash &&
+    db.economyTxs[lower(flight.txHash)];
+  if (!already) {
+    const queueKey = flight.kind === "upgrade"
+      ? "pendingBurnUpgrade" : "pendingBurnItem";
+    eco[queueKey] = round2(Math.max(
+      0, (eco[queueKey] || 0) - flight.amount));
+    // La parte de consumo de su tipo (mantenimiento en
+    // mejoras, robo en ítems) sale de su cola también:
+    // liquidarla aquí y debitarla luego en el flush sería
+    // cobrarla dos veces.
+    const deducted = deductConsumptionQueue(
+      eco, flight.kind === "upgrade" ? "upkeep" : "steal",
+      flight.amount);
+    if (deducted > 0)
+      eco.consumptionDebited = round2(
+        (eco.consumptionDebited || 0) + deducted);
+    eco.burnedOnChain = round2(
+      (eco.burnedOnChain || 0) + flight.amount);
+    if (typeof eco.lastBankBalance === "number")
+      eco.lastBankBalance = round2(Math.max(
+        0, eco.lastBankBalance - flight.amount));
+    if (flight.txHash)
+      db.economyTxs[lower(flight.txHash)] = {
+        userId,
+        kind: flight.kind === "upgrade"
+          ? "burnUpgrade" : "burnItem",
+        amount: flight.amount, at: Date.now(),
+        queueCleared: flight.amount,
+        events: [{
+          kind: flight.kind === "upgrade"
+            ? "burnUpgrade" : "burnItem",
+          amount: flight.amount,
+        }],
+      };
+  }
+  settleDeferredBurnDb(db, userId);
+  return { finalized: true, already: Boolean(already),
+    economy: publicEconomy(ledger) };
+}
+
 /** Ronda 10 (bajo): débito automático del diferido cuando
  *  vuelve el allowance. Candidato: intención reclamada más
  *  vieja con diferido sin liquidar, solo con 1 clic activo
@@ -13173,7 +13784,7 @@ const GOLD_ACTIONS = new Set([
   "syncTradeInventory",
   "syncBalance", "confirmApplied", "verify", "verifyEconomyTx",
   "bankStatus", "verifyBankTx", "oneClick", "setOneClick",
-  "operatorBurnIntent", "sessionSeen",
+  "operatorBurnIntent", "sessionSeen", "settlePendingBurn",
 ]);
 
 async function handleActionInner(userId, body, session = null, deps = {}) {
@@ -13284,6 +13895,7 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       }
       return { enabled, bankV6Active: operatorBankActive(),
         bankV7Active: bankV7Active(),
+        bankV8Active: bankV8Active(),
         spendDailyCapGold: spendDailyCapGold(),
         oneClickCapOptions: ONE_CLICK_CAP_OPTIONS,
         bankV6MinterPending: bankV6MinterPending(), allowance,
@@ -13495,6 +14107,123 @@ async function handleActionInner(userId, body, session = null, deps = {}) {
       finalizeOperatorBurnDb(
         db, userId, body.intentId, sent.txHash, Date.now()));
     return { ...result, ...clockFields(Date.now()) };
+  }
+  if (action === "settlePendingBurn") {
+    // v0.651: liquidar la cola pendiente (ítems/mejoras,
+    // mantenimiento incluido en mejoras) con el operador
+    // 1 clic, sin popup de wallet. Sin 1 clic el cliente
+    // firma spendGold como hasta ahora.
+    const kind = body.kind === "upgrade" ? "upgrade"
+      : body.kind === "item" ? "item" : null;
+    if (!kind) throw new Error("bad_settle_kind");
+    if (!operatorBankActive())
+      throw new Error("one_click_disabled: el 1 solo clic no está activo; firma con tu wallet");
+    const { db: db0 } = await docRead({ cached: true });
+    if (!oneClickAuth(db0, userId))
+      throw new Error("one_click_disabled: el 1 solo clic está desactivado; firma con tu wallet");
+    const [allowance, bankState] = await Promise.all([
+      fetchSpendAllowanceOnChain(userId, deps),
+      fetchBankState(userId, deps),
+    ]);
+    const bankBalance = bankState.ok &&
+        typeof bankState.balance === "number"
+      ? bankState.balance : null;
+    if (bankBalance === null)
+      throw new Error(
+        "burn_intent_uncovered: no se pudo leer tu saldo " +
+        "del Banco (lectura fresca no válida); no se " +
+        "liquidó nada, reinténtalo en un rato");
+    if (allowance !== null && !(allowance > 0.001))
+      throw new Error(
+        "one_click_allowance: tu autorización de 1 solo " +
+        "clic no cubre esta liquidación; firma con tu wallet");
+    const wanted = round2(Math.min(
+      Math.max(0, bodyAmount(body.amount)), 1000,
+      bankBalance,
+      allowance === null ? 1000 : allowance));
+    if (!(wanted > 0.001))
+      throw new Error(
+        "burn_intent_uncovered: tu saldo del Banco no " +
+        "cubre la cola pendiente; no se liquidó nada");
+    const claimToken = crypto.randomUUID();
+    const claim = await mutateDb((db) =>
+      claimPendingBurnFlightDb(
+        db, userId, kind, wanted, claimToken, Date.now()));
+    if (claim.reason === "nothing_pending") {
+      const { db } = await docRead({ cached: true });
+      return { settled: 0, txHash: null,
+        economy: publicEconomy(db.balances[userId]),
+        bankBalance, ...clockFields(Date.now()) };
+    }
+    if (claim.reason === "in_flight")
+      throw new Error(
+        "mint_pending: la liquidación ya se está firmando; " +
+        "reintenta para finalizarla sin duplicar");
+    if (claim.reason)
+      throw new Error(
+        "one_click_disabled: el 1 solo clic está " +
+        "desactivado; firma con tu wallet");
+    let flight = claim.existing || claim.flight;
+    try {
+      if (!flight.rawTx) {
+        const refId = String(flight.id).replace(/-/g, "")
+          .padStart(64, "0");
+        const data = selectorOf(
+          "spendGoldFor(address,uint256,uint8,uint8,bytes32)") +
+          bankAddressWord(userId) +
+          wordHex(BigInt(Math.round(flight.amount * 1e6)) *
+            10n ** 12n) +
+          wordHex(kind === "upgrade" ? 1 : 0) +
+          wordHex(1) + refId;
+        const prepared = await prepareBankOperatorTx({
+          data, allocateNonce: allocateOperatorNonce,
+          allowSellPaused: true,
+          revertErrors: {
+            cap: "spend_daily_cap: tope diario de gasto del Banco alcanzado; hoy ya no se puede liquidar ese importe",
+            insufficient: "one_click_allowance: tu autorización de 1 solo clic no cubre esta liquidación; firma con tu wallet",
+          } }, deps);
+        const persisted = await mutateDb((db) =>
+          persistPendingBurnFlightDb(
+            db, userId, flight.id, claimToken, prepared));
+        if (!persisted.persisted) {
+          await abandonOperatorNonce(prepared.nonce);
+          if (!persisted.existing)
+            throw new Error(
+              "mint_pending: la liquidación ya se está " +
+              "firmando; reintenta para finalizarla sin duplicar");
+          flight = persisted.existing;
+        } else {
+          flight = persisted.flight;
+        }
+      }
+      const sent = await broadcastBankOperatorTx(flight,
+        (receipt) => {
+          verifyBankEventReceipt(receipt,
+            "0x5d01d31e79cc83c26cc02da515cb9dc595914df5aa3e9faef5e70ced66705539",
+            userId, flight.amount);
+        }, { ...deps, mintTimeoutMs: deps.mintTimeoutMs ?? 20_000,
+          mintPollMs: deps.mintPollMs ?? 1_000 });
+      flight = { ...flight, txHash: sent.txHash };
+      const result = await mutateDb((db) =>
+        finalizePendingBurnFlightDb(db, userId, flight));
+      return { settled: flight.amount, txHash: sent.txHash,
+        economy: result.economy,
+        bankBalance: round2(Math.max(
+          0, bankBalance - flight.amount)),
+        ...clockFields(Date.now()) };
+    } catch (error) {
+      if (error && (error.nonceConsumed ||
+          error.sent === false)) {
+        await mutateDb((db) =>
+          clearPendingBurnFlightDb(db, userId, flight.id))
+          .catch(() => undefined);
+        if (error.nonceConsumed)
+          throw new Error(
+            "mint_pending: la liquidación se re-emite con " +
+            "nonce nuevo; reintenta para finalizarla sin duplicar");
+      }
+      throw error;
+    }
   }
   if (action === "burnIntent") {
     const now = Date.now();
@@ -15500,7 +16229,8 @@ module.exports = async (req, res) => {
 // Para pruebas locales (no se usa en producción).
 module.exports._test = {
   seedResetDb, RESET_EPOCH, RESET_638_GRANTS,
-  RESET_IRON_GRANT, RESET_GOLD_PACKAGE,
+  RESET_IRON_GRANT, RESET_GOLD_PACKAGE, TREASURY_GATE_GOLD,
+  TREASURY_GATE_IRON,
   GOLD_CONFIG, ITEM_PIECE_CODE, isValidItemPieceId,
   mintItemPiece, registerItemPiece, claimOrCancelBurnIntentDb,
   packageById,
@@ -15538,6 +16268,8 @@ module.exports._test = {
   bankV6Active,
   bankV6EconomyActive,
   bankV6MinterPending,
+  bankV7Active,
+  bankV8Active,
   fetchSpendAllowanceOnChain,
   oneClickState,
   bankUsdcActive,
@@ -15641,6 +16373,10 @@ module.exports._test = {
   inventoryReleaseDb,
   finalizeEarnedFlightDb,
   finalizeConsumptionFlightDb,
+  claimPendingBurnFlightDb,
+  persistPendingBurnFlightDb,
+  clearPendingBurnFlightDb,
+  finalizePendingBurnFlightDb,
   // Ronda 13.
   deductConsumptionQueue,
   stealQueueEntries,
@@ -15657,6 +16393,7 @@ module.exports._test = {
   subjectIdForDescriptor,
   appendPurchaseLedger,
   publicPurchaseLedger,
+  claimedPaidProofDb,
   oneClickAuth,
   // Ronda 9.
   deferredRemainingOf,
@@ -15705,6 +16442,10 @@ module.exports._test = {
   TRADE_CONSUME_LOG_MAX_CLOSED,
   // Ronda 16.
   accruedConsumptionDb,
+  // v0.653 mantenimiento diario.
+  dailyUpkeepDerived,
+  upkeepDailyLinesFromSave,
+  isLegacyUpkeepSave,
   consumptionQueueShortfall,
   intentBankRequiredDb,
   assertIntentBankCoverageDb,
