@@ -8443,13 +8443,13 @@ function registerItemPiece(db, pieceId, itemId, owner, source, nowMs) {
   const registry = pieceRegistry(db);
   const existing = registry[pieceId];
   if (existing) {
-    if (existing.owner === owner && existing.itemId === itemId) {
-      if (existing.status === "sold" || existing.status === "consumed") {
-        existing.status = "owned";
-        existing.updatedAt = nowMs;
-      }
+    // v0.657: sin resurrección. Una pieza sold/consumed/
+    // void propuesta se trata como desconocida: se acuña
+    // un ID nuevo, nunca se reactiva el viejo.
+    if (existing.owner === owner && existing.itemId === itemId &&
+        (existing.status === "owned" ||
+          existing.status === "escrowed"))
       return pieceId;
-    }
     return mintItemPiece(db, itemId, owner, source, nowMs);
   }
   registry[pieceId] = { id: pieceId, itemId, owner,
@@ -10721,6 +10721,212 @@ function cleanItemCounts(raw) {
   return out;
 }
 
+// v0.657: reparación servidor -> local. repairBase es la
+// foto CRUDA local { [itemId]: { bag, worn, pieceIds } }
+// (solo equipo); serverRepair ofrece addBag + pieceIds
+// exactos ya registrados a nombre de la wallet para que
+// el cliente restaure copias que el servidor ya contaba
+// (p. ej. manto local bag0/eq8/piezas8 frente a servidor
+// tradeInventory7/eq8 y registro shop15: addBag7 y las 7
+// piezas shop que faltan en local). La oferta nunca crea
+// una copia: acuñar solo nombra una copia ya contada en
+// authBag/authWorn si el registro está incompleto, nunca
+// registra IDs del cliente y no toca tradeHighWater,
+// cupos ni contadores de sync.
+function cleanRepairCount(v) {
+  const n = Number(v);
+  return Number.isFinite(n)
+    ? Math.max(0, Math.min(9999, Math.floor(n))) : 0;
+}
+function cleanRepairBase(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return out;
+  for (const itemId of Object.keys(ITEM_PIECE_CODE)) {
+    const entry = raw[itemId];
+    if (!entry || typeof entry !== "object" ||
+        Array.isArray(entry)) continue;
+    const pieceIds = [];
+    const seen = new Set();
+    for (const id of (Array.isArray(entry.pieceIds)
+        ? entry.pieceIds.slice(0, 1024) : [])) {
+      if (!isValidItemPieceId(id, itemId) || seen.has(id))
+        continue;
+      seen.add(id);
+      pieceIds.push(id);
+    }
+    out[itemId] = {
+      bag: cleanRepairCount(entry.bag),
+      worn: cleanRepairCount(entry.worn),
+      pieceIds,
+    };
+  }
+  return out;
+}
+function ensureTradeDeferredMaps(eco) {
+  eco.tradeNonTradeable =
+    eco.tradeNonTradeable && typeof eco.tradeNonTradeable === "object"
+      ? eco.tradeNonTradeable : {};
+  eco.tradeDeferredNonTradeable =
+    eco.tradeDeferredNonTradeable &&
+      typeof eco.tradeDeferredNonTradeable === "object"
+      ? eco.tradeDeferredNonTradeable : {};
+  eco.tradeDeferredInventory =
+    eco.tradeDeferredInventory &&
+      typeof eco.tradeDeferredInventory === "object"
+      ? eco.tradeDeferredInventory : {};
+  eco.tradeDeferredEquipped =
+    eco.tradeDeferredEquipped &&
+      typeof eco.tradeDeferredEquipped === "object"
+      ? eco.tradeDeferredEquipped : {};
+}
+/** Copias autoritativas fuera de escrow: mochila
+ *  comerciable + retenida diferida + no comerciable no
+ *  diferida (oro inicial), y puesto total (incluye el
+ *  diferido, que inventoryConsume suma a tradeEquipped).
+ *  Lo escrowed se excluye de authTotal y va aparte. */
+function tradeAuthCounts(eco, inv, itemId) {
+  ensureTradeDeferredMaps(eco);
+  const authBag = cleanRepairCount(inv[itemId]) +
+    cleanRepairCount(eco.tradeDeferredInventory[itemId]) +
+    Math.max(0,
+      cleanRepairCount(eco.tradeNonTradeable[itemId]) -
+        cleanRepairCount(
+          eco.tradeDeferredNonTradeable[itemId]));
+  const authWorn = cleanRepairCount(eco.tradeEquipped[itemId]);
+  return { authBag, authWorn, authTotal: authBag + authWorn };
+}
+const PIECE_SOURCE_PRIORITY = {
+  shop: 0, trade: 1, trade_migration: 2,
+  sync: 3, sync_migration: 4,
+};
+function pieceSourcePriority(rec) {
+  const p = PIECE_SOURCE_PRIORITY[rec && rec.source];
+  return p === undefined ? 5 : p;
+}
+function sortPieceRecords(records) {
+  return records.slice().sort((a, b) =>
+    pieceSourcePriority(a) - pieceSourcePriority(b) ||
+    (Number(a.at) || 0) - (Number(b.at) || 0) ||
+    String(a.id).localeCompare(String(b.id)));
+}
+function ownPieceRecords(db, userId, itemId) {
+  const registry = pieceRegistry(db);
+  const owned = [];
+  const escrowed = [];
+  for (const rec of Object.values(registry)) {
+    if (!rec || rec.itemId !== itemId ||
+        String(rec.owner || "").toLowerCase() !== userId)
+      continue;
+    if (rec.status === "owned") owned.push(rec);
+    else if (rec.status === "escrowed") escrowed.push(rec);
+  }
+  return { owned, escrowed,
+    count: owned.length + escrowed.length };
+}
+/** v0.657: techo del registro. Si owned+escrowed supera
+ *  las copias autoritativas (authTotal + escrowed), las
+ *  piezas sync/sync_migration sobrantes salen de owned
+ *  (void: dejan de contar como evidencia del validador)
+ *  conservando shop/trade y los IDs presentes en la
+ *  partida servidor. Nunca se marca una escrowed: su
+ *  listing sigue vivo. */
+function repairSyncPieceExcessDb(db, userId, eco, inv,
+    escrowed, serverSave, nowMs) {
+  const savePieceIds = new Set(
+    (serverSave && Array.isArray(serverSave.itemPieces)
+      ? serverSave.itemPieces : [])
+      .map((p) => p && p.id)
+      .filter((id) => typeof id === "string"));
+  let voided = 0;
+  for (const itemId of Object.keys(ITEM_PIECE_CODE)) {
+    const { authTotal } = tradeAuthCounts(eco, inv, itemId);
+    const serverTotal = authTotal + (escrowed[itemId] || 0);
+    const { owned, count } = ownPieceRecords(db, userId, itemId);
+    let excess = count - serverTotal;
+    if (excess <= 0) continue;
+    const candidates = owned
+      .filter((rec) =>
+        (rec.source === "sync" ||
+          rec.source === "sync_migration") &&
+        !savePieceIds.has(rec.id))
+      .sort((a, b) =>
+        (Number(b.at) || 0) - (Number(a.at) || 0) ||
+        String(b.id).localeCompare(String(a.id)));
+    for (const rec of candidates) {
+      if (excess <= 0) break;
+      rec.status = "void";
+      rec.voidedAt = nowMs;
+      rec.voidReason = "sync_excess";
+      rec.updatedAt = nowMs;
+      excess--;
+      voided++;
+    }
+  }
+  return voided;
+}
+/** Oferta serverRepair tras acreditar déficits y antes
+ *  de registrar propuestas. Doble cap de addBag: un
+ *  equipar/desequipar pendiente (mismo total local que
+ *  autoritativo, distinta mochila) da addBag0. Solo
+ *  entran ítems con addBag>0 o piezas que faltan; tras
+ *  aplicar la oferta, la siguiente sync ofrece {}.
+ *  Devuelve también los IDs ya asignados en local/oferta
+ *  para que el registro de propuestas no mapee dos
+ *  copias al mismo ID en esta sync. */
+function buildServerRepairDb(db, userId, eco, inv,
+    escrowed, repairBase, nowMs) {
+  const serverRepair = {};
+  const assignedPieceIds = new Set();
+  for (const base of Object.values(repairBase))
+    for (const id of base.pieceIds) assignedPieceIds.add(id);
+  let minted = 0;
+  for (const [itemId, base] of Object.entries(repairBase)) {
+    const { authBag, authWorn, authTotal } =
+      tradeAuthCounts(eco, inv, itemId);
+    const localTotal = base.bag + base.worn;
+    const addBag = Math.min(
+      Math.max(0, authBag - base.bag),
+      Math.max(0, authTotal - localTotal));
+    const missingPieces = Math.max(0,
+      Math.min(authTotal, localTotal + addBag) -
+        base.pieceIds.length);
+    if (addBag <= 0 && missingPieces <= 0) continue;
+    const localIds = new Set(base.pieceIds);
+    const { owned, count } = ownPieceRecords(db, userId, itemId);
+    const pieceIds = sortPieceRecords(owned)
+      .filter((rec) => !localIds.has(rec.id))
+      .slice(0, missingPieces)
+      .map((rec) => rec.id);
+    // Acuñar solo si el registro está incompleto frente a
+    // las copias ya contadas (owned+escrowed < authTotal
+    // + escrowed): nombra la copia, no crea otra.
+    let mintedHere = 0;
+    while (pieceIds.length < missingPieces &&
+        count + mintedHere <
+          authTotal + (escrowed[itemId] || 0) &&
+        minted < 1024) {
+      pieceIds.push(mintItemPiece(db, itemId, userId,
+        "sync_migration", nowMs));
+      minted++;
+      mintedHere++;
+    }
+    for (const id of pieceIds) assignedPieceIds.add(id);
+    serverRepair[itemId] = {
+      addBag,
+      pieceIds,
+      targetBag: base.bag + addBag,
+      targetTotal: localTotal + addBag,
+      authBag,
+      authWorn,
+      escrowed: escrowed[itemId] || 0,
+      base: { bag: base.bag, worn: base.worn,
+        pieceIds: base.pieceIds.slice() },
+    };
+  }
+  return { serverRepair, assignedPieceIds };
+}
+
 /** Acredita en el inventario servidor el déficit de la
  *  mochila local (v0.289). Devuelve lo acreditado y el
  *  inventario resultante; idempotente si no hay déficit.
@@ -10755,16 +10961,24 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     .filter((x) => x && typeof x.id === "string" &&
       ITEM_PIECE_CODE[x.itemId])
     .slice(0, 512);
+  const repairBase = cleanRepairBase(body && body.repairBase);
   const countsFingerprint = clientSyncId
     ? JSON.stringify([bag, worn].map((counts) =>
         Object.fromEntries(Object.entries(counts).sort()))
-        .concat([proposedPieces.map((x) => x.id).sort()]))
+        .concat([proposedPieces.map((x) => x.id).sort(),
+          Object.fromEntries(Object.entries(repairBase)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([itemId, base]) => [itemId, {
+              bag: base.bag, worn: base.worn,
+              pieceIds: base.pieceIds.slice().sort(),
+            }]))]))
     : null;
   if (clientSyncId) {
     const receipt = findReceiptDb(db, "tradeInventorySyncReceipts",
       userId, clientSyncId, nowMs, INVENTORY_SYNC_RECEIPT_TTL_MS);
     if (receipt)
-      return { ...structuredClone(receipt.result), clientSyncId,
+      return { serverRepair: {}, repairDeferred: false,
+        ...structuredClone(receipt.result), clientSyncId,
         syncDuplicate: true,
         ...(receipt.fingerprint !== countsFingerprint
           ? { conflict: true } : {}) };
@@ -10780,11 +10994,16 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   if (opts.requireServerSave && !opts.serverSave) {
     // Sin recibo: no se acreditó nada; reintentar con el
     // mismo clientSyncId cuando haya partida re-evalúa.
+    // v0.657: sin partida servidor (Supabase) la
+    // reparación se difiere sin oferta: sin la partida no
+    // se sabe qué IDs conservar ni qué falta en local.
     return {
       inventory: { ...inv }, equipped: { ...eco.tradeEquipped },
       credited: {}, creditedItems: 0, migrated: false,
       migrationDone: Boolean(eco.tradeInventoryMigratedAt),
       progressRequired: true,
+      serverRepair: {}, repairDeferred: true,
+      pieceMap: {}, registeredPieces: [],
       ...(clientSyncId ? { clientSyncId } : {}),
     };
   }
@@ -10822,6 +11041,30 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
   const migrationEligible = !eco.tradeInventoryMigratedAt &&
     (ledger.initialAt || nowMs) < TRADE_MIGRATION_CUTOFF_MS;
   const migrating = migrationEligible && hasProgress;
+  if (!hasProgress) {
+    // v0.657: sin progreso no se acredita ni se registran
+    // propuestas, pero la oferta de reparación sí sale
+    // (restaurar copias ya contadas no fabrica nada) y
+    // sin tocar tradeHighWater/cupos/contadores: por eso
+    // va antes del reset diario. Sin recibo: reintentar
+    // re-evalúa.
+    repairSyncPieceExcessDb(db, userId, eco, inv, escrowed,
+      opts.serverSave || null, nowMs);
+    const { serverRepair } = buildServerRepairDb(
+      db, userId, eco, inv, escrowed, repairBase, nowMs);
+    return {
+      inventory: { ...inv },
+      equipped: { ...eco.tradeEquipped },
+      credited: {},
+      creditedItems: 0,
+      migrated: false,
+      migrationDone: Boolean(eco.tradeInventoryMigratedAt),
+      progressRequired: true,
+      serverRepair, repairDeferred: false,
+      pieceMap: {}, registeredPieces: [],
+      ...(clientSyncId ? { clientSyncId } : {}),
+    };
+  }
   const day = utcDayKey(nowMs);
   if (eco.tradeSyncDay !== day) {
     eco.tradeSyncDay = day;
@@ -10850,19 +11093,6 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     eco.tradeSyncLifetimeByClass &&
     typeof eco.tradeSyncLifetimeByClass === "object"
       ? eco.tradeSyncLifetimeByClass : {};
-  if (!hasProgress) {
-    // Sin recibo, como arriba: reintentar re-evalúa.
-    return {
-      inventory: { ...inv },
-      equipped: { ...eco.tradeEquipped },
-      credited: {},
-      creditedItems: 0,
-      migrated: false,
-      migrationDone: Boolean(eco.tradeInventoryMigratedAt),
-      progressRequired: true,
-      ...(clientSyncId ? { clientSyncId } : {}),
-    };
-  }
   const lifetimeValueLeft = Math.max(0,
     tradeSyncLifetimeValueCap(ledger, eco, nowMs) -
     (eco.tradeSyncLifetimeValue || 0));
@@ -10978,45 +11208,107 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     migratedNow = true;
   }
   eco.tradeInventorySyncedAt = nowMs;
-  // v0.620: registro de piezas exactas. Las propuestas por
-  // el cliente (migración de partidas actuales y ganancias
-  // de armería/cofres/bienvenida) se registran a su nombre
-  // hasta el total declarado y acotado por la partida
-  // servidor; una colisión con otra wallet acuña ID nuevo
-  // (pieceMap) en vez de rechazar la migración. Si el
-  // cliente no propone piezas (versión vieja), el servidor
-  // acuña las que falten hasta el total servidor y las
-  // devuelve en registeredPieces para que las adopte.
+  // v0.657: primero se repara el exceso sync del registro
+  // y se construye la oferta serverRepair (tras acreditar
+  // déficits, antes de registrar propuestas; nunca se
+  // registran IDs del cliente en la reparación).
+  repairSyncPieceExcessDb(db, userId, eco, inv, escrowed,
+    opts.serverSave || null, nowMs);
+  const { serverRepair, assignedPieceIds } =
+    buildServerRepairDb(db, userId, eco, inv, escrowed,
+      repairBase, nowMs);
+  // v0.620/v0.657: registro de piezas exactas con techo.
+  // Antes de registrar propuestas se cuenta
+  // owned+escrowed por ítem: un ID ya propio vuelve sin
+  // cambios; uno desconocido solo se registra si
+  // owned+escrowed < serverTotal (authTotal + escrowed);
+  // con el techo alcanzado no se acuña y se mapea en
+  // pieceMap a un ID owned existente no asignado en esta
+  // sync. Sin resurrección: una pieza sold/consumed/void
+  // propuesta se trata como desconocida (mapeo a owned
+  // libre o registro nuevo solo bajo techo), nunca se
+  // reactiva. Así la sync ya no acuña duplicadas que
+  // inflan el registro (~doble) ni la evidencia del
+  // validador de guardado.
   const pieceMap = {};
   const registeredPieces = [];
   {
+    const registry = pieceRegistry(db);
+    const serverTotalOf = (itemId) =>
+      tradeAuthCounts(eco, inv, itemId).authTotal +
+        (escrowed[itemId] || 0);
+    const freeOwnedId = (itemId) => {
+      const free = sortPieceRecords(
+        ownPieceRecords(db, userId, itemId).owned)
+        .find((rec) => !assignedPieceIds.has(rec.id));
+      return free ? free.id : null;
+    };
     const proposedByItem = {};
+    const seenProposedIds = new Set();
     for (const piece of proposedPieces) {
+      if (seenProposedIds.has(piece.id)) continue;
+      seenProposedIds.add(piece.id);
       const cap = localTotal[piece.itemId] || 0;
       proposedByItem[piece.itemId] =
         (proposedByItem[piece.itemId] || 0) + 1;
       if (proposedByItem[piece.itemId] > cap) continue;
-      const registered = registerItemPiece(
-        db, piece.id, piece.itemId, userId, "sync", nowMs);
-      if (registered !== piece.id) pieceMap[piece.id] = registered;
-      registeredPieces.push({ id: registered, itemId: piece.itemId });
+      const existing = registry[piece.id];
+      if (existing &&
+          String(existing.owner || "").toLowerCase() === userId &&
+          existing.itemId === piece.itemId &&
+          (existing.status === "owned" ||
+            existing.status === "escrowed")) {
+        assignedPieceIds.add(piece.id);
+        registeredPieces.push(
+          { id: piece.id, itemId: piece.itemId });
+        continue;
+      }
+      let registered = null;
+      if (ownPieceRecords(db, userId, piece.itemId).count <
+          serverTotalOf(piece.itemId)) {
+        if (isValidItemPieceId(piece.id, piece.itemId) &&
+            !existing) {
+          registry[piece.id] = { id: piece.id,
+            itemId: piece.itemId, owner: userId,
+            status: "owned", source: "sync",
+            at: nowMs, updatedAt: nowMs };
+          registered = piece.id;
+        } else {
+          registered = mintItemPiece(db, piece.itemId,
+            userId, "sync", nowMs);
+        }
+      } else {
+        registered = freeOwnedId(piece.itemId);
+      }
+      if (!registered) continue;
+      assignedPieceIds.add(registered);
+      if (registered !== piece.id)
+        pieceMap[piece.id] = registered;
+      registeredPieces.push(
+        { id: registered, itemId: piece.itemId });
     }
-    const registry = pieceRegistry(db);
+    // Nombrar copias que el cliente ya tiene (total local
+    // declarado o targetTotal de la reparación) si el
+    // registro sigue incompleto; nunca por encima de
+    // serverTotal ni de lo que el cliente puede guardar
+    // (piezas <= mochila + puesto tras la oferta).
     let minted = 0;
     for (const itemId of Object.keys(ITEM_PIECE_CODE)) {
-      const serverTotal = (inv[itemId] || 0) +
-        (eco.tradeEquipped[itemId] || 0) + (escrowed[itemId] || 0);
-      if (serverTotal <= 0) continue;
-      let owned = 0;
-      for (const rec of Object.values(registry))
-        if (rec && rec.owner === userId && rec.itemId === itemId &&
-            (rec.status === "owned" || rec.status === "escrowed"))
-          owned++;
-      while (owned < serverTotal && minted < 120) {
+      const base = repairBase[itemId];
+      const clientHold = base
+        ? Math.max(localTotal[itemId] || 0,
+            base.bag + base.worn +
+              (serverRepair[itemId]?.addBag || 0))
+        : (localTotal[itemId] || 0);
+      const target = Math.min(serverTotalOf(itemId),
+        clientHold);
+      let { count } = ownPieceRecords(db, userId, itemId);
+      while (count < target && minted < 120) {
         const id = mintItemPiece(db, itemId, userId,
           "sync_migration", nowMs);
+        assignedPieceIds.add(id);
         registeredPieces.push({ id, itemId });
-        owned++;
+        count++;
         minted++;
       }
     }
@@ -11034,6 +11326,7 @@ function syncTradeInventoryDb(db, userId, body, nowMs = Date.now(), opts = {}) {
     migrated: migratedNow,
     migrationDone: Boolean(eco.tradeInventoryMigratedAt),
     progressRequired: false,
+    serverRepair, repairDeferred: false,
     pieceMap,
     registeredPieces,
     entityIdMap: entityRegistration.entityIdMap,
