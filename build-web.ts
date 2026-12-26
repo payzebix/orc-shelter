@@ -878,11 +878,11 @@ createRoot(rootEl).render(
   console.log(`OK ${join(OUT_DIR, cssName)}: ${Buffer.byteLength(css)} bytes CSS externo`);
 
   // 6. Un único index.html autocontenido.
-  const favicon =
-    "data:image/svg+xml," +
-    encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#100c26"/><rect x="3" y="4" width="10" height="9" fill="#38b764"/><rect x="2" y="5" width="1" height="3" fill="#38b764"/><rect x="13" y="5" width="1" height="3" fill="#38b764"/><rect x="5" y="7" width="2" height="2" fill="#0b0820"/><rect x="9" y="7" width="2" height="2" fill="#0b0820"/><rect x="5" y="11" width="1" height="2" fill="#f4f4f4"/><rect x="10" y="11" width="1" height="2" fill="#f4f4f4"/></svg>`,
-    );
+  // v0.614 (orden del usuario): favicon e información del
+  // sitio mejorados — título, descripción, Open Graph,
+  // Twitter, JSON-LD, manifest, robots y sitemap. Los
+  // archivos viven en assets/ (make-site-assets.py) y se
+  // copian tal cual; deploy-vercel.py los sube.
   const html = `<!doctype html>
 <html lang="en">
   <head>
@@ -890,12 +890,38 @@ createRoot(rootEl).render(
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#100c26" />
-    <meta name="description" content="Ghorzun: gestiona un refugio subterráneo de orcos en pixel art neo-retro 16-bit. Construye salas, asigna oficios, comercia en la tienda y el mercado. La partida se guarda en tu navegador." />
+    <title>Ghorzun (Beta) — Neo-Retro Orc Shelter Game</title>
+    <meta name="description" content="Ghorzun is a neo-retro 16-bit pixel art shelter management game: dig rooms underground, assign orcs with different skills, manage food, water, energy and gold, trade in the shop and market, and defend your tribe. Beta phase — play in your browser with your extension wallet (Base Sepolia testnet). / Gestiona tu refugio subterráneo de orcos en pixel art neo-retro 16-bit. Fase Beta." />
+    <meta name="keywords" content="Ghorzun, orc shelter, pixel art game, 16-bit, management game, idle game, browser game, Base Sepolia, GGOLD" />
+    <meta name="author" content="Ghorzun" />
+    <meta name="robots" content="index, follow" />
+    <meta name="application-name" content="Ghorzun" />
+    <link rel="canonical" href="https://orc-shelter.vercel.app/" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Ghorzun" />
+    <meta property="og:title" content="Ghorzun (Beta) — Neo-Retro Orc Shelter Game" />
+    <meta property="og:description" content="Dig rooms underground, assign orcs with different skills, manage food, water, energy and gold, and defend your tribe in neo-retro 16-bit pixel art. Beta phase." />
+    <meta property="og:url" content="https://orc-shelter.vercel.app/" />
+    <meta property="og:image" content="https://orc-shelter.vercel.app/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Ghorzun — neo-retro orc shelter rooms in pixel art" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="es_ES" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Ghorzun (Beta) — Neo-Retro Orc Shelter Game" />
+    <meta name="twitter:description" content="Dig rooms underground, assign orcs, manage resources and gold, and defend your tribe in neo-retro 16-bit pixel art. Beta phase." />
+    <meta name="twitter:image" content="https://orc-shelter.vercel.app/og-image.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Ghorzun" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="icon" href="${favicon}" />
-    <title>Ghorzun</title>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoGame","name":"Ghorzun","alternateName":"Ghorzun — Orc Shelter","url":"https://orc-shelter.vercel.app/","image":"https://orc-shelter.vercel.app/og-image.png","description":"Neo-retro 16-bit pixel art shelter management game: dig rooms underground, assign orcs with different skills, manage food, water, energy and gold. Beta phase.","genre":["Management","Simulation","Idle"],"gamePlatform":"Web browser","applicationCategory":"Game","operatingSystem":"Any","inLanguage":["en","es"],"offers":{"@type":"Offer","price":"0","priceCurrency":"USD","availability":"https://schema.org/InStock"}}</script>
     <!-- Sin SDK de terceros: wallet de extensión del navegador
          (EIP-1193), sin WalletConnect ni servidor ajeno. -->
     <link rel="stylesheet" href="/${cssName}" />
@@ -919,20 +945,20 @@ createRoot(rootEl).render(
   // /migration (v0.336): misma app, ruta /migration.
   const migrationPath = join(OUT_DIR, "migration.html");
   await writeFile(migrationPath,
-    html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Migration</title>"));
+    html.replace("<title>Ghorzun (Beta) — Neo-Retro Orc Shelter Game</title>", "<title>Ghorzun — Migration</title>"));
   console.log(`OK ${migrationPath}: página /migration`);
   // /statistics (v0.529): misma app, ruta /statistics.
   const statisticsPath = join(OUT_DIR, "statistics.html");
   await writeFile(statisticsPath,
-    html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Statistics</title>"));
+    html.replace("<title>Ghorzun (Beta) — Neo-Retro Orc Shelter Game</title>", "<title>Ghorzun — Statistics</title>"));
   console.log(`OK ${statisticsPath}: página /statistics`);
   // /demo (v0.582): misma app, ruta /demo (demostración de
   // movimientos con nombre, ms y dirección de cada actor).
   const demoPath = join(OUT_DIR, "demo.html");
   await writeFile(demoPath,
-    html.replace("<title>Ghorzun</title>", "<title>Ghorzun — Demo</title>"));
+    html.replace("<title>Ghorzun (Beta) — Neo-Retro Orc Shelter Game</title>", "<title>Ghorzun — Demo</title>"));
   console.log(`OK ${demoPath}: página /demo`);
-  const docs = buildDocsHtml(fontsCss, favicon);
+  const docs = buildDocsHtml(fontsCss);
   const docsPath = join(OUT_DIR, "docs.html");
   await writeFile(docsPath, docs.html);
   console.log(`OK ${docsPath}: ${Buffer.byteLength(docs.html)} bytes`);
@@ -947,6 +973,44 @@ createRoot(rootEl).render(
   const versionPath = join(OUT_DIR, "version.json");
   await writeFile(versionPath, JSON.stringify({ version: GAME_VERSION }) + "\n");
   console.log(`OK ${versionPath}: versión ${GAME_VERSION}`);
+
+  // 7a3. Favicon e información del sitio (v0.614): iconos,
+  // imagen OG, manifest, robots y sitemap desde assets/.
+  for (const name of ["favicon.svg", "favicon.ico", "favicon-32.png",
+      "apple-touch-icon.png", "icon-192.png", "icon-512.png",
+      "og-image.png"]) {
+    await cp(join(ROOT, "assets", name), join(OUT_DIR, name));
+  }
+  await writeFile(join(OUT_DIR, "site.webmanifest"),
+    JSON.stringify({
+      name: "Ghorzun — Neo-Retro Orc Shelter Game",
+      short_name: "Ghorzun",
+      description:
+        "Neo-retro 16-bit pixel art orc shelter management game. Beta phase.",
+      lang: "en",
+      start_url: "/",
+      scope: "/",
+      display: "standalone",
+      background_color: "#100c26",
+      theme_color: "#100c26",
+      icons: [
+        { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+        { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+        { src: "/apple-touch-icon.png", sizes: "180x180",
+          type: "image/png" },
+      ],
+    }, null, 2) + "\n");
+  await writeFile(join(OUT_DIR, "robots.txt"),
+    "User-agent: *\nAllow: /\n" +
+    "Sitemap: https://orc-shelter.vercel.app/sitemap.xml\n");
+  await writeFile(join(OUT_DIR, "sitemap.xml"),
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+    "  <url><loc>https://orc-shelter.vercel.app/</loc></url>\n" +
+    "  <url><loc>https://orc-shelter.vercel.app/docs</loc></url>\n" +
+    "  <url><loc>https://orc-shelter.vercel.app/statistics</loc></url>\n" +
+    "</urlset>\n");
+  console.log("OK favicon/OG/manifest/robots/sitemap copiados");
 
   // 7a2. Token GGOLD (v0.370): logo y metadatos con URL
   // estable (/token/ggold-logo.png y /token/ggold.json), los
@@ -1026,6 +1090,10 @@ createRoot(rootEl).render(
     "api/referrals.js", "api/gold.js", "api/social.js",
     "api/save.js", "api/statistics.js",
     "token/ggold-logo.png", "token/ggold.json",
+    "favicon.svg", "favicon.ico", "favicon-32.png",
+    "apple-touch-icon.png", "icon-192.png", "icon-512.png",
+    "og-image.png", "site.webmanifest", "robots.txt",
+    "sitemap.xml",
     jsName, cssName,
   ];
   for (const f of required) {
@@ -1058,7 +1126,7 @@ createRoot(rootEl).render(
     `OK ${FINAL_DIR}: intercambio atómico, ${manifest.length + 1} archivos (manifiesto build-manifest.json)`,
   );
   console.log(
-    `Banco activo un solo saldo: GhorzunBank ${GOLD_PURCHASE_CONFIG.bankAddress} bloque ${GOLD_PURCHASE_CONFIG.bankDeployBlock} (Comprar/Vender/Historial en cadena, migración 16 registrada bloque ${GOLD_PURCHASE_CONFIG.bankMigrationRegisterBlock}; V7 legacy)`,
+    `Banco activo: BankV7 ${GOLD_PURCHASE_CONFIG.bankV7Address} bloque ${GOLD_PURCHASE_CONFIG.bankV7DeployBlock} (reinicio v0.638; GGOLD ${GOLD_PURCHASE_CONFIG.ggoldTokenAddress})`,
   );
 }
 
@@ -1282,8 +1350,8 @@ function enemiesPage(lang: Lang): string {
   }).join("");
   return [
     p(T(lang,
-      "Enemies walk into your shelter and attack a room. Each one comes in <b>three levels</b>: LV1, LV2 (elite) and LV3 (boss, much tougher and its attacks also hit neighboring rooms). Every level has its own special attack. Defeating them gives iron, and sometimes gold.",
-      "Los enemigos entran caminando a tu refugio y atacan una sala. Cada uno viene en <b>tres niveles</b>: NV1, NV2 (élite) y NV3 (jefe, mucho más duro y sus ataques también alcanzan las salas vecinas). Cada nivel tiene su ataque especial. Derrotarlos da hierro y, a veces, oro.")),
+      "Enemies walk into your shelter and attack a room. <b>4 to 8 appear a day, at different hours</b> (one every 3 to 6 hours). Each one comes in <b>three levels</b>: LV1, LV2 (elite) and LV3 (boss, much tougher and its attacks also hit neighboring rooms). Every level has its own special attack. Defeating them gives iron, and sometimes gold.",
+      "Los enemigos entran caminando a tu refugio y atacan una sala. <b>Aparecen de 4 a 8 por día, en horas distintas</b> (uno cada 3 a 6 horas). Cada uno viene en <b>tres niveles</b>: NV1, NV2 (élite) y NV3 (jefe, mucho más duro y sus ataques también alcanzan las salas vecinas). Cada nivel tiene su ataque especial. Derrotarlos da hierro y, a veces, oro.")),
     p(T(lang,
       "New enemy types appear as your shelter grows, and the deeper you dig, the tougher they get.",
       "Los tipos nuevos aparecen según crece tu refugio, y cuanto más profundo excaves, más duros se vuelven.")),
@@ -1555,8 +1623,8 @@ function pageBody(lang: Lang, id: string): string {
         "Before leaving, make sure food, water and energy are positive — a shelter in the red produces little.",
         "Antes de salir, deja comida, agua y energía en positivo: un refugio en rojo produce poco.")),
       p(T(lang,
-        "<b>Enemies also attack while you're away</b>, every 3–7 minutes in that same 3-hour window. Your orcs defend their rooms on their own (watchtower guards run to empty rooms): repelled enemies drop half loot, and if the timer runs out they steal and damage rooms — with caps, so your cave is never wiped out while you're gone. Wounded defenders stop fighting, so long absences get looted: <b>check in often</b>. When you return, a summary shows every attack, the loot, what was stolen and the room damage.",
-        "<b>Los enemigos también atacan mientras no estás</b>, cada 3-7 minutos en esa misma ventana de 3 horas. Tus orcos defienden sus salas solos (los vigías corren a las salas vacías): los repelidos dejan medio botín y si vence el plazo roban y dañan salas, con topes para que tu cueva nunca quede destruida. Los defensores heridos dejan de pelear, así que las ausencias largas se saquean: <b>entra seguido</b>. Al volver, un resumen muestra cada ataque, el botín, lo robado y el daño a las salas.")),
+        "<b>Enemies also attack while you're away</b>, at the same pace (4 to 8 a day, one every 3 to 6 hours) in that same 3-hour window. Your orcs defend their rooms on their own (watchtower guards run to empty rooms): repelled enemies drop half loot, and if the timer runs out they steal and damage rooms — with caps, so your cave is never wiped out while you're gone. Wounded defenders stop fighting, so long absences get looted: <b>check in often</b>. When you return, a summary shows every attack, the loot, what was stolen and the room damage.",
+        "<b>Los enemigos también atacan mientras no estás</b>, con el mismo ritmo (de 4 a 8 por día, uno cada 3 a 6 horas) en esa misma ventana de 3 horas. Tus orcos defienden sus salas solos (los vigías corren a las salas vacías): los repelidos dejan medio botín y si vence el plazo roban y dañan salas, con topes para que tu cueva nunca quede destruida. Los defensores heridos dejan de pelear, así que las ausencias largas se saquean: <b>entra seguido</b>. Al volver, un resumen muestra cada ataque, el botín, lo robado y el daño a las salas.")),
     ].join("");
     case "faq": {
       const faqs: [string, string][] = [
@@ -1761,7 +1829,7 @@ function docsClient(): void {
   apply(initial);
 }
 
-function buildDocsHtml(fontsCss: string, favicon: string): { html: string; js: string } {
+function buildDocsHtml(fontsCss: string): { html: string; js: string } {
   const css = `
 ${fontsCss}
 *{box-sizing:border-box}
@@ -1872,9 +1940,29 @@ details p{padding:0 15px 8px}
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#100c26" />
-    <meta name="description" content="Ghorzun player guide / guía del jugador: rooms, orcs, enemies, items, quests and the Bank, with pictures. Salas, orcos, enemigos, ítems, misiones y el Banco, con imágenes." />
-    <link rel="icon" href="${favicon}" />
-    <title>Ghorzun — Player guide</title>
+    <title>Ghorzun — Player Guide / Guía del jugador</title>
+    <meta name="description" content="Ghorzun player guide / guía del jugador: rooms, orcs, enemies, items, quests and the Bank, with pictures. Salas, orcos, enemigos, ítems, misiones y el Banco, con imágenes. Beta phase / Fase Beta." />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://orc-shelter.vercel.app/docs" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Ghorzun" />
+    <meta property="og:title" content="Ghorzun — Player Guide / Guía del jugador" />
+    <meta property="og:description" content="Rooms, orcs, enemies, items, quests and the Bank, with pictures. Salas, orcos, enemigos, ítems, misiones y el Banco, con imágenes." />
+    <meta property="og:url" content="https://orc-shelter.vercel.app/docs" />
+    <meta property="og:image" content="https://orc-shelter.vercel.app/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="es_ES" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Ghorzun — Player Guide / Guía del jugador" />
+    <meta name="twitter:description" content="Rooms, orcs, enemies, items, quests and the Bank, with pictures." />
+    <meta name="twitter:image" content="https://orc-shelter.vercel.app/og-image.png" />
     <style>${css}</style>
   </head>
   <body>

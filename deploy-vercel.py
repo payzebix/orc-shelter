@@ -830,7 +830,541 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # pisar las correcciones. Web regenerada version.json
 # 0.603. Anuncio 24 h exacto v0.603 Auditoria /
 # Hallazgos bajo el 10%.
-check(json.loads(version_json).get('version') == '0.603', f'version.json no es 0.603: {version_json}')
+# v0.604 (Guardado, normal +0,001): capturas del usuario en
+# telefono y laptop, «No se pudo guardar» y la laptop con
+# partida vieja. Causa real: counters.goldEarned es HIERRO
+# ganado (addEarnedIron, nombre historico), pero el
+# validador de /api/save le daba presupuesto de oro
+# [100, 100/dia]; una partida avanzada gana miles de hierro
+# por hora y todo guardado caia con «salto de contador
+# goldEarned», asi que Supabase quedaba vieja y cada
+# dispositivo cargaba su copia local. Ahora presupuesto de
+# hierro [100k, 500k/dia], el renombre de fila checksum a
+# minusculas va en el mismo PATCH (la constraint nueva lo
+# exige) y el banner muestra el error del servidor. Sin SQL
+# nuevo ni variables nuevas. Web regenerada version.json
+# 0.604. Anuncio 24 h exacto v0.604 Guardado / Partida
+# sincronizada.
+# v0.605 (Guardado, normal +0,001): «incident subcampos»
+# con JEFE NV3 (vecindad con 9 columnas en vez de
+# GRID_COLS=7) y «misiones reclamada sin progreso»
+# (tombstone entre dispositivos). Auditoria del resto de
+# rechazos contra partida real y simulacion 24 h:
+# areaDamage/roomDamage al tope real, orcHitAt/trainPaid
+# escalan con la tribu, labNextAt derivado, holgura de
+# goldGeneratedTotal con misiones y felicidad instantanea
+# (nivel/charla/borrachera). Sesion unica entre
+# dispositivos: al abrir en otro, el anterior guarda y se
+# cierra con aviso; loading al buscar la ultima guardada;
+# splash al arrancar. Sin SQL nuevo ni variables nuevas.
+# Web regenerada version.json 0.605. Anuncio 24 h exacto
+# v0.605 Guardado / Partida sincronizada.
+# v0.606 (Guardado, normal +0,001): textos largos fuera de
+# los paneles (wallet/correo, mantenimiento nv5,
+# defensa/vigias, pocion/equipo al azar, embarazo/nineras,
+# tabernero, padre/confesiones; queda el boton de
+# informacion) y «quemado en el Banco» fuera del cambio de
+# nombre. «orco xp»: el claim de sesion unica refrescaba
+# updated_at y borraba la evidencia del tiempo cerrado;
+# la XP offline superaba el tope y todo guardado caia.
+# Ahora la escritura de sesion conserva updated_at y el
+# validador usa el minimo entre updated_at y el lastSeen
+# previo (repara filas ya tocadas y el resto de rechazos
+# por esa marca). Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.606. Anuncio 24 h exacto
+# v0.606 Guardado / Textos limpios.
+# v0.607 (Banco, normal +0,001): historial suma 8 y el
+# saldo muestra 0 en cuenta nueva. Causa: acelerar
+# excavacion pago con el credito inicial (la intencion lo
+# consume al reclamar) y la sync aplicaba el gasto
+# reportado con un tope que ya no incluia ese credito:
+# appliedSpent 0 y la deuda fantasma de 10 se comia el
+# oro ganado despues. Ahora credito de gasto ya pagado
+# en servidor (paidSpendCredit) que limpia el reporte sin
+# volver a debitar, con semilla de reparacion para
+# cuentas ya atascadas. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.607. Anuncio 24 h
+# exacto v0.607 Banco / Saldo corregido.
+# v0.608 (Guardado, normal +0,001): «colas de oro bajan
+# sin debito» legitimo (guardado durante la sync ya
+# avanzo la marca y saldo el escrow, quema neteada o
+# debitada como consumo, quema en cadena de la
+# pendiente, excavacion solapada devuelve el coste
+# entero) y «nextIncidentAt sin respiro» legitimo (el
+# respiro corre desde la resolucion, no desde el
+# guardado). Ahora bajada efectiva de cola, cola ya
+# saldada sin escrow reconocida (repara atascadas),
+# neteo/consumo liquidado como evidencia con marca y
+# respiro desde lastIncidentAt. Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json 0.608.
+# Anuncio 24 h exacto v0.608 Guardado / Colas corregidas.
+# v0.609 (Guardado, normal +0,001): «salto de equipo
+# total» legitimo al comprar equipo en bloque quemando
+# en cadena (1 solo clic o firma): el escrow de cola se
+# acotaba al saldo restante, que ya bajo con la quema, y
+# totalSpent aun no subia hasta la sync, asi que el
+# valor del equipo se cobraba del presupuesto
+# equipoTotal. Ahora burnedOnChain autoritativo entra
+# como evidencia con marca en _srvBudget (delta una
+# sola vez, semilla acotada a la subida de cola para
+# filas atascadas) y el presupuesto de equipo renace
+# en la base una vez (v3). Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.609.
+# Anuncio 24 h exacto v0.609 Guardado / Equipo corregido.
+# v0.610 (Guardado, normal +0,001): «salto de equipo
+# total» seguia en la 0.609: la fila atascada ya tenia
+# la cola limpia por la sync (paidSpendCredit) sin que
+# subiera totalSpent, la semilla de quema nacia en 0 en
+# cada reintento y el equipo pagado por cobertura
+# (intentCoverageConsumed) o neteado (nettedBurn) no
+# dejaba evidencia. Ahora neteo/cobertura con marca en
+# _srvBudget, intenciones nuevas en
+# appliedBurnIntentIds acreditan su importe del
+# documento gold y el presupuesto de equipo renace
+# (v4). Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.610.
+# Anuncio 24 h exacto v0.610 Guardado / Equipo corregido.
+# v0.611 (Guardado, normal +0,001): «misiones baseline
+# retroactiva» legitimo: la meta de vendido creada con
+# almacen grande (>1.200/6.000) se subia sin recortar y
+# el saneado la bajaba al clamp en el guardado siguiente;
+# con progreso ya guardado caia como baseline retroactiva
+# (la exencion 0.608 solo cubria el precio de re-tirada).
+# Ahora el saneado no ventajoso y el clamp no son
+# re-tirada ni baseline retroactiva, y el motor sanea
+# tras topUp/re-tirada. Mas «429 rate_limited»: buckets
+# separados para heartbeat, 429 con Retry-After y
+# cliente que respeta esa marca en todo reintento. Sin
+# SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.611.
+# Anuncio 24 h exacto v0.611 Guardado / Misiones corregidas.
+# v0.612 (Guardado, normal +0,001): «misiones baseline
+# retroactiva» seguia en la 0.611: la exencion solo
+# cubria el clamp de vendido (1.200/6.000), pero el
+# saneado baja la meta de cualquier entrada hasta su
+# tope de formula (missionTarget con fortaleza techo),
+# que en vendido puede quedar bajo el clamp y en el
+# resto no tenia exencion; una semanal de formula
+# anterior con progreso quedaba atascada. Ahora el
+# validador reproduce ese tope y bajar hasta el, subir
+# la baseline y redondear no son re-tirada ni baseline
+# retroactiva. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.612.
+# Anuncio 24 h exacto v0.612 Guardado / Misiones corregidas.
+# v0.613 (Desplazamiento, normal +0,001): arrastrar con
+# click derecho presionado desliza la cueva en PC y la
+# cueva muestra barra de desplazamiento pixel. Mas
+# «no se puede acelerar»: el servidor exigia el precio
+# exacto de su copia guardada atrasada y rechazaba el
+# precio vivo al cruzar un 10% de excavacion; ahora
+# acepta entre el precio guardado y el del avance maximo
+# desde lastSeen, el cliente guarda antes de acelerar y
+# «ya pagado» exige prueba de pago. Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json 0.613.
+# Anuncio 24 h exacto v0.613 Desplazamiento / Arrastra con click derecho.
+# v0.614 (PC, normal +0,001): arrastre con click izquierdo
+# (umbral 6 px), vista PC de 6 en 6, barra superior sin
+# informacion de misiones, barra de desplazamiento propia
+# siempre visible con raton y flechas instantaneas. Mas
+# guardado: el primer guardado de una cuenta nueva ya jugada
+# caia como misiones baseline retroactiva sin fila previa.
+# Favicon/metadatos/OG del sitio y Fase Beta en ajustes y
+# conectar wallet. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.614.
+# Anuncio 24 h exacto v0.614 PC / Arrastra con click izquierdo.
+# v0.615 (Ventanas, normal +0,001): las ventanas emergentes
+# se desplazan con teclas y arrastrando con click izquierdo.
+# Mas acelerar: una intencion sin pagar y sin tx ya no
+# bloquea la celda 30 min (cliente la cancela al reintentar
+# y el servidor la borra pasado 1 min). Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json 0.615.
+# Anuncio 24 h exacto v0.615 Ventanas / Desplaza con teclas y click.
+# v0.618 (Guardado, normal +0,001): «orco revive sin
+# pocion» — el validador solo veia la bajada neta de
+# inventario; pocion comprada+usada o usada+repuesta
+# (cofre/laboratorio/comercio) entre guardados no
+# dejaba evidencia. Ahora consumo evidenciado por
+# conservacion con el ledger autoritativo (compras/
+# comercio netas de ventas, cofre_guerra +1 mayor,
+# caja_sorpresa acotada, laboratorio solo si falta en
+# mochila, revive con oro del ledger) en salud/revive
+# y familia consumible; forjado sin evidencia sigue
+# rechazado. Mas registro de errores de guardado en
+# segundo plano (wallet/version/error/hora/nivel/
+# orcos/tiempo sin guardar, sin secretos): tabla
+# ghorzun_error_log si se pega supabase-error-log.sql
+# (OPCIONAL) y si no _srvErrors en la fila (dedupe,
+# tope 20/wallet); consulta POST /api/save action
+# "errors" solo wallet duena. Sin variables nuevas.
+# Web regenerada version.json 0.618.
+# Anuncio 24 h exacto v0.618 Guardado / Pocion corregida.
+# v0.619 (Enemigos, normal +0,001): orden del usuario
+# «coloca que aparezcan enemigo entre 4 a 8 por dia en
+# horas distintas». Antes uno cada 3-7 min (~10/h,
+# tambien offline); ahora el siguiente se programa entre
+# 3 y 6 h tras resolver el anterior (en linea, offline
+# y al demoler la sala atacada): 4-8 por dia natural y
+# nunca dos en la misma hora. El primero de una partida
+# nueva llega en 20-40 min; el jefe de piso sigue al
+# excavar su piso. Al cargar una partida anterior el
+# siguiente se empuja a ultimo+3 h. Misiones de
+# enemigos/elites ajustadas (diaria 2-4 y 1-2). El
+# validador acepta el nuevo ritmo sin rechazar partidas
+# reales: tope de nextIncidentAt de 12 min a 6 h+margen
+# en baseline y delta, aplazamiento de migracion anclado
+# a lastIncidentAt+6 h y formula de metas sincronizada;
+# presupuestos de ritmo sin apretar para que un intervalo
+# sin guardar con el ritmo viejo (o un cliente 0.618) no
+# caiga con implausible_save. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.619.
+# Anuncio 24 h exacto v0.619 Enemigos / De 4 a 8 por dia.
+# v0.620 (Guardado, normal +0,001): «misiones claimed
+# retrocede» (fila principal diarias 2026-12-23 y
+# semanales 2026-12-21 reclamadas, telefono dos dias
+# despues con diarias rotadas; la rotacion ya guardaba,
+# el atasco era la entrada del periodo vigente sin
+# reclamar en una rama), «salto de equipo total»
+# (0xf418 nivel 1->2, 2.795 de equipo en bloque,
+# totalSpent 2.901 ya sincronizado) y «revive sin
+# pocion» repetido en el registro. El servidor impone
+# el libro de misiones vigente previo y claimed=false
+# en el mismo periodo solo pasa con su tombstone (sin
+# reclamos dobles); lector de entregas robusto
+# (descriptor/subjectId) e intenciones pagadas ya
+# aplicadas acreditan equipo/pocion/revive aunque el
+# claim/ledger aun no conste; caja sorpresa con resto
+# visible acredita 2 consumos de mayor por caja. Sin
+# SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.620.
+# Anuncio 24 h exacto v0.620 Ítems / Cada equipo con su ID.
+# v0.621 (IDs, normal +0,001): «misiones claimed
+# retrocede» y «salto de equipo total» seguian en la
+# 0.620 (registro _srvErrors count 2 en ambas). Mision
+# ya reclamada que sigue reclamada acepta el saneado
+# de meta/recompensa/baseline (cadencia 0.619 bajo
+# metas enemigos/elite; no paga otra vez) y
+# sanitizeCapTarget sincronizado; equipo duplicado de
+# migracion mochila+puesto no cuenta dos veces con
+# itemPieces exactas y storeSave normaliza la mochila;
+# lector de entregas cuenta pieceIds y db.itemPieces
+# propio; registro de errores con detalle numerico
+# acotado sin secretos. IDs a todo: misiones, salas y
+# orcos con ID unico B + codigo de tipo + aleatorio
+# comprobado en servidor (db.entityIds via sync),
+# reclamo de mision atado al ID exacto, uid de sala
+# persiste en mejoras y se retira al demoler, uid de
+# orco ademas del numero interno; migracion sin
+# rechazar guardados que aun migran; ID interno, no
+# paneles. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.621.
+# Anuncio 24 h exacto v0.621 IDs / Misiones, salas y orcos.
+# v0.622 (Guardado, normal +0,001): «emergencySalvage sin
+# ruina» real (wallet principal nivel 31/100 orcos/42
+# salas, fila previa nivel 30/96 orcos sin guardar desde
+# 2026-12-25T14:20:29Z, emergencySalvageAt ausente en la
+# previa y 2 salas en ruina dormitorio/almacen nv5,
+# registro _srvErrors count 2 en 0.621 y antes en 0.620).
+# ensureState materializaba el campo ausente a now y el
+# validador lo trataba como reclamo nuevo exigiendo ruina
+# a quien no reclamo nada. Primera aparicion del campo
+# (previo ausente/invalido) es migracion, no reclamo, sin
+# acreditar paquete (la ganancia sigue por conservacion;
+# tras guardarla borrar/bajar el campo se rechaza) y el
+# cliente ancla la migracion a lastSeen, no a now. Con el
+# campo ya conocido (incluido 0 de newGame) reclamo sin
+# ruina y salto de cooldown siguen fuera. Familia:
+# lastIncidentAt ausente anclado igual y su primera
+# aparicion no es aplazamiento; playerNameChangedAt
+# reconstruido del diario rename ya presente en el previo
+# no es cambio nuevo; nextIncidentAt/nextRomanceAt ya
+# nacian acotados; cupos diarios materializados nunca
+# bajan del contador previo. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.622.
+# Anuncio 24 h exacto v0.622 Guardado / Salvamento corregido.
+# v0.623 (Guardado, normal +0,001): «salto de equipo
+# total» seguia en la 0.622 (registro _srvErrors wallet
+# 0xf418fedf: equipoTotal originalGain 5853, prevValue
+# 0, nextValue 5853, paidCredit 2891, deliveredMissing
+# 2795, craftChestCredit 0, gain tras credito 2962,
+# available 1292.01, nivel 2, 8 orcos, 7 salas, fila
+# previa nivel 1, 6 orcos, sin equipo, sin guardar
+# desde 2026-12-25T14:57:38Z; ledger entrego 2795 en
+# 35 piezas). La mochila trae el total entregado y el
+# subconjunto puesto aparte; la normalizacion 0.621
+# solo recortaba si las piezas exactas venian marcadas
+# puestas (orcId). Una pieza cuenta una vez este en
+# mochila o puesta, por su ID exacto: cliente
+# (reconcileItemPieces no acuna duplicadas, mochila en
+# piezas - puesto) y servidor (metrica y
+# normalizeDuplicateEquipment con piezas exactas y
+# entregas autoritativas, retirando sobrantes y
+# conservando primero los IDs registrados). Equipo
+# forjado/duplicado real sin entrega sigue fuera;
+# cuenta principal (nivel 31, 100 orcos, guardo en
+# 0.622) intacta. Sin SQL nuevo ni variables nuevas.
+# Web regenerada version.json 0.623.
+# Anuncio 24 h exacto v0.623 Guardado / Equipo sin duplicar.
+# v0.624 (Banco, normal +0,001): «compré 1200 y no
+# están» (wallet principal, compra +1200 tx 0xe4d3...275e
+# acreditada, Banco 7255,5 -> 8455,5). La sync de las
+# 22:09 UTC la debito entera por escrow de cola
+# (appliedSaveEscrowSpent 1199,99) y la de las 22:08 ya
+# se habia comido 1771,79 por el mismo escrow, con
+# 2224,12 aun debiendo; lo visible (67,78) era oro
+# ganado pendiente (68). La cola ya se habia liquidado
+# en cadena el 25 dic 14:23 UTC (8 quemas burnUpgrade
+# de 1000 con queueCleared), tras el ultimo guardado
+# bueno (14:20) y mientras el guardado fallaba; al
+# guardar, el escrow heredado resucito la cola y la
+# sync la cobro otra vez. Deuda fantasma: todo el oro
+# invertido en salas suma 973 y no habia diferido vivo
+# que respaldara una cola de 8455,79. La sync devuelve
+# lo debitado por escrow hasta lo limpiado en cadena
+# antes del debito y hasta la cola sin respaldo
+# (2971,78 en la cuenta principal), retira esa parte
+# de la cola pendiente, perdona el resto de esa misma
+# cola (misma firma), baja totalSpent y lo registra
+# como movimiento «Oro restaurado» en el historial.
+# Idempotente, sin duplicar credito; escrow legitimo
+# con diferido vivo intacto. Regresion
+# api/banco-0.624.test.js. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.624.
+# Anuncio 24 h exacto v0.624 Banco / Compra acreditada.
+# v0.625 (Fundicion, normal +0,001): «SIN CONEXION CON EL
+# SERVIDOR O LA RED» al reclamar (acumulado 22,58, hoy
+# 12,00/12, claim 057302af total 12 fallido sin hash ni
+# consumo de tope). Causa verificada en cadena: los
+# contadores diarios del Banco (smeltery/earned/consumed
+# On/GlobalOn) son mappings internos desde BankV4, sin
+# getter: leerlos revertia en los 3 RPC contra BankV7
+# (totalSmelteryCredited seguia en 0) y el reclamo moria
+# antes de firmar como mint_rpc generico. Lo que cabe hoy
+# se simula con eth_call desde el operator + biseccion a
+# centimos si revierte CapExceeded (reclamo, oro ganado
+# y consumo); acumulado/topes intactos, sin doble mint
+# (reserva devuelta si no se emite, claimId idempotente).
+# Error en pantalla con la causa real (red, pausa, tope,
+# deuda, gas, operator) y detalle en el registro de
+# errores de fondo (ghorzun_error_log) y en el claim.
+# Regresion api/fundicion-0.625.test.js. Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json 0.625.
+# Anuncio 24 h exacto v0.625 Fundicion / Reclamo corregido.
+# v0.626 (Banco, normal +0,001): «se volvio a perder
+# oro» (captura 18:34: ORO RESTAURADO +3718,97,
+# FUNDICION +12, INTERES +1, Saldo del Banco 782,46;
+# gold doc v3418: balance 713,46, totalSpent 20751,05,
+# pendingBurnUpgrade 7731,53 vivo, escrowRepairV624
+# total 3718,97 crecido desde 2971,78 y dos firmas
+# perdonadas). El perdon de la 0.624 era por firma
+# exacta y la firma cambia en cuanto un importe se
+# mueve (upkeep, fundicion, interes): cada sync volvia
+# a debitar la cola fantasma (747,19 mas), la siguiente
+# la restauraba y debitaba otra, y la cola pendiente
+# se rellenaba con el reporte del cliente escalado a
+# ese debito. Ahora, con el fantasma probado, el
+# perdon es por exceso fantasma (quema reportada/
+# guardada muy por encima de gasto + consumo +
+# diferido vivo), sin depender de la firma; la cola
+# pendiente del servidor se corta una sola vez a lo
+# respaldado, el cliente adopta esa cola autoritativa
+# sin regenerarla y se devuelve todo lo debitado por
+# esa cola aun sin restaurar: historial y saldo
+# cuadran y varias sync seguidas mantienen el saldo.
+# save.js reconoce la bajada de cola via
+# phantomKilledTotalV626 sin re-sembrar escrow. Gasto
+# legitimo y deuda diferida legitima respaldada
+# intactos. Regresion api/banco-0.626.test.js. Sin SQL
+# nuevo ni variables nuevas. Web regenerada
+# version.json 0.626.
+# Anuncio 24 h exacto v0.626 Banco / Saldo protegido.
+# v0.627 (Guardado, normal +0,001): «salto de equipo
+# total» seguia en la 0.626 (registro _srvErrors wallet
+# 0xf418fedf: equipoTotal nextValue 5188, prevValue 0,
+# deliveredMissing 2795, paidCredit 2891, gain 2297,
+# available 1325.24, nivel 2, 8 orcos, 7 salas, sin
+# guardar desde 2026-12-25T14:57:38Z; antes 5853).
+# La mochila trae el total entregado (35 piezas) y el
+# puesto aparte supera lo entregado de varios tipos
+# o la mochila viene bajo el total de piezas exactas:
+# la normalizacion 0.623 exigia puesto <= techo y
+# mochila >= techo y el doble conteo no se eliminaba
+# en el payload real. Cada pieza cuenta una vez por
+# su ID exacto en cliente y servidor (mochila a
+# max(0, piezas/techo - puesto), sin piezas manda el
+# techo de entregas, ganancias nuevas acunan su
+# pieza al entrar); puesto de mas cuenta entero:
+# forjado sin pago/entrega y duplicado real siguen
+# fuera. Ademas la principal registro en 0.626
+# «colas de oro bajan sin debito» count 1 tras el
+# corte fantasma: el corte iba en la marca
+# goldAuthBurnSettled y un guardado con la cola alta
+# la avanzaba; ahora es evidencia propia
+# (goldAuthPhantomKilled) con marca que solo avanza
+# por la bajada guardada, una sola vez, sin
+# re-sembrar escrow. Regresion api/save-0.627.test.js.
+# Sin SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.627.
+# Anuncio 24 h exacto v0.627 Guardado / Equipo y colas.
+# v0.628 (Guardado, normal +0,001): «salto de equipo
+# total» seguia en la 0.627 (registro _srvErrors wallet
+# 0xf418fedf: equipoTotal nextValue 4293,
+# deliveredMissing 2795, paidCredit 2891, gain 1402,
+# available 1331.45, nivel 2, 8 orcos, 7 salas, sin
+# guardar desde 2026-12-25T14:57:38Z; el contado bajo
+# 5853 -> 5188 -> 4293 pero sigue 1498 por encima de
+# lo entregado). La normalizacion parcial exigia
+# mochila >= techo o mochila + puesto > piezas y el
+# payload real ya trae la mochila bajo el techo con
+# piezas acunadas para el total duplicado. El techo
+# autoritativo de entregas del ledger es el limite de
+# conservacion cuando todo el equipo presente es de
+# tipos entregados (o ya estaba en el previo): el
+# exceso duplicado por tipo se normaliza a
+# max(entregado, previo) en vez de rechazar (mochila
+# primero, desequipando el puesto sobrante y
+# retirando piezas sobrantes con los IDs registrados
+# primero; el exceso desaparece, no se acredita).
+# Forjado de tipos no entregados apaga el techo y
+# sigue rechazado. El detalle del error registra el
+# desglose mochila/puesto/piezas/entregado por tipo,
+# antes y despues de normalizar. Regresion
+# api/save-0.628.test.js. Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.628.
+# Anuncio 24 h exacto v0.628 Guardado / Equipo al
+# techo real.
+# v0.638 (Reinicio, grande +0,01, orden del usuario
+# 2026-12-25 «reinicia todas las cuentas, migra los
+# contratos y dale a cada uno de los afectados 10k
+# hierro, 500 oro para que empiecen todo de 0 y borra
+# sus BD, el oro que ya compro y no ha gastado lo
+# migras a su banco», alcance confirmado «Si, reinicia
+# todo asi»): respaldo completo local en backups/
+# (NO publicar: partidas y emails); Banco anterior
+# 0xD074446874146ab88d76C69d7F1132600Fb1ea8e pausado
+# (compra+venta) legacy; GGOLD nuevo
+# 0x5B2AA8ca1cD0a9534c05cf7CbE01C8b44e7c7fb0 y BankV7
+# nuevo 0x4EDB9A8201128dEc23f041551c5b150165E06d04,
+# ambos bloque 76597117, minter = Banco nuevo, spot
+# 9773 (reservas replicadas), pool 10.125,521963 USDC
+# + 0,01 ETH, despausado, migracion registrada
+# 11.989,63 oro = saldo comprado sin gastar al pausar
+# (0x8981 758,75; 0xf418 711,43; 0xcfdb 8.018,25;
+# 0xd3a5 0; 0xf7ce 1,2) + paquete 500 a cada una;
+# fundador puede operar como jugador (parche minimo,
+# sin cambiar su wallet del 10%); atestador ninguno,
+# como estaba. BD: partidas/cajas/reclamos borrados,
+# contadores de referidos a cero (identidades y
+# codigos conservados), docs epoca 638 sembrados con
+# 10.000 hierro + saldo migrado + 500 visibles como
+# «Saldo migrado»/«Paquete inicial»; cliente viejo sin
+# epoca no guarda ni resucita partidas. Cada afectada
+# reclama su migracion en el Banco y reautoriza el
+# 1 clic. Regresion api/reset-0.638.test.js +
+# tests/engine-0.638.test.ts + forge Reset638Test.
+# Sin SQL nuevo ni variables nuevas. Web regenerada
+# version.json 0.638.
+# Anuncio 24 h exacto v0.638 Reinicio / Todos desde
+# cero.
+# v0.639 (Reinicio, normal +0,001, capturas del usuario
+# tras el reinicio: «las salas items siguen no se
+# reinicio nada»): una cuenta seguia con la partida
+# vieja nivel 31 y «400 reset_epoch_required» y la otra
+# nacio nueva con 368 de hierro sin el paquete de
+# 10.000. Causa: la BD se borro pero la cache local del
+# navegador conservo la partida anterior a la epoca y el
+# cliente no la descartaba al cargar/fusionar ni al
+# recibir el error, y la partida nueva no recibia el
+# paquete sembrado. La cache anterior a la epoca se
+# purga de los dos libros al cargar, al fusionar y al
+# guardar; una copia sin epoca nunca se vincula ni se
+# sube; al detectar la epoca (o el error del servidor)
+# la wallet se re-vincula a la partida fresca con
+# 10.000 de hierro y el saldo migrado + 500 sembrados,
+# sin salas ni items viejos, y guarda sin error; a una
+# afectada con partida de la epoca sin paquete se le
+# completa el hierro que falta una sola vez. Regresion
+# tests/engine-0.639.test.ts (cache vieja nivel 31
+# simulada + partida nueva). Sin SQL nuevo ni variables
+# nuevas. Web regenerada version.json 0.639.
+# Anuncio 24 h exacto v0.639 Reinicio / Cache nueva.
+# v0.640 (Reinicio, normal +0,001, captura del usuario:
+# historial de hierro con paquete +10.000 y ajuste del
+# tope -8.828, saldo 1.172): el tope de hierro de la
+# sync (snapshot anterior bajo + allowance consumido)
+# recorto el paquete sembrado al guardar. El servidor
+# exime el paquete de las afectadas hasta aceptarlo una
+# vez (suelo 10.000 en api/gold.js, sin consumir
+# allowance), el cliente devuelve lo recortado segun el
+# historial (Hierro restaurado, una vez, sin pasar de
+# 10.000) y el guardado del Space aplica el mismo
+# suelo. Regresion tests/engine-0.640.test.ts +
+# api/reset-0.640.test.js (caso exacto 368+804=1.172 y
+# saldo mantenido tras guardar). Sin SQL nuevo ni
+# variables nuevas. Web regenerada version.json 0.640.
+# Anuncio 24 h exacto v0.640 Reinicio / Hierro completo.
+# v0.641 (Banco, normal +0,001, error del usuario tras el
+# reinicio: «No se pudieron leer los paquetes del
+# contrato…»): causa verificada en cadena, el Banco nuevo
+# 0x4EDB9A8201128dEc23f041551c5b150165E06d04 se desplego
+# desde la fuente donde packageCount()/spotPriceUsd()/
+# unclaimedMigration() son internal (EIP-170) y esos
+# selectores revierten, aunque packages(0..4) da los 5
+# paquetes activos 20/110/240/500/1.200 y las cotizaciones
+# responden (el Banco anterior si exponia packageCount=5).
+# La tienda ya no depende de packageCount (sondea
+# packages(i) por lotes hasta el primer indice fuera de
+# rango, sin cobrar precios locales), el precio sale de
+# spotPriceUsdc() publico con lecturas independientes y
+# la cotizacion de venta USDC ya no mete
+# unclaimedMigration() en el lote (reserva 18 decimales:
+# manda la cotizacion exacta del contrato). El fallo
+# nombra etapa y causa real en lenguaje simple y el
+# detalle exacto va al registro de errores de fondo
+# (api/save action client_error, sesion firmada, detalle
+# saneado). Regresion tests/banco-0.641.test.ts +
+# api/banco-0.641.test.js; verificado en cadena con el
+# cliente real: 5 paquetes con precio USDC exacto del
+# contrato (20=0,195537 ... 1.200=9,960143), spot
+# 0,009773 y venta 20 oro neto 0,068395 USDC. Sin SQL
+# nuevo ni variables nuevas. Web regenerada version.json
+# 0.641. Anuncio 24 h exacto v0.641 Banco / Paquetes
+# corregidos.
+# v0.642 (Orcos, normal +0,001, orden del usuario: 20
+# nombres mas de orcos y luego 20 mas): 40 nombres
+# nuevos en ORC_NAMES (20 masculinos y 20 femeninos),
+# en el estilo de los 48 existentes, sin repetir
+# ninguno anterior ni entre ellos (88 en total,
+# verificado por script). Entran en randomOrc, la
+# unica fuente de nombres: candidatos de radio,
+# re-tirada, bebes de guarderia y prisioneros
+# convertidos. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.642. Anuncio 24 h exacto
+# v0.642 Orcos / 40 nombres nuevos.
+# v0.643 (Orcos, normal +0,001, orden del usuario: que
+# sean 120 en total): 32 nombres mas en ORC_NAMES (16
+# masculinos y 16 femeninos), en el estilo de los 88
+# existentes, sin repetir ninguno anterior ni entre
+# ellos (120 en total, verificado por script). Entran
+# en randomOrc, la unica fuente de nombres: candidatos
+# de radio, re-tirada, bebes de guarderia y prisioneros
+# convertidos. Sin SQL nuevo ni variables nuevas. Web
+# regenerada version.json 0.643. Anuncio 24 h exacto
+# v0.643 Orcos / 120 nombres.
+# v0.644 (Produccion, normal +0,001, capturas del usuario
+# 26 dic 06:53 cuenta 0xf418 nivel 2 forja +4,69/min:
+# fuera desde 25 dic 22:09 y al volver solo +5,49 en
+# curso): la produccion offline no pagaba porque el tick
+# recortaba dt a 10 s y avanzaba lastSeen a ahora; cada
+# despertar raro con la pestana oculta/congelada borraba
+# el hueco y applyOffline nunca veia la ausencia. Ahora
+# en segundo plano lastSeen no avanza y al volver
+# advanceClock liquida el hueco (>=2 min offline 50%
+# tope 3 h con resumen; <2 min tick entero); la pausa
+# congela el reloj. Regresion tests/engine-0.644. Sin SQL
+# nuevo ni variables nuevas. Web regenerada version.json
+# 0.644. Anuncio 24 h exacto v0.644 Produccion / Offline
+# corregido.
+check(json.loads(version_json).get('version') == '0.644', f'version.json no es 0.644: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
@@ -979,6 +1513,21 @@ token_entries = [
      'encoding': 'base64'},
     {'file': 'token/ggold.json', 'data': token_json},
 ]
+# Favicon e informacion del sitio (v0.614): iconos, OG,
+# manifest, robots y sitemap en la raiz.
+_site_names = ['favicon.svg', 'favicon.ico', 'favicon-32.png',
+               'apple-touch-icon.png', 'icon-192.png',
+               'icon-512.png', 'og-image.png']
+site_entries = [{
+    'file': name,
+    'data': base64.b64encode(
+        open(os.path.join(_web_dir, name), 'rb').read()).decode(),
+    'encoding': 'base64',
+} for name in _site_names] + [
+    {'file': name,
+     'data': open(os.path.join(_web_dir, name), encoding='utf-8').read()}
+    for name in ('site.webmanifest', 'robots.txt', 'sitemap.xml')]
+print('site assets', [e['file'] for e in site_entries])
 print('token GGOLD', len(token_logo), 'bytes logo')
 print('room assets', len(room_entries),
       '(AVIF + logo + rooms referenciados),',
@@ -1040,6 +1589,14 @@ vercel_json = json.dumps({'cleanUrls': True, 'headers': [{
     'source': '/token/(.*)',
     'headers': [
         {'key': 'Cache-Control', 'value': 'public, max-age=86400'},
+    ]}, {
+    'source': '/(favicon\\.svg|favicon\\.ico|favicon-32\\.png|apple-touch-icon\\.png|icon-192\\.png|icon-512\\.png|og-image\\.png)',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'public, max-age=86400'},
+    ]}, {
+    'source': '/(site\\.webmanifest|robots\\.txt|sitemap\\.xml)',
+    'headers': [
+        {'key': 'Cache-Control', 'value': 'public, max-age=3600'},
     ]}]})
 s, out = api('POST', '/v13/deployments', {
     'name': 'orc-shelter', 'project': pid, 'target': 'production',
@@ -1055,7 +1612,7 @@ s, out = api('POST', '/v13/deployments', {
               {'file': 'api/social.js', 'data': social_fn},
               {'file': 'api/save.js', 'data': save_fn},
               {'file': 'api/statistics.js', 'data': statistics_fn},
-              {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries + token_entries,
+              {'file': 'vercel.json', 'data': vercel_json}] + room_entries + app_entries + token_entries + site_entries,
     'projectSettings': {'framework': None, 'buildCommand': None, 'installCommand': None, 'outputDirectory': None}})
 print('create deployment', s, out.get('id'), out.get('readyState'), out.get('error', ''))
 check(s in (200, 201) and out.get('id'), f'despliegue rechazado: {s} {out.get("error", "")}')
