@@ -112,6 +112,11 @@ const CLEAR_ERRORS = {
   payment_not_verified:
     "El pago aún no se confirmó. Espera unos segundos e inténtalo de nuevo; no se te cobró dos veces.",
   escrow_conflict: "Ese ítem ya está en una venta. Actualiza el comercio.",
+  piece_not_yours:
+    "Esa pieza no consta a tu nombre en el servidor. Sincroniza tu partida e inténtalo de nuevo.",
+  bad_piece:
+    "Esa pieza no se puede vender así: debe estar en tu mochila, no equipada. Guárdala en la mochila, guarda la partida e inténtalo de nuevo.",
+  bad_client_list_id: "Esa venta no se pudo identificar. Inténtalo de nuevo.",
   no_escrow: "Esa venta ya no está disponible.",
   no_ledger: "Tu partida aún se está sincronizando. Espera unos segundos.",
   already_in_clan: "Ya estás en un clan. Sal del actual para unirte a otro.",
@@ -1137,30 +1142,182 @@ function mintItemPiece(db, itemId, owner, source, nowMs) {
   }
   throw new Error("piece_id_collision");
 }
-/** Pieza exacta para escrow: la que el cliente puso a la
- *  venta si está registrada a su nombre; si no, otra suya
- *  del mismo tipo; si aún no hay registro (migración), se
- *  acuña una para la copia que ya estaba en inventario
- *  servidor. Consumibles: null. */
+/** v0.657: clientListId idempotente de listItem. El
+ *  reintento con el mismo wallet+clientListId devuelve el
+ *  mismo listing (ID determinista) sin doble escrow ni
+ *  doble decremento; la cuota solo se consume al crear. */
+function validClientListId(raw) {
+  if (raw === undefined || raw === null || raw === "")
+    return null;
+  const id = String(raw);
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)
+    ? id : undefined;
+}
+function clientListListingId(userId, clientListId) {
+  return `lst_${crypto.createHash("sha256")
+    .update(`ghorzun:list:${userId}:${clientListId}`)
+    .digest("hex").slice(0, 16)}`;
+}
+function findClientListing(db, userId, clientListId) {
+  if (!clientListId) return null;
+  const byId = db.listings[clientListListingId(userId,
+    clientListId)];
+  if (byId && byId.seller === userId &&
+      byId.clientListId === clientListId) return byId;
+  return Object.values(db.listings).find((l) => l &&
+    l.seller === userId && l.clientListId === clientListId) ||
+    null;
+}
+/** Error definitivo de pieza contra el registro gold,
+ *  sin mutar nada: ajena/inexistente/vendida/consumida
+ *  -> piece_not_yours; formato/código/otro tipo/ya en
+ *  escrow -> bad_piece. Null si es propia y owned. */
+function pieceListError(db, seller, itemId, pieceId) {
+  if (!ITEM_PIECE_CODE[itemId])
+    return pieceId ? "bad_piece" : null;
+  if (!pieceId) return null;
+  if (!isValidItemPieceId(pieceId, itemId)) return "bad_piece";
+  const registry = db.itemPieces &&
+      typeof db.itemPieces === "object" ? db.itemPieces : {};
+  const rec = registry[pieceId];
+  if (!rec) return "piece_not_yours";
+  if (rec.itemId !== itemId) return "bad_piece";
+  if (String(rec.owner || "").toLowerCase() !== seller)
+    return "piece_not_yours";
+  if (rec.status === "escrowed") return "bad_piece";
+  if (rec.status !== "owned") return "piece_not_yours";
+  return null;
+}
+/** Partida servidor para probar que la pieza está en
+ *  mochila y no equipada (itemPieces[].orcId). Misma
+ *  selección de fila que gold.js/save.js. */
+async function fetchServerSaveState(userId) {
+  try {
+    const cfg = supabaseConfig();
+    const res = await fetch(
+      `${cfg.url}/rest/v1/ghorzun_saves?wallet=ilike.${encodeURIComponent(userId)}&select=wallet,state,version,updated_at`,
+      { headers: supabaseDocHeaders(cfg),
+        signal: AbortSignal.timeout(8000), redirect: "error" });
+    if (!res.ok) return { available: false, state: null };
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows))
+      return { available: false, state: null };
+    const scored = rows
+      .filter((r) => r && typeof r.state === "string")
+      .map((r) => {
+        let score = 0;
+        try {
+          const st = JSON.parse(r.state);
+          score = (st.level || 0) * 100000 +
+            ((st.orcs || []).length) * 1000 +
+            ((st.cells || []).filter(Boolean).length) * 10;
+        } catch { score = 0; }
+        return { r, score, exact: r.wallet === userId };
+      })
+      .sort((a, b) =>
+        (b.exact - a.exact) || (b.score - a.score) ||
+        ((Number(b.r.version) || 0) -
+          (Number(a.r.version) || 0)));
+    const row = scored.length &&
+        (scored[0].exact || scored.length === 1 ||
+          scored[0].score > (scored[1]?.score || 0) + 50000)
+      ? scored[0].r : null;
+    if (!row) return { available: true, state: null };
+    return { available: true, state: JSON.parse(row.state) };
+  } catch {
+    return { available: false, state: null };
+  }
+}
+/** v0.657: validación pre-escrow de listItem, garantizada
+ *  antes de crear el listing y de tocar el escrow:
+ *  pieza ajena -> piece_not_yours; equipada/inválida (o
+ *  sin constar en mochila en la partida servidor) ->
+ *  bad_piece, códigos definitivos sin escrow ni
+ *  decremento. Sin pieceId (cliente viejo) se elige una
+ *  pieza probada en mochila por la partida servidor; sin
+ *  partida legible se conserva el camino legacy. */
+async function validateListPiecePreEscrow(userId, itemId,
+    pieceId, listingId = null) {
+  if (!ITEM_PIECE_CODE[itemId])
+    return pieceId ? { error: "bad_piece" }
+      : { pieceId: null };
+  if (pieceId && !isValidItemPieceId(pieceId, itemId))
+    return { error: "bad_piece" };
+  let goldDb;
+  try {
+    const cfg = supabaseConfig();
+    const { row, missing } = await supabaseDocRead(
+      cfg, GOLD_DOC_KEY);
+    if (missing || !row)
+      return { error: "gold_backend_unavailable" };
+    goldDb = row.doc;
+  } catch {
+    return { error: "gold_backend_unavailable" };
+  }
+  const found = goldEco(goldDb, userId);
+  if (!found) return { error: "item_not_in_server_inventory" };
+  // Reintento de un escrow_pending cuyo escrow ya entró:
+  // la pieza consta escrowed a este listing; no es un
+  // bad_piece, se reanuda la apertura sin re-escrow.
+  if (listingId) {
+    const prev = found.eco.tradeEscrows[listingId];
+    if (prev && prev.status === "escrowed" &&
+        prev.itemId === itemId)
+      return { pieceId: prev.pieceId || pieceId || null,
+        alreadyEscrowed: true };
+  }
+  if (pieceId) {
+    const err = pieceListError(goldDb, userId, itemId, pieceId);
+    if (err) return { error: err };
+  }
+  const save = await fetchServerSaveState(userId);
+  let chosenPieceId = pieceId || null;
+  if (pieceId) {
+    if (!save.available)
+      return { error: "gold_backend_unavailable" };
+    const pieces = save.state &&
+        Array.isArray(save.state.itemPieces)
+      ? save.state.itemPieces : null;
+    const inSave = pieces
+      ? pieces.find((p) => p && p.id === pieceId) : null;
+    if (!inSave || inSave.itemId !== itemId ||
+        typeof inSave.orcId === "number")
+      return { error: "bad_piece" };
+  } else if (save.available && save.state &&
+      Array.isArray(save.state.itemPieces)) {
+    const candidate = save.state.itemPieces
+      .filter((p) => p && p.itemId === itemId &&
+        typeof p.orcId !== "number" &&
+        !pieceListError(goldDb, userId, itemId, p.id))
+      .map((p) => p.id).sort()[0];
+    if (!candidate) return { error: "bad_piece" };
+    chosenPieceId = candidate;
+  }
+  if (!((found.eco.tradeInventory[itemId] || 0) > 0))
+    return { error: "item_not_in_server_inventory" };
+  return { pieceId: chosenPieceId };
+}
+/** Pieza exacta para escrow. Con pieceId en el listing
+ *  solo vale esa pieza propia y owned: nunca se sustituye
+ *  por otra (podría ser la equipada), ni se registra ni
+ *  se acuña en el escrow. Sin pieceId (legacy/migración)
+ *  se aparta otra suya o se acuña el nombre de la copia
+ *  ya contada en inventario servidor. Consumibles: null. */
 function pickEscrowPiece(db, listing, nowMs) {
   if (!ITEM_PIECE_CODE[listing.itemId]) return null;
   const registry = pieceRegistry(db);
-  const wanted = listing.pieceId && registry[listing.pieceId];
-  if (wanted && wanted.owner === listing.seller &&
-      wanted.itemId === listing.itemId &&
-      wanted.status === "owned") return wanted.id;
+  if (listing.pieceId) {
+    const wanted = registry[listing.pieceId];
+    return wanted &&
+        String(wanted.owner || "").toLowerCase() ===
+          listing.seller &&
+        wanted.itemId === listing.itemId &&
+        wanted.status === "owned" ? wanted.id : null;
+  }
   for (const rec of Object.values(registry))
     if (rec && rec.owner === listing.seller &&
         rec.itemId === listing.itemId && rec.status === "owned")
       return rec.id;
-  if (isValidItemPieceId(listing.pieceId, listing.itemId) &&
-      !registry[listing.pieceId]) {
-    registry[listing.pieceId] = { id: listing.pieceId,
-      itemId: listing.itemId, owner: listing.seller,
-      status: "owned", source: "trade_migration",
-      at: nowMs, updatedAt: nowMs };
-    return listing.pieceId;
-  }
   return mintItemPiece(db, listing.itemId, listing.seller,
     "trade_migration", nowMs);
 }
@@ -1184,12 +1341,25 @@ async function escrowTradeItem(listing) {
     const { eco } = found;
     const prev = eco.tradeEscrows[listing.id];
     if (prev && prev.status === "escrowed" && prev.itemId === listing.itemId)
-      return { ok: true, already: true };
+      return { ok: true, already: true,
+        pieceId: prev.pieceId || listing.pieceId || null };
     if (prev) return { ok: false, error: "escrow_conflict" };
+    // v0.657: revalidación atómica pre-escrow en la misma
+    // mutación gold, antes de decrementar: si la pieza
+    // dejó de ser propia/owned desde el pre-check, error
+    // definitivo sin escrow ni decremento.
+    if (listing.pieceId) {
+      const err = pieceListError(db, listing.seller,
+        listing.itemId, listing.pieceId);
+      if (err) return { ok: false, error: err };
+    }
     if (!((eco.tradeInventory[listing.itemId] || 0) > 0))
       return { ok: false, error: "item_not_in_server_inventory" };
-    eco.tradeInventory[listing.itemId] -= 1;
     const pieceId = pickEscrowPiece(db, listing, Date.now());
+    if (ITEM_PIECE_CODE[listing.itemId] && listing.pieceId &&
+        pieceId !== listing.pieceId)
+      return { ok: false, error: "bad_piece" };
+    eco.tradeInventory[listing.itemId] -= 1;
     if (pieceId) {
       const rec = pieceRegistry(db)[pieceId];
       rec.status = "escrowed";
@@ -1810,6 +1980,11 @@ function validateTradeActionParams(action, body) {
       return "bad_item";
     if (price < TRADE_MIN_GOLD || price > TRADE_MAX_GOLD)
       return "bad_price";
+    if (validClientListId(body.clientListId) === undefined)
+      return "bad_client_list_id";
+    if (body.pieceId !== undefined && body.pieceId !== null &&
+        typeof body.pieceId !== "string")
+      return "bad_piece";
     return null;
   }
   if (action === "reserveListing" || action === "cancelListing")
@@ -1871,12 +2046,152 @@ async function handleTradeAction(action, userId, body, now) {
     if (!TRADEABLE_ITEMS.has(itemId)) return { error: "bad_item" };
     if (price < TRADE_MIN_GOLD || price > TRADE_MAX_GOLD)
       return { error: "bad_price" };
-    const id = `lst_${crypto.randomBytes(8).toString("hex")}`;
-    const listing = { id, itemId, priceGold: price, seller: userId,
-      status: "escrow_pending", escrowed: false, createdAt: now,
-      ...(isValidItemPieceId(body.pieceId, itemId)
-        ? { pieceId: body.pieceId } : {}) };
+    const clientListId = validClientListId(body.clientListId);
+    if (clientListId === undefined)
+      return { error: "bad_client_list_id" };
+    const requestedPieceId = body.pieceId ?? null;
+    if (requestedPieceId !== null &&
+        typeof requestedPieceId !== "string")
+      return { error: "bad_piece" };
+    // Abre un listing escrow_pending ya escrowed (o recién
+    // escrowed) sin resucitar vendidos/cancelados.
+    const openAfterEscrow = async (listing, escrow) => {
+      const id = listing.id;
+      const opened = await mutateDb((db) => {
+        const l = db.listings[id];
+        // Solo escrow_pending -> open (v0.326, medio 54): un
+        // listItem tardío ya no resucita un listing vendido/
+        // cancelado ni deja su escrow huérfano.
+        // v0.460 (run-7 #45): si el reconcile ya lo abrió, es
+        // éxito (no liberar el escrow dejando fantasma
+        // abierto); vendido/cancelado tampoco libera aquí.
+        // loop-12: la rama ya-abierto también consume la
+        // entrega pendiente; antes solo consumía la rama
+        // que abría aquí y la entrega quedaba aplicable:
+        // ítem duplicado.
+        if (l && l.status === "open" && l.escrowed === true) {
+          consumePendingDelivery(db, l, now);
+          return { listingId: id, listingStatus: "open",
+            pieceId: l.pieceId || escrow.pieceId || null,
+            ...(l.clientListId
+              ? { clientListId: l.clientListId } : {}),
+            ...publicState(db, userId, now) };
+        }
+        if (!l || l.status !== "escrow_pending")
+          return { error: "listing_gone",
+            listingStatus: l ? l.status : null };
+        l.status = "open"; l.escrowed = true;
+        if (escrow.pieceId) l.pieceId = escrow.pieceId;
+        consumePendingDelivery(db, l, now);
+        return { listingId: id, listingStatus: "open",
+          pieceId: l.pieceId || null,
+          ...(l.clientListId
+            ? { clientListId: l.clientListId } : {}),
+          ...publicState(db, userId, now) };
+      });
+      if (opened.error &&
+          (!opened.listingStatus ||
+           opened.listingStatus === "escrow_pending")) {
+        // Solo se libera si sigue sin abrir; si el
+        // reconcile lo abrió/vendió/canceló, su escrow ya
+        // tiene dueño.
+        const closed = await mutateDb((db) => {
+          const l = db.listings[id];
+          if (l && l.status === "escrow_pending") {
+            delete db.listings[id];
+            return { closed: true };
+          }
+          return { closed: !l };
+        }).catch(() => ({ closed: false }));
+        if (closed.closed)
+          await releaseTradeEscrow(listing, userId, "returned")
+            .catch(() => undefined);
+      }
+      return opened;
+    };
+    // v0.657 dedupe: mismo wallet+clientListId devuelve el
+    // mismo listing sin doble escrow/decremento ni cuota.
+    // Un escrow_pending se reanuda (validación pre-escrow
+    // incluida); terminal/abierto se devuelve tal cual.
+    const returnExistingListing = async (existing) => {
+      const conflict = existing.itemId !== itemId ||
+        existing.priceGold !== price ||
+        (requestedPieceId && existing.pieceId &&
+          existing.pieceId !== requestedPieceId);
+      if (existing.status === "escrow_pending") {
+        const pre = await validateListPiecePreEscrow(
+          userId, existing.itemId, existing.pieceId || null,
+          existing.id);
+        if (pre.error) {
+          await mutateDb((db) => {
+            const l = db.listings[existing.id];
+            if (l && l.status === "escrow_pending" &&
+                l.clientListId === clientListId)
+              delete db.listings[existing.id];
+            return { ok: true };
+          });
+          return { error: pre.error };
+        }
+        const listing = { ...existing,
+          ...(pre.pieceId ? { pieceId: pre.pieceId } : {}) };
+        const escrow = await escrowTradeItem(listing);
+        if (!escrow.ok) {
+          await mutateDb((db) => {
+            const l = db.listings[existing.id];
+            if (l && l.status === "escrow_pending" &&
+                l.clientListId === clientListId)
+              delete db.listings[existing.id];
+            return { ok: true };
+          });
+          return { error: escrow.error ||
+            "item_not_in_server_inventory" };
+        }
+        const opened = await openAfterEscrow(listing, escrow);
+        return opened.error ? opened
+          : { ...opened, duplicate: true,
+              ...(conflict ? { conflict: true } : {}) };
+      }
+      return mutateDb((db) => {
+        const l = db.listings[existing.id] || existing;
+        return { listingId: l.id, listingStatus: l.status,
+          pieceId: l.pieceId || null, duplicate: true,
+          clientListId,
+          ...(conflict ? { conflict: true } : {}),
+          ...publicState(db, userId, now) };
+      });
+    };
+    if (clientListId) {
+      const existing = await mutateDb((db) => {
+        const found = findClientListing(db, userId,
+          clientListId);
+        return { __noWrite: true,
+          value: found ? structuredClone(found) : null };
+      });
+      if (existing) return returnExistingListing(existing);
+    }
+    // Validación definitiva pre-escrow ANTES de crear el
+    // listing: pieza ajena/equipada/inválida no crea
+    // listing, no escrow y no decrementa.
+    const pre = await validateListPiecePreEscrow(
+      userId, itemId, requestedPieceId);
+    if (pre.error) return { error: pre.error };
+    const id = clientListId
+      ? clientListListingId(userId, clientListId)
+      : `lst_${crypto.randomBytes(8).toString("hex")}`;
+    const listing = { id, itemId, priceGold: price,
+      seller: userId, status: "escrow_pending",
+      escrowed: false, createdAt: now,
+      ...(clientListId ? { clientListId } : {}),
+      ...(pre.pieceId ? { pieceId: pre.pieceId } : {}) };
     const created = await mutateDb((db) => {
+      if (clientListId) {
+        const existing = findClientListing(db, userId,
+          clientListId);
+        if (existing)
+          return { existing: structuredClone(existing) };
+        if (db.listings[id])
+          return { error: "escrow_conflict" };
+      }
       const mine = Object.values(db.listings).filter((l) =>
         l.seller === userId &&
         ["open", "reserved", "escrow_pending", "settling"].includes(l.status)).length;
@@ -1900,54 +2215,15 @@ async function handleTradeAction(action, userId, body, now) {
       db.listings[id] = listing;
       return { ok: true };
     });
+    if (created.existing)
+      return returnExistingListing(created.existing);
     if (created.error) return created;
     const escrow = await escrowTradeItem(listing);
     if (!escrow.ok) {
       await mutateDb((db) => { delete db.listings[id]; return { ok: true }; });
       return { error: escrow.error || "item_not_in_server_inventory" };
     }
-    const opened = await mutateDb((db) => {
-      const l = db.listings[id];
-      // Solo escrow_pending -> open (v0.326, medio 54): un
-      // listItem tardío ya no resucita un listing vendido/
-      // cancelado ni deja su escrow huérfano.
-      // v0.460 (run-7 #45): si el reconcile ya lo abrió, es
-      // éxito (no liberar el escrow dejando fantasma abierto);
-      // vendido/cancelado tampoco libera aquí.
-      // loop-12: la rama ya-abierto (el reconcile ganó la
-      // carrera) también consume la entrega pendiente;
-      // antes solo consumía la rama que abría aquí y la
-      // entrega quedaba aplicable: ítem duplicado.
-      if (l && l.status === "open" && l.escrowed === true) {
-        consumePendingDelivery(db, l, now);
-        return { listingId: id, ...publicState(db, userId, now) };
-      }
-      if (!l || l.status !== "escrow_pending")
-        return { error: "listing_gone",
-          listingStatus: l ? l.status : null };
-      l.status = "open"; l.escrowed = true;
-      if (escrow.pieceId) l.pieceId = escrow.pieceId;
-      consumePendingDelivery(db, l, now);
-      return { listingId: id, ...publicState(db, userId, now) };
-    });
-    if (opened.error &&
-        (!opened.listingStatus ||
-         opened.listingStatus === "escrow_pending")) {
-      // Solo se libera si sigue sin abrir; si el reconcile lo
-      // abrió/vendió/canceló, su escrow ya tiene dueño.
-      const closed = await mutateDb((db) => {
-        const l = db.listings[id];
-        if (l && l.status === "escrow_pending") {
-          delete db.listings[id];
-          return { closed: true };
-        }
-        return { closed: !l };
-      }).catch(() => ({ closed: false }));
-      if (closed.closed)
-        await releaseTradeEscrow(listing, userId, "returned")
-          .catch(() => undefined);
-    }
-    return opened;
+    return openAfterEscrow(listing, escrow);
   }
   if (action === "reserveListing") {
     return mutateDb((db) => {
@@ -2442,4 +2718,4 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: clearError(error.message || "server_error") });
   }
 };
-module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams, ITEM_PIECE_CODE, isValidItemPieceId, pickEscrowPiece, transferPiece, escrowTradeItem };
+module.exports._test = { actions, emptyDb, publicState, weekKey, cleanName, pruneSocialDb, supabaseDocRead, normalizeDb, handleTradeAction, reconcileTradeStates, settleTradePayment, refundTradePayment, refundTradePaymentByIntent, validateTradePayment, goldTradeSnapshot, creditTradeGoldCapped, verifySessionChallenge, releaseTradeEscrow, clearError, TRADEABLE_ITEMS, validateTradeActionParams, ITEM_PIECE_CODE, isValidItemPieceId, pickEscrowPiece, transferPiece, escrowTradeItem, validClientListId, clientListListingId, findClientListing, pieceListError, validateListPiecePreEscrow };

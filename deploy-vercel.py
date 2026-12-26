@@ -1545,7 +1545,16 @@ version_json = open(os.path.expanduser('~/workspace/orc-shelter/web/version.json
 # sin SQL ni variables nuevas. Web regenerada
 # version.json 0.656. Anuncio 24 h exacto aprobado
 # v0.656 Comercio / Vender items tras equipar.
-check(json.loads(version_json).get('version') == '0.656', f'version.json no es 0.656: {version_json}')
+# v0.657 (Comercio venta segura, normal +0,001, aprobada
+# 26 dic 16:41): vender decrementaba sin retirar la pieza
+# y cada reintento destruia una copia; venta atomica con
+# pieza exacta, reparacion de mochila desde servidor en
+# sync, techo/limpieza del registro de piezas y dedupe
+# clientListId. Sin SQL ni variables nuevas. Web
+# regenerada version.json 0.657. Anuncio 24 h exacto
+# aprobado v0.657 Comercio / Venta segura y mochila
+# restaurada.
+check(json.loads(version_json).get('version') == '0.657', f'version.json no es 0.657: {version_json}')
 # Verificación previa (v0.311): web/api/*.js idénticos byte a
 # byte a api/*.js (la fuente), y assets referenciados existen.
 import hashlib, re as _re
