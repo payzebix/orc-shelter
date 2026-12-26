@@ -780,6 +780,21 @@ function goldQueueEff(g) {
     num0(g.goldPendingBurnItem) +
       num0(g.goldPendingBurnUpgrade));
 }
+// v0.658: crédito consumible de suelo autoritativo
+// (ver el chequeo de colas): exceso de la cola sobre
+// pendingBurnItem+pendingBurnUpgrade del documento
+// gold que puede bajar sin débito nuevo. La semilla
+// solo nace en filas sin marca (anteriores a v0.658,
+// p. ej. la atascada con la compra ya pagada en
+// servidor) o en la primera partida; después el
+// crédito solo se repone con avance autoritativo o
+// bajada del suelo, nunca declarando la cola alta.
+function pendingBurnCreditSeed(queueEffValue, authPendingBurn) {
+  return Number.isFinite(authPendingBurn)
+    ? Math.max(0, queueEffValue -
+        Math.max(0, authPendingBurn))
+    : 0;
+}
 // v0.616 («salto de equipo total» seguía en la 0.615):
 // la fila atascada real ya tenía TODO sincronizado —
 // marcas _srvBudget al día (quema/neteo/cobertura),
@@ -838,7 +853,9 @@ function deliveredUpgradeMissingValue(delivered, prevStacksById) {
 function initialBudget(nowMs, goldAuthPaid = null,
     goldEscrow = 0, goldAuthBurnSettled = null,
     goldAuthBurned = null, goldAuthNetted = null,
-    goldAuthCoverage = null, goldAuthPhantomKilled = 0) {
+    goldAuthCoverage = null, goldAuthPhantomKilled = 0,
+    goldAuthPendingBurnCredit = 0,
+    goldAuthPendingBurnFloor = null) {
   const left = {};
   for (const [key, [base]] of Object.entries(BUDGET_DEFS))
     left[key] = base;
@@ -856,7 +873,8 @@ function initialBudget(nowMs, goldAuthPaid = null,
   // se seguía cobrando de ese presupuesto (ver abajo).
   return { v: 4, at: nowMs, left, goldAuthPaid, goldEscrow,
     goldAuthBurnSettled, goldAuthBurned, goldAuthNetted,
-    goldAuthCoverage, goldAuthPhantomKilled };
+    goldAuthCoverage, goldAuthPhantomKilled,
+    goldAuthPendingBurnCredit, goldAuthPendingBurnFloor };
 }
 /** Quita el presupuesto del servidor de un state serializado
  *  para comparar contenido del cliente sin él. */
@@ -3430,7 +3448,11 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
         Number.isFinite(opts.goldAuthPhantomKilled) &&
             goldQueueEff(parsed) <
               Math.max(0, opts.goldAuthPhantomKilled)
-          ? Math.max(0, opts.goldAuthPhantomKilled) : 0) };
+          ? Math.max(0, opts.goldAuthPhantomKilled) : 0,
+        pendingBurnCreditSeed(goldQueueEff(parsed),
+          opts.goldAuthPendingBurn),
+        Number.isFinite(opts.goldAuthPendingBurn)
+          ? Math.max(0, opts.goldAuthPendingBurn) : null) };
     // Con previo fresh se sigue a las monotonicidades de
     // abajo (objetivos/misiones/días no retroceden ni en el
     // arranque) y la ganancia se COBRA del presupuesto del
@@ -4110,8 +4132,100 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
             ? phantomNow
             : Math.min(phantomNow,
                 (prevPhantomMark ?? 0) + phantomConsumed);
+        // v0.658 («colas de oro bajan sin débito» tras
+        // compra pagada en servidor: Botas 95, guardado
+        // con cola efectiva 95 pero marcas goldAuthPaid
+        // = totalSpent 7416.78 y goldAuthBurned ya con
+        // los 95 dentro, escrow vivo 94; al guardar la
+        // cola limpia <=1 no quedaba delta que
+        // explicara la bajada y caía para siempre). El
+        // suelo autoritativo es la quema pendiente que
+        // el documento gold aún reconoce
+        // (authPendingBurn = pendingBurnItem +
+        // pendingBurnUpgrade, en el caso 0+1=1): la
+        // cola guardada puede bajar hasta ese suelo,
+        // como máximo max(0, prevQueue-authPendingBurn),
+        // y bajar del suelo sigue exigiendo débito u
+        // otra evidencia para el resto. La concesión
+        // es un crédito consumible estilo fantasma
+        // (_srvBudget.goldAuthPendingBurnCredit) que
+        // solo se consume por la bajada realmente
+        // guardada: un guardado con la cola aún alta
+        // no lo gasta y una bajada parcial consume
+        // solo su parte. Sin marca (fila anterior a
+        // v0.658) el crédito nace del exceso ya
+        // guardado sobre el suelo —la fila atascada—;
+        // después solo se repone, acotado al exceso
+        // entrante sobre el suelo, con avance
+        // autoritativo del intervalo (débito/quema/
+        // neteo/liquidado/cobertura/intención, sin
+        // sumar canales del mismo pago) o con la
+        // bajada del propio suelo autoritativo frente
+        // a la marca guardada: declarar la cola alta
+        // sin pago (forjada o solo con escrow por
+        // saldo) no repone crédito ni financia bajadas
+        // futuras. Se concede DESPUÉS de
+        // docQueueAllowance (docPaid/settledSeed/
+        // burnSettled/burned/intent) y phantomUsed, y
+        // el resto aún puede cubrirlo el reembolso:
+        // la concesión total nunca supera la bajada
+        // (sin doble evidencia) y no entra en goldPaid,
+        // así que no crea crédito de gasto ni paga
+        // acciones con precio/equipo.
+        const authPendingBurn =
+          Number.isFinite(opts.goldAuthPendingBurn)
+            ? Math.max(0, opts.goldAuthPendingBurn) : null;
+        const nextQueueEff = queueEff(parsed);
+        const floorCap = authPendingBurn === null ? 0
+          : Math.max(0, prevQueueEff - authPendingBurn);
+        const storedPendingBurnCredit = prevParsed._srvBudget &&
+            Number.isFinite(
+              prevParsed._srvBudget.goldAuthPendingBurnCredit)
+          ? Math.max(0,
+              prevParsed._srvBudget.goldAuthPendingBurnCredit)
+          : null;
+        const pendingBurnCreditPrev =
+          storedPendingBurnCredit !== null
+            ? storedPendingBurnCredit : floorCap;
+        // Solo si la entrante no baja del suelo: por
+        // debajo de authPendingBurn no hay concesión
+        // de suelo (la semilla settledSeed tampoco
+        // cubre ese resto) y la bajada entera exige
+        // débito u otra evidencia como antes.
+        const floorUsed = authPendingBurn !== null &&
+            nextQueueEff >= authPendingBurn - 1e-9
+          ? Math.min(
+              pendingBurnCreditPrev, floorCap,
+              Math.max(0, queueDrop - docQueueAllowance -
+                phantomUsed))
+          : 0;
+        const storedPendingBurnFloor = prevParsed._srvBudget &&
+            Number.isFinite(
+              prevParsed._srvBudget.goldAuthPendingBurnFloor)
+          ? Math.max(0,
+              prevParsed._srvBudget.goldAuthPendingBurnFloor)
+          : null;
+        const authAdvance = Math.max(docPaidDelta,
+          burnedDelta + nettedDelta, burnSettledDelta,
+          coverageDelta, appliedIntentPaid);
+        const floorDrop = authPendingBurn !== null &&
+            storedPendingBurnFloor !== null
+          ? Math.max(0,
+              storedPendingBurnFloor - authPendingBurn)
+          : 0;
+        const pendingBurnCreditNext = authPendingBurn === null
+          ? Math.min(
+              Math.max(0, pendingBurnCreditPrev - floorUsed),
+              nextQueueEff)
+          : Math.min(
+              Math.max(0, nextQueueEff - authPendingBurn),
+              Math.max(0, pendingBurnCreditPrev - floorUsed) +
+                Math.max(authAdvance, floorDrop));
+        const pendingBurnFloorNext = authPendingBurn !== null
+          ? authPendingBurn : storedPendingBurnFloor;
         const queueExcess = Math.max(0,
-          queueDrop - docQueueAllowance - phantomUsed);
+          queueDrop - docQueueAllowance - phantomUsed -
+            floorUsed);
         const restitutionRise = Math.max(0,
           queueDelta("goldPendingRestitution"));
         // --- loop-16 (MEDIA): los canales de cobro del
@@ -7060,7 +7174,8 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
         // escrow queda como antes.
         const unowedFall = Math.min(settledQueueSeed,
           Math.max(0, queueFall - docPaidDelta -
-            burnSettledDelta - phantomUsed - refundEvents));
+            burnSettledDelta - phantomUsed - floorUsed -
+            refundEvents));
         const goldEscrowFinal = Math.min(queueEff(parsed),
           escrowPrev + escrowGrant,
           goldEscrowNext + unowedFall);
@@ -7077,7 +7192,9 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
             ? nettedNow : prevNetted,
           goldAuthCoverage: coverageNow !== null
             ? coverageNow : prevCoverage,
-          goldAuthPhantomKilled: phantomMarkNext } };
+          goldAuthPhantomKilled: phantomMarkNext,
+          goldAuthPendingBurnCredit: pendingBurnCreditNext,
+          goldAuthPendingBurnFloor: pendingBurnFloorNext } };
       }
     }
   }
@@ -7096,7 +7213,11 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
     Number.isFinite(opts.goldAuthPhantomKilled) &&
         goldQueueEff(parsed) <
           Math.max(0, opts.goldAuthPhantomKilled)
-      ? Math.max(0, opts.goldAuthPhantomKilled) : 0) };
+      ? Math.max(0, opts.goldAuthPhantomKilled) : 0,
+    pendingBurnCreditSeed(goldQueueEff(parsed),
+      opts.goldAuthPendingBurn),
+    Number.isFinite(opts.goldAuthPendingBurn)
+      ? Math.max(0, opts.goldAuthPendingBurn) : null) };
 }
 function wouldOverwriteProgress(existing, incoming) {
   const prev = saveProgress(existing);
@@ -7814,6 +7935,27 @@ function goldAuthPhantomKilledFromDoc(goldDb, wallet) {
   return Number.isFinite(eco.phantomKilledTotalV626)
     ? Math.max(0, eco.phantomKilledTotalV626) : 0;
 }
+/** v0.658: suelo autoritativo de la cola de quema
+ *  (pendingBurnItem + pendingBurnUpgrade del
+ *  documento gold): lo que el servidor aún reconoce
+ *  como pendiente de quemar. La cola guardada por
+ *  encima de ese suelo ya se pagó/liquidó en
+ *  servidor o nunca se reportó; su bajada hasta el
+ *  suelo se concede con el crédito consumible del
+ *  validador, sin crear goldPaid. Documento legible
+ *  sin ledger = 0; null si no se leyó. */
+function goldAuthPendingBurnFromDoc(goldDb, wallet) {
+  if (!goldDb || typeof goldDb !== "object") return null;
+  const ledger = goldDb.balances &&
+      typeof goldDb.balances === "object"
+    ? goldDb.balances[String(wallet).toLowerCase()] : null;
+  const eco = ledger && ledger.economy &&
+      typeof ledger.economy === "object" ? ledger.economy : null;
+  if (!eco) return 0;
+  const num0 = (v) => Number.isFinite(v) ? Math.max(0, v) : 0;
+  return num0(eco.pendingBurnItem) +
+    num0(eco.pendingBurnUpgrade);
+}
 /** v0.609: quema en cadena autoritativa acumulada
  *  (burnedOnChain: compra de ítem/mejora quemada con
  *  firma o por el operator 1 solo clic, incluida la
@@ -8313,6 +8455,7 @@ async function storeSave(wallet, stateIn, progress, expectedVersion = null, opts
       let goldAuthCoverage = null;
       let goldAuthAppliedIntentPaid = 0;
       let goldAuthPhantomKilled = null;
+      let goldAuthPendingBurn = null;
       let goldAuthDelivered = null;
       let goldAuthPieces = null;
       try {
@@ -8325,6 +8468,8 @@ async function storeSave(wallet, stateIn, progress, expectedVersion = null, opts
           goldAuthBurnSettledFromDoc(goldDb, wallet);
         goldAuthPhantomKilled =
           goldAuthPhantomKilledFromDoc(goldDb, wallet);
+        goldAuthPendingBurn =
+          goldAuthPendingBurnFromDoc(goldDb, wallet);
         goldAuthBurned =
           goldAuthBurnedFromDoc(goldDb, wallet);
         goldAuthNetted = goldAuthEcoFieldFromDoc(
@@ -8373,7 +8518,7 @@ async function storeSave(wallet, stateIn, progress, expectedVersion = null, opts
             goldAuthBurnSettled, goldAuthBurned,
             goldAuthNetted, goldAuthCoverage,
             goldAuthAppliedIntentPaid, goldAuthDelivered,
-            goldAuthPhantomKilled,
+            goldAuthPhantomKilled, goldAuthPendingBurn,
             goldAuthPieces, pieceOwner: wallet });
         if (!plausible.ok)
           return { implausible: true, error: plausible.error,
@@ -8391,7 +8536,7 @@ async function storeSave(wallet, stateIn, progress, expectedVersion = null, opts
             goldAuthBurnSettled, goldAuthBurned,
             goldAuthNetted, goldAuthCoverage,
             goldAuthAppliedIntentPaid, goldAuthDelivered,
-            goldAuthPhantomKilled,
+            goldAuthPhantomKilled, goldAuthPendingBurn,
             goldAuthPieces, pieceOwner: wallet });
         if (!base.ok)
           return { implausible: true, error: base.error,
@@ -8413,7 +8558,15 @@ async function storeSave(wallet, stateIn, progress, expectedVersion = null, opts
           try { rowParsed = JSON.parse(row.state); } catch { /* */ }
           budget = initialBudget(Date.now(), goldAuthPaid,
             goldQueueEff(rowParsed), goldAuthBurnSettled,
-            goldAuthBurned, goldAuthNetted, goldAuthCoverage);
+            goldAuthBurned, goldAuthNetted, goldAuthCoverage,
+            Number.isFinite(goldAuthPhantomKilled) &&
+                goldQueueEff(rowParsed) <
+                  Math.max(0, goldAuthPhantomKilled)
+              ? Math.max(0, goldAuthPhantomKilled) : 0,
+            pendingBurnCreditSeed(goldQueueEff(rowParsed),
+              goldAuthPendingBurn),
+            Number.isFinite(goldAuthPendingBurn)
+              ? Math.max(0, goldAuthPendingBurn) : null);
         }
       }
       const duplicates = (rows || []).slice(1);
@@ -8778,6 +8931,7 @@ module.exports._test = {
   goldAuthPaidFromDoc, goldAuthBalanceFromDoc,
   goldAuthBankBalanceFromDoc,
   goldAuthBurnSettledFromDoc, goldAuthPhantomKilledFromDoc,
+  goldAuthPendingBurnFromDoc,
   goldAuthBurnedFromDoc,
   goldAuthEcoFieldFromDoc,
   goldAuthAppliedIntentPaidFromDoc,
