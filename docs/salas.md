@@ -1,6 +1,6 @@
 # Salas
 
-Toca la roca para excavar una sala nueva; toca una sala construida para asignar orcos, mejorarla o demolerla. Cada sala admite hasta **4 orcos** y sube hasta **nivel 5**. Subir a nivel 5 también cuesta algo de oro. Cuantas más salas tengas, más cuesta la siguiente.
+Toca la roca para excavar una sala nueva; toca una sala construida para asignar orcos, mejorarla o demolerla. Cada sala admite hasta **4 orcos** y sube hasta **nivel 5**. Subir a nivel 5 también cuesta algo de oro y requiere la Tesorería construida. Cuantas más salas tengas, más cuesta la siguiente.
 
 ## Cocina
 

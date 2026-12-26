@@ -53,6 +53,17 @@ const VALID_CELL_COUNTS = [21, 24, 63, 210, 216];
 const RESET_EPOCH = 638;
 const RESET_IRON_GRANT = 10000;
 const RESET_GOLD_PACKAGE = 500;
+// Tesorería requerida para nivel 5 (v0.654, orden del
+// usuario): migración única al entrar. Sin Tesorería,
+// las salas nivel 5 bajan a 4 y la cuenta recibe 30.000
+// de hierro y 200 de oro una sola vez. Aquí se verifica
+// la transición contra la partida anterior: la marca
+// (treasuryGate654Rooms) solo nace si el previo tenía
+// nivel 5 sin Tesorería y nombra esas salas; borrar la
+// marca, repetir el aviso o inventarla se rechaza. Y
+// ninguna sala nueva llega a nivel 5 sin Tesorería.
+const TREASURY_GATE_IRON = 30000;
+const TREASURY_GATE_GOLD = 200;
 const RESET_638_GRANTS = {
   "0x898116872cc7a0c093bfaec82d9ddd3f0de65a0a": { migrated: 758.75 },
   "0xf418fedf2a1571ac43376e8a582d59937eab2651": { migrated: 711.43 },
@@ -1847,6 +1858,14 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
           investedGoldCap(cell.type,
             Math.max(1, Math.min(5, Math.floor(cell.level) || 1)))))
       return { ok: false, error: "implausible_save: investedGold" };
+    // v0.653: cuota diaria pagada hasta, como mucho 24 h
+    // (+ ventana de reloj) desde ahora. Un vencimiento a
+    // años era mantenimiento gratis; el servidor además
+    // deriva la cuota de la sala pagada sin reporte.
+    if (cell.upkeepPaidUntil !== undefined &&
+        !finiteIn(cell.upkeepPaidUntil, 0,
+          nowMs + 24 * 60 * 60_000 + 5 * 60_000))
+      return bad("upkeepPaidUntil");
   }
   // Tesorería, picos y equipo equipado coherentes (#14).
   if (parsed.treasuryIron !== undefined &&
@@ -1856,6 +1875,39 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
       !(finiteIn(parsed.treasuryIronAcc, 0, 1) &&
         parsed.treasuryIronAcc < 1))
     return bad("treasuryIronAcc");
+  // v0.653: depósito de oro para mantenimiento, apartado
+  // del oro visible: nunca por encima de él.
+  if (parsed.treasuryGold !== undefined &&
+      !finiteIn(parsed.treasuryGold, 0,
+        Math.max(
+          Number(parsed.resources && parsed.resources.oro) || 0,
+          Number(parsed.ggoldBalance) || 0) + 0.01))
+    return bad("treasuryGold");
+  // v0.654: marca de la migración Tesorería/nivel 5.
+  if (parsed.treasuryGate654 !== undefined &&
+      typeof parsed.treasuryGate654 !== "boolean")
+    return bad("treasuryGate654");
+  if (parsed.treasuryGate654Rooms !== undefined &&
+      (!Array.isArray(parsed.treasuryGate654Rooms) ||
+        parsed.treasuryGate654Rooms.length > 216 ||
+        parsed.treasuryGate654Rooms.some((t) =>
+          !Object.prototype.hasOwnProperty.call(ROOM_COST, t) ||
+          t === "ascensor")))
+    return bad("treasuryGate654Rooms");
+  if (parsed.treasuryGateNotice !== undefined &&
+      typeof parsed.treasuryGateNotice !== "boolean")
+    return bad("treasuryGateNotice");
+  if ((parsed.treasuryGate654Rooms?.length ||
+        parsed.treasuryGateNotice === true) &&
+      parsed.treasuryGate654 !== true)
+    return bad("treasuryGate654 sin marca");
+  // Sin partida anterior no hay cuenta existente que
+  // compensar: la marca solo nace de una transición
+  // verificada contra el previo (abajo).
+  if (!opts.schemaOnly && !existingRaw &&
+      (parsed.treasuryGate654Rooms?.length ||
+        parsed.treasuryGateNotice === true))
+    return bad("treasuryGate654 sin previo");
   // v0.608 (simulación larga): el peak declarado puede
   // quedar por debajo de lo actual si el guardado llega
   // justo tras construir/mejorar/reclutar, antes del
@@ -3129,6 +3181,9 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
   // presupuesto reseteado.
   if (!opts.schemaOnly && !opts.skipBaseline &&
       (!existingRaw || !prevProgress || prevProgress.fresh)) {
+    if (parsed.treasuryGate654Rooms?.length ||
+        parsed.treasuryGateNotice === true)
+      return bad("treasuryGate654 inicial");
     const prevUpdatedMs = existingRaw && prevProgress &&
         prevProgress.fresh && existingUpdatedAt
       ? Date.parse(existingUpdatedAt) : NaN;
@@ -3327,6 +3382,90 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
         // loop-12: ganancias de ritmo a cobrar del
         // presupuesto acumulado (ver BUDGET_DEFS).
         const paceGains = [];
+        // v0.654 Tesorería/nivel 5: transición única
+        // verificada y ninguna sala nueva a nivel 5 sin
+        // Tesorería construida (la propia Tesorería sí).
+        {
+          const lvlOf = (c) => Math.max(1, Math.min(5,
+            Math.floor(Number(c && c.level) || 1)));
+          const hasTes = (g) => (g.cells || []).some(
+            (c) => c && c.type === "tesoreria");
+          const prevFlag = prevParsed.treasuryGate654 === true;
+          const nextFlag = parsed.treasuryGate654 === true;
+          const prevRooms = Array.isArray(
+            prevParsed.treasuryGate654Rooms)
+            ? prevParsed.treasuryGate654Rooms : [];
+          const nextRooms = Array.isArray(
+            parsed.treasuryGate654Rooms)
+            ? parsed.treasuryGate654Rooms : [];
+          const sameRooms = prevRooms.length === nextRooms.length &&
+            [...prevRooms].sort().every(
+              (t, i) => t === [...nextRooms].sort()[i]);
+          if (prevFlag) {
+            // Borrar la marca reabría la compensación.
+            if (!nextFlag) return bad("treasuryGate654 borrada");
+            if (!sameRooms)
+              return bad("treasuryGate654Rooms cambiada");
+            if (prevParsed.treasuryGateNotice !== true &&
+                parsed.treasuryGateNotice === true)
+              return bad("treasuryGateNotice repetido");
+          } else if (nextFlag) {
+            const prevLv5 = (prevParsed.cells || [])
+              .filter((c) => c && lvlOf(c) >= 5)
+              .map((c) => c.type);
+            const qualifies = !hasTes(prevParsed) &&
+              prevLv5.length > 0;
+            if (qualifies) {
+              // La migración legítima baja esas salas y
+              // deja la marca con sus tipos exactos.
+              const markerOk = nextRooms.length ===
+                  prevLv5.length &&
+                [...nextRooms].sort().every(
+                  (t, i) => t === [...prevLv5].sort()[i]);
+              if (!markerOk)
+                return bad("treasuryGate654Rooms no coincide");
+              if (!hasTes(parsed)) {
+                const prevByUid = new Map();
+                (prevParsed.cells || []).forEach((c, i) => {
+                  if (c && lvlOf(c) >= 5)
+                    prevByUid.set(c.uid || `cell:${i}`, c);
+                });
+                for (const [i, c] of (parsed.cells || [])
+                    .entries()) {
+                  if (!c || lvlOf(c) < 5) continue;
+                  if (prevByUid.has(c.uid || `cell:${i}`))
+                    return bad(
+                      "sala nivel 5 sin bajar v0.654");
+                }
+              }
+            } else if (nextRooms.length > 0 ||
+                parsed.treasuryGateNotice === true) {
+              return bad("treasuryGate654 sin derecho");
+            }
+          } else if (nextRooms.length > 0 ||
+              parsed.treasuryGateNotice === true) {
+            return bad("treasuryGate654 sin marca");
+          }
+          // Ninguna sala NUEVA a nivel 5 sin Tesorería:
+          // la que ya estaba a 5 en el previo se respeta
+          // hasta que su cuenta entra y migra (o demuele
+          // la Tesorería después, que la orden no toca).
+          if (!hasTes(parsed)) {
+            const prevLv5Keys = new Set();
+            (prevParsed.cells || []).forEach((c, i) => {
+              if (c && lvlOf(c) >= 5)
+                prevLv5Keys.add(c.uid || `cell:${i}:${c.type}`);
+            });
+            for (const [i, c] of (parsed.cells || [])
+                .entries()) {
+              if (!c || lvlOf(c) < 5 ||
+                  c.type === "tesoreria") continue;
+              if (!prevLv5Keys.has(
+                    c.uid || `cell:${i}:${c.type}`))
+                return bad("nivel 5 sin tesoreria");
+            }
+          }
+        }
         // --- loop-13 (ALTA): evidencia de pago en oro real.
         // El cliente paga TODO gasto con burnGold->spendGold:
         // goldPendingSpent sube el importe entero siempre y,
@@ -3411,6 +3550,13 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
           Math.max(docPaidDelta, queueFall));
         const authBalance = Number.isFinite(opts.goldAuthBalance)
           ? Math.max(0, opts.goldAuthBalance) : null;
+        // v0.650: último saldo del Banco leído en cadena
+        // (eco.lastBankBalance, solo lo escribe el servidor
+        // desde lecturas RPC de sync/compra/venta; el
+        // cliente no puede tocar el documento gold).
+        const authBankBalance =
+          Number.isFinite(opts.goldAuthBankBalance)
+            ? Math.max(0, opts.goldAuthBankBalance) : null;
         // v0.608 (simulación larga): el gasto puede salir
         // del oro ganado aún sin acreditar o de la
         // restitución pendiente del guardado previo (ya
@@ -6536,10 +6682,34 @@ function validateSavePlausibility(raw, existingRaw, existingUpdatedAt, nowMs = D
         // crédito ni financia acciones con precio, que
         // exigen débito real). Sin saldo autoritativo leído
         // se cobra el salto entero, como antes.
+        // v0.650 («400 implausible_save: salto de oro»,
+        // error del usuario 26 dic 12:21 v0.649, cuenta
+        // 0xf418…2651; registro _srvErrors: gain 1.161,57
+        // contra available 829,21): compró 1.200 en
+        // BankV8 y el oro vive en su wallet de contrato
+        // (verificado en cadena: 1.200 GGOLD), pero el
+        // saldo del libro (ledger.balance) quedó en 0
+        // porque la invariante de sync lo recorta a
+        // Banco + ganado - cola de quema pendiente
+        // (1.499,17 de mejoras ya quemadas en cadena sin
+        // limpiar de la cola): el techo solo con el libro
+        // era 0 + 38,27 ganado y el visible legítimo
+        // 1.199,84 caía como salto forjado. El techo usa
+        // el mayor entre libro y último saldo del Banco
+        // verificado en cadena (lastBankBalance 1.200),
+        // igual que la baseline «oro inicial» de la
+        // v0.615. No abre hueco: ese saldo solo lo
+        // escribe el servidor desde lecturas RPC, y
+        // gastar sigue exigiendo escrow/débito real
+        // (escrowCap no cambia).
         const oroPrev = Number(prevM.resources.oro) || 0;
         const oroNext = Number(resources.oro) || 0;
-        const oroCeiling = authBalance !== null
-          ? authBalance + num0(parsed.goldPendingEarned) +
+        const oroAuth = authBalance !== null ||
+            authBankBalance !== null
+          ? Math.max(authBalance || 0, authBankBalance || 0)
+          : null;
+        const oroCeiling = oroAuth !== null
+          ? oroAuth + num0(parsed.goldPendingEarned) +
             num0(parsed.goldPendingRestitution)
           : oroPrev;
         const oroGain = oroNext - Math.max(oroPrev, oroCeiling);
